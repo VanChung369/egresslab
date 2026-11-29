@@ -730,8 +730,43 @@ The controller lab CLI keeps `runtimes.json` next to `state.json`:
 
 Every write of `runtimes.json` (since 2026-11-28) reads the file again under an exclusive OS lock on
 `runtimes.lock` and applies only its own change, so concurrent lab CLI and `serve-endpoint`
-processes do not undo each other: an `untrust-runtime` or a rebind meanwhile wins. No write holds
-the lock across a helper call. The HTTP controller does not read `runtimes.json` yet.
+processes do not undo each other: an `untrust-runtime` or a rebind meanwhile wins over a record
+written after it (a lab it does not know of stays, see below). No write holds this lock across a
+helper call. The HTTP controller does not read `runtimes.json` yet.
+
+Since 2026-11-29, a lock per profile, `binding-<profile>.lock` next to `runtimes.json`, is held
+from before a command reads the binding to after it writes it, across the helper call, by:
+- `create-lab`;
+- `unbind-profile`;
+- `verify-lab` and `delete-lab`, which write and clear the record after their helper call. Run
+  between another command's helper answer and its record, they left the record of a deleted lab.
+- an automatic recovery, for its whole attempt.
+
+Before, an `unbind-profile` landing between `create-lab`'s binding and its helper call removed the
+binding, and `create-lab`'s record then bound the profile again. A `create-lab` of the profile on
+another runtime in that gap could leave a lab on two runtimes.
+
+- `create-lab`, `unbind-profile` and `verify-lab` wait up to 2 s for another holder of the same
+  profile, then get `LAB_BUSY`. If the holder lets go within those 2 s, they go ahead.
+- `delete-lab` waits up to 150 s, so that a cleanup is not refused for a command in progress.
+- An automatic recovery waits up to 150 s too, outside its operation's timeout, before its
+  preflight, rather than spend an attempt. The preflight then reads the endpoint and its binding
+  under the lock: an `unbind-profile` before it stops the recovery, and one during the attempt
+  gets `LAB_BUSY`. `create-lab` inside the attempt also refuses, with `OWNERSHIP_MISMATCH`, a
+  profile found unbound. This happens after an `untrust-runtime` and a new trust, which take no
+  binding lock; an `untrust-runtime` alone stops it with `RUNTIME_UNTRUSTED`.
+- `disconnect` and other profiles never wait for the lock.
+
+The lock lives as long as the controller process. Not covered:
+- `untrust-runtime`, meant for a runtime that is gone, takes no binding lock. A lab created on
+  that runtime during the untrust stays there unrecorded, like any lab of an untrusted runtime. If
+  the runtime is trusted again before `create-lab` records the lab, the record is written as usual.
+- A controller killed after it sent `CreateLab` releases the lock, while the helper may still
+  create the lab. That result stays uncertain as before: run `list-labs`.
+- An older controller ignores the lock. A profile it unbinds and binds again to the same runtime
+  during a recovery attempt is not noticed.
+- A data folder that other local users can write lets them replace the lock file. This holds for
+  every lock file here.
 
 ## Managed WireGuard vault
 

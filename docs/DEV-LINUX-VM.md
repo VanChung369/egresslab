@@ -2115,13 +2115,13 @@ The review's other points:
   - the half-close timers: after the client's finish, 60 s without data from the destination end the relay; after the destination's finish, 30 s without data from the client do;
   - the recovery window is opt-in (`-recover-window`);
   - the latest binary has no soak run yet: the running soak uses `c5b661f`.
-- **unbind-profile during create-lab.** Traced in the code, not reproduced; narrow:
+- **unbind-profile during create-lab.** Traced in the code, and later reproduced with the fake runtime (see "Profile binding lock" below); narrow:
   - `create-lab` binds the profile, then asks the helper.
   - An `unbind-profile` whose `ListLabs` lands before that helper call removes the binding.
   - The second update of `create-lab` only requires that the profile is bound to no other runtime, so it binds it again with the new lab.
   - The record then matches the helper, but the unbind was silently undone.
   - If a `create-lab` on another runtime bound the profile within that window, the first lab stays unrecorded while the profile is bound elsewhere.
-  - A lock per profile around both commands would close it. Not done in this step.
+  - A lock per profile around both commands closes it; done the same day, separately from this step.
 - **CI** for commit `1bf2b81` was not checked: `gh` is not authenticated here.
 
 Codex reviewed three rounds, each on the fixes of the one before:
@@ -2169,6 +2169,61 @@ Tests:
 What the evidence covers:
 - Unit tests with fake kernels on Windows only. No Linux run yet: the soak run holds the WSL runtime, and extra load there can time out its monitor. The Linux-only tests and the race detector wait for the end of the run.
 - No two tunnels have run on a real kernel; the helper cannot create them yet.
+
+### Profile binding lock (2026-11-29)
+
+The `unbind-profile`/`create-lab` race from the review above, fixed in the controller lab CLI. `docs/PRIVILEGED-HELPER.md` ("Trusted runtimes and profile bindings") has the details.
+- A lock per profile, `binding-<profile>.lock` next to `runtimes.json`, is held across the helper call by:
+  - `create-lab`, `unbind-profile` and `verify-lab`, which wait 2 s for another holder, then answer `LAB_BUSY`;
+  - `delete-lab`, which waits up to 150 s rather than refuse a cleanup;
+  - an automatic recovery, for its whole attempt, from before its preflight. It waits up to 150 s outside its operation's timeout. Its `create-lab` refuses a profile found unbound with `OWNERSHIP_MISMATCH`, which stops the recovery.
+- `disconnect` never waits for it.
+- Reproduced first: `unbind-profile` during the helper's `CreateLab` succeeded, and the record then bound the profile again.
+
+Codex reviewed two rounds:
+- **First round, 6 findings, 3 fixed.**
+  - A recovery could bind an unbound profile again: an `unbind-profile` after the attempt's preflight, before its `create-lab`.
+  - A manual command holding the lock past 2 s cost a recovery an attempt.
+  - A late `verify-lab` record could bring back a deleted lab's binding.
+  - Documented, not changed:
+    - `untrust-runtime` takes no binding lock;
+    - a controller killed after sending `CreateLab` releases the lock while the helper may still create the lab;
+    - a data folder writable by other users lets them replace any lock file.
+- **Second round, 6 findings, all fixed.**
+  - A `delete-lab` between another command's helper answer and its record left the deleted lab's record: `delete-lab` takes the lock now.
+  - The recovery waited for the lock after its endpoint check, so an endpoint deleted meanwhile still got a replacement. Its wait also ate the operation's 300 s. The attempt now takes the lock first, outside that timeout, and keeps it.
+  - An ended context could still take a free lock, and a wait could overshoot its limit.
+  - The recovery wait test passed even if the recovery skipped the lock: it now checks that `CreateLab` comes after the holder lets go. A mutation showed the test really timed the faulted lab's `delete-lab`, which waits too, so the holder now takes the lock between two attempts.
+  - The doc overstated which error stops a recovery after an untrust.
+
+Tests:
+- `TestCreateLabHoldsTheProfileBinding`: during the helper's `CreateLab`, each of these gets `LAB_BUSY`:
+  - `unbind-profile`;
+  - `create-lab` on the same runtime;
+  - `create-lab` on another runtime;
+  - `verify-lab`;
+  - `delete-lab`.
+  The record and the single `CreateLab` are kept, and the usual order works afterwards.
+- `TestBindingHoldersRefuseOthers`: the other way round, `create-lab` during `unbind-profile`'s `ListLabs`, and `unbind-profile` or `delete-lab` during `verify-lab`.
+- `TestServeEndpointRecoveryHoldsTheBinding`:
+  - an `unbind-profile` during the attempt gets `LAB_BUSY` and the recovery succeeds;
+  - one before the attempt stops it at the preflight;
+  - a binding removed without the lock during the attempt stops it with `OWNERSHIP_MISMATCH`.
+  None binds the profile again.
+- `TestServeEndpointRecoveryWaitsForTheBindingLock`: another holder takes the lock for 1 s between two attempts, after the faulted lab's `delete-lab`. The second and last attempt still succeeds, and creates its lab only after the holder let go.
+- `TestLockProfileBinding`:
+  - one holder per profile, while other profiles stay free;
+  - the recovery lock is a separate file;
+  - a waiter canceled by its context gives up;
+  - a waiter is served when the holder lets go;
+  - an ended context gets nothing.
+- Passed on Windows: `go test ./...` for the controller; `go vet` for Windows, Linux and macOS. The new tests passed 3 runs in a row.
+- 12 mutations, each failed a test:
+  - no lock in `create-lab`, `unbind-profile`, `verify-lab` or `delete-lab`, or released before the helper call;
+  - one lock file for every profile, or the recovery's file;
+  - a recovery that waits only 2 s, binds an unbound profile, takes the lock after its preflight, or holds none;
+  - an ended context still taking a free lock.
+- Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
 ### Soak runs (scripts/soak)
 

@@ -1,14 +1,21 @@
 package control
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-// ErrProfileSupervised: another serve-endpoint process already recovers this profile's route.
-var ErrProfileSupervised = errors.New("another serve-endpoint -recover already supervises this profile")
+var (
+	// ErrProfileSupervised: another serve-endpoint process already recovers this profile's route.
+	ErrProfileSupervised = errors.New("another serve-endpoint -recover already supervises this profile")
+
+	// ErrProfileBindingBusy: another create-lab or unbind-profile of this profile is running.
+	ErrProfileBindingBusy = errors.New("another create-lab or unbind-profile of this profile is running")
+)
 
 // lockNamedFile opens path, creating it if needed, and takes its exclusive OS lock without waiting:
 // ErrReservationBusy (wrapped) while another handle holds it. Closing the file, or the process
@@ -64,4 +71,42 @@ func LockProfileRecovery(root, profileID string) (*os.File, error) {
 	}
 
 	return file, err
+}
+
+// LockProfileBinding makes the calling process the only one changing profileID's runtime binding
+// around a helper call, until the file is closed or the process exits. create-lab binds the profile
+// before it asks the helper and records the lab after; unbind-profile asks the helper before it
+// removes the binding; verify-lab may write the record back after its helper call. Run together,
+// an unbind between create-lab's two updates was undone by the second. It waits up to wait, or
+// until ctx ends, for another holder. dataDir is the folder of runtimes.json.
+func LockProfileBinding(ctx context.Context, dataDir, profileID string, wait time.Duration) (*os.File, error) {
+	if !ValidProfileID(profileID) {
+		return nil, ErrValidation
+	}
+
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+
+	path := filepath.Join(dataDir, "binding-"+profileID+".lock")
+	deadline := time.Now().Add(wait)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrProfileBindingBusy, err)
+		}
+
+		file, err := lockNamedFile(path)
+		if !errors.Is(err, ErrReservationBusy) {
+			return file, err
+		}
+
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, ErrProfileBindingBusy
+		}
+
+		// A canceled context is seen at the top of the next round.
+		time.Sleep(min(left, 50*time.Millisecond))
+	}
 }

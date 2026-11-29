@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -133,6 +134,70 @@ func TestLockProfileRecovery(t *testing.T) {
 	defer again.Close()
 
 	if _, err := LockProfileRecovery(dir, "../profile"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("invalid profile: %v", err)
+	}
+}
+
+// One create-lab, unbind-profile or verify-lab per profile at a time; other profiles, and the
+// profile's recovery owner (which runs create-lab itself), are not blocked. A waiter gives up when
+// its wait passes or its context ends, and gets the lock when the holder lets go in time.
+func TestLockProfileBinding(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	profile, other := "profile_00000000000000aa", "profile_00000000000000bb"
+
+	supervisor, err := LockProfileRecovery(dir, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer supervisor.Close()
+
+	first, err := LockProfileBinding(ctx, dir, profile, 0)
+	if err != nil {
+		t.Fatalf("beside the recovery owner: %v", err)
+	}
+
+	if _, err := LockProfileBinding(ctx, dir, profile, 100*time.Millisecond); !errors.Is(err, ErrProfileBindingBusy) {
+		t.Fatalf("second holder: %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	started := time.Now()
+	if _, err := LockProfileBinding(canceled, dir, profile, time.Minute); !errors.Is(err, ErrProfileBindingBusy) ||
+		!errors.Is(err, context.Canceled) || time.Since(started) > 10*time.Second {
+		t.Fatalf("a canceled waiter: %v after %s", err, time.Since(started))
+	}
+
+	otherHolder, err := LockProfileBinding(ctx, dir, other, 0)
+	if err != nil {
+		t.Fatalf("another profile: %v", err)
+	}
+	defer otherHolder.Close()
+
+	// Released while a waiter still waits.
+	time.AfterFunc(200*time.Millisecond, func() { _ = first.Close() })
+
+	again, err := LockProfileBinding(ctx, dir, profile, 10*time.Second)
+	if err != nil {
+		t.Fatalf("after the first holder ended: %v", err)
+	}
+	defer again.Close()
+
+	// An ended context gets nothing, not even a free lock.
+	ended, end := context.WithCancel(ctx)
+	end()
+
+	if file, err := LockProfileBinding(ended, dir, "profile_00000000000000cc", time.Second); !errors.Is(err, context.Canceled) {
+		if file != nil {
+			_ = file.Close()
+		}
+
+		t.Fatalf("an ended context: %v", err)
+	}
+
+	if _, err := LockProfileBinding(ctx, dir, "../profile", 0); !errors.Is(err, ErrValidation) {
 		t.Fatalf("invalid profile: %v", err)
 	}
 }

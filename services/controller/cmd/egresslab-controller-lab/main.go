@@ -488,10 +488,54 @@ func (s *session) currentRuntime(state *control.RuntimeState) (control.TrustedRu
 	return rt, info, nil
 }
 
+var (
+	// bindingWait: how long create-lab, unbind-profile and verify-lab wait for another holder of
+	// the profile's binding lock before LAB_BUSY.
+	bindingWait = 2 * time.Second
+
+	// longBindingWait: delete-lab and an automatic recovery wait through another holder's helper
+	// call (up to 130 s): cleanup is not refused for it, and a recovery does not spend an attempt.
+	longBindingWait = 150 * time.Second
+
+	errProfileUnbound = labruntime.Errorf(labruntime.CodeOwnershipMismatch,
+		"the profile is no longer bound to this runtime (an untrust-runtime and a new trust meanwhile)")
+)
+
+// lockBinding holds profileID's binding lock; another holder of the same profile keeps it from
+// this one for up to wait, or until ctx ends, and then the answer is LAB_BUSY.
+func (s *session) lockBinding(ctx context.Context, profileID string, wait time.Duration) (func(), error) {
+	file, err := control.LockProfileBinding(ctx, s.dataDir, profileID, wait)
+	if errors.Is(err, control.ErrProfileBindingBusy) {
+		return nil, labruntime.Errorf(labruntime.CodeLabBusy, err.Error())
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return func() { _ = file.Close() }, nil
+}
+
 func (s *session) createLab(profileID string) (control.LabInfo, error) {
+	return s.newLab(profileID, false)
+}
+
+// newLab is create-lab. An automatic recovery (recovering) already holds the profile's binding
+// lock for its whole attempt, and requires the profile still bound: it never binds it again.
+func (s *session) newLab(profileID string, recovering bool) (control.LabInfo, error) {
 	profile, err := loadProfile(s.dataDir, profileID)
 	if err != nil {
 		return control.LabInfo{}, err
+	}
+
+	// Held from the first binding update to the record: an unbind-profile or another create-lab of
+	// this profile in between would be undone, or would leave a lab on two runtimes.
+	if !recovering {
+		unlock, err := s.lockBinding(s.ctx, profile.ID, bindingWait)
+		if err != nil {
+			return control.LabInfo{}, err
+		}
+		defer unlock()
 	}
 
 	state, err := control.LoadRuntimeState(s.dataDir)
@@ -541,8 +585,16 @@ func (s *session) createLab(profileID string) (control.LabInfo, error) {
 			return err
 		}
 
-		if binding, bound := state.Binding(profile.ID); bound && binding.Namespace != "" && binding.HelperEpoch == info.HelperID {
+		binding, bound := state.Binding(profile.ID)
+
+		if bound && binding.Namespace != "" && binding.HelperEpoch == info.HelperID {
 			return labruntime.Errorf(labruntime.CodeLabExists, fmt.Sprintf("profile already has lab %s; delete-lab first", binding.Namespace))
+		}
+
+		// Checked here, under both locks: an untrust-runtime (which takes no binding lock) followed by
+		// a new trust leaves the runtime trusted but the profile unbound.
+		if recovering && !bound {
+			return errProfileUnbound
 		}
 
 		return state.SetBinding(control.RuntimeBinding{ProfileID: profile.ID, RuntimeID: rt.ID, UpdatedAt: s.d.now().UTC()})
@@ -584,6 +636,18 @@ func (s *session) createLab(profileID string) (control.LabInfo, error) {
 // own registry decides, so cleanup never depends on controller state.
 func (s *session) existingLab(profileID, namespace, operation string) (control.LabInfo, error) {
 	remove := operation == "delete-lab"
+
+	// verify-lab may write the record after its helper call, and delete-lab clears it: both take the
+	// binding lock, or a late write could bring back the record of a lab deleted meanwhile.
+	// delete-lab waits long rather than refuse a cleanup; disconnect writes no record.
+	if wait, locks := map[string]time.Duration{"verify-lab": bindingWait, "delete-lab": longBindingWait}[operation]; locks &&
+		control.ValidProfileID(profileID) {
+		unlock, err := s.lockBinding(s.ctx, profileID, wait)
+		if err != nil {
+			return control.LabInfo{}, err
+		}
+		defer unlock()
+	}
 
 	state, err := control.LoadRuntimeState(s.dataDir)
 	if err != nil {
@@ -687,6 +751,13 @@ func (s *session) existingLab(profileID, namespace, operation string) (control.L
 // unbindProfile releases a profile from its runtime once that runtime's helper owns no lab for it.
 // If the runtime is gone for good, untrust-runtime removes its bindings instead.
 func (s *session) unbindProfile(profileID string) (any, error) {
+	// From the helper's answer to the removal: a create-lab between them would bind the profile again.
+	unlock, err := s.lockBinding(s.ctx, profileID, bindingWait)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	state, err := control.LoadRuntimeState(s.dataDir)
 	if err != nil {
 		return nil, err
@@ -719,7 +790,8 @@ func (s *session) unbindProfile(profileID string) (any, error) {
 	}
 
 	return control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		// A binding changed after the helper was asked (a create-lab meanwhile) wins.
+		// A binding changed after the helper was asked wins; with the lock held, only a process that
+		// does not take it (an older controller, say) can change it.
 		if current, bound := state.Binding(profileID); bound && !sameBinding(current, binding) {
 			return labruntime.Errorf(labruntime.CodeLabExists, "the profile's binding changed meanwhile; run unbind-profile again")
 		}

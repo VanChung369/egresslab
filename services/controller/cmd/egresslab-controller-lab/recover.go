@@ -362,6 +362,16 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 	faulted *endpointLive, policy recoveryPolicy) (*endpointLive, string, error) {
 	profileID := faulted.plan.ProfileID
 
+	// The binding lock first, outside the operation's timeout: a manual command of the profile may
+	// hold it through its helper call, and waiting for it must not eat the rebuild's time. Held for
+	// the whole attempt, so nothing creates, verifies, deletes or unbinds for the profile meanwhile,
+	// and the preflight after it reads the endpoint and its binding as they are now.
+	unlock, err := s.lockBinding(ctx, profileID, longBindingWait)
+	if err != nil {
+		return nil, "", err
+	}
+	defer unlock()
+
 	if err := s.attemptPreflight(ctx, endpointID, faulted); err != nil {
 		return nil, "", err
 	}
@@ -369,7 +379,7 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 	op, cancel := s.operation(ctx)
 	defer cancel()
 
-	lab, err := op.createLab(profileID)
+	lab, err := op.newLab(profileID, true)
 	if err != nil {
 		// A lab created without its record is still this attempt's to drop.
 		return nil, lab.Namespace, fmt.Errorf("create lab: %w", err)
