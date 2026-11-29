@@ -30,11 +30,34 @@ func (r *profileTunnelRegistry) getLocked(profileID string) (*profileTunnelState
 func (r *profileTunnelRegistry) requireLocked(lab LabInfo) (*profileTunnelState, error) {
 	state, exists := r.byProfile[lab.ProfileID]
 	if !exists || state == nil || state.tunnelProfile != lab.ProfileID || state.namespace != lab.Namespace ||
-		r.active.Load() != state {
+		r.active.Load() != state || len(r.byProfile) != 1 {
 		return nil, errLabUncertain
 	}
 
 	return state, nil
+}
+
+// cleanupStateLocked returns lab's state for a cleanup: nil, nil for a lab with no tunnel, and an
+// error for inconsistent ownership. The caller must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelState, error) {
+	active := r.active.Load()
+
+	// One tunnel at most, still.
+	if active == nil && len(r.byProfile) != 0 ||
+		active != nil && (len(r.byProfile) != 1 || r.byProfile[active.tunnelProfile] != active) {
+		return nil, errLabUncertain
+	}
+
+	if _, exists := r.byProfile[lab.ProfileID]; exists {
+		return r.requireLocked(lab)
+	}
+
+	if lab.State == LabTunnelConfigured ||
+		active != nil && (active.tunnelProfile == lab.ProfileID || active.namespace == lab.Namespace) {
+		return nil, errLabUncertain
+	}
+
+	return nil, nil
 }
 
 // The caller must hold LabLifecycle.mu.

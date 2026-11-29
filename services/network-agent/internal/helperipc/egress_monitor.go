@@ -197,7 +197,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 	// Ownership is inconsistent: drop the authorization, but clean up no arbitrary namespace.
 	if !exists || lab.Namespace != p.info.Namespace || l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
 		l.blockCreation = true
-		l.invalidateEvidenceLocked(p.info.ProfileID)
+		l.invalidateAllAuthorizationLocked()
 
 		return nil, errLabUncertain
 	}

@@ -2225,6 +2225,58 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Profile-aware cleanup and revocation (Step 40.1.3B, 2026-11-29)
+
+- **Cleanup by state.** `cleanupStateLocked(lab)` tells a lab without a tunnel from broken ownership. These are refused as inconsistent:
+  - a broken one-tunnel invariant;
+  - a configured lab without a state;
+  - an active state naming the lab without its own entry.
+
+  `clearTunnelLocked`, `disconnectTunnelLocked` and `verifyTunnelLocked` now fail closed on those through `failTunnelOwnershipLocked`:
+  - `blockCreation` until a restart;
+  - every state's authorization dropped;
+  - the lab faulted;
+  - `STATE_UNCERTAIN`;
+  - no namespace cleaned up.
+
+  Before, `clearTunnelLocked` returned nil when it found no state, and a delete went ahead. A contained lab stays contained: retries and shutdown leave its namespace for recovery.
+- **Authorization per state.** `invalidateAuthorizationLocked` drops one state's plane, evidence, candidate and lease, and keeps its candidate generation. `invalidateEvidenceLocked` and `closeProxyStreamsLocked` are gone.
+  - The monitor and the traffic window, which already set `blockCreation` on inconsistent ownership, drop all authorization; so does `Close`.
+  - The state is retired before its generation is marked retired, so the proof never comes before the state is gone.
+- **Preemption bound to its reservation.**
+  - A plane records the revocation intent of its prepared lease before it is published.
+  - A release cancels the plane, and holds new streams back, only for that reservation (or when no plane runs).
+  - A release of another reservation never cancels it. Unlike the plan, which answered `LAB_BUSY` at once, it waits for a gap between the keeper's windows (6 s each, 250 ms apart) until its 5 s deadline, without holding new streams back.
+- **Codex, 4 findings, all fixed.**
+  - Two candidates can share a generation. The older one's release, taking the lock in a gap, retired the generation under the other's prepared lease and closed its streams. The plan's immediate `LAB_BUSY` only made that rarer, since a retry could land in a gap too. Such a release now gets `LAB_BUSY` while another reservation's lease is prepared. That lease's own release retires the generation, and with it the older candidate, whose release then succeeds without kernel work.
+  - A release that found no plane raised the barrier even when another reservation's plane was published right after. The barrier now follows the plane each round.
+  - A verify passed beside an orphan registry entry. `requireLocked` now also requires exactly one entry while there is one tunnel.
+  - The containment tests had no live plane or lease to drop.
+- **Codex, second round, 3 findings, 1 fixed.**
+  - A retried delete, or shutdown, found the contained lab faulted and took it for one without a tunnel, so its namespace was deleted. Containment is now sticky: a contained profile's lab is never cleaned up again until a restart.
+  - Documented, not changed:
+    - A stream opener that passed the halt check just before a release raised it can publish a plane whose window setup outlasts the release's 5 s wait. The release then gets `LAB_BUSY` and can retry. The race predates this step.
+    - An older candidate's release stays `LAB_BUSY` as long as the other candidate's prepared lease is neither released nor torn down, for example when its preparation reply was lost. Releasing that lease, or a disconnect or delete of the lab, retires the generation and frees it.
+- **Tests.**
+  - `profile_cleanup_test.go`:
+    - a missing registry entry refuses the delete and is contained;
+    - deleting another lab leaves the tunnel;
+    - a disconnect clears the retired state's authorization and keeps the proof;
+    - three releases of other reservations neither cancel nor halt, and the plane's own release cancels it;
+    - another reservation's release takes the lock in a gap without holding new streams back;
+    - a verify without a registry entry, or beside an orphan one, is contained;
+    - two more inconsistent registries refuse a delete;
+    - the containment closes a detached state's plane and drops its lease;
+    - an older candidate's release waits for the prepared lease's own release;
+    - a release lets go of its barrier once another reservation's plane appears.
+  - 307 helperipc tests pass, the new ones 20 runs in a row; `go test ./...`, and `go vet` for Linux, Windows and macOS.
+  - The Linux-only release tests (`TestProxyStreamRefusedWhileReleaseWaits`, `TestProxyStreamClosedByRelease`) only compiled here.
+- 15 mutations, each failed a test:
+  - containment: an inconsistency cleaned up silently, no containment, containment keeping the authorization, or not sticky;
+  - preemption: any plane cancelled; another release holding streams back, keeping the barrier, or giving up at once;
+  - cleanup: a configured lab without a state allowed; the invariant skipped; orphan entries allowed; a verify without the owner check; a retirement keeping the authorization; an invalidation keeping the plane;
+  - an older candidate released under another's lease.
+
 ### Profile-aware authorization lookup (Step 40.1.3A, 2026-11-29)
 
 - **What changed.**

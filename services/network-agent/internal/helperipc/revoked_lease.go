@@ -200,7 +200,7 @@ func (l *LabLifecycle) revokeEgressLease(
 
 	// An authorized release preempts the running proxy streams; they close before the generation
 	// retires. The capability is only checked here; it is consumed below.
-	if !l.lockPreemptingProxyStreams(ctx, v.Check(*req.Capability, *req.Intent) == nil) {
+	if !l.lockPreemptingProxyStreams(ctx, *req.Intent, v.Check(*req.Capability, *req.Intent) == nil) {
 		return RevokedLeaseInfo{}, errLabBusy
 	}
 
@@ -273,6 +273,12 @@ func (l *LabLifecycle) revokeEgressLease(
 		state, err := l.tunnelStates.requireLocked(lab)
 		if err != nil || state.candidateGeneration != candidate.TunnelGeneration {
 			return RevokedLeaseInfo{}, errLabUncertain
+		}
+
+		// Retiring the generation would end another reservation's lease and streams; that lease's own
+		// release retires this candidate too.
+		if p := state.preparedLease; p != nil && p.info.ReservationNonce != candidate.ReservationNonce {
+			return RevokedLeaseInfo{}, errLabBusy
 		}
 
 		switch lab.State {

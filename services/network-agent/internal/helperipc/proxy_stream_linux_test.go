@@ -639,8 +639,9 @@ func TestProxyStreamRefusedWhileReleaseWaits(t *testing.T) {
 	// Between two windows, as a monitor check would.
 	p.f.labs.mu.Lock()
 
+	release := revokeRequest(t, p.f, p.prep)
 	locked := make(chan bool, 1)
-	go func() { locked <- p.f.labs.lockPreemptingProxyStreams(context.Background(), true) }()
+	go func() { locked <- p.f.labs.lockPreemptingProxyStreams(context.Background(), *release.Intent, true) }()
 
 	select {
 	case <-plane.ctx.Done():

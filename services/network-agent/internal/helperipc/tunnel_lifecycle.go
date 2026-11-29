@@ -101,22 +101,34 @@ func (l *LabLifecycle) connectTunnelLocked(
 	return lab, nil
 }
 
+// cleanupStateLocked is the registry's, except that a contained lab stays inconsistent. The caller
+// must hold l.mu.
+func (l *LabLifecycle) cleanupStateLocked(lab LabInfo) (*profileTunnelState, error) {
+	if l.contained[lab.ProfileID] {
+		return nil, errLabUncertain
+	}
+
+	return l.tunnelStates.cleanupStateLocked(lab)
+}
+
 // clearTunnelLocked releases the tunnel slot if lab holds it. A failed cleanup faults the lab and
 // keeps the slot. Only a confirmed cleanup retires the slot's candidate-bearing generation, and
 // not when the backend names another generation. The caller must hold l.mu.
 func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error {
-	// Before the cleanup, whatever its outcome; dropping authorization proves no cleanup.
-	l.invalidateEvidenceLocked(lab.ProfileID)
+	state, err := l.cleanupStateLocked(lab)
+	if err != nil {
+		return l.failTunnelOwnershipLocked(lab)
+	}
 
-	state, exists := l.tunnelStates.getLocked(lab.ProfileID)
-	if !exists {
+	if state == nil {
 		return nil
 	}
 
-	// Checked here: the generation read below refuses a wrong owner silently.
-	if l.tunnels == nil || state.tunnelProfile != lab.ProfileID || state.namespace != lab.Namespace ||
-		l.tunnelStates.active.Load() != state {
-		return errLabUncertain
+	// Before the cleanup, whatever its outcome; dropping authorization proves no cleanup.
+	state.invalidateAuthorizationLocked()
+
+	if l.tunnels == nil {
+		return l.failTunnelOwnershipLocked(lab)
 	}
 
 	generation := state.candidateGeneration
@@ -139,16 +151,13 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 		return fmt.Errorf("%w: tunnel cleanup: %w", errLabUncertain, err)
 	}
 
-	if generation != "" && proofAllowed {
-		l.markCandidateGenerationRetiredLocked(lab, generation)
+	// Only now, with the tunnel confirmed gone; the proof only once its state is gone too.
+	if err := l.tunnelStates.retireLocked(lab, state); err != nil {
+		return l.failTunnelOwnershipLocked(lab)
 	}
 
-	// Only now, with the tunnel confirmed gone.
-	if err := l.tunnelStates.retireLocked(lab, state); err != nil {
-		lab.State = LabFaulted
-		l.labs.set(lab.ProfileID, lab)
-
-		return err
+	if generation != "" && proofAllowed {
+		l.markCandidateGenerationRetiredLocked(lab, generation)
 	}
 
 	if !proofAllowed {
@@ -164,7 +173,12 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 // disconnectTunnelLocked keeps the namespace. A configured lab goes back to sealed (and is
 // verified as such); a faulted one stays faulted for DeleteLab. The caller must hold l.mu.
 func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID {
+	state, err := l.cleanupStateLocked(lab)
+	if err != nil {
+		return LabInfo{}, l.failTunnelOwnershipLocked(lab)
+	}
+
+	if state == nil {
 		if lab.State == LabSealed {
 			return l.verifyLocked(ctx, lab)
 		}
@@ -189,20 +203,17 @@ func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) 
 // verifyTunnelLocked faults the lab on any failed check and removes the tunnel right away, with a
 // fresh bounded context. The caller must hold l.mu.
 func (l *LabLifecycle) verifyTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
-	if l.tunnels == nil || l.tunnelStates.current().tunnelProfile != lab.ProfileID {
-		l.invalidateEvidenceLocked(lab.ProfileID)
-		lab.State = LabFaulted
-		l.labs.set(lab.ProfileID, lab)
-
-		return LabInfo{}, errLabUncertain
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil || l.tunnels == nil {
+		return LabInfo{}, l.failTunnelOwnershipLocked(lab)
 	}
 
-	err := l.tunnels.VerifyConfigured(ctx, lab.Namespace)
+	err = l.tunnels.VerifyConfigured(ctx, lab.Namespace)
 	if err == nil {
 		return lab, nil
 	}
 
-	l.invalidateEvidenceLocked(lab.ProfileID)
+	state.invalidateAuthorizationLocked()
 	lab.State = LabFaulted
 	l.labs.set(lab.ProfileID, lab)
 

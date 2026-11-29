@@ -23,10 +23,6 @@ func TestProfileTunnelRegistryLifecycle(t *testing.T) {
 		t.Fatal("A's attempt not registered")
 	}
 
-	// Survives A's disconnect (it is another profile's), so B could only get it by reusing A's state.
-	stateA.localCandidate = &localEgressCandidate{}
-	stateA.localCandidate.info.ProfileID = other.ProfileID
-
 	// Still one tunnel at a time.
 	if _, err := f.execute(f.connectRequestFor(other)); !errors.Is(err, errTunnelSlotBusy) || len(r.byProfile) != 1 {
 		t.Fatalf("second tunnel: %v", err)

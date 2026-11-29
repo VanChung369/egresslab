@@ -271,27 +271,6 @@ func freshSince(recordedAt, observedAt, expiresAt, now time.Time) bool {
 		now.Sub(observedAt) < verifiedProbeEvidenceTTL
 }
 
-// invalidateEvidenceLocked drops the local authorization state of profileID: unconsumed evidence,
-// the local candidate and the prepared lease. It is not durable IP ownership, and dropping it proves
-// no kernel cleanup. The caller must hold l.mu.
-func (l *LabLifecycle) invalidateEvidenceLocked(profileID string) {
-	if plane := l.tunnelStates.current().proxyPlane.Load(); plane != nil && plane.profileID == profileID {
-		l.closeProxyStreamsLocked()
-	}
-
-	if l.tunnelStates.current().verifiedEvidence != nil && l.tunnelStates.current().verifiedEvidence.intent.ProfileID == profileID {
-		l.tunnelStates.current().verifiedEvidence = nil
-	}
-
-	if l.tunnelStates.current().localCandidate != nil && l.tunnelStates.current().localCandidate.info.ProfileID == profileID {
-		l.tunnelStates.current().localCandidate = nil
-	}
-
-	if l.tunnelStates.current().preparedLease != nil && l.tunnelStates.current().preparedLease.info.ProfileID == profileID {
-		l.tunnelStates.current().preparedLease = nil
-	}
-}
-
 // ReadMultiProbeTarget reads a lab's tunnel generation and the V2 policy. It sends no capability.
 func ReadMultiProbeTarget(ctx context.Context, socketPath, profileID, namespace string) (Response, error) {
 	intent := helperauth.Intent{Operation: OpMultiProbeTarget, ProfileID: profileID, Namespace: namespace}

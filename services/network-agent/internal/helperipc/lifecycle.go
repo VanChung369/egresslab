@@ -128,7 +128,8 @@ type LabLifecycle struct {
 	backend LabBackend
 	labs    labRegistry
 
-	blockCreation bool // kernel state uncertain; cleared only by a helper restart
+	blockCreation bool            // kernel state uncertain; cleared only by a helper restart
+	contained     map[string]bool // profiles whose tunnel ownership was inconsistent; never cleaned up
 	closed        bool
 
 	tunnels          TunnelBackend                // nil unless the managed tunnel is enabled
@@ -308,8 +309,8 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	if req.Operation == helperauth.OpCreateLab {
 		// The create-lab gate (the sealed backend's) would see the tunnel's own underlay table, and
 		// the lifecycle keeps one tunnel slot: no lab is created while a tunnel exists.
-		if l.tunnelStates.current().tunnelProfile != "" {
-			return LabInfo{}, errTunnelSlotBusy
+		if err := l.tunnelStates.canClaimLocked(); err != nil {
+			return LabInfo{}, err
 		}
 
 		return l.createLocked(ctx, intent, req.Capability, v)
@@ -473,10 +474,7 @@ func (l *LabLifecycle) Close() error {
 
 	l.closed = true
 	l.labs.close()
-	l.closeProxyStreamsLocked()
-	l.tunnelStates.current().verifiedEvidence = nil
-	l.tunnelStates.current().localCandidate = nil
-	l.tunnelStates.current().preparedLease = nil
+	l.invalidateAllAuthorizationLocked()
 
 	var errs []error
 
@@ -491,6 +489,37 @@ func (l *LabLifecycle) Close() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// invalidateAllAuthorizationLocked is for shutdown and inconsistent shared ownership. The caller
+// must hold l.mu.
+func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
+	for _, state := range l.tunnelStates.byProfile {
+		state.invalidateAuthorizationLocked()
+	}
+
+	// Also an active state missing from the map.
+	l.tunnelStates.active.Load().invalidateAuthorizationLocked()
+	l.tunnelStates.idle.invalidateAuthorizationLocked()
+}
+
+// failTunnelOwnershipLocked contains inconsistent shared ownership: no namespace is cleaned up, and
+// nothing is created until a restart. The caller must hold l.mu.
+func (l *LabLifecycle) failTunnelOwnershipLocked(lab LabInfo) error {
+	l.blockCreation = true
+	l.invalidateAllAuthorizationLocked()
+
+	// Sticky: a retry would find the lab faulted and take it for one without a tunnel.
+	if l.contained == nil {
+		l.contained = make(map[string]bool)
+	}
+
+	l.contained[lab.ProfileID] = true
+
+	lab.State = LabFaulted
+	l.labs.set(lab.ProfileID, lab)
+
+	return errLabUncertain
 }
 
 func validLabResponse(req Request, resp Response) bool {

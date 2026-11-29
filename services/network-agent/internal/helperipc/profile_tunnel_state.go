@@ -20,3 +20,19 @@ type profileTunnelState struct {
 	// Set under mu; the keeper clears it without mu when it exits.
 	proxyPlane atomic.Pointer[proxyPlane]
 }
+
+// invalidateAuthorizationLocked drops this attempt's streams, evidence, candidate and lease. It
+// retires no generation and keeps the candidate generation. The caller must hold LabLifecycle.mu.
+func (s *profileTunnelState) invalidateAuthorizationLocked() {
+	if s == nil {
+		return
+	}
+
+	if plane := s.proxyPlane.Swap(nil); plane != nil {
+		plane.close(errLabAuthorization)
+	}
+
+	s.verifiedEvidence = nil
+	s.localCandidate = nil
+	s.preparedLease = nil
+}

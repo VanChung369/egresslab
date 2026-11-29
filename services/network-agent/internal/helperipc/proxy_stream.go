@@ -89,6 +89,8 @@ type proxyPlane struct {
 	reservationID string
 	uid           uint32 // the proxy user, from the helper's own configuration
 
+	revocationIntent helperauth.Intent // the release that may preempt it; set before it is published
+
 	// Windows open on parent, the server's context: ending the plane never fails a window.
 	parent context.Context
 	ctx    context.Context
@@ -312,19 +314,12 @@ func (p *proxyPlane) failure(deadline time.Time) error {
 	}
 }
 
-// closeProxyStreamsLocked closes every stream before anything retires its generation. The caller
-// holds l.mu.
-func (l *LabLifecycle) closeProxyStreamsLocked() {
-	if plane := l.tunnelStates.current().proxyPlane.Swap(nil); plane != nil {
-		plane.close(errLabAuthorization)
-	}
-}
-
 // lockPreemptingProxyStreams takes the lifecycle lock for a release. The streams' keeper holds the
 // lock through its chained traffic windows almost all the time, so an already authorized release
-// (its capability checked, not yet consumed) cancels the plane first; it also waits out a monitor
+// (its capability checked, not yet consumed) of the streams' own reservation cancels the plane
+// first; a release of another one only waits for a gap between windows. It also waits out a monitor
 // check. The wait is bounded; anything else keeps refusing with LAB_BUSY.
-func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, authorized bool) bool {
+func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, intent helperauth.Intent, authorized bool) bool {
 	if l.mu.TryLock() {
 		return true
 	}
@@ -333,9 +328,16 @@ func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, authorize
 		return false
 	}
 
-	// No new plane starts while the release waits, and one that started just before is cancelled too.
-	l.proxyHalt.Add(1)
-	defer l.proxyHalt.Add(-1)
+	// Another reservation's streams are neither cancelled nor kept from starting. Its plane may be
+	// published while the release waits, so the halt follows the plane each round.
+	own := func(plane *proxyPlane) bool { return plane == nil || plane.revocationIntent == intent }
+	halted := false
+
+	defer func() {
+		if halted {
+			l.proxyHalt.Add(-1)
+		}
+	}()
 
 	deadline := time.NewTimer(proxyPreemptWait)
 	defer deadline.Stop()
@@ -344,7 +346,19 @@ func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, authorize
 	defer tick.Stop()
 
 	for {
-		if plane := l.tunnelStates.current().proxyPlane.Load(); plane != nil {
+		plane := l.tunnelStates.current().proxyPlane.Load()
+
+		// While halted, no new plane starts, and one that started just before is cancelled too.
+		if own(plane) && !halted {
+			halted = true
+			l.proxyHalt.Add(1)
+			plane = l.tunnelStates.current().proxyPlane.Load()
+		} else if !own(plane) && halted {
+			halted = false
+			l.proxyHalt.Add(-1)
+		}
+
+		if plane != nil && own(plane) {
 			plane.cancel()
 		}
 

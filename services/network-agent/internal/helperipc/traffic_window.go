@@ -57,7 +57,7 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 
 	if !exists || lab.Namespace != p.info.Namespace || l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
 		l.blockCreation = true
-		l.invalidateEvidenceLocked(p.info.ProfileID)
+		l.invalidateAllAuthorizationLocked()
 
 		return errLabUncertain
 	}
