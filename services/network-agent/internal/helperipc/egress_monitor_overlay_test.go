@@ -48,7 +48,7 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 				f.labs.generationProbes = probes
 			}
 
-			p := f.labs.preparedLease
+			p := f.labs.slot.preparedLease
 			p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 			admittedOn := p.monitor.expiresAt
 
@@ -68,7 +68,7 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 			}
 
 			if mode != "no plane" {
-				f.labs.proxyPlane.Store(plane)
+				f.labs.slot.proxyPlane.Store(plane)
 			}
 
 			calls := backend.calls
@@ -123,7 +123,7 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 			probes := &overlayProbeBackend{fakeGenerationProbeBackend: backend}
 			f.labs.generationProbes = probes
 
-			p := f.labs.preparedLease
+			p := f.labs.slot.preparedLease
 			now := time.Now()
 
 			// Not due by the interval for 15 s, but a window would need more health than is left
@@ -139,7 +139,7 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 				plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
 				plane.uid = 998
 				plane.streams[testProxyStream(t)] = struct{}{}
-				f.labs.proxyPlane.Store(plane)
+				f.labs.slot.proxyPlane.Store(plane)
 			}
 
 			calls := backend.calls
@@ -168,7 +168,7 @@ func TestEgressMonitorNotDueAgainAfterSlowCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := f.labs.preparedLease
+	p := f.labs.slot.preparedLease
 	now := time.Now()
 
 	// A check that took 18 s: it ended 2 s after the last moment a window could open.
@@ -178,7 +178,7 @@ func TestEgressMonitorNotDueAgainAfterSlowCheck(t *testing.T) {
 	plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
 	plane.uid = 998
 	plane.streams[testProxyStream(t)] = struct{}{}
-	f.labs.proxyPlane.Store(plane)
+	f.labs.slot.proxyPlane.Store(plane)
 
 	calls := backend.calls
 
@@ -195,7 +195,7 @@ func TestEgressMonitorYieldsToWaitingRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := f.labs.preparedLease
+	p := f.labs.slot.preparedLease
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 	calls := backend.calls
 
@@ -224,13 +224,13 @@ func TestEgressMonitorDriftClosesStreams(t *testing.T) {
 	probes := &overlayProbeBackend{fakeGenerationProbeBackend: backend}
 	f.labs.generationProbes = probes
 
-	p := f.labs.preparedLease
+	p := f.labs.slot.preparedLease
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 
 	plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
 	plane.uid = 998
 	plane.streams[testProxyStream(t)] = struct{}{}
-	f.labs.proxyPlane.Store(plane)
+	f.labs.slot.proxyPlane.Store(plane)
 
 	backend.mutate = func(o *MultiProbeObservation) {
 		ip := netip.MustParseAddr("8.8.8.8")
@@ -245,8 +245,8 @@ func TestEgressMonitorDriftClosesStreams(t *testing.T) {
 		t.Fatal("drift accepted")
 	}
 
-	if len(probes.overlays) != 1 || f.labs.preparedLease != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted ||
-		f.labs.proxyPlane.Load() != nil || plane.ctx.Err() == nil || plane.streaming() {
+	if len(probes.overlays) != 1 || f.labs.slot.preparedLease != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted ||
+		f.labs.slot.proxyPlane.Load() != nil || plane.ctx.Err() == nil || plane.streaming() {
 		t.Fatal("drift left the streams or the lab running")
 	}
 }

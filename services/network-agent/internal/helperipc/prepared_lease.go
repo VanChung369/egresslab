@@ -140,16 +140,16 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabFaulted
 	}
 
-	if l.tunnelProfile != lab.ProfileID || l.tunnels == nil {
+	if l.slot.tunnelProfile != lab.ProfileID || l.tunnels == nil {
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
 	// One prepared lease per tunnel slot; not even an expired one is replaced.
-	if l.preparedLease != nil {
+	if l.slot.preparedLease != nil {
 		return PreparedLeaseInfo{}, errLabBusy
 	}
 
-	candidate := l.localCandidate
+	candidate := l.slot.localCandidate
 	if !candidate.fresh(time.Now()) {
 		return PreparedLeaseInfo{}, errEvidenceUnavailable
 	}
@@ -175,7 +175,7 @@ func (l *LabLifecycle) prepareEgressLease(
 	}
 
 	generation, err := l.currentGenerationLocked(lab.Namespace)
-	if err != nil || l.candidateGenerationContradicted {
+	if err != nil || l.slot.candidateGenerationContradicted {
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
@@ -206,8 +206,8 @@ func (l *LabLifecycle) prepareEgressLease(
 	record.preparationNonce = nonce
 
 	// The consumption point: from here, no failure or timeout restores the candidate.
-	l.localCandidate = nil
-	l.verifiedEvidence = nil
+	l.slot.localCandidate = nil
+	l.slot.verifiedEvidence = nil
 
 	verifyCtx, cancel := context.WithDeadline(ctx, candidate.evidence.expiresAt)
 	defer cancel()
@@ -253,7 +253,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errEvidenceUnavailable
 	}
 
-	l.preparedLease = &preparedEgressLease{
+	l.slot.preparedLease = &preparedEgressLease{
 		info:     result,
 		evidence: candidate.evidence,
 		monitor: egressMonitorHealth{

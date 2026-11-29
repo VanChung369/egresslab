@@ -260,7 +260,7 @@ func (l *LabLifecycle) executeMultiProbe(
 	}
 
 	// A prepared lease leaves through its own lifecycle, not by a new observation, even expired.
-	if l.preparedLease != nil {
+	if l.slot.preparedLease != nil {
 		return MultiProbeInfo{}, errLabBusy
 	}
 
@@ -279,7 +279,7 @@ func (l *LabLifecycle) executeMultiProbe(
 		return MultiProbeInfo{}, errLabFaulted
 	}
 
-	if l.tunnelProfile != lab.ProfileID {
+	if l.slot.tunnelProfile != lab.ProfileID {
 		return MultiProbeInfo{}, errLabUncertain
 	}
 
@@ -329,8 +329,8 @@ func (l *LabLifecycle) executeMultiProbe(
 	acceptedAt := time.Now()
 
 	// An accepted attempt drops the previous evidence and candidate, even if it then fails.
-	l.verifiedEvidence = nil
-	l.localCandidate = nil
+	l.slot.verifiedEvidence = nil
+	l.slot.localCandidate = nil
 
 	// Ownership is kept, as faulted, while the attempt runs.
 	faulted := lab
@@ -416,7 +416,7 @@ func (l *LabLifecycle) executeMultiProbe(
 
 	// Every source was verified and the backend resealed the firewall.
 	l.labs.set(lab.ProfileID, lab)
-	l.verifiedEvidence = verified
+	l.slot.verifiedEvidence = verified
 
 	return info, nil
 }
@@ -443,7 +443,7 @@ func ProbeEgressMulti(
 
 // unansweredProbeIntactLocked: the tunnel is still the one probed. The caller holds l.mu.
 func (l *LabLifecycle) unansweredProbeIntactLocked(lab LabInfo, generation string) bool {
-	if l.tunnelProfile != lab.ProfileID || l.candidateGenerationContradicted {
+	if l.slot.tunnelProfile != lab.ProfileID || l.slot.candidateGenerationContradicted {
 		return false
 	}
 

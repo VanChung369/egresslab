@@ -138,7 +138,7 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		return MultiProbeTargetInfo{}, errLabFaulted
 	}
 
-	if l.tunnelProfile != lab.ProfileID {
+	if l.slot.tunnelProfile != lab.ProfileID {
 		return MultiProbeTargetInfo{}, errLabUncertain
 	}
 
@@ -275,20 +275,20 @@ func freshSince(recordedAt, observedAt, expiresAt, now time.Time) bool {
 // the local candidate and the prepared lease. It is not durable IP ownership, and dropping it proves
 // no kernel cleanup. The caller must hold l.mu.
 func (l *LabLifecycle) invalidateEvidenceLocked(profileID string) {
-	if plane := l.proxyPlane.Load(); plane != nil && plane.profileID == profileID {
+	if plane := l.slot.proxyPlane.Load(); plane != nil && plane.profileID == profileID {
 		l.closeProxyStreamsLocked()
 	}
 
-	if l.verifiedEvidence != nil && l.verifiedEvidence.intent.ProfileID == profileID {
-		l.verifiedEvidence = nil
+	if l.slot.verifiedEvidence != nil && l.slot.verifiedEvidence.intent.ProfileID == profileID {
+		l.slot.verifiedEvidence = nil
 	}
 
-	if l.localCandidate != nil && l.localCandidate.info.ProfileID == profileID {
-		l.localCandidate = nil
+	if l.slot.localCandidate != nil && l.slot.localCandidate.info.ProfileID == profileID {
+		l.slot.localCandidate = nil
 	}
 
-	if l.preparedLease != nil && l.preparedLease.info.ProfileID == profileID {
-		l.preparedLease = nil
+	if l.slot.preparedLease != nil && l.slot.preparedLease.info.ProfileID == profileID {
+		l.slot.preparedLease = nil
 	}
 }
 

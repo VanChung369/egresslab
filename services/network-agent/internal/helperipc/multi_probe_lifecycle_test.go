@@ -156,7 +156,7 @@ func TestSignedMultiProbeLifecycle(t *testing.T) {
 		t.Fatalf("unexpected result: %+v %v", result, err)
 	}
 
-	if backend.calls != 1 || f.labs.tunnelProfile != f.lab.ProfileID ||
+	if backend.calls != 1 || f.labs.slot.tunnelProfile != f.lab.ProfileID ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("configured tunnel state lost")
 	}
@@ -315,14 +315,14 @@ func TestMultiProbeFailureFaultsLab(t *testing.T) {
 			}
 
 			if mode == "cleanup failure" {
-				if labCode(err) != CodeStateUncertain || f.labs.tunnelProfile != f.lab.ProfileID {
+				if labCode(err) != CodeStateUncertain || f.labs.slot.tunnelProfile != f.lab.ProfileID {
 					t.Fatal("uncertain ownership was lost")
 				}
 
 				return
 			}
 
-			if labCode(err) != CodeLabFaulted || f.labs.tunnelProfile != "" {
+			if labCode(err) != CodeLabFaulted || f.labs.slot.tunnelProfile != "" {
 				t.Fatalf("clean rollback not recorded: %v", err)
 			}
 

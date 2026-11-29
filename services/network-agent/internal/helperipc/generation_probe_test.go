@@ -125,7 +125,7 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 
 	result, err := f.labs.executeMultiProbe(ctx, first, f.verifier)
 	if err != nil || result.TunnelGeneration != ipcGenerationA || result.AttemptNonce != first.Capability.Claims.Nonce ||
-		f.labs.verifiedEvidence == nil {
+		f.labs.slot.verifiedEvidence == nil {
 		t.Fatalf("V2 probe: %+v %v", result, err)
 	}
 
@@ -134,7 +134,7 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 		t.Fatalf("V2 probe context ends at %v, not by the evidence deadline", backend.probeDeadline)
 	}
 
-	evidence := f.labs.verifiedEvidence
+	evidence := f.labs.slot.verifiedEvidence
 	if evidence.intent != intent || evidence.ipv4 != result.IPv4 || evidence.nonce != result.AttemptNonce ||
 		evidence.helperID != first.Capability.Claims.HelperID || !evidence.fresh(time.Now()) {
 		t.Fatalf("invalid trusted evidence: %+v", evidence)
@@ -143,7 +143,7 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 	// A valid V1 capability does not run on a V2 lifecycle, and leaves the evidence alone.
 	legacy := f.mint(multiProbeIntent(f.lab, backend.pin.String()))
 	if _, err := f.labs.executeMultiProbe(ctx, legacy, f.verifier); labCode(err) != CodeRuntimeUnavailable ||
-		f.labs.verifiedEvidence != evidence {
+		f.labs.slot.verifiedEvidence != evidence {
 		t.Fatalf("V1 on a V2 lifecycle: %v", err)
 	}
 
@@ -153,7 +153,7 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 	disconnect := Request{Version: Version, Operation: OpDisconnect, Intent: &helperauth.Intent{
 		Operation: OpDisconnect, ProfileID: f.lab.ProfileID, Namespace: f.lab.Namespace}}
 
-	if _, err := f.execute(disconnect); err != nil || f.labs.verifiedEvidence != nil {
+	if _, err := f.execute(disconnect); err != nil || f.labs.slot.verifiedEvidence != nil {
 		t.Fatalf("disconnect kept the evidence: %v", err)
 	}
 
@@ -170,7 +170,7 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 		t.Fatalf("a capability for the old tunnel authorized the new one: %v", err)
 	}
 
-	if backend.calls != 1 || f.labs.verifiedEvidence != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
+	if backend.calls != 1 || f.labs.slot.verifiedEvidence != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("the stale capability changed the new tunnel")
 	}
 
@@ -178,7 +178,7 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 
 	result, err = f.labs.executeMultiProbe(ctx, current, f.verifier)
 	if err != nil || result.TunnelGeneration != ipcGenerationB || result.AttemptNonce != current.Capability.Claims.Nonce ||
-		f.labs.verifiedEvidence == nil || f.labs.verifiedEvidence == evidence || backend.calls != 2 {
+		f.labs.slot.verifiedEvidence == nil || f.labs.slot.verifiedEvidence == evidence || backend.calls != 2 {
 		t.Fatalf("new generation: %+v %v", result, err)
 	}
 }
@@ -207,7 +207,7 @@ func TestGenerationProbeDisabledOnV1Lifecycle(t *testing.T) {
 	}
 
 	result, err := f.labs.executeMultiProbe(ctx, f.mint(multiProbeIntent(f.lab, backend.pin.String())), f.verifier)
-	if err != nil || f.labs.verifiedEvidence != nil {
+	if err != nil || f.labs.slot.verifiedEvidence != nil {
 		t.Fatalf("V1 probe: %v", err)
 	}
 
@@ -233,7 +233,7 @@ func TestGenerationEvidenceSurvivesRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	evidence := f.labs.verifiedEvidence
+	evidence := f.labs.slot.verifiedEvidence
 
 	foreign := f.mint(generationProbeIntent(t, f.lab, backend.pin.String(), ipcGenerationB))
 
@@ -259,21 +259,21 @@ func TestGenerationEvidenceSurvivesRefusals(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 
-		if f.labs.verifiedEvidence != evidence {
+		if f.labs.slot.verifiedEvidence != evidence {
 			t.Fatalf("%s changed the evidence", name)
 		}
 	}
 
 	targetIntent := generationTargetIntent(f.lab)
 	if _, err := f.labs.readMultiProbeTarget(ctx, &targetIntent, f.verifier, multiProbeTestRuntimeID); err != nil ||
-		f.labs.verifiedEvidence != evidence || backend.calls != 1 {
+		f.labs.slot.verifiedEvidence != evidence || backend.calls != 1 {
 		t.Fatalf("target read: %v", err)
 	}
 
 	verify := Request{Version: Version, Operation: OpVerifyLab, Intent: &helperauth.Intent{
 		Operation: OpVerifyLab, ProfileID: f.lab.ProfileID, Namespace: f.lab.Namespace}}
 
-	if _, err := f.execute(verify); err != nil || f.labs.verifiedEvidence != evidence {
+	if _, err := f.execute(verify); err != nil || f.labs.slot.verifiedEvidence != evidence {
 		t.Fatalf("a successful verify-lab dropped the evidence: %v", err)
 	}
 }
@@ -293,7 +293,7 @@ func TestGenerationEvidenceInvalidation(t *testing.T) {
 			intent := generationProbeIntent(t, f.lab, backend.pin.String(), ipcGenerationA)
 
 			if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); err != nil ||
-				f.labs.verifiedEvidence == nil {
+				f.labs.slot.verifiedEvidence == nil {
 				t.Fatalf("initial evidence: %v", err)
 			}
 
@@ -332,7 +332,7 @@ func TestGenerationEvidenceInvalidation(t *testing.T) {
 				t.Fatal("failure accepted")
 			}
 
-			if f.labs.verifiedEvidence != nil {
+			if f.labs.slot.verifiedEvidence != nil {
 				t.Fatal("evidence kept")
 			}
 
@@ -363,14 +363,14 @@ func TestGenerationEvidenceBelongsToItsProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	evidence := f.labs.verifiedEvidence
+	evidence := f.labs.slot.verifiedEvidence
 
 	if _, err := f.execute(Request{Version: Version, Operation: OpDeleteLab, Intent: &helperauth.Intent{
 		Operation: OpDeleteLab, ProfileID: other.ProfileID, Namespace: other.Namespace}}); err != nil {
 		t.Fatal(err)
 	}
 
-	if evidence == nil || f.labs.verifiedEvidence != evidence {
+	if evidence == nil || f.labs.slot.verifiedEvidence != evidence {
 		t.Fatal("deleting another lab dropped the evidence")
 	}
 }
@@ -384,7 +384,7 @@ func TestGenerationEvidenceFreshness(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	evidence := f.labs.verifiedEvidence
+	evidence := f.labs.slot.verifiedEvidence
 	if evidence == nil || !evidence.fresh(evidence.recordedAt) {
 		t.Fatal("fresh evidence refused")
 	}
@@ -400,7 +400,7 @@ func TestGenerationEvidenceFreshness(t *testing.T) {
 	next := f.mint(*req.Intent)
 
 	result, err := f.labs.executeMultiProbe(ctx, next, f.verifier)
-	if err != nil || result.AttemptNonce == evidence.nonce || f.labs.verifiedEvidence.nonce != result.AttemptNonce {
+	if err != nil || result.AttemptNonce == evidence.nonce || f.labs.slot.verifiedEvidence.nonce != result.AttemptNonce {
 		t.Fatalf("attempt identity reused: %v", err)
 	}
 
@@ -510,8 +510,8 @@ func TestReadMultiProbeTargetRefusals(t *testing.T) {
 			code: CodeStateUncertain},
 		"sealed lab":  {setup: setState(LabSealed), undo: setState(LabTunnelConfigured), code: CodeInvalidRequest},
 		"faulted lab": {setup: setState(LabFaulted), undo: setState(LabTunnelConfigured), code: CodeLabFaulted},
-		"tunnel elsewhere": {setup: func() { f.labs.tunnelProfile = "" },
-			undo: func() { f.labs.tunnelProfile = f.lab.ProfileID }, code: CodeStateUncertain},
+		"tunnel elsewhere": {setup: func() { f.labs.slot.tunnelProfile = "" },
+			undo: func() { f.labs.slot.tunnelProfile = f.lab.ProfileID }, code: CodeStateUncertain},
 		"no generation": {setup: func() { backend.generation = "" }, undo: func() { backend.generation = ipcGenerationA },
 			code: CodeStateUncertain},
 		"policy unreadable": {setup: func() { backend.pinErr = errors.New("no policy") },

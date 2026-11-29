@@ -131,30 +131,21 @@ type LabLifecycle struct {
 	blockCreation bool // kernel state uncertain; cleared only by a helper restart
 	closed        bool
 
-	tunnels       TunnelBackend           // nil unless the managed tunnel is enabled
-	probes        ProbeTunnelBackend      // nil unless the single-source probe is enabled
-	multiProbes   MultiProbeTunnelBackend // nil unless the multi-source probe is enabled
-	tunnelProfile string                  // owner of the one tunnel or unfinished attempt
-
+	tunnels          TunnelBackend                // nil unless the managed tunnel is enabled
+	probes           ProbeTunnelBackend           // nil unless the single-source probe is enabled
+	multiProbes      MultiProbeTunnelBackend      // nil unless the multi-source probe is enabled
 	generationProbes GenerationProbeTunnelBackend // nil unless the generation-bound (V2) probe is enabled
-	verifiedEvidence *verifiedMultiProbeEvidence  // the last checked V2 attempt, if still valid
-	localCandidate   *localEgressCandidate        // the evidence one reservation consumed; not a lease
-	preparedLease    *preparedEgressLease         // that candidate bound to a durable reservation; not active
 
-	// Kept apart from the expiring authorization above, for this helper epoch.
+	slot profileTunnelState // the one tunnel
+
+	// Kept apart from the tunnel's expiring authorization, for this helper epoch.
 	candidateRetirements map[string]*candidateRetirementRecord // by candidate reservation nonce
-	candidateGeneration  string                                // the tracked tunnel's candidate-bearing generation
-
-	// The backend once named another generation for it: no later cleanup proves its retirement.
-	candidateGenerationContradicted bool
 
 	logf func(format string, args ...any) // nil: log.Printf
 
 	clockStable func(from, to time.Time) bool // nil: evidenceClockStable; tests stand in for a step
 
-	// The streams of the prepared lease and their keeper; written under mu, read without it so that
-	// a release can cancel them. proxyCount counts admitted and waiting streams.
-	proxyPlane atomic.Pointer[proxyPlane]
+	// Helper-wide even with several tunnels: each stream holds one of the server's maxConnections.
 	proxyCount atomic.Int32
 	proxyHalt  atomic.Int32 // releases waiting to preempt the streams
 }
@@ -317,7 +308,7 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	if req.Operation == helperauth.OpCreateLab {
 		// The create-lab gate (the sealed backend's) would see the tunnel's own underlay table, and
 		// the lifecycle keeps one tunnel slot: no lab is created while a tunnel exists.
-		if l.tunnelProfile != "" {
+		if l.slot.tunnelProfile != "" {
 			return LabInfo{}, errTunnelSlotBusy
 		}
 
@@ -483,9 +474,9 @@ func (l *LabLifecycle) Close() error {
 	l.closed = true
 	l.labs.close()
 	l.closeProxyStreamsLocked()
-	l.verifiedEvidence = nil
-	l.localCandidate = nil
-	l.preparedLease = nil
+	l.slot.verifiedEvidence = nil
+	l.slot.localCandidate = nil
+	l.slot.preparedLease = nil
 
 	var errs []error
 

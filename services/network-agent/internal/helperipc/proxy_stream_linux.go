@@ -76,7 +76,7 @@ func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
 func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, reservationID string) (netip.AddrPort, error) {
 	v := k.verifier
 	destination, _ := req.Intent.ProxyDestination()
-	p := l.preparedLease
+	p := l.slot.preparedLease
 
 	// Consumed on arrival: it must still be unexpired now, by a clock that is not behind.
 	if !v.Unexpired(*req.Capability) {
@@ -89,7 +89,7 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, r
 
 	lab, exists := l.labs.get(p.info.ProfileID)
 	if !exists || lab.Namespace != p.info.Namespace || lab.State != LabTunnelConfigured ||
-		l.tunnelProfile != p.info.ProfileID {
+		l.slot.tunnelProfile != p.info.ProfileID {
 		return netip.AddrPort{}, errLabUncertain
 	}
 
@@ -125,7 +125,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	deadline := time.Now().Add(proxyPreemptWait)
 
 	for {
-		if plane := l.proxyPlane.Load(); plane != nil && plane.reservationID == reservationID && plane.submit(r) {
+		if plane := l.slot.proxyPlane.Load(); plane != nil && plane.reservationID == reservationID && plane.submit(r) {
 			return plane, nil
 		}
 
@@ -165,7 +165,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 
 func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest, uid uint32) (*proxyPlane, bool, error) {
 	reservationID := r.req.Intent.ReservationID
-	p := l.preparedLease
+	p := l.slot.preparedLease
 
 	if l.proxyHalt.Load() > 0 {
 		return nil, false, errLabBusy
@@ -175,7 +175,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, false, errLabAuthorization
 	}
 
-	if plane := l.proxyPlane.Load(); plane != nil {
+	if plane := l.slot.proxyPlane.Load(); plane != nil {
 		if plane.reservationID == reservationID && plane.submit(r) {
 			return plane, false, nil
 		}
@@ -191,7 +191,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, false, errLabBusy
 	}
 
-	l.proxyPlane.Store(plane)
+	l.slot.proxyPlane.Store(plane)
 
 	return plane, true, nil
 }
@@ -203,7 +203,7 @@ func (l *LabLifecycle) runProxyPlane(plane *proxyPlane, k proxyKeeper) {
 
 	defer func() {
 		plane.stopKeeper(failure)
-		l.proxyPlane.CompareAndSwap(plane, nil)
+		l.slot.proxyPlane.CompareAndSwap(plane, nil)
 	}()
 
 	for plane.ctx.Err() == nil && !plane.retireIfIdle() {

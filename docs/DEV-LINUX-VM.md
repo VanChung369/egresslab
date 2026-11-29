@@ -2225,6 +2225,34 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Tunnel state in one struct (Step 40.1.1, 2026-11-29)
+
+A refactor with no change in behaviour, the first step towards one lifecycle state per profile.
+- **Moved.** Seven fields of `helperipc.LabLifecycle` now form `profileTunnelState` (`profile_tunnel_state.go`), held once as `LabLifecycle.slot`:
+  - the tunnel's owner;
+  - its evidence, candidate and prepared lease;
+  - the candidate generation, and whether it was contradicted;
+  - the proxy plane.
+  Its non-atomic fields stay guarded by `LabLifecycle.mu`.
+- **Left helper-wide, on purpose:**
+  - the lock;
+  - the lab registry;
+  - `blockCreation`;
+  - the shared backends;
+  - `candidateRetirements`, whose proof must outlive a tunnel's cleanup to free its reservation;
+  - `proxyCount`, the helper's stream limit, which stays helper-wide for good;
+  - `proxyHalt`, the preemption by a release, until locking is per profile.
+- **Proof that only names changed.** Every reference was rewritten once with `gofmt -r "x.F -> x.slot.F"`, after checking that all seven names are used only on `LabLifecycle` and in no composite literal. Replacing `.slot.` with `.` in each of the 25 other changed files gives back the file at `6e5dbd1` exactly; in `lifecycle.go` only the struct changed.
+- **Unchanged:** the IPC protocol, reservations, locking, network access and the one-tunnel limit.
+- **Evidence on Windows:**
+  - the same 280 passing helperipc tests before and after, and `-count=3`;
+  - `go test ./...` for the network agent;
+  - `go build` and `go vet` for Linux, with the Linux-only files, and `go vet` for Windows and macOS;
+  - `git diff --check`.
+- **Codex, 2 findings, both fixed, both in comments.**
+  - `proxyPlane` is not only written under the lock: the stream keeper clears it on exit with `CompareAndSwap`. The comment carried over from `LabLifecycle` said otherwise.
+  - The comment suggested `proxyCount` would become per profile. It must stay helper-wide: each stream holds one of the server's 40 connections (`maxConnections`, 32 streams plus 8), and the rest must stay free for a release.
+
 ### Refusals lost to a reset on Windows (2026-11-29)
 
 CI on Windows failed `TestDomainRefusals/empty_domain` for commit `def7aad`: `wsarecv: An existing connection was forcibly closed by the remote host`, got `[0 0]`, want `[5 1]`.

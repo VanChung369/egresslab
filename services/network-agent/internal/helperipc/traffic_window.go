@@ -47,7 +47,7 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 	l.labs.settle(true)
 	defer l.labs.settle(false)
 
-	p := l.preparedLease
+	p := l.slot.preparedLease
 
 	if l.closed || p == nil || p.info.ReservationID != reservationID {
 		return errLabAuthorization
@@ -55,7 +55,7 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 
 	lab, exists := l.labs.get(p.info.ProfileID)
 
-	if !exists || lab.Namespace != p.info.Namespace || l.tunnelProfile != p.info.ProfileID {
+	if !exists || lab.Namespace != p.info.Namespace || l.slot.tunnelProfile != p.info.ProfileID {
 		l.blockCreation = true
 		l.invalidateEvidenceLocked(p.info.ProfileID)
 
@@ -83,7 +83,7 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 	}
 
 	generation, err := l.currentGenerationLocked(lab.Namespace)
-	if err != nil || generation != p.info.TunnelGeneration || l.candidateGenerationContradicted {
+	if err != nil || generation != p.info.TunnelGeneration || l.slot.candidateGenerationContradicted {
 		return l.faultMonitoredTunnelLocked(lab, errLabUncertain)
 	}
 

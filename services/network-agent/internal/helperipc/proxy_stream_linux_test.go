@@ -163,7 +163,7 @@ func (p *proxyFixture) waitPlaneGone(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 
-	for p.f.labs.proxyPlane.Load() != nil {
+	for p.f.labs.slot.proxyPlane.Load() != nil {
 		if time.Now().After(deadline) {
 			t.Fatal("the stream keeper outlived its streams")
 		}
@@ -240,7 +240,7 @@ func TestProxyStreamAbandonedRequest(t *testing.T) {
 
 	// The monitor is due, so no window opens for now.
 	p.f.labs.mu.Lock()
-	lease := p.f.labs.preparedLease
+	lease := p.f.labs.slot.preparedLease
 	checkedAt := lease.monitor.checkedAt
 	lease.monitor.checkedAt = checkedAt.Add(-egressMonitorInterval)
 	p.f.labs.mu.Unlock()
@@ -287,7 +287,7 @@ func TestProxyStreamRefusals(t *testing.T) {
 			switch mode {
 			case "expired health":
 				p.f.labs.mu.Lock()
-				p.f.labs.preparedLease.monitor.expiresAt = time.Now().Add(-time.Second)
+				p.f.labs.slot.preparedLease.monitor.expiresAt = time.Now().Add(-time.Second)
 				p.f.labs.mu.Unlock()
 			case "other destination signed":
 				other := p.capability(t, netip.MustParseAddrPort("93.184.216.35:443"))
@@ -318,7 +318,7 @@ func TestProxyStreamRefusals(t *testing.T) {
 				t.Fatal("refused stream changed the lab")
 			}
 
-			if mode != "expired health" && p.f.labs.preparedLease == nil {
+			if mode != "expired health" && p.f.labs.slot.preparedLease == nil {
 				t.Fatal("refused stream dropped the prepared lease")
 			}
 		})
@@ -360,7 +360,7 @@ func TestProxyStreamClosedByRelease(t *testing.T) {
 	p.f.labs.mu.Lock()
 	defer p.f.labs.mu.Unlock()
 
-	if p.f.labs.proxyPlane.Load() != nil || p.f.labs.preparedLease != nil {
+	if p.f.labs.slot.proxyPlane.Load() != nil || p.f.labs.slot.preparedLease != nil {
 		t.Fatal("stream state outlived the release")
 	}
 
@@ -634,7 +634,7 @@ func TestProxyStreamRefusedWhileReleaseWaits(t *testing.T) {
 	defer conn.Close()
 
 	next := p.capability(t, testProxyDestination)
-	plane := p.f.labs.proxyPlane.Load()
+	plane := p.f.labs.slot.proxyPlane.Load()
 
 	// Between two windows, as a monitor check would.
 	p.f.labs.mu.Lock()

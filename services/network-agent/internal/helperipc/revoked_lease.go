@@ -26,7 +26,7 @@ type candidateRetirementRecord struct {
 // The caller must hold l.mu.
 func (l *LabLifecycle) canTrackCandidateLocked(generation, nonce string) error {
 	// A generation that can never be proven retired gets no new authorization.
-	if l.candidateGenerationContradicted || l.candidateGeneration != "" && l.candidateGeneration != generation {
+	if l.slot.candidateGenerationContradicted || l.slot.candidateGeneration != "" && l.slot.candidateGeneration != generation {
 		return errLabUncertain
 	}
 
@@ -43,7 +43,7 @@ func (l *LabLifecycle) canTrackCandidateLocked(generation, nonce string) error {
 
 // The caller must hold l.mu.
 func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
-	if !candidate.valid() || l.tunnelProfile != candidate.ProfileID {
+	if !candidate.valid() || l.slot.tunnelProfile != candidate.ProfileID {
 		return errLabUncertain
 	}
 
@@ -56,7 +56,7 @@ func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
 	}
 
 	l.candidateRetirements[candidate.ReservationNonce] = &candidateRetirementRecord{candidate: candidate}
-	l.candidateGeneration = candidate.TunnelGeneration
+	l.slot.candidateGeneration = candidate.TunnelGeneration
 
 	return nil
 }
@@ -89,8 +89,8 @@ func (l *LabLifecycle) currentGenerationLocked(namespace string) (string, error)
 	}
 
 	current, err := l.generationProbes.CurrentTunnelGeneration(namespace)
-	if err == nil && l.candidateGeneration != "" && current != l.candidateGeneration {
-		l.candidateGenerationContradicted = true
+	if err == nil && l.slot.candidateGeneration != "" && current != l.slot.candidateGeneration {
+		l.slot.candidateGenerationContradicted = true
 	}
 
 	return current, err
@@ -249,8 +249,8 @@ func (l *LabLifecycle) revokeEgressLease(
 		var exists bool
 
 		lab, exists = l.labs.get(candidate.ProfileID)
-		if !exists || lab.Namespace != candidate.Namespace || l.tunnelProfile != candidate.ProfileID ||
-			l.candidateGeneration != candidate.TunnelGeneration {
+		if !exists || lab.Namespace != candidate.Namespace || l.slot.tunnelProfile != candidate.ProfileID ||
+			l.slot.candidateGeneration != candidate.TunnelGeneration {
 			return RevokedLeaseInfo{}, errLabUncertain
 		}
 
@@ -263,7 +263,7 @@ func (l *LabLifecycle) revokeEgressLease(
 		// The helper tracks this generation, so a backend naming another one, now or earlier, is a
 		// contradiction no cleanup can turn into proof.
 		_, err := l.currentGenerationLocked(lab.Namespace)
-		if l.candidateGenerationContradicted {
+		if l.slot.candidateGenerationContradicted {
 			return RevokedLeaseInfo{}, fmt.Errorf("%w: backend reported another tunnel generation", errLabUncertain)
 		}
 

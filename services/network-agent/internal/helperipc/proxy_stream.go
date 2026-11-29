@@ -315,7 +315,7 @@ func (p *proxyPlane) failure(deadline time.Time) error {
 // closeProxyStreamsLocked closes every stream before anything retires its generation. The caller
 // holds l.mu.
 func (l *LabLifecycle) closeProxyStreamsLocked() {
-	if plane := l.proxyPlane.Swap(nil); plane != nil {
+	if plane := l.slot.proxyPlane.Swap(nil); plane != nil {
 		plane.close(errLabAuthorization)
 	}
 }
@@ -344,7 +344,7 @@ func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, authorize
 	defer tick.Stop()
 
 	for {
-		if plane := l.proxyPlane.Load(); plane != nil {
+		if plane := l.slot.proxyPlane.Load(); plane != nil {
 			plane.cancel()
 		}
 

@@ -1035,8 +1035,9 @@ Known gaps:
 
 - One tunnel per helper (see "Signed tunnel lifecycle"). The backend registry and its preflight
   exist (Step 39.1). Still missing:
-  - the lifecycle's state per profile: tunnel slot, evidence, candidate, lease, monitor and proxy
-    plane;
+  - the lifecycle's state per profile. Since Step 40.1.1 the tunnel's owner, evidence, candidate,
+    lease (with its monitor), candidate generation and proxy plane form one `profileTunnelState`,
+    but the lifecycle holds only one of them;
   - a create-lab gate that knows the registry;
   - locks finer than `manager.mu`.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
