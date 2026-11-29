@@ -74,7 +74,7 @@ func TestManagedStickyIPLifecycle(t *testing.T) {
 			observedIP := "8.8.4.4"
 			installStickyTestRunner(t, b, kernel, window, &observedIP)
 
-			tunnel := b.active
+			tunnel := b.tunnels[vpnTestNS]
 			if tunnel == nil || tunnel.generation == "" || tunnel.expectedIPv4.IsValid() {
 				t.Fatal("new tunnel already pinned")
 			}
@@ -92,7 +92,7 @@ func TestManagedStickyIPLifecycle(t *testing.T) {
 			}
 
 			if first.IPv4.String() != observedIP || tunnel.expectedIPv4 != first.IPv4 || first.NetworkReady ||
-				len(first.Sources) != 2 || b.active != tunnel || tunnel.generation != generation ||
+				len(first.Sources) != 2 || b.tunnels[vpnTestNS] != tunnel || tunnel.generation != generation ||
 				window.open || window.opened != 2 || len(window.closed) != 2 {
 				t.Fatalf("initial pin failed: %+v", first)
 			}
@@ -129,7 +129,7 @@ func TestManagedStickyIPLifecycle(t *testing.T) {
 			}
 
 			if uncertain {
-				if !errors.Is(err, ErrManagedTunnelUncertain) || b.active != tunnel || kernel.tableRemovals != 0 {
+				if !errors.Is(err, ErrManagedTunnelUncertain) || b.tunnels[vpnTestNS] != tunnel || kernel.tableRemovals != 0 {
 					t.Fatal("uncertain tunnel state was forgotten")
 				}
 
@@ -146,7 +146,7 @@ func TestManagedStickyIPLifecycle(t *testing.T) {
 				}
 			}
 
-			if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 				t.Fatal("sticky violation did not remove the tunnel")
 			}
 		})
@@ -165,14 +165,14 @@ func TestManagedStickyIPNewGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	old := b.active
+	old := b.tunnels[vpnTestNS]
 	if old == nil || old.expectedIPv4 != first.IPv4 {
 		t.Fatal("old generation not pinned")
 	}
 
 	oldGeneration := old.generation
 
-	if err := b.Disconnect(ctx, vpnTestNS); err != nil || b.active != nil {
+	if err := b.Disconnect(ctx, vpnTestNS); err != nil || b.tunnels[vpnTestNS] != nil {
 		t.Fatalf("confirmed disconnect kept the tunnel: %v", err)
 	}
 
@@ -181,7 +181,7 @@ func TestManagedStickyIPNewGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	current := b.active
+	current := b.tunnels[vpnTestNS]
 	if current == nil || current == old || current.generation == "" || current.generation == oldGeneration ||
 		current.expectedIPv4.IsValid() {
 		t.Fatal("new generation inherited old sticky state")
@@ -213,7 +213,7 @@ func TestManagedStickyIPNewGeneration(t *testing.T) {
 		t.Fatal("unexpected firewall window state")
 	}
 
-	if err := b.Disconnect(ctx, vpnTestNS); err != nil || b.active != nil || kernel.tableRemovals != 2 {
+	if err := b.Disconnect(ctx, vpnTestNS); err != nil || b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 2 {
 		t.Fatalf("incomplete generation cleanup: %v", err)
 	}
 }
@@ -236,12 +236,12 @@ func TestManagedStickyIPRejectsLegacyRunner(t *testing.T) {
 		t.Fatalf("legacy probe accepted: %v", err)
 	}
 
-	if legacyCalls != 0 || window.opened != 0 || b.active.expectedIPv4.IsValid() || b.active.faulted {
+	if legacyCalls != 0 || window.opened != 0 || b.tunnels[vpnTestNS].expectedIPv4.IsValid() || b.tunnels[vpnTestNS].faulted {
 		t.Fatal("legacy probe changed the tunnel")
 	}
 
 	result, err := b.ProbeConfiguredMulti(ctx, vpnTestNS)
-	if err != nil || result.IPv4 != b.active.expectedIPv4 {
+	if err != nil || result.IPv4 != b.tunnels[vpnTestNS].expectedIPv4 {
 		t.Fatalf("multi-source verification failed: %v", err)
 	}
 
@@ -264,7 +264,7 @@ func TestManagedStickyIPFailureAfterPin(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			tracked := b.active
+			tracked := b.tunnels[vpnTestNS]
 			original := b.multiProbe.run
 
 			b.multiProbe.run = func(ctx context.Context, namespace string, source managedProbeHTTPSource) ([]byte, error) {
@@ -299,7 +299,7 @@ func TestManagedStickyIPFailureAfterPin(t *testing.T) {
 				windows = 3
 			}
 
-			if b.active != nil || window.open || window.opened != windows || len(window.closed) != windows ||
+			if b.tunnels[vpnTestNS] != nil || window.open || window.opened != windows || len(window.closed) != windows ||
 				kernel.tableRemovals != 1 {
 				t.Fatal("incomplete cleanup after the failed verification")
 			}
@@ -311,7 +311,7 @@ func TestManagedStickyIPFailureAfterPin(t *testing.T) {
 // set once.
 func TestAcceptStickyConsensus(t *testing.T) {
 	b, _, _, _ := multiProbeFixture(t)
-	tunnel := b.active
+	tunnel := b.tunnels[vpnTestNS]
 	a, other := netip.MustParseAddr("8.8.4.4"), netip.MustParseAddr("8.8.8.8")
 
 	valid := func(ip netip.Addr) managedProbeConsensus {
@@ -394,7 +394,7 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 	installStickyTestRunner(t, b, kernel, window, &observedIP)
 
 	old, err := b.CurrentTunnelGeneration(vpnTestNS)
-	if err != nil || old != b.active.generation {
+	if err != nil || old != b.tunnels[vpnTestNS].generation {
 		t.Fatalf("missing tunnel generation: %v", err)
 	}
 
@@ -415,7 +415,7 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 		t.Fatalf("generation reused after reconnect: %v", err)
 	}
 
-	tracked := b.active
+	tracked := b.tunnels[vpnTestNS]
 
 	for _, wrong := range []string{"", old, "tunnelgen_invalid"} {
 		result, err := b.ProbeConfiguredMultiForGeneration(ctx, vpnTestNS, wrong)
@@ -424,7 +424,7 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 		}
 	}
 
-	if window.opened != 0 || b.active != tracked || tracked.faulted || tracked.expectedIPv4.IsValid() {
+	if window.opened != 0 || b.tunnels[vpnTestNS] != tracked || tracked.faulted || tracked.expectedIPv4.IsValid() {
 		t.Fatal("a refused generation changed the tunnel")
 	}
 
@@ -463,17 +463,17 @@ func TestCurrentTunnelGenerationRefusals(t *testing.T) {
 		"link removed":  func(t *managedTunnel) { t.linkRemoved = true },
 		"no generation": func(t *managedTunnel) { t.generation = "" },
 	} {
-		saved := *b.active
-		edit(b.active)
+		saved := *b.tunnels[vpnTestNS]
+		edit(b.tunnels[vpnTestNS])
 
 		if _, err := b.CurrentTunnelGeneration(vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) {
 			t.Errorf("%s tunnel: %v", name, err)
 		}
 
-		*b.active = saved
+		*b.tunnels[vpnTestNS] = saved
 	}
 
-	if generation, err := b.CurrentTunnelGeneration(vpnTestNS); err != nil || generation != b.active.generation {
+	if generation, err := b.CurrentTunnelGeneration(vpnTestNS); err != nil || generation != b.tunnels[vpnTestNS].generation {
 		t.Fatalf("healthy tunnel: %v", err)
 	}
 }

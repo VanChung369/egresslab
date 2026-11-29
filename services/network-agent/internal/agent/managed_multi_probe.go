@@ -164,8 +164,8 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, err
 	}
 
-	t := b.active
-	if t == nil || t.namespace != namespace {
+	t := b.tunnels[namespace]
+	if t == nil {
 		return ManagedMultiProbeObservation{}, ErrNoManagedTunnel
 	}
 

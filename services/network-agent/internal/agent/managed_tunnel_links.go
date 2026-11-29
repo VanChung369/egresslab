@@ -32,6 +32,11 @@ type managedTunnel struct {
 	rootName  string
 	alias     string
 
+	// Chosen before the first kernel change: the fwmark derived from rootName, and the root
+	// underlay table named after the namespace.
+	mark  uint32
+	table string
+
 	// One managed tunnel lifetime; a reconnect gets a new generation with no pin.
 	generation string
 

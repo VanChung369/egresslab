@@ -64,6 +64,12 @@ func checkFallbackTunnels(netDir, sysctlPath string) error {
 // other live processes, unmarked namespaces, stale markers and underlay tables. It never cleans.
 // The caller must not hold manager.mu.
 func (b *SealedLabBackend) Preflight(ctx context.Context) error {
+	return b.preflight(ctx, nil)
+}
+
+// preflight is Preflight, except that attributed, if set, may claim a scanned resource as known
+// to the caller instead of a leftover. It runs under manager.mu.
+func (b *SealedLabBackend) preflight(ctx context.Context, attributed func(LabRecoveryItem) bool) error {
 	if err := b.kernelCheck(); err != nil {
 		return err
 	}
@@ -84,6 +90,10 @@ func (b *SealedLabBackend) Preflight(ctx context.Context) error {
 
 	for _, item := range items {
 		if _, owned := b.manager.owned[item.Name]; owned && item.Kind == "namespace" {
+			continue
+		}
+
+		if attributed != nil && attributed(item) {
 			continue
 		}
 

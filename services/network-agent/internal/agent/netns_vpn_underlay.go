@@ -291,10 +291,33 @@ func matchKey(left any) string {
 	return ""
 }
 
+// markOwnerLocked names the namespace whose confirmed underlay policy confines mark, if any. Two
+// tunnels sharing a mark would each be dropped by the other's table. The caller must hold
+// manager.mu.
+func (l *VPNEgressLab) markOwnerLocked(mark uint32) (string, bool) {
+	for name, tunnel := range l.underlay {
+		if tunnel.mark == mark {
+			return name, true
+		}
+	}
+
+	return "", false
+}
+
 // installUnderlayLocked creates the per-tunnel root-namespace policy before any tunnel exists.
 func (l *VPNEgressLab) installUnderlayLocked(ctx context.Context, name string, tunnel underlayTunnel) error {
 	if _, exists := l.underlay[name]; exists {
 		return fmt.Errorf("namespace %s already has an underlay policy", name)
+	}
+
+	if owner, taken := l.markOwnerLocked(tunnel.mark); taken {
+		return fmt.Errorf("fwmark 0x%x already confines the tunnel of namespace %s", tunnel.mark, owner)
+	}
+
+	for owner, existing := range l.underlay {
+		if existing.table == tunnel.table {
+			return fmt.Errorf("underlay table %s already belongs to namespace %s", tunnel.table, owner)
+		}
 	}
 
 	script, err := underlayRules(tunnel.table, tunnel.mark, tunnel.endpoint)
@@ -326,6 +349,28 @@ func (l *VPNEgressLab) VerifyUnderlay(ctx context.Context, name string) error {
 
 // The caller must hold manager.mu.
 func (l *VPNEgressLab) verifyUnderlayLocked(ctx context.Context, name string) error {
+	if err := l.verifyUnderlayTableLocked(ctx, name); err != nil {
+		return err
+	}
+
+	tunnel := l.underlay[name]
+
+	output, err := l.runWG(ctx, name, nil, "show", labWGInterface, "fwmark")
+	if err != nil {
+		return fmt.Errorf("read back tunnel fwmark: %w", err)
+	}
+
+	mark, err := strconv.ParseUint(strings.TrimSpace(output), 0, 32)
+	if err != nil || uint32(mark) != tunnel.mark {
+		return fmt.Errorf("tunnel fwmark is %q, expected 0x%x", strings.TrimSpace(output), tunnel.mark)
+	}
+
+	return nil
+}
+
+// verifyUnderlayTableLocked reads back the root table recorded for name's tunnel, without the
+// tunnel's own fwmark. The caller must hold manager.mu.
+func (l *VPNEgressLab) verifyUnderlayTableLocked(ctx context.Context, name string) error {
 	tunnel, ok := l.underlay[name]
 	if !ok {
 		return fmt.Errorf("namespace %s has no underlay policy", name)
@@ -339,21 +384,7 @@ func (l *VPNEgressLab) verifyUnderlayLocked(ctx context.Context, name string) er
 		return fmt.Errorf("read back underlay policy: %w", err)
 	}
 
-	if err := verifyUnderlayRuleset(data, tunnel); err != nil {
-		return err
-	}
-
-	output, err := l.runWG(ctx, name, nil, "show", labWGInterface, "fwmark")
-	if err != nil {
-		return fmt.Errorf("read back tunnel fwmark: %w", err)
-	}
-
-	mark, err := strconv.ParseUint(strings.TrimSpace(output), 0, 32)
-	if err != nil || uint32(mark) != tunnel.mark {
-		return fmt.Errorf("tunnel fwmark is %q, expected 0x%x", strings.TrimSpace(output), tunnel.mark)
-	}
-
-	return nil
+	return verifyUnderlayRuleset(data, tunnel)
 }
 
 // Disconnect removes the tunnel link first (no more encrypted packets), then its underlay table.

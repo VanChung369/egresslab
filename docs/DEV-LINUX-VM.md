@@ -2095,6 +2095,81 @@ What the evidence covers:
   - the credentials lock on Linux and macOS, which has only compiled.
 - The race detector waits for WSL after the soak run.
 
+### Tunnel registry foundation (Step 39.1, 2026-11-29)
+
+The first step towards several tunnels in one runtime, from the external review of 2026-11-29. Only the network agent's managed tunnel backend changed. The helper's lifecycle keeps one tunnel slot, so nothing reachable over IPC behaves differently. `docs/PRIVILEGED-HELPER.md` ("Tunnel registry") has the details.
+- **Registry.** `ManagedTunnelBackend` tracks its tunnels by lab namespace, at most one each, instead of a single `active` tunnel. Every operation (connect, verify, probes, traffic window, disconnect, cleanup) looks its tunnel up by namespace.
+- **Marks and tables.** A tunnel records its fwmark and underlay table before the first kernel change, and keeps them until its link and table are confirmed gone. A connect redraws the link name, up to 8 times, until the mark differs from every tracked tunnel's. The underlay install refuses a mark or table recorded for another namespace.
+- **Preflight.** `ConnectStage` uses the backend's own preflight, which accepts a tracked tunnel's table, confirmed and in a present, owned namespace. Every other table still blocks. Under the lock, just before its first kernel change, the connect then checks that each other tunnel's install was confirmed and that its table reads back exactly its policy.
+- **Changed on purpose:**
+  - `CleanupStage` returns nil for an owned namespace where nothing is tracked, instead of refusing because the one tracked tunnel is elsewhere. A namespace no longer owned is still refused.
+  - A tunnel's stuck root link still blocks every new connect.
+- **Unchanged:**
+  - the create-lab gate, still the sealed backend's;
+  - the lifecycle's single slot and its evidence, candidate, lease, monitor and proxy plane;
+  - `manager.mu`, which still serializes every tunnel operation.
+
+The review's other points:
+- **Checked against the code:**
+  - the singletons it names in the network agent are real;
+  - the half-close timers: after the client's finish, 60 s without data from the destination end the relay; after the destination's finish, 30 s without data from the client do;
+  - the recovery window is opt-in (`-recover-window`);
+  - the latest binary has no soak run yet: the running soak uses `c5b661f`.
+- **unbind-profile during create-lab.** Traced in the code, not reproduced; narrow:
+  - `create-lab` binds the profile, then asks the helper.
+  - An `unbind-profile` whose `ListLabs` lands before that helper call removes the binding.
+  - The second update of `create-lab` only requires that the profile is bound to no other runtime, so it binds it again with the new lab.
+  - The record then matches the helper, but the unbind was silently undone.
+  - If a `create-lab` on another runtime bound the profile within that window, the first lab stays unrecorded while the profile is bound elsewhere.
+  - A lock per profile around both commands would close it. Not done in this step.
+- **CI** for commit `1bf2b81` was not checked: `gh` is not authenticated here.
+
+Codex reviewed three rounds, each on the fixes of the one before:
+- **First round, 4 findings, all fixed.**
+  - (Medium) The preflight scans before the connect takes the lock. Another tunnel's install that committed but reported failure after the scan left a table the scan missed, and the connect went ahead. The connect now reads back every other tunnel's table under the lock; an unconfirmed install has no recorded policy, so it fails that readback.
+  - A table replaced under a tracked tunnel's name kept the exemption, which judges by name. The same readback catches it.
+  - The test fake built the nft listing itself, so a wrong endpoint or a missing drop rule still verified. It now accepts only the exact script.
+  - No test kept a mark after a removed link and a failed table deletion.
+- **Second round, 5 findings, 3 fixed.**
+  - The readback ran before the endpoint lookup, leaving the lookup's time for a change. It now runs just before the first kernel change.
+  - The fake's expected script came from the production generator; it is now written out in the test.
+  - The doc said a connect reads nothing of another lab, and overstated what the readbacks guarantee against root.
+  - Documented, not changed:
+    - a table deletion that commits but reports failure keeps the tunnel tracked, and blocks new tunnels in every lab until a restart;
+    - a clean disconnect between the preflight's scan and its ownership check makes that preflight refuse once (not reachable through IPC).
+- **Third round, 4 findings, all fixed.**
+  - The changed-table test changed the table before the connect, so it also passed with the readback before the lookup. It now changes it during the connect, after the lookup.
+  - Three doc points: the refusal after a concurrent disconnect, the ownership `CleanupStage` still requires, and the half-close timers measured as silence.
+
+Tests:
+- `managed_tunnel_registry_test.go` runs one backend over two labs, each with its own kernel model. The fake accepts only the exact underlay script for the pinned endpoint and lists what was created.
+  - `TestManagedTunnelRegistryHoldsTwoTunnels`: A and B both connect, with distinct marks, tables, link names and generations, and both verify. A second connect in either lab is refused.
+  - `TestManagedTunnelRegistryVerifiesEachAlone`: a verify, and a failed verify that faults A, leave B unchanged and verifiable.
+  - `TestManagedTunnelRegistryDisconnectsOne`: removing A by `Disconnect` or `CleanupStage` leaves B and its table, and A's lab takes a new tunnel.
+  - `TestManagedTunnelRegistryFailedConnectKeepsTheOther`: a rolled-back B and an uncertain B remove nothing of A. A stuck root link blocks the next connect.
+  - `TestManagedTunnelRegistryUniqueMarks`: a colliding draw is redrawn, 8 collisions refuse with no kernel change, and a tunnel whose table removal failed keeps its mark until a retried removal succeeds.
+  - `TestUnderlayRefusesSharedMarkOrTable`.
+  - `TestManagedTunnelRegistryTrafficWindowBindsItsLab`: A's generation and address open no window for B's lab.
+  - `TestManagedTunnelRegistryRechecksOtherTables`: an unconfirmed install, and a table replaced under its name, refuse a new connect without faulting the other tunnel.
+  - `TestManagedTunnelPreflightKnowsItsTables`: tracked tables pass. These are refused:
+    - a table without a tracked tunnel;
+    - the table of an untracked namespace;
+    - a tracked but unconfirmed table;
+    - a table whose namespace is gone.
+    `ConnectStage` brings up B beside A end to end.
+- The existing tests now read `b.tunnels[vpnTestNS]`. The one that expected `CleanupStage` to refuse for another namespace now expects nothing to be touched there.
+- Passed on Windows: `go test ./...` for the network agent; `go vet` for Windows, Linux and macOS (test files included; the code has OS build tags only); `go build` for Linux.
+- 23 mutations, each failed a test:
+  - preflight: any table, an unconfirmed table, a gone namespace's table, or a table not compared by name counted as ours; `ConnectStage` on the sealed gate;
+  - marks: never checked; faulted tunnels not holding theirs; a mark freed before its table is gone; the install allowing a shared mark or table; the tunnel not recording its mark;
+  - isolation: one tunnel per backend; a disconnect forgetting every tunnel; a cleanup, verify, single-source or multi-source probe, generation read or traffic window taking another lab's tunnel;
+  - the readback before the first kernel change: removed, skipping faulted tunnels, or moved before the endpoint lookup;
+  - the underlay script without its drop rule.
+
+What the evidence covers:
+- Unit tests with fake kernels on Windows only. No Linux run yet: the soak run holds the WSL runtime, and extra load there can time out its monitor. The Linux-only tests and the race detector wait for the end of the run.
+- No two tunnels have run on a real kernel; the helper cannot create them yet.
+
 ### Soak runs (scripts/soak)
 
 `scripts/soak/windows-wsl.ps1` runs one soak on Windows with a WSL runtime, and `scripts/soak/wsl-root.sh` is its root side. Start the orchestrator detached, so that it outlives the shell:

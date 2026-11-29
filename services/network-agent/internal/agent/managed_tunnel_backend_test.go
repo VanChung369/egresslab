@@ -12,9 +12,13 @@ import (
 
 // managedTestKernel models one tunnel link moving from the root namespace into the lab namespace.
 type managedTestKernel struct {
+	lab   string // the lab namespace modelled; empty for vpnTestNS
+	index int    // the link's ifindex; 0 for 20
+
 	name      string
 	alias     string
 	namespace string
+	fwmark    string // set by "wg set wg0 fwmark"; empty reads back as 0xabcd
 
 	failAdd      bool
 	failRename   bool
@@ -96,63 +100,79 @@ func newManagedTunnelFixture(t *testing.T) (*ManagedTunnelBackend, *managedTestK
 		return nil
 	}
 
-	// demoConfig: private key demoKey(1), peer demoKey(2), keepalive 25. demoKey(3) stands for the
-	// public key wg derives from demoKey(1).
-	vpn.runWG = func(_ context.Context, namespace string, stdin []byte, args ...string) (string, error) {
-		if len(args) == 1 && args[0] == "pubkey" {
-			if namespace != "" || string(stdin) != demoKey(1) {
-				return "", errors.New("invalid public key derivation")
-			}
-
-			return demoKey(3), nil
-		}
-
-		if len(args) == 3 && args[0] == "show" && args[1] == labWGInterface {
-			property := args[2]
-
-			if property == kernel.wgReadError {
-				return "", errors.New("kernel readback failed")
-			}
-
-			if value, exists := kernel.wgOverrides[property]; exists {
-				return value, nil
-			}
-
-			switch property {
-			case "fwmark":
-				if kernel.wrongMark {
-					return "off", nil
-				}
-				return "0xabcd", nil
-			case "public-key":
-				return demoKey(3), nil
-			case "peers":
-				if !kernel.peerInstalled {
-					return "", nil
-				}
-				return demoKey(2), nil
-			case "endpoints":
-				return demoKey(2) + "\t198.51.100.7:51820", nil
-			case "allowed-ips":
-				return demoKey(2) + "\t0.0.0.0/0", nil
-			case "persistent-keepalive":
-				return demoKey(2) + "\t25", nil
-			default:
-				return "", errors.New("unexpected WireGuard readback property")
-			}
-		}
-
-		if len(args) >= 3 && args[0] == "set" && args[2] == "peer" {
-			kernel.peerCalls++
-			kernel.peerInstalled = true
-		}
-
-		return "", nil
-	}
-
+	vpn.runWG = kernel.runWG
 	vpn.manager.run = kernel.ipv6.wrap(kernel.runIP)
 
 	return backend, kernel
+}
+
+func (k *managedTestKernel) labNamespace() string {
+	if k.lab == "" {
+		return vpnTestNS
+	}
+
+	return k.lab
+}
+
+// demoConfig: private key demoKey(1), peer demoKey(2), keepalive 25. demoKey(3) stands for the
+// public key wg derives from demoKey(1).
+func (k *managedTestKernel) runWG(_ context.Context, namespace string, stdin []byte, args ...string) (string, error) {
+	if len(args) == 1 && args[0] == "pubkey" {
+		if namespace != "" || string(stdin) != demoKey(1) {
+			return "", errors.New("invalid public key derivation")
+		}
+
+		return demoKey(3), nil
+	}
+
+	if len(args) == 3 && args[0] == "show" && args[1] == labWGInterface {
+		property := args[2]
+
+		if property == k.wgReadError {
+			return "", errors.New("kernel readback failed")
+		}
+
+		if value, exists := k.wgOverrides[property]; exists {
+			return value, nil
+		}
+
+		switch property {
+		case "fwmark":
+			if k.wrongMark {
+				return "off", nil
+			}
+			if k.fwmark != "" {
+				return k.fwmark, nil
+			}
+			return "0xabcd", nil
+		case "public-key":
+			return demoKey(3), nil
+		case "peers":
+			if !k.peerInstalled {
+				return "", nil
+			}
+			return demoKey(2), nil
+		case "endpoints":
+			return demoKey(2) + "\t198.51.100.7:51820", nil
+		case "allowed-ips":
+			return demoKey(2) + "\t0.0.0.0/0", nil
+		case "persistent-keepalive":
+			return demoKey(2) + "\t25", nil
+		default:
+			return "", errors.New("unexpected WireGuard readback property")
+		}
+	}
+
+	if len(args) >= 4 && args[0] == "set" && args[2] == "fwmark" {
+		k.fwmark = args[3]
+	}
+
+	if len(args) >= 3 && args[0] == "set" && args[2] == "peer" {
+		k.peerCalls++
+		k.peerInstalled = true
+	}
+
+	return "", nil
 }
 
 func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, error) {
@@ -169,9 +189,7 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 			links = append(links, k.insideExtra...)
 		}
 
-		if k.name != "" && k.namespace == namespace {
-			link := managedLink{Name: k.name, Index: 20, Type: "none", Alias: k.alias}
-			link.LinkInfo.Kind = "wireguard"
+		if link, ok := k.link(namespace); ok {
 			links = append(links, link)
 		}
 
@@ -181,7 +199,7 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 	command := strings.Join(args, " ")
 
 	if fixture, exists := managedNetworkReadbacks[command]; exists {
-		if namespace != vpnTestNS || k.name != labWGInterface || k.namespace != namespace {
+		if namespace != k.labNamespace() || k.name != labWGInterface || k.namespace != namespace {
 			return nil, errors.New("tunnel not configured")
 		}
 
@@ -236,17 +254,34 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 			return nil, errors.New("unexpected link deletion")
 		}
 
-		k.name, k.alias, k.namespace, k.mtu = "", "", "", ""
+		k.name, k.alias, k.namespace, k.mtu, k.fwmark = "", "", "", "", ""
 		k.peerInstalled = false
 	}
 
 	return nil, nil
 }
 
+// link is the tunnel link as the inventory of namespace lists it, if it is there.
+func (k *managedTestKernel) link(namespace string) (managedLink, bool) {
+	if k.name == "" || k.namespace != namespace {
+		return managedLink{}, false
+	}
+
+	index := k.index
+	if index == 0 {
+		index = 20
+	}
+
+	link := managedLink{Name: k.name, Index: index, Type: "none", Alias: k.alias}
+	link.LinkInfo.Kind = "wireguard"
+
+	return link, true
+}
+
 func requireUntouched(t *testing.T, b *ManagedTunnelBackend, k *managedTestKernel) {
 	t.Helper()
 
-	if k.mutations != 0 || k.tableCreates != 0 || k.peerCalls != 0 || b.active != nil {
+	if k.mutations != 0 || k.tableCreates != 0 || k.peerCalls != 0 || b.tunnels[vpnTestNS] != nil {
 		t.Fatalf("kernel changed: %d link commands, %d tables, %d peers", k.mutations, k.tableCreates, k.peerCalls)
 	}
 }
@@ -259,7 +294,7 @@ func TestManagedTunnelConnectAndDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if kernel.name != labWGInterface || kernel.namespace != vpnTestNS || kernel.peerCalls == 0 || b.active == nil ||
+	if kernel.name != labWGInterface || kernel.namespace != vpnTestNS || kernel.peerCalls == 0 || b.tunnels[vpnTestNS] == nil ||
 		!strings.HasPrefix(kernel.alias, managedTunnelAliasPrefix+vpnTestNS+":") {
 		t.Fatal("tunnel not configured")
 	}
@@ -280,7 +315,7 @@ func TestManagedTunnelConnectAndDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+	if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 		t.Fatal("incomplete disconnect")
 	}
 
@@ -297,7 +332,7 @@ func TestManagedTunnelRejectsWrongMarkBeforePeer(t *testing.T) {
 		t.Fatal("peer configured before mark verification")
 	}
 
-	if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+	if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 		t.Fatal("verification failure not rolled back")
 	}
 }
@@ -310,7 +345,7 @@ func TestManagedTunnelRollsBackBeforeRename(t *testing.T) {
 		t.Fatal("rename failure accepted")
 	}
 
-	if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+	if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 		t.Fatal("unrenamed tunnel not rolled back")
 	}
 }
@@ -323,7 +358,7 @@ func TestManagedTunnelKeepsUnknownRootLink(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if b.active == nil || !b.active.faulted || kernel.name == "" || kernel.tableRemovals != 0 {
+	if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted || kernel.name == "" || kernel.tableRemovals != 0 {
 		t.Fatal("uncertain resources were forgotten")
 	}
 
@@ -346,7 +381,7 @@ func TestManagedTunnelKeepsUnderlayOnDeleteFailure(t *testing.T) {
 		t.Fatal("failed deletion accepted")
 	}
 
-	if kernel.tableRemovals != 0 || b.active == nil || !b.active.faulted {
+	if kernel.tableRemovals != 0 || b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 		t.Fatal("underlay or fault state lost")
 	}
 
@@ -360,7 +395,7 @@ func TestManagedTunnelKeepsUnderlayOnDeleteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if b.active != nil || kernel.tableRemovals != 1 {
+	if b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 1 {
 		t.Fatal("cleanup retry incomplete")
 	}
 }
@@ -373,7 +408,7 @@ func TestManagedTunnelKeepsUnconfirmedUnderlay(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if kernel.mutations != 0 || b.active == nil || !b.active.faulted {
+	if kernel.mutations != 0 || b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 		t.Fatal("failed underlay install was forgotten or a link was created")
 	}
 }
@@ -396,7 +431,7 @@ func TestManagedTunnelKeepsUnderlayWhenLinkVanishes(t *testing.T) {
 		t.Fatalf("vanished link treated as removed: %v", err)
 	}
 
-	if kernel.tableRemovals != 0 || b.active == nil {
+	if kernel.tableRemovals != 0 || b.tunnels[vpnTestNS] == nil {
 		t.Fatal("underlay released without a confirmed removal")
 	}
 }
@@ -556,19 +591,23 @@ func TestManagedTunnelCleanupStage(t *testing.T) {
 		other := "egresslab-lab-00000000000000bb"
 		b.sealed.manager.owned[other] = struct{}{}
 
-		if err := b.CleanupStage(ctx, other); !errors.Is(err, ErrManagedTunnelUncertain) || b.active == nil {
+		// Nothing is tracked there: the other namespace's tunnel is neither touched nor faulted.
+		mutations := kernel.mutations
+
+		if err := b.CleanupStage(ctx, other); err != nil || b.tunnels[vpnTestNS] == nil || b.tunnels[vpnTestNS].faulted ||
+			kernel.mutations != mutations || kernel.tableRemovals != 0 {
 			t.Fatalf("cleanup of another namespace: %v", err)
 		}
 
 		kernel.failDelete = true
 
-		if err := b.CleanupStage(ctx, vpnTestNS); err == nil || b.active == nil || !b.active.faulted {
+		if err := b.CleanupStage(ctx, vpnTestNS); err == nil || b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 			t.Fatalf("failed cleanup forgot the tunnel: %v", err)
 		}
 
 		kernel.failDelete = false
 
-		if err := b.CleanupStage(ctx, vpnTestNS); err != nil || b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+		if err := b.CleanupStage(ctx, vpnTestNS); err != nil || b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 			t.Fatalf("cleanup incomplete: %v", err)
 		}
 	})
@@ -577,7 +616,7 @@ func TestManagedTunnelCleanupStage(t *testing.T) {
 		b, kernel := newManagedTunnelFixture(t)
 		kernel.failRename = true
 
-		if err := b.connectConfig(ctx, vpnTestNS, vpnTestConfig(t)); err == nil || b.active != nil {
+		if err := b.connectConfig(ctx, vpnTestNS, vpnTestConfig(t)); err == nil || b.tunnels[vpnTestNS] != nil {
 			t.Fatalf("rollback: %v", err)
 		}
 
@@ -630,7 +669,7 @@ func TestManagedTunnelPinsResolvedEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if lookups != 1 || b.active.peer.endpoint.String() != pinned || b.vpn.underlay[vpnTestNS].endpoint.String() != pinned {
+	if lookups != 1 || b.tunnels[vpnTestNS].peer.endpoint.String() != pinned || b.vpn.underlay[vpnTestNS].endpoint.String() != pinned {
 		t.Fatal("endpoint not consistently pinned")
 	}
 

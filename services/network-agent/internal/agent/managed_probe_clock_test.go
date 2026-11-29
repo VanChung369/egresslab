@@ -51,7 +51,7 @@ func TestManagedMultiProbeClockStepped(t *testing.T) {
 
 			b, kernel, window, _ := multiProbeFixture(t)
 			sources := testManagedHTTPSources(t)
-			tracked := b.active
+			tracked := b.tunnels[vpnTestNS]
 
 			switch tt.mode {
 			case "stepped, pinned address changed":
@@ -115,7 +115,7 @@ func TestManagedMultiProbeClockStepped(t *testing.T) {
 					t.Fatalf("expected a clock step without a fault, got %v", err)
 				}
 
-				if b.active != tracked || tracked.faulted || tracked.expectedIPv4 != pinned || kernel.tableRemovals != 0 ||
+				if b.tunnels[vpnTestNS] != tracked || tracked.faulted || tracked.expectedIPv4 != pinned || kernel.tableRemovals != 0 ||
 					window.open || len(window.closed) != window.opened || b.sealed.firewall.drifted[vpnTestNS] {
 					t.Fatal("a clock step changed the tunnel, its pin or its firewall")
 				}
@@ -140,7 +140,7 @@ func TestManagedMultiProbeClockStepped(t *testing.T) {
 				t.Fatalf("expected a failure %v %q, got %v", tt.want, tt.text, err)
 			}
 
-			if b.active != nil || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 1 {
 				t.Fatal("a clock step on top of a failure kept the tunnel")
 			}
 		})

@@ -116,8 +116,13 @@ func TestConnectStopsWhenUnderlayCannotBeInstalled(t *testing.T) {
 func underlayListing(t *testing.T, endpoint string, mark uint32, policy string, extra ...string) []byte {
 	t.Helper()
 
+	return underlayListingFor(t, "egresslab_ul_00000000000000aa", endpoint, mark, policy, extra...)
+}
+
+func underlayListingFor(t *testing.T, table, endpoint string, mark uint32, policy string, extra ...string) []byte {
+	t.Helper()
+
 	addr := netip.MustParseAddrPort(endpoint)
-	table := "egresslab_ul_00000000000000aa"
 
 	objects := []string{
 		`{"metainfo": {"version": "1.0.6", "json_schema_version": 1}}`,

@@ -244,9 +244,9 @@ func (b *ManagedTunnelBackend) WithTrafficWindow(
 	b.sealed.manager.mu.Lock()
 	defer b.sealed.manager.mu.Unlock()
 
-	t := b.active
+	t := b.tunnels[namespace]
 
-	if t == nil || t.namespace != namespace || t.generation != generation || t.faulted || t.linkRemoved ||
+	if t == nil || t.generation != generation || t.faulted || t.linkRemoved ||
 		!expectedIP.IsValid() || t.expectedIPv4 != expectedIP {
 		return ErrManagedTunnelUncertain
 	}

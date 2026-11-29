@@ -112,8 +112,8 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		return ManagedProbeObservation{}, ErrManagedProbeUnavailable
 	}
 
-	t := b.active
-	if t == nil || t.namespace != namespace {
+	t := b.tunnels[namespace]
+	if t == nil {
 		return ManagedProbeObservation{}, ErrNoManagedTunnel
 	}
 

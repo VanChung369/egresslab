@@ -124,7 +124,7 @@ func TestManagedEgressProbe(t *testing.T) {
 					t.Fatalf("unexpected result: %+v %v", result, err)
 				}
 
-				if window.open || len(window.closed) != 1 || calls != 1 || b.active == nil || b.active.faulted {
+				if window.open || len(window.closed) != 1 || calls != 1 || b.tunnels[vpnTestNS] == nil || b.tunnels[vpnTestNS].faulted {
 					t.Fatal("invalid successful probe lifecycle")
 				}
 
@@ -154,7 +154,7 @@ func TestManagedEgressProbe(t *testing.T) {
 			}
 
 			if mode == "uncertain tunnel cleanup" {
-				if !errors.Is(err, ErrManagedTunnelUncertain) || b.active == nil || !b.active.faulted ||
+				if !errors.Is(err, ErrManagedTunnelUncertain) || b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted ||
 					kernel.tableRemovals != 0 {
 					t.Fatal("uncertain tunnel state forgotten")
 				}
@@ -162,7 +162,7 @@ func TestManagedEgressProbe(t *testing.T) {
 				return
 			}
 
-			if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 				t.Fatal("failed probe did not remove the tunnel")
 			}
 		})
@@ -196,7 +196,7 @@ func TestManagedEgressProbeRefusalsKeepTheTunnel(t *testing.T) {
 		t.Fatalf("cancelled probe: %v", err)
 	}
 
-	if b.active == nil || b.active.faulted || kernel.tableRemovals != 0 || window.opened != 0 {
+	if b.tunnels[vpnTestNS] == nil || b.tunnels[vpnTestNS].faulted || kernel.tableRemovals != 0 || window.opened != 0 {
 		t.Fatal("a refused probe changed the tunnel")
 	}
 }

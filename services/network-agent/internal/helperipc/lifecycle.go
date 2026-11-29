@@ -315,8 +315,8 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	intent := *req.Intent
 
 	if req.Operation == helperauth.OpCreateLab {
-		// The recovery gate would see the tunnel's own underlay table; until tunnels have their
-		// own registry, no lab is created while one exists.
+		// The create-lab gate (the sealed backend's) would see the tunnel's own underlay table, and
+		// the lifecycle keeps one tunnel slot: no lab is created while a tunnel exists.
 		if l.tunnelProfile != "" {
 			return LabInfo{}, errTunnelSlotBusy
 		}

@@ -353,7 +353,7 @@ func TestManagedMultiProbeNoAnswer(t *testing.T) {
 
 			b, kernel, window, pids := multiProbeFixture(t)
 			sources := testManagedHTTPSources(t)
-			tracked := b.active
+			tracked := b.tunnels[vpnTestNS]
 
 			if tt.mode == "worker left running" {
 				*pids = []string{"", "4242\n"}
@@ -398,7 +398,7 @@ func TestManagedMultiProbeNoAnswer(t *testing.T) {
 					t.Fatalf("expected a source without an answer, with its reason, got %v", err)
 				}
 
-				if b.active != tracked || tracked.faulted || kernel.tableRemovals != 0 || window.open ||
+				if b.tunnels[vpnTestNS] != tracked || tracked.faulted || kernel.tableRemovals != 0 || window.open ||
 					len(window.closed) != window.opened || b.sealed.firewall.drifted[vpnTestNS] {
 					t.Fatal("a source without an answer changed the tunnel or its firewall")
 				}
@@ -425,7 +425,7 @@ func TestManagedMultiProbeNoAnswer(t *testing.T) {
 				t.Fatalf("expected a failure %v %q, got %v", tt.want, tt.text, err)
 			}
 
-			if b.active != nil || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 1 {
 				t.Fatal("a failure on top of no answer kept the tunnel")
 			}
 		})

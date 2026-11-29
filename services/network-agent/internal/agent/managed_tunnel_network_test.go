@@ -128,7 +128,7 @@ func TestManagedNetworkRejectsDrift(t *testing.T) {
 				t.Fatalf("drift accepted: %v", err)
 			}
 
-			if b.active == nil || !b.active.faulted {
+			if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 				t.Fatal("network drift did not fault the tunnel")
 			}
 
@@ -136,7 +136,7 @@ func TestManagedNetworkRejectsDrift(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if b.active != nil || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 1 {
 				t.Fatal("cleanup incomplete")
 			}
 		})
@@ -177,7 +177,7 @@ func TestManagedNetworkReadbackRollback(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+	if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 		t.Fatal("rollback incomplete")
 	}
 }
@@ -190,8 +190,8 @@ func TestManagedNetworkMTU(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if b.active.network.mtu != 1280 || kernel.mtu != "1280" {
-			t.Fatalf("configured MTU not applied: %d, %q", b.active.network.mtu, kernel.mtu)
+		if b.tunnels[vpnTestNS].network.mtu != 1280 || kernel.mtu != "1280" {
+			t.Fatalf("configured MTU not applied: %d, %q", b.tunnels[vpnTestNS].network.mtu, kernel.mtu)
 		}
 	})
 
@@ -204,8 +204,8 @@ func TestManagedNetworkMTU(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if b.active.network.mtu != managedDefaultMTU || kernel.mtu != "1420" {
-			t.Fatalf("default MTU was not set explicitly: %d, %q", b.active.network.mtu, kernel.mtu)
+		if b.tunnels[vpnTestNS].network.mtu != managedDefaultMTU || kernel.mtu != "1420" {
+			t.Fatalf("default MTU was not set explicitly: %d, %q", b.tunnels[vpnTestNS].network.mtu, kernel.mtu)
 		}
 	})
 }

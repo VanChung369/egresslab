@@ -112,7 +112,7 @@ func TestManagedMultiProbeInterrupted(t *testing.T) {
 
 			b, kernel, window, pids := multiProbeFixture(t)
 			sources := testManagedHTTPSources(t)
-			tracked := b.active
+			tracked := b.tunnels[vpnTestNS]
 
 			pin := netip.MustParseAddr("8.8.4.4")
 			if tt.mode != "no pin" {
@@ -196,7 +196,7 @@ func TestManagedMultiProbeInterrupted(t *testing.T) {
 					t.Fatalf("expected a confirmed pin without a fault, got %v", err)
 				}
 
-				if b.active != tracked || tracked.faulted || tracked.expectedIPv4 != pin || kernel.tableRemovals != 0 ||
+				if b.tunnels[vpnTestNS] != tracked || tracked.faulted || tracked.expectedIPv4 != pin || kernel.tableRemovals != 0 ||
 					window.open || len(window.closed) != window.opened || b.sealed.firewall.drifted[vpnTestNS] {
 					t.Fatal("a confirmed pin changed the tunnel, its pin or its firewall")
 				}
@@ -223,7 +223,7 @@ func TestManagedMultiProbeInterrupted(t *testing.T) {
 				t.Fatalf("expected a failure %v %q, got %v", tt.want, tt.text, err)
 			}
 
-			if b.active != nil || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 1 {
 				t.Fatal("a failure kept the tunnel")
 			}
 		})

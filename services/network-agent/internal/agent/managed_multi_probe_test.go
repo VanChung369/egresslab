@@ -134,7 +134,7 @@ func TestManagedMultiProbeLifecycle(t *testing.T) {
 			b, kernel, window, pids := multiProbeFixture(t)
 			sources := testManagedHTTPSources(t)
 
-			tracked := b.active
+			tracked := b.tunnels[vpnTestNS]
 			if tracked == nil || tracked.generation == "" || tracked.expectedIPv4.IsValid() {
 				t.Fatal("invalid initial generation state")
 			}
@@ -243,7 +243,7 @@ func TestManagedMultiProbeLifecycle(t *testing.T) {
 					}
 				}
 
-				if window.open || len(window.closed) != 2 || b.active == nil || b.active.faulted {
+				if window.open || len(window.closed) != 2 || b.tunnels[vpnTestNS] == nil || b.tunnels[vpnTestNS].faulted {
 					t.Fatal("invalid successful lifecycle")
 				}
 
@@ -285,14 +285,14 @@ func TestManagedMultiProbeLifecycle(t *testing.T) {
 			}
 
 			if tt.mode == "uncertain rollback" {
-				if b.active == nil || !b.active.faulted || kernel.tableRemovals != 0 {
+				if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted || kernel.tableRemovals != 0 {
 					t.Fatal("uncertain tunnel state was forgotten")
 				}
 
 				return
 			}
 
-			if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 				t.Fatal("failed attempt did not remove the tunnel")
 			}
 		})
@@ -352,18 +352,18 @@ func TestManagedMultiProbeRefusals(t *testing.T) {
 		t.Fatalf("legacy probe ran on a multi-source backend: %v", err)
 	}
 
-	if b.active == nil || b.active.faulted || kernel.tableRemovals != 0 || window.opened != 0 || window.open {
+	if b.tunnels[vpnTestNS] == nil || b.tunnels[vpnTestNS].faulted || kernel.tableRemovals != 0 || window.opened != 0 || window.open {
 		t.Fatal("a refused attempt changed the tunnel")
 	}
 
-	b.active.faulted = true
+	b.tunnels[vpnTestNS].faulted = true
 
 	if _, err := b.ProbeConfiguredMulti(ctx, vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) ||
 		kernel.tableRemovals != 0 || window.opened != 0 {
 		t.Fatalf("multi-source probe of a faulted tunnel: %v", err)
 	}
 
-	b.active.faulted = false
+	b.tunnels[vpnTestNS].faulted = false
 
 	if err := b.Disconnect(ctx, vpnTestNS); err != nil {
 		t.Fatal(err)

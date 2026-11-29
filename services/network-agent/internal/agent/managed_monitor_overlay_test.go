@@ -524,7 +524,7 @@ func TestManagedMultiProbeWithOverlay(t *testing.T) {
 
 	t.Run("every window carries the overlay", func(t *testing.T) {
 		b, _, window, overlays, _ := setup(t)
-		generation := b.active.generation
+		generation := b.tunnels[vpnTestNS].generation
 
 		alive := 0
 		overlay := MonitorTrafficOverlay{UID: overlayCaptureUID, HealthUntil: time.Now().Add(time.Minute),
@@ -550,7 +550,7 @@ func TestManagedMultiProbeWithOverlay(t *testing.T) {
 		overlay := MonitorTrafficOverlay{UID: overlayCaptureUID, HealthUntil: time.Now().Add(time.Minute),
 			Alive: func() bool { calls++; return calls == 1 }}
 
-		if _, err := b.ProbeConfiguredMultiForGenerationWithOverlay(ctx, vpnTestNS, b.active.generation, overlay); err != nil ||
+		if _, err := b.ProbeConfiguredMultiForGenerationWithOverlay(ctx, vpnTestNS, b.tunnels[vpnTestNS].generation, overlay); err != nil ||
 			len(*overlays) != 2 || (*overlays)[0] == "" || (*overlays)[1] != "" {
 			t.Fatalf("overlay outlived its streams: %v %q", err, *overlays)
 		}
@@ -558,7 +558,7 @@ func TestManagedMultiProbeWithOverlay(t *testing.T) {
 
 	t.Run("IP drift stops at the first source and faults", func(t *testing.T) {
 		b, _, window, overlays, observedIP := setup(t)
-		tracked := b.active
+		tracked := b.tunnels[vpnTestNS]
 
 		if _, err := b.ProbeConfiguredMulti(ctx, vpnTestNS); err != nil || !tracked.expectedIPv4.IsValid() {
 			t.Fatalf("pin failed: %v", err)

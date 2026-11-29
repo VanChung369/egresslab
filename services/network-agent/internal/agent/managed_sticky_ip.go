@@ -36,8 +36,8 @@ func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string
 		return "", ErrManagedProbeUnavailable
 	}
 
-	t := b.active
-	if t == nil || t.namespace != namespace {
+	t := b.tunnels[namespace]
+	if t == nil {
 		return "", ErrNoManagedTunnel
 	}
 
@@ -50,10 +50,10 @@ func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string
 
 // acceptStickyConsensusLocked pins the generation's expected IPv4 at its first complete
 // verification, and requires every later one to match it; the pin is never replaced. It takes
-// only consensus from the current attempt on the active tunnel, and activates nothing. The caller
-// must hold manager.mu.
+// only consensus from the current attempt on its namespace's tracked tunnel, and activates nothing.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) acceptStickyConsensusLocked(t *managedTunnel, consensus managedProbeConsensus) error {
-	if t == nil || b.active != t || t.generation == "" || t.faulted || t.linkRemoved {
+	if t == nil || b.tunnels[t.namespace] != t || t.generation == "" || t.faulted || t.linkRemoved {
 		return ErrManagedTunnelUncertain
 	}
 

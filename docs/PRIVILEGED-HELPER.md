@@ -790,8 +790,9 @@ sealed topology, and `DeleteLab` removes the tunnel before the namespace. In hel
 
 - `tunnel_configured` means a configured WireGuard link, nothing more. `network_ready` stays false.
 - One tunnel, or one unfinished attempt, per helper. While it exists, `CreateLab` and every
-  `ConnectTunnel` get `LAB_BUSY`; it clears only with `Disconnect` or `DeleteLab`. (The recovery
-  gate would otherwise see the tunnel's own underlay table.)
+  `ConnectTunnel` get `LAB_BUSY`; it clears only with `Disconnect` or `DeleteLab`. (The create-lab
+  gate would otherwise see the tunnel's own underlay table. The backend keeps a tunnel registry
+  since Step 39.1, but the lifecycle still has one tunnel slot; see "Tunnel registry".)
 - Busy, faulted and uncertain-state refusals come before the capability is consumed. It is
   consumed just before the kernel work.
 - A stage the vault does not hold (replaced, revoked, another profile's) gets `STAGE_NOT_FOUND`;
@@ -822,34 +823,41 @@ Step 27B.3 on).
 ## Managed tunnel backend
 
 `agent.ManagedTunnelBackend` (Step 27B.1) brings a staged config up as `wg0` in a sealed lab. It
-shares the sealed lab backend's namespace manager and firewall, and holds at most one tunnel. The
-helper calls it only from the signed tunnel lifecycle above (`ConnectStage`, `VerifyConfigured`,
-and `CleanupStage`, which removes whatever it tracks for a namespace). It checks no capability
-itself, so it must never be wired to the HTTP agent.
+shares the sealed lab backend's namespace manager and firewall. Since Step 39.1 it tracks its
+tunnels by lab namespace, at most one each (see "Tunnel registry"); the helper still connects only
+one. The helper calls it only from the signed tunnel lifecycle above (`ConnectStage`,
+`VerifyConfigured`, and `CleanupStage`, which removes whatever it tracks for a namespace). It checks
+no capability itself, so it must never be wired to the HTTP agent.
 
 `ConnectStage(profile, namespace, stage)` proceeds only when each check passes, in this order:
 
 1. The vault lends the config for the exact profile and current stage (see "Managed WireGuard
    vault").
-2. The recovery gate and kernel check pass (`Preflight`).
+2. The recovery gate and kernel check pass. This is the backend's own `Preflight`: the sealed
+   lab's gate, except that the underlay tables of its tracked tunnels are not leftovers (see
+   "Tunnel registry").
 3. The config is a full IPv4 tunnel, and the endpoint a unicast IPv4 literal or a DNS name
    outside local and reserved domains (a static check: nothing is resolved yet).
-4. No tunnel is tracked and the lab holds only `lo`.
+4. No tunnel is tracked in this namespace and the lab holds only `lo`.
 5. The lab firewall matches both the session baseline and the intended sealed policy (the rules
    written out in `sealed_policy.go`, not the state read back after sealing). A mismatch marks the
    lab drifted. An nft version that prints the same rules differently is refused as well, and so
    is a table with any flags (a `dormant` table still lists its rules but enforces none). The
    lab's IPv6 switches for `default` and `lo` read `1` (see "IPv6 isolation").
-6. No `egwg*` link and no managed alias exists in the VM namespace.
+6. No `egwg*` link and no managed alias exists in the VM namespace, not even the stuck link of a
+   tracked tunnel.
 7. A DNS name is resolved once and one IPv4 address is pinned (see "Endpoint resolution"). A
-   failed or refused lookup stops here, before any kernel change.
+   failed or refused lookup stops here, before any kernel change. Then a random link name is
+   drawn; the fwmark derived from it must be free (see "Tunnel registry").
 8. The expected peer state is written down from the vault config alone: the interface public key
    (`wg pubkey`, the private key on stdin), the peer key, the pinned IPv4 endpoint and port, and
    the keepalive. A key that cannot be derived, or equals the peer's, stops here. So is the
    expected network state: the planned IPv4 addresses (distinct unicast prefixes) and the MTU
    (the config's, or 1420).
-9. The root underlay table is installed. Then the link is created with an alias
-   `egresslab-managed:<namespace>:<link>`, moved into the lab and renamed `wg0`. Its name, alias
+9. Every other tracked tunnel's underlay install was confirmed, and its table still reads back
+   exactly that tunnel's policy. Then the root underlay table is installed, and the link is
+   created with an alias `egresslab-managed:<namespace>:<link>`, moved into the lab and renamed
+   `wg0`. Its name, alias
    and kind (`wireguard`) are read back, and IPv6 is disabled on it and read back while it is
    still down.
 10. After the fwmark and private key are set, and before any peer exists, the lab firewall, the
@@ -870,10 +878,52 @@ What the backend guarantees:
 - A failed connect is rolled back: link first, confirmed gone by a fresh inventory, then the
   underlay table. If the removal cannot be proven (the link vanished on its own, a deletion
   failed, the underlay install failed), the table is kept and the tunnel stays tracked as faulted.
-  New tunnels are then refused until `Disconnect` succeeds or the helper restarts and recovery is
-  done by hand.
+  A new tunnel in that namespace is then refused until `Disconnect` succeeds or the helper
+  restarts and recovery is done by hand. In other namespaces a new tunnel is refused too while the
+  stuck link is in the VM namespace (step 6) or the table's install was never confirmed (step 9).
 - `VerifyConfigured` re-reads the link, firewall, IPv6 switches, underlay, peer and network; a
   failure faults the tunnel, and a later correct readback does not clear the fault.
+
+**Tunnel registry (Step 39.1, 2026-11-29).** The backend keeps its tunnels in a map keyed by lab
+namespace, the first step towards several tunnels in one runtime. Only the backend changed: the
+helper's lifecycle keeps one tunnel slot, so nothing reachable over IPC behaves differently.
+
+- One tunnel per namespace. Every operation looks its tunnel up by namespace, so a verify, probe,
+  traffic window, disconnect or failed connect in one lab faults and removes nothing of another.
+  A connect does read the other tunnels' tables (step 9), and refuses when one does not read back.
+- A tunnel records its fwmark and underlay table before the first kernel change, and stays
+  tracked, faulted or not, until its link and table are confirmed gone. Only then is the mark free.
+- A connect draws up to 8 random link names. The mark must differ from every tracked tunnel's,
+  faulted ones included: a tunnel whose link is gone but whose table removal failed still holds
+  its mark. Otherwise the connect stops with `ErrTunnelMarkUnavailable` before any kernel change.
+  Two tunnels sharing a mark would each be dropped by the other's table, so the underlay install
+  also refuses a mark or table already recorded for another namespace.
+- The backend's `Preflight` does not count a table as a leftover only when all of these hold:
+  - it is in state `underlay_kept`, so its namespace is present;
+  - it equals a tracked tunnel's table;
+  - that tunnel's install was confirmed with the same mark;
+  - the namespace is still owned.
+  Every other table blocks: one without a tracked tunnel, one whose install was never confirmed,
+  and one whose namespace is gone.
+- The preflight scans before the connect takes `manager.mu`, and it judges tables by name. Under
+  the lock, just before its first kernel change, the connect therefore checks the other tracked
+  tunnels again (step 9). A failed install of this helper that ended after the scan, or a table
+  replaced under a known name before that check, stops it with `ErrRecoveryRequired`. The other
+  tunnel is not faulted for it; its own next verification finds a changed table.
+- These checks see moments, like every readback here, and are no defence against root. A
+  firewall reload that changes a table after the check, or a table some other process adds after
+  the preflight's scan, is not seen at connect time.
+- The other way round, a tunnel that disconnects cleanly between the preflight's scan and its
+  ownership check leaves a scanned table that no tracked tunnel claims, so that preflight refuses
+  once. The helper's lifecycle runs one operation at a time, so this cannot happen through IPC
+  today.
+- The helper's create-lab gate is still the sealed backend's, which counts every table.
+- `CleanupStage` returns nil for an owned namespace where nothing is tracked, whatever other
+  namespaces hold; a namespace no longer owned is still refused. It used to refuse when the one
+  tracked tunnel was in another namespace. The lifecycle
+  calls it only for the lab that holds its tunnel slot.
+- Still one at a time: `manager.mu` serializes every operation on every tunnel, and a traffic
+  window holds it for its whole run. Separate locks per profile come later (Step 38.3).
 
 **Peer verification.** Each property is read on its own with `wg show wg0 <property>`, never with
 `showconf` or `dump`, which print the private and preshared keys, and compared exactly with the
@@ -948,14 +998,21 @@ table created.
 
 Known gaps:
 
-- One tunnel per helper (see "Signed tunnel lifecycle"); more need a tunnel registry that the
-  recovery gate understands.
+- One tunnel per helper (see "Signed tunnel lifecycle"). The backend registry and its preflight
+  exist (Step 39.1). Still missing:
+  - the lifecycle's state per profile: tunnel slot, evidence, candidate, lease, monitor and proxy
+    plane;
+  - a create-lab gate that knows the registry;
+  - locks finer than `manager.mu`.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
 - If `ip link del` removes the link but reports an error (a timeout), or the inventory after it
   fails, later `Disconnect` calls find no link and stay uncertain: the table is kept until the
   operator recovers by hand.
+- Likewise, if `nft delete table` removes the table but reports an error, every retry fails on the
+  missing table. The tunnel stays tracked with its mark, and since the table no longer reads back,
+  the step-9 check refuses new tunnels in every lab until the helper restarts.
 - A failed endpoint lookup faults the lab and reads `STATE_UNCERTAIN`, although nothing was
   changed: delete the lab and create a new one (no helper restart is needed). The helper log
   names the cause.
@@ -969,6 +1026,8 @@ Known gaps:
 - The underlay policy is installed before the tunnel link exists. It is removed only after the
   link is gone (`VPNEgressLab.Disconnect`); the managed tunnel backend also requires that it
   deleted the link itself and that a fresh inventory confirms it.
+- No two tunnels of one helper share a fwmark or an underlay table. A table passes the managed
+  tunnel backend's preflight only while its tunnel is tracked and its install confirmed.
 - Sticky IP: an active profile observed on a different IP is cut off, and the active lease is kept.
 - `network_ready` stays `false` until a real egress check passes for the exact profile.
 - Every request and its result is appended to an audit log (`0600`). The log never contains secrets.

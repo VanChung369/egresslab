@@ -27,7 +27,7 @@ func TestManagedPeerRejectsUnexpectedInitialState(t *testing.T) {
 				t.Fatal("peer configured after failed verification")
 			}
 
-			if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 				t.Fatal("rollback incomplete")
 			}
 		})
@@ -63,7 +63,7 @@ func TestManagedPeerRejectsDrift(t *testing.T) {
 				t.Fatalf("drift accepted: %v", err)
 			}
 
-			if b.active == nil || !b.active.faulted {
+			if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 				t.Fatal("tunnel not marked faulted")
 			}
 
@@ -78,7 +78,7 @@ func TestManagedPeerRejectsDrift(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if b.active != nil || kernel.tableRemovals != 1 {
+			if b.tunnels[vpnTestNS] != nil || kernel.tableRemovals != 1 {
 				t.Fatal("cleanup incomplete")
 			}
 		})
@@ -93,7 +93,7 @@ func TestManagedPeerRollsBackInvalidEndpoint(t *testing.T) {
 		t.Fatalf("invalid endpoint accepted: %v", err)
 	}
 
-	if kernel.peerCalls != 1 || b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+	if kernel.peerCalls != 1 || b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 		t.Fatal("connection rollback incomplete")
 	}
 }
@@ -112,7 +112,7 @@ func TestManagedPeerReadbackFailure(t *testing.T) {
 		t.Fatalf("readback failure ignored: %v", err)
 	}
 
-	if b.active == nil || !b.active.faulted {
+	if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 		t.Fatal("tunnel fault not retained")
 	}
 }
@@ -126,7 +126,7 @@ func TestManagedPeerKeepaliveDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if b.active.peer.keepalive != 0 {
+	if b.tunnels[vpnTestNS].peer.keepalive != 0 {
 		t.Fatal("incorrect keepalive policy")
 	}
 }

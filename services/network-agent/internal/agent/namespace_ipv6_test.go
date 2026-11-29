@@ -204,7 +204,7 @@ func TestManagedTunnelIPv6Isolation(t *testing.T) {
 		t.Fatalf("IPv6 drift accepted: %v", err)
 	}
 
-	if b.active == nil || !b.active.faulted {
+	if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 		t.Fatal("tunnel was not marked faulted")
 	}
 
@@ -252,7 +252,7 @@ func TestManagedTunnelIPv6WriteFailureRollback(t *testing.T) {
 		t.Fatal("peer configured without IPv6 isolation")
 	}
 
-	if b.active != nil || kernel.name != "" || kernel.tableRemovals != 1 {
+	if b.tunnels[vpnTestNS] != nil || kernel.name != "" || kernel.tableRemovals != 1 {
 		t.Fatal("rollback incomplete")
 	}
 }
@@ -271,7 +271,7 @@ func TestManagedTunnelIPv6ReadFailure(t *testing.T) {
 		t.Fatalf("readback failure accepted: %v", err)
 	}
 
-	if b.active == nil || !b.active.faulted {
+	if b.tunnels[vpnTestNS] == nil || !b.tunnels[vpnTestNS].faulted {
 		t.Fatal("fault not retained")
 	}
 }
