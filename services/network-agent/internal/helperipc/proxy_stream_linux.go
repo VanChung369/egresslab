@@ -70,26 +70,34 @@ func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
 	return nil
 }
 
-// authorizeProxyRequestLocked binds the consumed request to the prepared lease of this helper epoch,
-// the plane's reservation and fresh monitoring health. The caller holds l.mu, inside a traffic
-// window.
-func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, reservationID string) (netip.AddrPort, error) {
+// authorizeProxyRequestLocked binds the consumed request to the keeper's own attempt and plane, the
+// prepared lease of this helper epoch and fresh monitoring health. The caller holds l.mu, inside a
+// traffic window.
+func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, plane *proxyPlane, req Request,
+	k proxyKeeper) (netip.AddrPort, error) {
 	v := k.verifier
-	destination, _ := req.Intent.ProxyDestination()
-	p := l.tunnelStates.current().preparedLease
+
+	if state == nil || plane == nil || req.Intent == nil || req.Capability == nil || v == nil {
+		return netip.AddrPort{}, errLabAuthorization
+	}
 
 	// Consumed on arrival: it must still be unexpired now, by a clock that is not behind.
-	if !v.Unexpired(*req.Capability) {
+	if !v.Unexpired(*req.Capability) || req.Capability.Claims.Intent != *req.Intent {
 		return netip.AddrPort{}, errLabAuthorization
 	}
 
-	if l.closed || l.blockCreation || p == nil || p.info.ReservationID != reservationID || !p.monitor.fresh(time.Now()) {
+	if l.closed || l.blockCreation || state.proxyPlane.Load() != plane || plane.ctx.Err() != nil ||
+		plane.uid != k.uid || !plane.matchesProxyIntent(*req.Intent) {
 		return netip.AddrPort{}, errLabAuthorization
 	}
 
-	lab, exists := l.labs.get(p.info.ProfileID)
-	if !exists || lab.Namespace != p.info.Namespace || lab.State != LabTunnelConfigured ||
-		l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
+	p := state.preparedLease
+	if p == nil || !p.monitor.fresh(time.Now()) || !plane.matchesPreparedLease(p) {
+		return netip.AddrPort{}, errLabAuthorization
+	}
+
+	lab, err := l.preparedOwnerLocked(state, p)
+	if err != nil || lab.State != LabTunnelConfigured || state.candidateGenerationContradicted || !p.info.valid() {
 		return netip.AddrPort{}, errLabUncertain
 	}
 
@@ -98,13 +106,8 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, r
 		return netip.AddrPort{}, errLabAuthorization
 	}
 
-	binding, err := prepareLeaseIntent(p.info.CandidateInfo, p.info.AuthorityID, p.info.ReservationID)
-	if err != nil {
-		return netip.AddrPort{}, errLabAuthorization
-	}
-
-	expected, err := helperauth.NewOpenProxyStreamIntent(binding, destination)
-	if err != nil || *req.Intent != expected {
+	destination, ok := req.Intent.ProxyDestination()
+	if !ok {
 		return netip.AddrPort{}, errLabAuthorization
 	}
 
@@ -117,16 +120,34 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, r
 }
 
 // joinProxyPlane queues r on the plane of its reservation, starting the plane and its keeper when
-// there is none. A running keeper holds the lock, so joining it never takes the lock; without one,
-// the lock is held at most by a short operation such as a monitor check, or by a keeper that another
-// first request just started.
+// there is none. A request for another binding never reaches a queue. A running keeper holds the
+// lock, so joining it never takes the lock; without one, the lock is held at most by a short
+// operation such as a monitor check, or by a keeper that another first request just started.
 func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k proxyKeeper) (*proxyPlane, error) {
-	reservationID := r.req.Intent.ReservationID
+	if r == nil || r.req.Intent == nil {
+		return nil, errLabInvalid
+	}
+
+	intent := *r.req.Intent
 	deadline := time.Now().Add(proxyPreemptWait)
 
 	for {
-		if plane := l.tunnelStates.current().proxyPlane.Load(); plane != nil && plane.reservationID == reservationID && plane.submit(r) {
-			return plane, nil
+		if ctx.Err() != nil || r.ctx.Err() != nil {
+			return nil, errLabBusy
+		}
+
+		// Without the lock: the published plane's binding is immutable. Before the barrier, which a
+		// release of another reservation may raise for a moment.
+		if state := l.tunnelStates.active.Load(); state != nil {
+			if plane := state.proxyPlane.Load(); plane != nil && plane.ctx.Err() == nil {
+				if !plane.matchesProxyIntent(intent) || plane.uid != k.uid {
+					return nil, errLabAuthorization
+				}
+
+				if plane.submit(r) {
+					return plane, nil
+				}
+			}
 		}
 
 		// A release is waiting for the lock: no new plane may take it first.
@@ -152,8 +173,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 		}
 	}
 
-	plane, created, err := l.joinProxyPlaneLocked(ctx, r, k.uid)
-	state := l.tunnelStates.current() // the state the plane was stored in
+	state, plane, created, err := l.joinProxyPlaneLocked(ctx, r, k.uid)
 	l.mu.Unlock()
 
 	// Started after the unlock, so its first window does not find the lock taken.
@@ -164,43 +184,84 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	return plane, err
 }
 
-func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest, uid uint32) (*proxyPlane, bool, error) {
-	reservationID := r.req.Intent.ReservationID
-	p := l.tunnelStates.current().preparedLease
-
-	if l.proxyHalt.Load() > 0 {
-		return nil, false, errLabBusy
+// joinProxyPlaneLocked finds the state by the request's profile and refuses any other binding before
+// it touches a plane. It returns the state the plane is stored in. The caller holds l.mu.
+func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest, uid uint32) (*profileTunnelState,
+	*proxyPlane, bool, error) {
+	if r == nil || r.req.Intent == nil || uid == 0 || uid == ^uint32(0) {
+		return nil, nil, false, errLabInvalid
 	}
 
-	if l.closed || l.blockCreation || p == nil || p.info.ReservationID != reservationID || !p.monitor.fresh(time.Now()) {
-		return nil, false, errLabAuthorization
+	if l.proxyHalt.Load() > 0 || ctx.Err() != nil || r.ctx.Err() != nil {
+		return nil, nil, false, errLabBusy
+	}
+
+	if l.closed || l.blockCreation {
+		return nil, nil, false, errLabAuthorization
+	}
+
+	intent := *r.req.Intent
+
+	active, err := l.tunnelStates.singleStateLocked()
+	if err != nil {
+		return nil, nil, false, l.containPreparedOwnershipLocked()
+	}
+
+	state, exists := l.tunnelStates.getLocked(intent.ProfileID)
+	if !exists || state == nil || state != active {
+		return nil, nil, false, errLabAuthorization
+	}
+
+	p := state.preparedLease
+	if p == nil || !p.monitor.fresh(time.Now()) {
+		return nil, nil, false, errLabAuthorization
+	}
+
+	lab, err := l.preparedOwnerLocked(state, p)
+	if err != nil {
+		return nil, nil, false, l.refusePreparedOwnerLocked(state, err)
+	}
+
+	if lab.State != LabTunnelConfigured || state.candidateGenerationContradicted || !p.info.valid() {
+		return nil, nil, false, errLabUncertain
 	}
 
 	revocation, err := preparedRevocationIntent(p)
 	if err != nil {
-		return nil, false, errLabUncertain
+		return nil, nil, false, errLabUncertain
 	}
 
-	if plane := l.tunnelStates.current().proxyPlane.Load(); plane != nil {
-		if plane.reservationID == reservationID && plane.submit(r) {
-			return plane, false, nil
+	if !matchesProxyBinding(revocation, intent) {
+		return nil, nil, false, errLabAuthorization
+	}
+
+	if plane := state.proxyPlane.Load(); plane != nil {
+		// A plane in this state always serves its lease.
+		if !plane.matchesPreparedLease(p) || plane.uid != uid {
+			return nil, nil, false, errLabUncertain
 		}
 
-		// Ending, or left from another reservation.
+		if plane.submit(r) {
+			return state, plane, false, nil
+		}
+
+		// Ending.
 		plane.close(errLabAuthorization)
 	}
 
-	plane := newProxyPlane(ctx, p.info.ProfileID, reservationID)
+	plane := newProxyPlane(ctx, p.info.ProfileID, p.info.ReservationID)
 	plane.uid = uid
 	plane.revocationIntent = revocation
 
 	if !plane.submit(r) {
-		return nil, false, errLabBusy
+		plane.close(errLabBusy)
+		return nil, nil, false, errLabBusy
 	}
 
-	l.tunnelStates.current().proxyPlane.Store(plane)
+	// Published only once its binding is complete.
+	state.proxyPlane.Store(plane)
 
-	return plane, true, nil
+	return state, plane, true, nil
 }
 
 // runProxyPlane chains traffic windows while the plane has streams or requests. A window that the
@@ -215,7 +276,7 @@ func (l *LabLifecycle) runProxyPlane(state *profileTunnelState, plane *proxyPlan
 
 	for plane.ctx.Err() == nil && !plane.retireIfIdle() {
 		err := l.withProfileTrafficWindow(plane.parent, state, plane, k.uid, func(windowCtx context.Context) error {
-			return l.holdProxyWindowLocked(windowCtx, plane, k)
+			return l.holdProxyWindowLocked(windowCtx, state, plane, k)
 		})
 
 		if err != nil && !errors.Is(err, errLabBusy) {
@@ -247,7 +308,8 @@ func (l *LabLifecycle) runProxyPlane(state *profileTunnelState, plane *proxyPlan
 // nothing left, and only after every dial it started has finished: no dial outlives its window, and
 // a dial admitted late may keep the window past the hold, never past its deadline. It never returns a
 // stream's own failure, which would fault the tunnel.
-func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, plane *proxyPlane, k proxyKeeper) error {
+func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, state *profileTunnelState, plane *proxyPlane,
+	k proxyKeeper) error {
 	deadline, ok := windowCtx.Deadline()
 	if !ok {
 		return errLabUncertain
@@ -283,7 +345,7 @@ func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, plane *p
 				continue
 			}
 
-			destination, err := l.authorizeProxyRequestLocked(r.req, k, plane.reservationID)
+			destination, err := l.authorizeProxyRequestLocked(state, plane, r.req, k)
 			if err != nil {
 				plane.finish(r, proxyAdmission{err: err})
 				continue

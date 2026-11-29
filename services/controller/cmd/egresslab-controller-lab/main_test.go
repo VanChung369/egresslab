@@ -359,6 +359,22 @@ func (h *harness) run(args ...string) error {
 	return run(args, h.deps())
 }
 
+// runAside runs a command from a goroutine other than the test's, such as a fake runtime's hook in
+// a serving endpoint: it shares neither h.out nor the reached counter with the test's own runs.
+func (h *harness) runAside(args ...string) error {
+	d := h.deps()
+	d.stdout = io.Discard
+	d.newRuntime = func(_ string, opts labruntime.Options) (labruntime.RuntimeProvider, error) {
+		if rt, ok := h.runtimes[opts.WSLDistro]; ok {
+			return rt, nil
+		}
+
+		return nil, errors.New("no such fake runtime")
+	}
+
+	return run(args, d)
+}
+
 func (h *harness) deps() deps {
 	return deps{
 		openKeys: func(string) (keystore.KeyStore, error) { return h.keys, nil },

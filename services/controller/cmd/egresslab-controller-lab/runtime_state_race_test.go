@@ -310,7 +310,7 @@ func TestServeEndpointRecoveryHoldsTheBinding(t *testing.T) {
 				e.rt.mu.Lock()
 				e.rt.onHelperInfo = func(int) {
 					e.rt.onHelperInfo = nil
-					meanwhile = e.run("-approve", "-wsl-distro", "Ubuntu-A", "unbind-profile", e.profile.ID)
+					meanwhile = e.runAside("-approve", "-wsl-distro", "Ubuntu-A", "unbind-profile", e.profile.ID)
 				}
 				e.rt.mu.Unlock()
 			}

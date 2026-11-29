@@ -339,6 +339,32 @@ func (p *proxyPlane) matchesPreparedLease(lease *preparedEgressLease) bool {
 	return err == nil && p.revocationIntent == expected
 }
 
+// matchesProxyBinding: requested is a stream of exactly the reservation that revocation releases.
+// Both carry the whole generation-bound binding; they differ only in operation and destination.
+func matchesProxyBinding(revocation, requested helperauth.Intent) bool {
+	if revocation.Operation != helperauth.OpRevokeEgressLease {
+		return false
+	}
+
+	destination, ok := requested.ProxyDestination()
+	if !ok {
+		return false
+	}
+
+	binding := revocation
+	binding.Operation = helperauth.OpPrepareEgressLease
+
+	expected, err := helperauth.NewOpenProxyStreamIntent(binding, destination)
+
+	return err == nil && expected == requested
+}
+
+// matchesProxyIntent reads only the plane's immutable binding, so it needs no lock.
+func (p *proxyPlane) matchesProxyIntent(intent helperauth.Intent) bool {
+	return p != nil && p.profileID == intent.ProfileID && p.reservationID == intent.ReservationID &&
+		matchesProxyBinding(p.revocationIntent, intent)
+}
+
 // lockPreemptingProxyStreams takes the lifecycle lock for a release. The streams' keeper holds the
 // lock through its chained traffic windows almost all the time, so an already authorized release
 // (its capability checked, not yet consumed) of the streams' own reservation cancels the plane

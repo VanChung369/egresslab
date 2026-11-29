@@ -2225,6 +2225,40 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Linux tests and the race detector after the soak (2026-11-29)
+
+Run in WSL as a normal user, once the third soak run had ended and torn down, on the tree of Step 40.1.3D:
+- network-agent: `go test ./...` and `go test -race ./...` pass. That includes the Linux-only tests that had only compiled since the tunnel registry (Step 39.1), among them the release tests `TestProxyStreamRefusedWhileReleaseWaits` and `TestProxyStreamClosedByRelease`.
+- controller: `go test ./...` passes. `-race` found a race in a test, `TestServeEndpointRecoveryHoldsTheBinding`. A fake runtime's hook ran `unbind-profile` through the harness from the supervisor's goroutine, while the test goroutine used the same harness; both wrote its output buffer. The hook now uses `runAside`, with its own output and runtime lookup, and the package passes `-race` 3 runs in a row.
+- So the lock tests of the binding and credentials locks (`TestLockProfileBinding`, `TestLockProfileRecovery`, `TestEndpointCredentialsConcurrentFirstLoads`, the binding race tests) now ran on Linux, through `flock`. On macOS that code has still only compiled.
+- Not run: the opt-in real-kernel test of two tunnels (`EGRESSLAB_TEST_REAL_KERNEL=1`, as root).
+
+### Profile-aware proxy admission (Step 40.1.3D, 2026-11-29)
+
+- **Admission by binding.**
+  - A stream request must name exactly the prepared lease's binding: profile, namespace, generation, reservation, authority, runtime, egress address and nonces. `matchesProxyBinding` rebuilds that binding from the plane's revocation intent; `NewRevokeEgressLeaseIntent` changes only the operation.
+  - The lock-free fast path refuses another binding, or another UID, before any queue, instead of falling through to the locked path. It reads only the published plane's immutable fields.
+  - The locked path finds the state by the request's profile, refuses another binding before it touches a plane, and refuses (`STATE_UNCERTAIN`) a plane in the state that does not serve its lease. Before, it closed a plane of another reservation and started a new one.
+  - A plane in a state always serves that state's lease: a new lease comes with a new state, or after its plane was swapped out.
+- **The keeper's chain.** `authorizeProxyRequestLocked(state, plane, req, k)`, `holdProxyWindowLocked` and `runProxyPlane` carry the keeper's own state and plane. A dial is authorized only for the state's current, uncancelled plane, of the keeper's UID, matching both the request and the lease, with the capability's intent equal to the request's.
+- `proxy_stream_linux.go` no longer calls `current()`. Two uses are left: the release's preemption, and the multi-probe policy.
+- **Codex, 1 finding and 3 test gaps, all fixed.**
+  - The plan checked the release barrier before the fast path. A release of another reservation raises it for a moment when it first finds no plane, so a valid stream of the newly published plane got `LAB_BUSY`, its capability already consumed. The fast path comes first again, as before this step.
+  - The tests ran the fast path with the lock free, never with the barrier up, and never offered a valid request to a closing plane or to one not serving the lease.
+- **Tests** (`profile_proxy_linux_test.go`, Linux, no root):
+  - with the lock held, as a keeper holds it, requests for another profile, namespace, generation, reservation, authority, egress address or UID are refused before the queue and leave the plane alone, while the right binding joins, even with the release barrier up;
+  - the locked path refuses another binding with and without a plane, and another UID, replaces a closing plane, and refuses a plane that does not serve the lease;
+  - a stale plane authorizes no dial, and the current one does.
+  - In WSL: the new tests passed 20 runs in a row, the proxy stream and gate tests 3, and `helperipc` `-race`. On Windows: `go test ./...`, and `go vet` for Linux, Windows and macOS.
+- **Mutations, 8 caught** (run in WSL):
+  - a fast path checking only the reservation;
+  - the barrier checked before the fast path, the Codex finding;
+  - no barrier before the lock;
+  - no binding check on the locked path;
+  - a plane not serving the lease replaced;
+  - a stale plane authorizing a dial;
+  - the UID ignored on either path. The fast-path UID mutation survived the first run, and the UID cases were added for it.
+
 ### Profile-aware monitor and traffic gate (Step 40.1.3C, 2026-11-29)
 
 - **Monitor.**
@@ -2505,6 +2539,33 @@ Second run, planned for 24 hours, on 2026-11-28 with the user's approval:
   - the journal went from 18561 to 21914 bytes.
 
 Since this run, the helper log counts include `pin_confirmed`: soft checks where the other source confirmed the pin after an `HTTPS_TLS_INTERRUPTED` cut. A run with the new runtime is the way to see one.
+
+Third run, 24 hours, on 2026-11-28 with the user's approval:
+- Setup: the runtime and the controller both built from `c5b661f`, `-recover-attempts 5`, no injected fault. It ran 2026-11-28 16:19 to 2026-11-29 16:19 and ended on its own (`completed`).
+- One natural fault, at 06:34:
+  - `cloudflare_trace` gave no answer (`HTTPS_NO_ANSWER`, tunnel unchanged) for about 34 s from 06:33:26, then the health expired and the monitor faulted the lab.
+  - Attempt 1 found no fresh evidence; attempt 2 replaced the route at the same address about 06:35:17, using 2 attempts of 5.
+  - New connections were refused for those 77 s; none left from another address.
+- Requests: 5557 of 5564 at the reserved address, none elsewhere.
+  - Median 4.7 s, 95th percentile 9.8 s, maximum 17.7 s.
+  - The 7 failures were all curl 97: 6 during the fault, and 1 at 23:29, where the helper's dial got `DESTINATION_UNREACHABLE`.
+  - The controller logged that dial failure as `RUNTIME_UNAVAILABLE: helper refused the proxy stream`, the code the DNS cache drops an answer on (see "Endpoint credentials, HTTP CONNECT and a DNS cache").
+- Helper log: 4015 healthy checks, 98 soft checks, 1 monitor fault, no traffic window fault, no authorization pause, `pin_confirmed` 0.
+  - Of the soft checks, 92 were clock steps, all before 23:45. 5 were `cloudflare_trace` without an answer, from 06:33:26 up to the fault. 1 was an incomplete reply from `ident_me` (`HTTPS_REPLY_INCOMPLETE`) at 14:59 on 2026-11-29, renewed before the health ran out.
+  - No TLS handshake was cut, so the pin confirmation never ran.
+- The clock stepped 1217 times (+0.40 to +3.73 s, 726 over 1 s). From 23:45 no step cost a soft check.
+- Stream ends: 11139 closed by both sides, 35 download resets, 4 download timeouts, 3 clients gone, 1 closed by the fault.
+  - The 2 KB/s download ended with curl 56 about every 40 minutes. The helper logged `download: connection reset` about 32 minutes into each, from the destination's side. curl ended some 6 minutes later, once the buffered data (about 800 KB at 2 KB/s) had drained.
+- Resources:
+  - the helper: RSS 11.7 to 13.3 MB, 13 to 17 threads, 9 to 27 fds;
+  - the controller: 213 to 321 handles, at about 300 to 316 for the last 20 hours; 14 to 23 threads; working set 17 to 55 MB;
+  - no growth over the day.
+- A heavy test load on the host (mutation runs and reviews, 09:35 to 10:05 on 2026-11-29) brought no fault.
+- Teardown:
+  - release with `generation_retired: true`, the lab deleted, the endpoint deleted, the helper stopped;
+  - nothing was left;
+  - the journal went from 21914 to 25268 bytes.
+- The authority's `state.json` was unchanged, and `runtimes.json` kept its one runtime and one binding, without a lab record after the delete.
 
 ## Security Notes
 

@@ -1,0 +1,203 @@
+//go:build linux
+
+package helperipc
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"testing"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
+)
+
+func profileProxyBinding(t *testing.T, lease PreparedLeaseInfo) helperauth.Intent {
+	t.Helper()
+
+	binding, err := prepareLeaseIntent(lease.CandidateInfo, lease.AuthorityID, lease.ReservationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return binding
+}
+
+// profileProxyRequest is a stream request for binding, consumed on arrival as the server does.
+func profileProxyRequest(t *testing.T, f *tunnelFixture, binding helperauth.Intent) *proxyRequest {
+	t.Helper()
+
+	intent, err := helperauth.NewOpenProxyStreamIntent(binding, netip.MustParseAddrPort("93.184.216.34:443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := f.mint(intent)
+	if err := consumeProxyRequest(req, f.verifier); err != nil {
+		t.Fatal(err)
+	}
+
+	return &proxyRequest{ctx: context.Background(), req: req, result: make(chan proxyAdmission, 1)}
+}
+
+// A request for any other binding is refused before the published plane's queue, and leaves it alone.
+func TestProfileProxyPlaneRejectsForeignBinding(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	binding := profileProxyBinding(t, lease)
+	state := f.labs.tunnelStates.active.Load()
+
+	plane := newPreparedTestPlane(t, state.preparedLease)
+	plane.uid = 1001
+	state.proxyPlane.Store(plane)
+	t.Cleanup(func() { plane.close(errLabAuthorization) })
+
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	// A keeper holds the lock through its windows: admission must not need it.
+	f.labs.mu.Lock()
+	defer f.labs.mu.Unlock()
+
+	for _, mode := range []string{"profile", "namespace", "generation", "reservation", "authority", "egress IP"} {
+		t.Run(mode, func(t *testing.T) {
+			bad := binding
+
+			switch mode {
+			case "profile":
+				bad.ProfileID = tunnelTestProfile
+			case "namespace":
+				bad.Namespace = "egresslab-lab-ffffffffffffffff"
+			case "generation":
+				bad.TunnelGeneration = ipcGenerationB
+			case "reservation":
+				bad.ReservationID = "reservation_ffffffffffffffffffffffffffffffff"
+			case "authority":
+				bad.AuthorityID = "authority_ffffffffffffffffffffffffffffffff"
+			case "egress IP":
+				bad.EgressIPv4 = "8.8.8.8"
+			}
+
+			got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, bad), k)
+			if !errors.Is(err, errLabAuthorization) || got != nil {
+				t.Fatalf("a foreign request joined: %v", err)
+			}
+
+			if !plane.idle() || plane.ctx.Err() != nil || state.proxyPlane.Load() != plane {
+				t.Fatal("a foreign request changed the plane")
+			}
+		})
+	}
+
+	t.Run("UID", func(t *testing.T) {
+		other := k
+		other.uid = 1002
+
+		got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, binding), other)
+		if !errors.Is(err, errLabAuthorization) || got != nil {
+			t.Fatalf("another UID joined: %v", err)
+		}
+
+		if !plane.idle() || plane.ctx.Err() != nil || state.proxyPlane.Load() != plane {
+			t.Fatal("another UID changed the plane")
+		}
+	})
+
+	// The right binding still joins without the lock, even while a release of another reservation
+	// holds the barrier up for a moment.
+	f.labs.proxyHalt.Add(1)
+	defer f.labs.proxyHalt.Add(-1)
+
+	valid := profileProxyRequest(t, f, binding)
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), valid, k); err != nil || got != plane {
+		t.Fatalf("a valid request refused: %v", err)
+	}
+
+	if !plane.withdraw(valid) {
+		t.Fatal("the valid request was not queued")
+	}
+}
+
+func TestProfileProxyLockedAdmission(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	binding := profileProxyBinding(t, lease)
+	state := f.labs.tunnelStates.active.Load()
+
+	f.labs.mu.Lock()
+	defer f.labs.mu.Unlock()
+
+	bad := binding
+	bad.TunnelGeneration = ipcGenerationB
+
+	if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), profileProxyRequest(t, f, bad), 1001); !errors.Is(err, errLabAuthorization) || created || state.proxyPlane.Load() != nil {
+		t.Fatalf("a foreign request created a plane: %v", err)
+	}
+
+	valid := profileProxyRequest(t, f, binding)
+
+	owner, plane, created, err := f.labs.joinProxyPlaneLocked(context.Background(), valid, 1001)
+	if err != nil || !created || owner != state || plane == nil || state.proxyPlane.Load() != plane {
+		t.Fatalf("plane creation: %v", err)
+	}
+	t.Cleanup(func() { plane.close(errLabAuthorization) })
+
+	if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), profileProxyRequest(t, f, bad), 1001); !errors.Is(err, errLabAuthorization) || created || plane.ctx.Err() != nil || state.proxyPlane.Load() != plane {
+		t.Fatalf("a foreign request replaced the plane: %v", err)
+	}
+
+	if !plane.withdraw(valid) {
+		t.Fatal("the first request was lost")
+	}
+
+	if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), profileProxyRequest(t, f, binding), 1002); !errors.Is(err, errLabUncertain) || created || plane.ctx.Err() != nil || state.proxyPlane.Load() != plane {
+		t.Fatalf("another UID replaced the plane: %v", err)
+	}
+
+	// A plane that marked itself closing is replaced; one that does not serve the lease is refused.
+	plane.mu.Lock()
+	plane.closing = true
+	plane.mu.Unlock()
+
+	next := profileProxyRequest(t, f, binding)
+
+	_, replacement, created, err := f.labs.joinProxyPlaneLocked(context.Background(), next, 1001)
+	if err != nil || !created || replacement == plane || plane.ctx.Err() == nil || state.proxyPlane.Load() != replacement {
+		t.Fatalf("a closing plane was not replaced: %v", err)
+	}
+	t.Cleanup(func() { replacement.close(errLabAuthorization) })
+
+	foreignPlane := newPreparedTestPlane(t, state.preparedLease)
+	foreignPlane.uid = 1001
+	foreignPlane.revocationIntent.TunnelGeneration = ipcGenerationB
+	state.proxyPlane.Store(foreignPlane)
+
+	if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), profileProxyRequest(t, f, binding), 1001); !errors.Is(err, errLabUncertain) || created || foreignPlane.ctx.Err() != nil || state.proxyPlane.Load() != foreignPlane {
+		t.Fatalf("a plane not serving the lease was replaced: %v", err)
+	}
+}
+
+func TestProfileProxyAuthorizationRejectsStalePlane(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.active.Load()
+	p := state.preparedLease
+
+	oldPlane, currentPlane := newPreparedTestPlane(t, p), newPreparedTestPlane(t, p)
+	oldPlane.uid, currentPlane.uid = 1001, 1001
+	state.proxyPlane.Store(currentPlane)
+
+	r := profileProxyRequest(t, f, profileProxyBinding(t, lease))
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	f.labs.mu.Lock()
+	defer f.labs.mu.Unlock()
+
+	if _, err := f.labs.authorizeProxyRequestLocked(state, oldPlane, r.req, k); !errors.Is(err, errLabAuthorization) {
+		t.Fatalf("a stale plane authorized a dial: %v", err)
+	}
+
+	if destination, err := f.labs.authorizeProxyRequestLocked(state, currentPlane, r.req, k); err != nil ||
+		destination.String() != "93.184.216.34:443" {
+		t.Fatalf("the current plane refused: %v", err)
+	}
+}

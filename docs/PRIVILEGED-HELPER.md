@@ -1043,8 +1043,10 @@ Known gaps:
     They contain inconsistent ownership with `blockCreation` instead of going ahead, and a release
     preempts only its own reservation's streams. Since Step 40.1.3C the monitor and the traffic
     gate check the registered attempt's own lease and plane, and an older keeper opens no window.
-    The registry still holds at most one, and the proxy admission still goes through the one
-    active state;
+    Since Step 40.1.3D a stream request must name the plane's whole binding and UID, the locked
+    path admits it into the request's own state, and a keeper authorizes dials only for its own
+    state and plane. The registry still holds at most one, and the lock-free fast path and the
+    release's preemption still read the one active state;
   - a create-lab gate that knows the registry;
   - locks finer than `manager.mu`.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
