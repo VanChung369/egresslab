@@ -41,7 +41,7 @@ func runPrepareLease(f *tunnelFixture, req Request) (PreparedLeaseInfo, error) {
 
 func TestPreparedLeaseConsumesCandidateOnce(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
-	original := f.labs.slot.localCandidate
+	original := f.labs.tunnelStates.current().localCandidate
 	before := backend.verifies
 
 	result, err := runPrepareLease(f, req)
@@ -57,8 +57,8 @@ func TestPreparedLeaseConsumesCandidateOnce(t *testing.T) {
 		t.Fatalf("invalid prepared lease: %+v", result)
 	}
 
-	prepared := f.labs.slot.preparedLease
-	if f.labs.slot.localCandidate != nil || f.labs.slot.verifiedEvidence != nil || prepared == nil || !prepared.fresh(time.Now()) {
+	prepared := f.labs.tunnelStates.current().preparedLease
+	if f.labs.tunnelStates.current().localCandidate != nil || f.labs.tunnelStates.current().verifiedEvidence != nil || prepared == nil || !prepared.fresh(time.Now()) {
 		t.Fatal("invalid consumption state")
 	}
 
@@ -79,7 +79,7 @@ func TestPreparedLeaseConsumesCandidateOnce(t *testing.T) {
 		t.Fatalf("candidate reused: %v", err)
 	}
 
-	if f.labs.slot.preparedLease != prepared {
+	if f.labs.tunnelStates.current().preparedLease != prepared {
 		t.Fatal("existing prepared lease overwritten")
 	}
 
@@ -90,7 +90,7 @@ func TestPreparedLeaseConsumesCandidateOnce(t *testing.T) {
 
 func TestPreparedLeaseRefusalPreservesCandidate(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
-	original := f.labs.slot.localCandidate
+	original := f.labs.tunnelStates.current().localCandidate
 	before := backend.verifies
 
 	for name, mutate := range map[string]func(*helperauth.Intent){
@@ -110,7 +110,7 @@ func TestPreparedLeaseRefusalPreservesCandidate(t *testing.T) {
 				t.Fatalf("incorrect binding accepted: %v", err)
 			}
 
-			if f.labs.slot.localCandidate != original || f.labs.slot.preparedLease != nil || backend.verifies != before {
+			if f.labs.tunnelStates.current().localCandidate != original || f.labs.tunnelStates.current().preparedLease != nil || backend.verifies != before {
 				t.Fatal("a refusal consumed the candidate")
 			}
 		})
@@ -130,13 +130,13 @@ func TestPreparedLeaseRefusalPreservesCandidate(t *testing.T) {
 		t.Fatalf("tampered authority accepted: %v", err)
 	}
 
-	if f.labs.slot.localCandidate != original {
+	if f.labs.tunnelStates.current().localCandidate != original {
 		t.Fatal("an invalid signature consumed the candidate")
 	}
 
 	// The helper's policy is no longer the one the candidate was made under.
 	if _, err := f.labs.prepareEgressLease(context.Background(), req, f.verifier,
-		"runtime_ffffffffffffffffffffffffffffffff"); labCode(err) != CodeStateUncertain || f.labs.slot.localCandidate != original {
+		"runtime_ffffffffffffffffffffffffffffffff"); labCode(err) != CodeStateUncertain || f.labs.tunnelStates.current().localCandidate != original {
 		t.Fatalf("changed policy accepted: %v", err)
 	}
 
@@ -147,11 +147,11 @@ func TestPreparedLeaseRefusalPreservesCandidate(t *testing.T) {
 
 func TestPreparedLeaseRejectsExpiredCandidate(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
-	f.labs.slot.localCandidate.evidence.expiresAt = time.Now().Add(-time.Second)
+	f.labs.tunnelStates.current().localCandidate.evidence.expiresAt = time.Now().Add(-time.Second)
 	before := backend.verifies
 
 	result, err := runPrepareLease(f, req)
-	if labCode(err) != CodeEvidenceUnavailable || result.IPv4.IsValid() || f.labs.slot.preparedLease != nil ||
+	if labCode(err) != CodeEvidenceUnavailable || result.IPv4.IsValid() || f.labs.tunnelStates.current().preparedLease != nil ||
 		backend.verifies != before {
 		t.Fatalf("expired candidate prepared: %+v %v", result, err)
 	}
@@ -199,7 +199,7 @@ func TestPreparedLeaseConcurrentConsumption(t *testing.T) {
 		}
 	}
 
-	if granted != 1 || refused != 1 || f.labs.slot.localCandidate != nil || f.labs.slot.preparedLease == nil ||
+	if granted != 1 || refused != 1 || f.labs.tunnelStates.current().localCandidate != nil || f.labs.tunnelStates.current().preparedLease == nil ||
 		backend.verifies != before+1 {
 		t.Fatalf("atomic preparation violated: granted=%d refused=%d", granted, refused)
 	}
@@ -223,8 +223,8 @@ func TestPreparedLeaseVerificationFailure(t *testing.T) {
 			}
 
 			result, err := runPrepareLease(f, req)
-			if labCode(err) != expected || result.IPv4.IsValid() || f.labs.slot.localCandidate != nil ||
-				f.labs.slot.preparedLease != nil || f.labs.slot.verifiedEvidence != nil {
+			if labCode(err) != expected || result.IPv4.IsValid() || f.labs.tunnelStates.current().localCandidate != nil ||
+				f.labs.tunnelStates.current().preparedLease != nil || f.labs.tunnelStates.current().verifiedEvidence != nil {
 				t.Fatalf("failed preparation published a lease: %v", err)
 			}
 
@@ -232,11 +232,11 @@ func TestPreparedLeaseVerificationFailure(t *testing.T) {
 				t.Fatal("incorrect rollback state")
 			}
 
-			if uncertain && f.labs.slot.tunnelProfile != f.lab.ProfileID {
+			if uncertain && f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID {
 				t.Fatal("uncertain ownership forgotten")
 			}
 
-			if !uncertain && f.labs.slot.tunnelProfile != "" {
+			if !uncertain && f.labs.tunnelStates.current().tunnelProfile != "" {
 				t.Fatal("confirmed cleanup kept the tunnel slot")
 			}
 		})
@@ -253,7 +253,7 @@ func TestPreparedLeaseGenerationChange(t *testing.T) {
 		t.Fatalf("generation change accepted: %v", err)
 	}
 
-	if f.labs.slot.preparedLease != nil || f.labs.slot.localCandidate != nil || backend.cleanups != 1 ||
+	if f.labs.tunnelStates.current().preparedLease != nil || f.labs.tunnelStates.current().localCandidate != nil || backend.cleanups != 1 ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatal("invalid state after the generation change")
 	}
@@ -269,7 +269,7 @@ func TestPreparedLeaseBlocksNewProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prepared := f.labs.slot.preparedLease
+	prepared := f.labs.tunnelStates.current().preparedLease
 
 	reserve, err := helperauth.NewReserveEgressCandidateIntent(candidateIntent.ProfileID, candidateIntent.Namespace,
 		candidateIntent.ProbeIPv4, candidateIntent.TunnelGeneration, candidateIntent.EvidenceNonce)
@@ -291,7 +291,7 @@ func TestPreparedLeaseBlocksNewProbe(t *testing.T) {
 			t.Fatalf("new candidate beside the prepared lease: %v", err)
 		}
 
-		if f.labs.slot.preparedLease != prepared || f.labs.slot.verifiedEvidence != nil || f.labs.slot.localCandidate != nil ||
+		if f.labs.tunnelStates.current().preparedLease != prepared || f.labs.tunnelStates.current().verifiedEvidence != nil || f.labs.tunnelStates.current().localCandidate != nil ||
 			backend.calls != 1 {
 			t.Fatal("prepared lease state changed")
 		}
@@ -306,6 +306,8 @@ func TestPreparedLeaseLifecycleInvalidation(t *testing.T) {
 			if _, err := runPrepareLease(f, req); err != nil {
 				t.Fatal(err)
 			}
+
+			state := f.labs.tunnelStates.current()
 
 			var err error
 
@@ -325,8 +327,11 @@ func TestPreparedLeaseLifecycleInvalidation(t *testing.T) {
 				t.Fatalf("unexpected lifecycle result: %v", err)
 			}
 
-			if f.labs.slot.preparedLease != nil || f.labs.slot.localCandidate != nil || f.labs.slot.verifiedEvidence != nil {
-				t.Fatal("local authorization state retained")
+			// The state may be retired by now, or still be current; neither keeps anything.
+			for _, s := range []*profileTunnelState{state, f.labs.tunnelStates.current()} {
+				if s.preparedLease != nil || s.localCandidate != nil || s.verifiedEvidence != nil {
+					t.Fatal("local authorization state retained")
+				}
 			}
 		})
 	}
@@ -350,7 +355,7 @@ func TestPreparedLeaseRejectsPreviousGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	candidateIntent, err := candidateIntentFromEvidence(f.labs.slot.verifiedEvidence)
+	candidateIntent, err := candidateIntentFromEvidence(f.labs.tunnelStates.current().verifiedEvidence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,13 +364,13 @@ func TestPreparedLeaseRejectsPreviousGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	current := f.labs.slot.localCandidate
+	current := f.labs.tunnelStates.current().localCandidate
 
 	if _, err := runPrepareLease(f, old); labCode(err) != CodeAuthorizationDenied {
 		t.Fatalf("old generation prepared: %v", err)
 	}
 
-	if f.labs.slot.localCandidate != current || f.labs.slot.preparedLease != nil {
+	if f.labs.tunnelStates.current().localCandidate != current || f.labs.tunnelStates.current().preparedLease != nil {
 		t.Fatal("stale authorization modified the new generation")
 	}
 }

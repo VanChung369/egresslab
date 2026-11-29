@@ -60,8 +60,8 @@ func TestRevokePreparedLease(t *testing.T) {
 	record := f.labs.candidateRetirements[req.Intent.ReservationNonce]
 	if record == nil || !record.retired || record.authorityID != testLeaseAuthority ||
 		record.reservationID != testLeaseReservation || record.preparationNonce != preparation.Capability.Claims.Nonce ||
-		f.labs.slot.preparedLease != nil || f.labs.slot.localCandidate != nil || f.labs.slot.verifiedEvidence != nil ||
-		f.labs.slot.candidateGeneration != "" || f.labs.slot.tunnelProfile != "" || backend.generation != "" || backend.cleanups != 1 {
+		f.labs.tunnelStates.current().preparedLease != nil || f.labs.tunnelStates.current().localCandidate != nil || f.labs.tunnelStates.current().verifiedEvidence != nil ||
+		f.labs.tunnelStates.current().candidateGeneration != "" || f.labs.tunnelStates.current().tunnelProfile != "" || backend.generation != "" || backend.cleanups != 1 {
 		t.Fatal("generation was not retired")
 	}
 
@@ -84,7 +84,7 @@ func TestRevokeUnpreparedCandidate(t *testing.T) {
 		t.Fatal("late preparation resurrected a retired lease")
 	}
 
-	if f.labs.slot.preparedLease != nil || f.labs.slot.localCandidate != nil || backend.cleanups != 1 {
+	if f.labs.tunnelStates.current().preparedLease != nil || f.labs.tunnelStates.current().localCandidate != nil || backend.cleanups != 1 {
 		t.Fatal("retired authorization was restored")
 	}
 
@@ -101,7 +101,7 @@ func TestRevokeExpiredPreparedLease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.labs.slot.preparedLease.evidence.expiresAt = time.Now().Add(-time.Second)
+	f.labs.tunnelStates.current().preparedLease.evidence.expiresAt = time.Now().Add(-time.Second)
 
 	if result, err := runRevokeLease(f, revokeRequest(t, f, preparation)); err != nil || !result.GenerationRetired {
 		t.Fatalf("expired lease could not be revoked: %v", err)
@@ -134,7 +134,7 @@ func TestRevokeLeaseRejectsWrongBinding(t *testing.T) {
 				t.Fatalf("wrong binding accepted: %v", err)
 			}
 
-			if backend.cleanups != 0 || f.labs.slot.preparedLease == nil {
+			if backend.cleanups != 0 || f.labs.tunnelStates.current().preparedLease == nil {
 				t.Fatal("an incorrect request modified the tunnel")
 			}
 		})
@@ -173,7 +173,7 @@ func TestRevokeWithoutRecord(t *testing.T) {
 	f.labs.candidateRetirements = nil
 
 	if _, err := runRevokeLease(f, req); labCode(err) != CodeAuthorizationDenied || backend.cleanups != 0 ||
-		f.labs.slot.tunnelProfile == "" {
+		f.labs.tunnelStates.current().tunnelProfile == "" {
 		t.Fatalf("revocation without a record: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestRevokeLeaseCleanupFailure(t *testing.T) {
 		t.Fatal("a failed cleanup produced retirement proof")
 	}
 
-	if f.labs.slot.preparedLease != nil || f.labs.slot.tunnelProfile != f.lab.ProfileID || f.labs.slot.candidateGeneration == "" ||
+	if f.labs.tunnelStates.current().preparedLease != nil || f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID || f.labs.tunnelStates.current().candidateGeneration == "" ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatal("uncertain tunnel ownership was forgotten")
 	}
@@ -230,7 +230,7 @@ func TestRevokeFaultedLabWithUnreadableGeneration(t *testing.T) {
 	unreadable.unreadable = true
 
 	if _, err := runRevokeLease(f, req); labCode(err) != CodeStateUncertain || backend.cleanups != 0 ||
-		f.labs.slot.preparedLease == nil {
+		f.labs.tunnelStates.current().preparedLease == nil {
 		t.Fatalf("unreadable configured generation: %v", err)
 	}
 
@@ -260,7 +260,7 @@ func TestRevokeAfterPreparationFailure(t *testing.T) {
 	}
 
 	record := f.labs.candidateRetirements[preparation.Intent.ReservationNonce]
-	if record == nil || !record.retired || f.labs.slot.preparedLease != nil ||
+	if record == nil || !record.retired || f.labs.tunnelStates.current().preparedLease != nil ||
 		record.preparationNonce != preparation.Capability.Claims.Nonce || record.reservationID != testLeaseReservation {
 		t.Fatal("the confirmed rollback or the binding was not recorded")
 	}
@@ -325,7 +325,7 @@ func TestRevokeLeasePreservesNewGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	intent, err := candidateIntentFromEvidence(f.labs.slot.verifiedEvidence)
+	intent, err := candidateIntentFromEvidence(f.labs.tunnelStates.current().verifiedEvidence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestRevokeLeasePreservesNewGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	current := f.labs.slot.localCandidate
+	current := f.labs.tunnelStates.current().localCandidate
 	before := backend.cleanups
 
 	result, err := runRevokeLease(f, old)
@@ -342,8 +342,8 @@ func TestRevokeLeasePreservesNewGeneration(t *testing.T) {
 		t.Fatalf("old retirement unavailable: %v", err)
 	}
 
-	if backend.cleanups != before || backend.generation != ipcGenerationB || f.labs.slot.localCandidate != current ||
-		f.labs.slot.candidateGeneration != ipcGenerationB || f.labs.slot.tunnelProfile != f.lab.ProfileID {
+	if backend.cleanups != before || backend.generation != ipcGenerationB || f.labs.tunnelStates.current().localCandidate != current ||
+		f.labs.tunnelStates.current().candidateGeneration != ipcGenerationB || f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID {
 		t.Fatal("old revocation modified the new generation")
 	}
 }
@@ -362,7 +362,7 @@ func TestRevokeSecondCandidateOfGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	intent, err := candidateIntentFromEvidence(f.labs.slot.verifiedEvidence)
+	intent, err := candidateIntentFromEvidence(f.labs.tunnelStates.current().verifiedEvidence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestPreparationRevocationRace(t *testing.T) {
 	record := f.labs.candidateRetirements[revoke.Intent.ReservationNonce]
 
 	if revokeErr == nil {
-		if !record.retired || f.labs.slot.preparedLease != nil || f.labs.slot.localCandidate != nil {
+		if !record.retired || f.labs.tunnelStates.current().preparedLease != nil || f.labs.tunnelStates.current().localCandidate != nil {
 			t.Fatal("authorization survived a confirmed revocation")
 		}
 
@@ -447,7 +447,7 @@ func TestPreparationRevocationRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !record.retired || f.labs.slot.preparedLease != nil {
+	if !record.retired || f.labs.tunnelStates.current().preparedLease != nil {
 		t.Fatal("generation survived revocation")
 	}
 }
@@ -461,14 +461,14 @@ func TestCandidateRetirementLimit(t *testing.T) {
 		f.labs.candidateRetirements[fmt.Sprintf("%032x", i)] = &candidateRetirementRecord{}
 	}
 
-	evidence := f.labs.slot.verifiedEvidence
+	evidence := f.labs.tunnelStates.current().verifiedEvidence
 	before := backend.verifies
 
 	if _, err := runCandidateRequest(f, req); labCode(err) != CodeLabLimit {
 		t.Fatalf("retirement limit was bypassed: %v", err)
 	}
 
-	if len(f.labs.candidateRetirements) != maxCandidateRetirements || f.labs.slot.verifiedEvidence != evidence ||
+	if len(f.labs.candidateRetirements) != maxCandidateRetirements || f.labs.tunnelStates.current().verifiedEvidence != evidence ||
 		backend.verifies != before {
 		t.Fatal("capacity refusal evicted records or consumed evidence")
 	}
@@ -516,7 +516,7 @@ func TestDeleteLabWithContradictoryGeneration(t *testing.T) {
 	}
 
 	record := f.labs.candidateRetirements[candidate.ReservationNonce]
-	if record.retired || f.labs.slot.tunnelProfile != "" || f.labs.slot.candidateGeneration != "" || backend.cleanups != 1 ||
+	if record.retired || f.labs.tunnelStates.current().tunnelProfile != "" || f.labs.tunnelStates.current().candidateGeneration != "" || backend.cleanups != 1 ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatal("contradictory cleanup recorded as retirement or kept the slot")
 	}
@@ -551,7 +551,7 @@ func TestRevocationInconsistentGeneration(t *testing.T) {
 		t.Fatalf("a remembered contradiction was forgotten: %v", err)
 	}
 
-	f.labs.slot.candidateGenerationContradicted = false
+	f.labs.tunnelStates.current().candidateGenerationContradicted = false
 
 	if _, err := runRevokeLease(f, req); err != nil {
 		t.Fatalf("refusal consumed the capability: %v", err)
@@ -574,7 +574,7 @@ func TestContradictionSurvivesCleanupRetry(t *testing.T) {
 	backend.cleanupErr = errors.New("synthetic cleanup failure")
 
 	if _, err := f.execute(labRequest(OpDisconnect, f.lab)); labCode(err) != CodeStateUncertain ||
-		f.labs.slot.tunnelProfile != f.lab.ProfileID {
+		f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID {
 		t.Fatalf("failed cleanup: %v", err)
 	}
 
@@ -585,8 +585,8 @@ func TestContradictionSurvivesCleanupRetry(t *testing.T) {
 		t.Fatalf("retried cleanup gave proof: %v", err)
 	}
 
-	if f.labs.candidateRetirements[candidate.ReservationNonce].retired || f.labs.slot.tunnelProfile != "" ||
-		f.labs.slot.candidateGenerationContradicted || backend.cleanups != 2 {
+	if f.labs.candidateRetirements[candidate.ReservationNonce].retired || f.labs.tunnelStates.current().tunnelProfile != "" ||
+		f.labs.tunnelStates.current().candidateGenerationContradicted || backend.cleanups != 2 {
 		t.Fatal("a known contradiction became retirement proof")
 	}
 
@@ -611,10 +611,10 @@ func TestPreparationRequiresRetirementRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, backend, preparation := newPreparedLeaseFixture(t)
 			mutate(f.labs.candidateRetirements[preparation.Intent.ReservationNonce])
-			candidate := f.labs.slot.localCandidate
+			candidate := f.labs.tunnelStates.current().localCandidate
 
 			if _, err := runPrepareLease(f, preparation); labCode(err) != CodeStateUncertain ||
-				f.labs.slot.localCandidate != candidate || backend.cleanups != 0 {
+				f.labs.tunnelStates.current().localCandidate != candidate || backend.cleanups != 0 {
 				t.Fatalf("preparation without its record: %v", err)
 			}
 		})
@@ -696,11 +696,11 @@ func TestRevocationDisabledWithoutGenerations(t *testing.T) {
 func TestRetirementStateGuards(t *testing.T) {
 	t.Run("candidate on another generation", func(t *testing.T) {
 		f, backend, req := newVerifiedCandidateFixture(t)
-		f.labs.slot.candidateGeneration = ipcGenerationB
-		evidence := f.labs.slot.verifiedEvidence
+		f.labs.tunnelStates.current().candidateGeneration = ipcGenerationB
+		evidence := f.labs.tunnelStates.current().verifiedEvidence
 		before := backend.verifies
 
-		if _, err := runCandidateRequest(f, req); labCode(err) != CodeStateUncertain || f.labs.slot.verifiedEvidence != evidence ||
+		if _, err := runCandidateRequest(f, req); labCode(err) != CodeStateUncertain || f.labs.tunnelStates.current().verifiedEvidence != evidence ||
 			backend.verifies != before {
 			t.Fatalf("candidate tracked beside another generation: %v", err)
 		}
@@ -713,7 +713,7 @@ func TestRetirementStateGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		f.labs.slot.candidateGeneration = ipcGenerationA
+		f.labs.tunnelStates.current().candidateGeneration = ipcGenerationA
 		before := backend.connects
 		connect := f.connectRequest()
 
@@ -721,7 +721,7 @@ func TestRetirementStateGuards(t *testing.T) {
 			t.Fatalf("connect over a candidate-bearing generation: %v", err)
 		}
 
-		f.labs.slot.candidateGeneration = ""
+		f.labs.tunnelStates.current().candidateGeneration = ""
 
 		if _, err := f.execute(connect); err != nil {
 			t.Fatalf("the refusal consumed the capability: %v", err)
@@ -763,19 +763,19 @@ func TestContradictedGenerationGetsNoAuthorization(t *testing.T) {
 		f, backend, preparation := newPreparedLeaseFixture(t)
 		backend.generation = ipcGenerationB
 
-		if _, err := f.labs.currentGenerationLocked(f.lab.Namespace); err != nil || !f.labs.slot.candidateGenerationContradicted {
+		if _, err := f.labs.currentGenerationLocked(f.lab.Namespace); err != nil || !f.labs.tunnelStates.current().candidateGenerationContradicted {
 			t.Fatal("contradiction not recorded")
 		}
 
 		backend.generation = ipcGenerationA
-		candidate := f.labs.slot.localCandidate
+		candidate := f.labs.tunnelStates.current().localCandidate
 
-		if _, err := runPrepareLease(f, preparation); labCode(err) != CodeStateUncertain || f.labs.slot.preparedLease != nil ||
-			f.labs.slot.localCandidate != candidate {
+		if _, err := runPrepareLease(f, preparation); labCode(err) != CodeStateUncertain || f.labs.tunnelStates.current().preparedLease != nil ||
+			f.labs.tunnelStates.current().localCandidate != candidate {
 			t.Fatalf("lease prepared on a contradicted generation: %v", err)
 		}
 
-		f.labs.slot.candidateGenerationContradicted = false
+		f.labs.tunnelStates.current().candidateGenerationContradicted = false
 
 		if _, err := runPrepareLease(f, preparation); err != nil {
 			t.Fatalf("the refusal consumed the capability: %v", err)
@@ -794,16 +794,16 @@ func TestContradictedGenerationGetsNoAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		intent, err := candidateIntentFromEvidence(f.labs.slot.verifiedEvidence)
+		intent, err := candidateIntentFromEvidence(f.labs.tunnelStates.current().verifiedEvidence)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		f.labs.slot.candidateGenerationContradicted = true
-		evidence := f.labs.slot.verifiedEvidence
+		f.labs.tunnelStates.current().candidateGenerationContradicted = true
+		evidence := f.labs.tunnelStates.current().verifiedEvidence
 
 		if _, err := runCandidateRequest(f, f.mint(intent)); labCode(err) != CodeStateUncertain ||
-			f.labs.slot.verifiedEvidence != evidence || len(f.labs.candidateRetirements) != 1 {
+			f.labs.tunnelStates.current().verifiedEvidence != evidence || len(f.labs.candidateRetirements) != 1 {
 			t.Fatalf("candidate on a contradicted generation: %v", err)
 		}
 	})

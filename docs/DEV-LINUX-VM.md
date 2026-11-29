@@ -2225,6 +2225,38 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Tunnel state registry (Step 40.1.2, 2026-11-29)
+
+- **Registry.** `LabLifecycle.slot` became `tunnelStates`, a `profileTunnelRegistry`: states by profile, plus an atomic pointer to the active one; still at most one.
+  - Every former `l.slot.X` reads `l.tunnelStates.current().X`. `current()` returns the active state, or an idle one while none is registered. Step 40.1.3 replaces this bridge with lookups by profile.
+- **A new state for each attempt.**
+  - `connectTunnelLocked` checks the registry before it consumes the capability, and claims a new state before any kernel change.
+  - A stage the vault refused retires that state at once.
+  - `clearTunnelLocked` retires the state only after `CleanupStage` succeeded, and keeps it on a failed cleanup.
+  - A new attempt therefore inherits no evidence, candidate, lease or stream, as before, but now because its state is new.
+- **The proxy keeper** gets the state its plane was stored in, and clears only that state's plane. Its `CompareAndSwap` already left a later plane alone; now it cannot even look at a later state.
+- **Checked before the rewrite:** every write of a non-empty value into the slot is guarded, under the lock, by a check that the profile holds the tunnel, so nothing lands in the idle state. Only one test writes it there on purpose, as before: a candidate generation left over, which still refuses a connect.
+- **Tests.** `profile_tunnel_registry_test.go`:
+  - a new state per attempt, and B never reuses A's;
+  - the one-tunnel limit;
+  - a refused stage that leaves nothing behind and the lab sealed;
+  - a failed cleanup that keeps its state until a retry succeeds.
+
+  The 280 existing helperipc tests are unchanged and pass, 283 with the new ones. The registry tests passed 20 runs in a row, and the package 3 runs. `go test ./...` passes; `go build` and `go vet` pass for Linux, and `go vet` for Windows and macOS.
+- 9 mutations, each failed a test:
+  - an attempt not registered, or claimed but not made active;
+  - a refused stage keeping its state;
+  - a state retired before the cleanup;
+  - a dirty idle state allowed;
+  - a second attempt allowed;
+  - a retired state left active;
+  - a new attempt reusing the idle state;
+  - an invalidation keeping the prepared lease.
+- **Codex: no production finding; 2 test gaps, both fixed.**
+  - The registry test did not check that B became active.
+  - Three older tests (prepared lease, candidate, evidence) checked `current()` after a disconnect. That is the idle state by then, so they passed whatever the retired state still held. They now check the state captured before.
+- Not run: the Linux-only tests (the keeper itself) and the race detector, until the soak run ends.
+
 ### Tunnel state in one struct (Step 40.1.1, 2026-11-29)
 
 A refactor with no change in behaviour, the first step towards one lifecycle state per profile.

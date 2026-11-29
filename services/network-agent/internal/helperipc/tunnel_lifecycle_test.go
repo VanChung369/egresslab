@@ -175,7 +175,7 @@ func TestSignedTunnelLifecycle(t *testing.T) {
 		t.Fatalf("disconnect: %+v %v", disconnected, err)
 	}
 
-	if f.labs.slot.tunnelProfile != "" || f.tunnels.cleanups != 1 || f.backend.verified != 1 {
+	if f.labs.tunnelStates.current().tunnelProfile != "" || f.tunnels.cleanups != 1 || f.backend.verified != 1 {
 		t.Fatal("tunnel ownership not released or sealed lab not verified")
 	}
 
@@ -256,7 +256,7 @@ func TestStaleStageLeavesLabSealed(t *testing.T) {
 		t.Fatalf("stale stage: %v", err)
 	}
 
-	if f.labs.slot.tunnelProfile != "" || f.labs.labs.peek(f.lab.ProfileID).State != LabSealed {
+	if f.labs.tunnelStates.current().tunnelProfile != "" || f.labs.labs.peek(f.lab.ProfileID).State != LabSealed {
 		t.Fatal("a refused stage faulted the lab")
 	}
 
@@ -282,7 +282,7 @@ func TestTunnelCleanupFailureBlocksDelete(t *testing.T) {
 	}
 
 	if f.backend.deleted != 0 ||
-		f.labs.slot.tunnelProfile != lab.ProfileID ||
+		f.labs.tunnelStates.current().tunnelProfile != lab.ProfileID ||
 		f.labs.labs.peek(lab.ProfileID).State != LabFaulted {
 		t.Fatal("unsafe namespace deletion or lost ownership")
 	}
@@ -302,7 +302,7 @@ func TestTunnelCleanupFailureBlocksDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f.backend.deleted != 1 || f.labs.labs.count() != 0 || f.labs.slot.tunnelProfile != "" {
+	if f.backend.deleted != 1 || f.labs.labs.count() != 0 || f.labs.tunnelStates.current().tunnelProfile != "" {
 		t.Fatal("shutdown cleanup incomplete")
 	}
 }
@@ -349,7 +349,7 @@ func TestTunnelVerificationKeepsFailedCleanup(t *testing.T) {
 		t.Fatalf("unexpected verify result: %v", err)
 	}
 
-	if f.labs.slot.tunnelProfile != lab.ProfileID || f.labs.labs.peek(lab.ProfileID).State != LabFaulted {
+	if f.labs.tunnelStates.current().tunnelProfile != lab.ProfileID || f.labs.labs.peek(lab.ProfileID).State != LabFaulted {
 		t.Fatal("tunnel slot released after a failed cleanup")
 	}
 }
@@ -362,7 +362,7 @@ func TestFailedTunnelAttemptRetainsOwnership(t *testing.T) {
 		t.Fatalf("unexpected connect failure: %v", err)
 	}
 
-	if f.labs.slot.tunnelProfile != f.lab.ProfileID || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
+	if f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatal("failed attempt was forgotten")
 	}
 
@@ -388,7 +388,7 @@ func TestDisconnectAfterFailedAttemptStaysFaulted(t *testing.T) {
 	}
 
 	lab, err := f.execute(existingLabRequest(OpDisconnect, f.lab))
-	if err != nil || lab.State != LabFaulted || f.labs.slot.tunnelProfile != "" || f.tunnels.cleanups != 1 {
+	if err != nil || lab.State != LabFaulted || f.labs.tunnelStates.current().tunnelProfile != "" || f.tunnels.cleanups != 1 {
 		t.Fatalf("disconnect after a failed attempt: %+v %v", lab, err)
 	}
 

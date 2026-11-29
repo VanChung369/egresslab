@@ -71,7 +71,7 @@ func newTrafficWindowFixture(t *testing.T) (*tunnelFixture, *fakeTrafficWindowBa
 
 func TestPreparedTrafficWindow(t *testing.T) {
 	f, windows, _, result := newTrafficWindowFixture(t)
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 	info, evidence, health := p.info, p.evidence, p.monitor
 
 	called := false
@@ -85,7 +85,7 @@ func TestPreparedTrafficWindow(t *testing.T) {
 		t.Fatalf("valid traffic window refused: %v", err)
 	}
 
-	if f.labs.slot.preparedLease != p || p.info != info || p.evidence != evidence || p.monitor != health ||
+	if f.labs.tunnelStates.current().preparedLease != p || p.info != info || p.evidence != evidence || p.monitor != health ||
 		!windows.healthUntil.Equal(health.renewBy()) ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("traffic window changed the lease or outlived the renewal deadline")
@@ -95,7 +95,7 @@ func TestPreparedTrafficWindow(t *testing.T) {
 	p.monitor.expiresAt = time.Now().Add(-time.Second)
 
 	err := f.labs.WithPreparedTrafficWindow(context.Background(), result.ReservationID, 1001, run)
-	if err == nil || called || windows.opened != 1 || f.labs.slot.preparedLease != nil || windows.cleanups != 1 ||
+	if err == nil || called || windows.opened != 1 || f.labs.tunnelStates.current().preparedLease != nil || windows.cleanups != 1 ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatal("expired monitoring health allowed traffic")
 	}
@@ -113,7 +113,7 @@ func TestPreparedTrafficWindowRefusals(t *testing.T) {
 	} {
 		t.Run(mode, func(t *testing.T) {
 			f, windows, _, result := newTrafficWindowFixture(t)
-			p := f.labs.slot.preparedLease
+			p := f.labs.tunnelStates.current().preparedLease
 			id, uid := result.ReservationID, uint32(1001)
 
 			var want error
@@ -148,7 +148,7 @@ func TestPreparedTrafficWindowRefusals(t *testing.T) {
 				opened = 1
 			}
 
-			if !errors.Is(err, want) || windows.opened != opened || windows.cleanups != 0 || f.labs.slot.preparedLease != p ||
+			if !errors.Is(err, want) || windows.opened != opened || windows.cleanups != 0 || f.labs.tunnelStates.current().preparedLease != p ||
 				f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 				t.Fatalf("unexpected refusal: %v", err)
 			}
@@ -167,14 +167,14 @@ func TestPreparedTrafficWindowFaults(t *testing.T) {
 			case "window failed":
 				windows.err = errors.New("synthetic gate failure")
 			case "cleanup failed":
-				f.labs.slot.preparedLease.monitor.expiresAt = time.Now().Add(-time.Second)
+				f.labs.tunnelStates.current().preparedLease.monitor.expiresAt = time.Now().Add(-time.Second)
 				windows.cleanupErr = errors.New("cleanup failed")
 			}
 
 			err := f.labs.WithPreparedTrafficWindow(context.Background(), result.ReservationID, 1001,
 				func(context.Context) error { return nil })
 
-			if err == nil || f.labs.slot.preparedLease != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
+			if err == nil || f.labs.tunnelStates.current().preparedLease != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 				t.Fatal("failed window did not fault the lab")
 			}
 
@@ -194,7 +194,7 @@ func TestPreparedTrafficWindowFaults(t *testing.T) {
 // them.
 func TestPreparedTrafficWindowChainsPastInterval(t *testing.T) {
 	f, windows, _, result := newTrafficWindowFixture(t)
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval + 5*time.Second)
 
 	if err := f.labs.WithPreparedTrafficWindow(context.Background(), result.ReservationID, 1001,

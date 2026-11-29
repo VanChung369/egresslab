@@ -24,7 +24,7 @@ func newVerifiedCandidateFixture(t *testing.T) (*tunnelFixture, *fakeGenerationP
 		t.Fatal(err)
 	}
 
-	evidence := f.labs.slot.verifiedEvidence
+	evidence := f.labs.tunnelStates.current().verifiedEvidence
 	if evidence == nil || !evidence.fresh(time.Now()) {
 		t.Fatal("fixture has no verified evidence")
 	}
@@ -48,7 +48,7 @@ func labRequest(op string, lab LabInfo) Request {
 
 func TestCandidateConsumesEvidenceOnce(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
-	original := f.labs.slot.verifiedEvidence
+	original := f.labs.tunnelStates.current().verifiedEvidence
 	before := backend.verifies
 
 	result, err := runCandidateRequest(f, req)
@@ -66,11 +66,11 @@ func TestCandidateConsumesEvidenceOnce(t *testing.T) {
 		t.Fatalf("invalid candidate: %+v", result)
 	}
 
-	if f.labs.slot.verifiedEvidence != nil || f.labs.slot.localCandidate == nil || !f.labs.slot.localCandidate.fresh(time.Now()) {
+	if f.labs.tunnelStates.current().verifiedEvidence != nil || f.labs.tunnelStates.current().localCandidate == nil || !f.labs.tunnelStates.current().localCandidate.fresh(time.Now()) {
 		t.Fatal("invalid evidence consumption state")
 	}
 
-	candidate := f.labs.slot.localCandidate
+	candidate := f.labs.tunnelStates.current().localCandidate
 
 	if backend.verifies != before+1 || backend.calls != 1 || backend.cleanups != 0 ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
@@ -86,7 +86,7 @@ func TestCandidateConsumesEvidenceOnce(t *testing.T) {
 		t.Fatalf("evidence consumed twice: %v", err)
 	}
 
-	if f.labs.slot.localCandidate != candidate {
+	if f.labs.tunnelStates.current().localCandidate != candidate {
 		t.Fatal("a refusal replaced the candidate")
 	}
 
@@ -98,7 +98,7 @@ func TestCandidateConsumesEvidenceOnce(t *testing.T) {
 
 func TestCandidateRefusalsPreserveEvidence(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
-	original := f.labs.slot.verifiedEvidence
+	original := f.labs.tunnelStates.current().verifiedEvidence
 	before := backend.verifies
 
 	unsigned := req
@@ -131,7 +131,7 @@ func TestCandidateRefusalsPreserveEvidence(t *testing.T) {
 				t.Fatalf("unexpected refusal: %v", err)
 			}
 
-			if f.labs.slot.verifiedEvidence != original || f.labs.slot.localCandidate != nil || backend.verifies != before {
+			if f.labs.tunnelStates.current().verifiedEvidence != original || f.labs.tunnelStates.current().localCandidate != nil || backend.verifies != before {
 				t.Fatal("refused request changed state")
 			}
 		})
@@ -172,21 +172,21 @@ func TestCandidateRefusesUnusableLab(t *testing.T) {
 			t.Fatalf("stale generation: %v", err)
 		}
 
-		if f.labs.slot.verifiedEvidence == nil {
+		if f.labs.tunnelStates.current().verifiedEvidence == nil {
 			t.Fatal("refusal consumed the evidence")
 		}
 	})
 
 	t.Run("policy pin changed since the probe", func(t *testing.T) {
 		f, backend, req := newVerifiedCandidateFixture(t)
-		evidence := f.labs.slot.verifiedEvidence
+		evidence := f.labs.tunnelStates.current().verifiedEvidence
 		backend.pin = netip.MustParseAddr("8.8.4.4")
 
 		if _, err := runCandidateRequest(f, req); labCode(err) != CodeStateUncertain {
 			t.Fatalf("changed policy: %v", err)
 		}
 
-		if f.labs.slot.verifiedEvidence != evidence || f.labs.slot.localCandidate != nil {
+		if f.labs.tunnelStates.current().verifiedEvidence != evidence || f.labs.tunnelStates.current().localCandidate != nil {
 			t.Fatal("refusal consumed the evidence")
 		}
 	})
@@ -203,11 +203,11 @@ func TestCandidateRefusesUnusableLab(t *testing.T) {
 
 func TestCandidateExpiredEvidence(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
-	f.labs.slot.verifiedEvidence.expiresAt = time.Now().Add(-time.Second)
+	f.labs.tunnelStates.current().verifiedEvidence.expiresAt = time.Now().Add(-time.Second)
 	before := backend.verifies
 
 	result, err := runCandidateRequest(f, req)
-	if labCode(err) != CodeEvidenceUnavailable || result.IPv4.IsValid() || f.labs.slot.localCandidate != nil ||
+	if labCode(err) != CodeEvidenceUnavailable || result.IPv4.IsValid() || f.labs.tunnelStates.current().localCandidate != nil ||
 		backend.verifies != before {
 		t.Fatalf("expired evidence accepted: %+v %v", result, err)
 	}
@@ -270,7 +270,7 @@ func TestCandidateConcurrentConsumption(t *testing.T) {
 		}
 	}
 
-	if successes != 1 || refusals != 1 || f.labs.slot.verifiedEvidence != nil || f.labs.slot.localCandidate == nil ||
+	if successes != 1 || refusals != 1 || f.labs.tunnelStates.current().verifiedEvidence != nil || f.labs.tunnelStates.current().localCandidate == nil ||
 		backend.calls != 1 {
 		t.Fatalf("invalid atomic consumption: %d succeeded, %d refused", successes, refusals)
 	}
@@ -294,8 +294,8 @@ func TestCandidateVerificationFailure(t *testing.T) {
 			}
 
 			result, err := runCandidateRequest(f, req)
-			if labCode(err) != want || result.IPv4.IsValid() || f.labs.slot.verifiedEvidence != nil ||
-				f.labs.slot.localCandidate != nil {
+			if labCode(err) != want || result.IPv4.IsValid() || f.labs.tunnelStates.current().verifiedEvidence != nil ||
+				f.labs.tunnelStates.current().localCandidate != nil {
 				t.Fatalf("failed reservation returned a candidate: %+v %v", result, err)
 			}
 
@@ -304,10 +304,10 @@ func TestCandidateVerificationFailure(t *testing.T) {
 			}
 
 			if uncertain {
-				if f.labs.slot.tunnelProfile != f.lab.ProfileID {
+				if f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID {
 					t.Fatal("uncertain tunnel ownership forgotten")
 				}
-			} else if f.labs.slot.tunnelProfile != "" {
+			} else if f.labs.tunnelStates.current().tunnelProfile != "" {
 				t.Fatal("confirmed cleanup kept the tunnel slot")
 			}
 		})
@@ -338,7 +338,7 @@ func TestCandidateGenerationChangeDuringVerification(t *testing.T) {
 		t.Fatalf("generation change accepted: %v", err)
 	}
 
-	if f.labs.slot.localCandidate != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted || backend.cleanups != 1 {
+	if f.labs.tunnelStates.current().localCandidate != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted || backend.cleanups != 1 {
 		t.Fatal("candidate published or tunnel kept after a generation change")
 	}
 }
@@ -353,7 +353,8 @@ func TestCandidateLifecycleInvalidation(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if f.labs.slot.localCandidate == nil {
+			state := f.labs.tunnelStates.current()
+			if state.localCandidate == nil {
 				t.Fatal("initial candidate missing")
 			}
 
@@ -386,15 +387,15 @@ func TestCandidateLifecycleInvalidation(t *testing.T) {
 				t.Fatalf("unexpected lifecycle result: %v", err)
 			}
 
-			if f.labs.slot.localCandidate != nil {
+			if state.localCandidate != nil || f.labs.tunnelStates.current().localCandidate != nil {
 				t.Fatal("invalidated candidate kept")
 			}
 
 			if mode == "new probe" {
-				if f.labs.slot.verifiedEvidence == nil || f.labs.slot.verifiedEvidence.nonce == req.Intent.EvidenceNonce {
+				if f.labs.tunnelStates.current().verifiedEvidence == nil || f.labs.tunnelStates.current().verifiedEvidence.nonce == req.Intent.EvidenceNonce {
 					t.Fatal("the new attempt reused the old evidence")
 				}
-			} else if f.labs.slot.verifiedEvidence != nil {
+			} else if f.labs.tunnelStates.current().verifiedEvidence != nil {
 				t.Fatal("old evidence kept")
 			}
 		})
@@ -419,13 +420,13 @@ func TestCandidateRejectsPreviousGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	current := f.labs.slot.verifiedEvidence
+	current := f.labs.tunnelStates.current().verifiedEvidence
 
 	if _, err := runCandidateRequest(f, old); labCode(err) != CodeAuthorizationDenied {
 		t.Fatalf("previous generation candidate accepted: %v", err)
 	}
 
-	if f.labs.slot.verifiedEvidence != current || f.labs.slot.localCandidate != nil {
+	if f.labs.tunnelStates.current().verifiedEvidence != current || f.labs.tunnelStates.current().localCandidate != nil {
 		t.Fatal("a stale request changed the new generation")
 	}
 

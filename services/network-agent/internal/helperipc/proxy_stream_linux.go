@@ -76,7 +76,7 @@ func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
 func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, reservationID string) (netip.AddrPort, error) {
 	v := k.verifier
 	destination, _ := req.Intent.ProxyDestination()
-	p := l.slot.preparedLease
+	p := l.tunnelStates.current().preparedLease
 
 	// Consumed on arrival: it must still be unexpired now, by a clock that is not behind.
 	if !v.Unexpired(*req.Capability) {
@@ -89,7 +89,7 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(req Request, k proxyKeeper, r
 
 	lab, exists := l.labs.get(p.info.ProfileID)
 	if !exists || lab.Namespace != p.info.Namespace || lab.State != LabTunnelConfigured ||
-		l.slot.tunnelProfile != p.info.ProfileID {
+		l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
 		return netip.AddrPort{}, errLabUncertain
 	}
 
@@ -125,7 +125,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	deadline := time.Now().Add(proxyPreemptWait)
 
 	for {
-		if plane := l.slot.proxyPlane.Load(); plane != nil && plane.reservationID == reservationID && plane.submit(r) {
+		if plane := l.tunnelStates.current().proxyPlane.Load(); plane != nil && plane.reservationID == reservationID && plane.submit(r) {
 			return plane, nil
 		}
 
@@ -153,11 +153,12 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	}
 
 	plane, created, err := l.joinProxyPlaneLocked(ctx, r, k.uid)
+	state := l.tunnelStates.current() // the state the plane was stored in
 	l.mu.Unlock()
 
 	// Started after the unlock, so its first window does not find the lock taken.
 	if created {
-		go l.runProxyPlane(plane, k)
+		go l.runProxyPlane(state, plane, k)
 	}
 
 	return plane, err
@@ -165,7 +166,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 
 func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest, uid uint32) (*proxyPlane, bool, error) {
 	reservationID := r.req.Intent.ReservationID
-	p := l.slot.preparedLease
+	p := l.tunnelStates.current().preparedLease
 
 	if l.proxyHalt.Load() > 0 {
 		return nil, false, errLabBusy
@@ -175,7 +176,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, false, errLabAuthorization
 	}
 
-	if plane := l.slot.proxyPlane.Load(); plane != nil {
+	if plane := l.tunnelStates.current().proxyPlane.Load(); plane != nil {
 		if plane.reservationID == reservationID && plane.submit(r) {
 			return plane, false, nil
 		}
@@ -191,19 +192,19 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, false, errLabBusy
 	}
 
-	l.slot.proxyPlane.Store(plane)
+	l.tunnelStates.current().proxyPlane.Store(plane)
 
 	return plane, true, nil
 }
 
 // runProxyPlane chains traffic windows while the plane has streams or requests. A window that the
 // monitor or another operation refuses is tried again; any other failure ends every stream.
-func (l *LabLifecycle) runProxyPlane(plane *proxyPlane, k proxyKeeper) {
+func (l *LabLifecycle) runProxyPlane(state *profileTunnelState, plane *proxyPlane, k proxyKeeper) {
 	var failure error
 
 	defer func() {
 		plane.stopKeeper(failure)
-		l.slot.proxyPlane.CompareAndSwap(plane, nil)
+		state.proxyPlane.CompareAndSwap(plane, nil)
 	}()
 
 	for plane.ctx.Err() == nil && !plane.retireIfIdle() {

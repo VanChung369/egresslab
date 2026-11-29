@@ -150,7 +150,7 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 		return ProbeInfo{}, errLabFaulted
 	}
 
-	if l.slot.tunnelProfile != lab.ProfileID {
+	if l.tunnelStates.current().tunnelProfile != lab.ProfileID {
 		return ProbeInfo{}, errLabUncertain
 	}
 

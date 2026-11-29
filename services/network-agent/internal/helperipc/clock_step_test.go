@@ -68,7 +68,7 @@ func TestEgressMonitorClockStepped(t *testing.T) {
 		t.Run(tt.mode, func(t *testing.T) {
 			ctx := context.Background()
 			f, windows, _, _ := newTrafficWindowFixture(t)
-			p := f.labs.slot.preparedLease
+			p := f.labs.tunnelStates.current().preparedLease
 			backend := windows.fakeGenerationProbeBackend
 
 			p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
@@ -85,7 +85,7 @@ func TestEgressMonitorClockStepped(t *testing.T) {
 			err := f.labs.monitorPreparedOnce(ctx)
 
 			if tt.invalid != nil {
-				if err == nil || f.labs.slot.preparedLease != nil || windows.cleanups != 1 ||
+				if err == nil || f.labs.tunnelStates.current().preparedLease != nil || windows.cleanups != 1 ||
 					f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 					t.Fatalf("an invalid observation with a clock step kept the tunnel: %v", err)
 				}
@@ -93,7 +93,7 @@ func TestEgressMonitorClockStepped(t *testing.T) {
 				return
 			}
 
-			if err != nil || checks != tt.step || windows.cleanups != 0 || f.labs.slot.preparedLease != p ||
+			if err != nil || checks != tt.step || windows.cleanups != 0 || f.labs.tunnelStates.current().preparedLease != p ||
 				f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 				t.Fatalf("a clock step faulted the tunnel: %v", err)
 			}
@@ -127,13 +127,13 @@ func TestGenerationProbeClockStepped(t *testing.T) {
 
 	if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); labCode(err) != CodeEvidenceUnavailable ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured || f.tunnels.cleanups != 0 ||
-		f.labs.slot.verifiedEvidence != nil || f.labs.slot.tunnelProfile != f.lab.ProfileID {
+		f.labs.tunnelStates.current().verifiedEvidence != nil || f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID {
 		t.Fatalf("a clock step faulted the lab or left evidence: %v", err)
 	}
 
 	f.labs.clockStable = nil
 
-	if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); err != nil || f.labs.slot.verifiedEvidence == nil {
+	if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); err != nil || f.labs.tunnelStates.current().verifiedEvidence == nil {
 		t.Fatalf("the probe after a clock step: %v", err)
 	}
 

@@ -17,7 +17,7 @@ func TestEgressMonitorHealthy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 	originalInfo, originalEvidence := p.info, p.evidence
 
 	// Not due yet.
@@ -46,7 +46,7 @@ func TestEgressMonitorHealthy(t *testing.T) {
 		t.Fatalf("ListLabs during a check: %+v %v", listed, listErr)
 	}
 
-	if backend.calls != 2 || backend.cleanups != 0 || f.labs.slot.preparedLease != p || !p.monitor.checkedAt.After(before) ||
+	if backend.calls != 2 || backend.cleanups != 0 || f.labs.tunnelStates.current().preparedLease != p || !p.monitor.checkedAt.After(before) ||
 		!p.monitor.fresh(time.Now()) || f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("monitor did not renew health")
 	}
@@ -55,7 +55,7 @@ func TestEgressMonitorHealthy(t *testing.T) {
 		t.Fatal("monitor modified the original authorization")
 	}
 
-	if f.labs.slot.verifiedEvidence != nil || f.labs.slot.localCandidate != nil {
+	if f.labs.tunnelStates.current().verifiedEvidence != nil || f.labs.tunnelStates.current().localCandidate != nil {
 		t.Fatal("monitor created reservable evidence")
 	}
 }
@@ -68,7 +68,7 @@ func TestEgressMonitorSkipsBusyLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 	health := p.monitor
 
@@ -76,7 +76,7 @@ func TestEgressMonitorSkipsBusyLifecycle(t *testing.T) {
 	err := f.labs.monitorPreparedOnce(context.Background())
 	f.labs.mu.Unlock()
 
-	if err != nil || backend.calls != 1 || p.monitor != health || f.labs.slot.preparedLease != p ||
+	if err != nil || backend.calls != 1 || p.monitor != health || f.labs.tunnelStates.current().preparedLease != p ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("a busy lifecycle was monitored")
 	}
@@ -94,7 +94,7 @@ func TestEgressMonitorFaults(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			p := f.labs.slot.preparedLease
+			p := f.labs.tunnelStates.current().preparedLease
 			p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 
 			switch mode {
@@ -128,7 +128,7 @@ func TestEgressMonitorFaults(t *testing.T) {
 
 			err := f.labs.monitorPreparedOnce(context.Background())
 
-			if err == nil || f.labs.slot.preparedLease != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
+			if err == nil || f.labs.tunnelStates.current().preparedLease != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 				t.Fatal("failed monitor did not fault the lab")
 			}
 
@@ -183,7 +183,7 @@ func TestEgressMonitorStopsAfterRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if backend.calls != calls || backend.cleanups != cleanups || f.labs.slot.preparedLease != nil ||
+	if backend.calls != calls || backend.cleanups != cleanups || f.labs.tunnelStates.current().preparedLease != nil ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("an old monitor affected a new generation")
 	}

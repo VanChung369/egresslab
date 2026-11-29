@@ -26,7 +26,7 @@ func (b unansweredSwitchingBackend) ProbeConfiguredMultiForGeneration(
 func TestEgressMonitorSourceNoAnswer(t *testing.T) {
 	ctx := context.Background()
 	f, windows, _, result := newTrafficWindowFixture(t)
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 	backend := windows.fakeGenerationProbeBackend
 
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
@@ -39,7 +39,7 @@ func TestEgressMonitorSourceNoAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if backend.calls != calls+1 || windows.cleanups != 0 || f.labs.slot.preparedLease != p ||
+	if backend.calls != calls+1 || windows.cleanups != 0 || f.labs.tunnelStates.current().preparedLease != p ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
 		t.Fatal("a source without an answer faulted the tunnel")
 	}
@@ -83,7 +83,7 @@ func TestEgressMonitorSourceNoAnswer(t *testing.T) {
 	p.monitor.expiresAt = time.Now().Add(-time.Millisecond)
 	p.monitor.recheckAt = time.Time{}
 
-	if err := f.labs.monitorPreparedOnce(ctx); err == nil || f.labs.slot.preparedLease != nil || windows.cleanups != 1 ||
+	if err := f.labs.monitorPreparedOnce(ctx); err == nil || f.labs.tunnelStates.current().preparedLease != nil || windows.cleanups != 1 ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatalf("expired health without a successful check kept the tunnel: %v", err)
 	}
@@ -92,12 +92,12 @@ func TestEgressMonitorSourceNoAnswer(t *testing.T) {
 // Without an answer, a tunnel that changed generation meanwhile is still faulted.
 func TestEgressMonitorSourceNoAnswerGenerationChanged(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 	f.labs.generationProbes = unansweredSwitchingBackend{windows.fakeGenerationProbeBackend}
 
-	if err := f.labs.monitorPreparedOnce(context.Background()); err == nil || f.labs.slot.preparedLease != nil ||
+	if err := f.labs.monitorPreparedOnce(context.Background()); err == nil || f.labs.tunnelStates.current().preparedLease != nil ||
 		windows.cleanups != 1 || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatalf("a changed generation was kept: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestGenerationProbeSourceNoAnswer(t *testing.T) {
 
 	if _, err := f.labs.executeMultiProbe(ctx, req, f.verifier); labCode(err) != CodeEvidenceUnavailable ||
 		f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured || f.tunnels.cleanups != 0 ||
-		f.labs.slot.verifiedEvidence != nil || f.labs.slot.tunnelProfile != f.lab.ProfileID {
+		f.labs.tunnelStates.current().verifiedEvidence != nil || f.labs.tunnelStates.current().tunnelProfile != f.lab.ProfileID {
 		t.Fatalf("a source without an answer faulted the lab: %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestGenerationProbeSourceNoAnswer(t *testing.T) {
 
 	backend.probeErr = nil
 
-	if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); err != nil || f.labs.slot.verifiedEvidence == nil {
+	if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); err != nil || f.labs.tunnelStates.current().verifiedEvidence == nil {
 		t.Fatalf("a new capability did not probe: %v", err)
 	}
 
@@ -141,12 +141,12 @@ func TestGenerationProbeSourceNoAnswer(t *testing.T) {
 // routine interval.
 func TestEgressMonitorRecheckDueWithoutStreams(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 	backend := windows.fakeGenerationProbeBackend
 	calls := backend.calls
 	now := time.Now()
 
-	if p.monitor.due(now) || f.labs.slot.proxyPlane.Load() != nil {
+	if p.monitor.due(now) || f.labs.tunnelStates.current().proxyPlane.Load() != nil {
 		t.Fatal("the fixture's check is already due")
 	}
 
@@ -179,14 +179,14 @@ func (b slowGenerationBackend) CurrentTunnelGeneration(namespace string) (string
 // A check without an answer that ends after the health expired faults at once.
 func TestEgressMonitorSourceNoAnswerPastExpiry(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
-	p := f.labs.slot.preparedLease
+	p := f.labs.tunnelStates.current().preparedLease
 
 	var slow time.Duration
 
 	f.labs.generationProbes = slowGenerationBackend{windows.fakeGenerationProbeBackend, &slow}
 	p.monitor.expiresAt = time.Now().Add(300 * time.Millisecond)
 
-	if err := f.labs.monitorPreparedOnce(context.Background()); err == nil || f.labs.slot.preparedLease != nil ||
+	if err := f.labs.monitorPreparedOnce(context.Background()); err == nil || f.labs.tunnelStates.current().preparedLease != nil ||
 		windows.cleanups != 1 || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatalf("a check that ended past the health kept the tunnel: %v", err)
 	}

@@ -58,27 +58,23 @@ func (l *LabLifecycle) connectTunnelLocked(
 		return LabInfo{}, errTunnelSlotBusy
 	case lab.State != LabSealed:
 		return LabInfo{}, errLabFaulted
-	case l.slot.tunnelProfile != "":
-		return LabInfo{}, errTunnelSlotBusy
 	}
 
-	// A candidate-bearing generation still in the slot must be retired first.
-	if l.slot.candidateGeneration != "" {
-		return LabInfo{}, errLabUncertain
+	if err := l.tunnelStates.canClaimLocked(); err != nil {
+		return LabInfo{}, err
 	}
 
 	if err := v.VerifyAndConsume(*capability, intent); err != nil {
 		return LabInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
 	}
 
-	// A new tunnel inherits no evidence, candidate, prepared lease or proxy stream.
-	l.closeProxyStreamsLocked()
-	l.slot.verifiedEvidence = nil
-	l.slot.localCandidate = nil
-	l.slot.preparedLease = nil
+	// Tracked before any kernel change, in a new state: it inherits no evidence, candidate, lease or
+	// proxy stream.
+	state, err := l.tunnelStates.claimLocked(lab)
+	if err != nil {
+		return LabInfo{}, err
+	}
 
-	// Tracked before any kernel change.
-	l.slot.tunnelProfile = lab.ProfileID
 	sealed := lab
 	lab.State = LabFaulted
 	l.labs.set(lab.ProfileID, lab)
@@ -86,7 +82,10 @@ func (l *LabLifecycle) connectTunnelLocked(
 	if err := l.tunnels.ConnectStage(ctx, lab.ProfileID, lab.Namespace, intent.StageID); err != nil {
 		// The vault refused the stage before anything ran: the lab is untouched.
 		if errors.Is(err, ErrStageNotFound) {
-			l.slot.tunnelProfile = ""
+			if retireErr := l.tunnelStates.retireLocked(lab, state); retireErr != nil {
+				return LabInfo{}, errors.Join(errLabUncertain, err, retireErr)
+			}
+
 			l.labs.set(lab.ProfileID, sealed)
 
 			return LabInfo{}, err
@@ -109,15 +108,16 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 	// Before the cleanup, whatever its outcome; dropping authorization proves no cleanup.
 	l.invalidateEvidenceLocked(lab.ProfileID)
 
-	if l.slot.tunnelProfile != lab.ProfileID {
+	state, exists := l.tunnelStates.getLocked(lab.ProfileID)
+	if !exists {
 		return nil
 	}
 
-	if l.tunnels == nil {
+	if l.tunnels == nil || state.namespace != lab.Namespace || l.tunnelStates.active.Load() != state {
 		return errLabUncertain
 	}
 
-	generation := l.slot.candidateGeneration
+	generation := state.candidateGeneration
 	proofAllowed := true
 
 	// A removed or faulted tunnel has no readable generation; that alone does not refuse proof, but
@@ -127,7 +127,7 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 			_, _ = l.currentGenerationLocked(lab.Namespace)
 		}
 
-		proofAllowed = l.generationProbes != nil && !l.slot.candidateGenerationContradicted
+		proofAllowed = l.generationProbes != nil && !state.candidateGenerationContradicted
 	}
 
 	if err := l.tunnels.CleanupStage(ctx, lab.Namespace); err != nil {
@@ -141,9 +141,13 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 		l.markCandidateGenerationRetiredLocked(lab, generation)
 	}
 
-	l.slot.tunnelProfile = ""
-	l.slot.candidateGeneration = ""
-	l.slot.candidateGenerationContradicted = false
+	// Only now, with the tunnel confirmed gone.
+	if err := l.tunnelStates.retireLocked(lab, state); err != nil {
+		lab.State = LabFaulted
+		l.labs.set(lab.ProfileID, lab)
+
+		return err
+	}
 
 	if !proofAllowed {
 		lab.State = LabFaulted
@@ -158,7 +162,7 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 // disconnectTunnelLocked keeps the namespace. A configured lab goes back to sealed (and is
 // verified as such); a faulted one stays faulted for DeleteLab. The caller must hold l.mu.
 func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
-	if l.slot.tunnelProfile != lab.ProfileID {
+	if l.tunnelStates.current().tunnelProfile != lab.ProfileID {
 		if lab.State == LabSealed {
 			return l.verifyLocked(ctx, lab)
 		}
@@ -183,7 +187,7 @@ func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) 
 // verifyTunnelLocked faults the lab on any failed check and removes the tunnel right away, with a
 // fresh bounded context. The caller must hold l.mu.
 func (l *LabLifecycle) verifyTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
-	if l.tunnels == nil || l.slot.tunnelProfile != lab.ProfileID {
+	if l.tunnels == nil || l.tunnelStates.current().tunnelProfile != lab.ProfileID {
 		l.invalidateEvidenceLocked(lab.ProfileID)
 		lab.State = LabFaulted
 		l.labs.set(lab.ProfileID, lab)

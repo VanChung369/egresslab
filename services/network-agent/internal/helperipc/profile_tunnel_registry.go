@@ -1,0 +1,79 @@
+package helperipc
+
+import "sync/atomic"
+
+// profileTunnelRegistry holds one state per tunnel attempt, by profile; still at most one. Its map
+// needs LabLifecycle.mu; active may also be read without it, by the proxy paths.
+type profileTunnelRegistry struct {
+	byProfile map[string]*profileTunnelState
+	active    atomic.Pointer[profileTunnelState]
+
+	idle profileTunnelState // what current returns while no tunnel is registered
+}
+
+func (r *profileTunnelRegistry) current() *profileTunnelState {
+	if state := r.active.Load(); state != nil {
+		return state
+	}
+
+	return &r.idle
+}
+
+// The caller must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) getLocked(profileID string) (*profileTunnelState, bool) {
+	state, ok := r.byProfile[profileID]
+	return state, ok
+}
+
+// The caller must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) canClaimLocked() error {
+	if r.active.Load() != nil || len(r.byProfile) != 0 {
+		return errTunnelSlotBusy
+	}
+
+	// The lifecycle never writes these with no tunnel registered.
+	i := &r.idle
+	if i.tunnelProfile != "" || i.verifiedEvidence != nil || i.localCandidate != nil || i.preparedLease != nil ||
+		i.candidateGeneration != "" || i.candidateGenerationContradicted || i.proxyPlane.Load() != nil {
+		return errLabUncertain
+	}
+
+	return nil
+}
+
+// claimLocked registers a new, empty state for lab's attempt, before any kernel change. The caller
+// must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) claimLocked(lab LabInfo) (*profileTunnelState, error) {
+	if err := r.canClaimLocked(); err != nil {
+		return nil, err
+	}
+
+	if lab.ProfileID == "" || lab.Namespace == "" {
+		return nil, errLabInvalid
+	}
+
+	state := &profileTunnelState{tunnelProfile: lab.ProfileID, namespace: lab.Namespace}
+
+	if r.byProfile == nil {
+		r.byProfile = make(map[string]*profileTunnelState)
+	}
+
+	r.byProfile[lab.ProfileID] = state
+	r.active.Store(state)
+
+	return state, nil
+}
+
+// retireLocked forgets state once its tunnel is confirmed gone, or was never created. The caller
+// must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) retireLocked(lab LabInfo, state *profileTunnelState) error {
+	if state == nil || r.byProfile[lab.ProfileID] != state || r.active.Load() != state ||
+		state.tunnelProfile != lab.ProfileID || state.namespace != lab.Namespace || state.proxyPlane.Load() != nil {
+		return errLabUncertain
+	}
+
+	delete(r.byProfile, lab.ProfileID)
+	r.active.Store(nil)
+
+	return nil
+}

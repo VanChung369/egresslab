@@ -130,7 +130,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabUncertain
 	}
 
-	if l.slot.preparedLease != nil {
+	if l.tunnelStates.current().preparedLease != nil {
 		return CandidateInfo{}, errLabBusy
 	}
 
@@ -153,12 +153,12 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabFaulted
 	}
 
-	if l.slot.tunnelProfile != lab.ProfileID || l.tunnels == nil {
+	if l.tunnelStates.current().tunnelProfile != lab.ProfileID || l.tunnels == nil {
 		return CandidateInfo{}, errLabUncertain
 	}
 
 	// The helper's evidence is the only source of the address.
-	evidence := l.slot.verifiedEvidence
+	evidence := l.tunnelStates.current().verifiedEvidence
 	if !evidence.fresh(time.Now()) {
 		return CandidateInfo{}, errEvidenceUnavailable
 	}
@@ -213,8 +213,8 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	}
 
 	// The consumption point: from here, no failure or timeout restores the evidence.
-	l.slot.verifiedEvidence = nil
-	l.slot.localCandidate = nil
+	l.tunnelStates.current().verifiedEvidence = nil
+	l.tunnelStates.current().localCandidate = nil
 
 	verifyCtx, cancel := context.WithDeadline(ctx, evidence.expiresAt)
 	defer cancel()
@@ -282,7 +282,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, err
 	}
 
-	l.slot.localCandidate = &localEgressCandidate{info: result, evidence: *evidence}
+	l.tunnelStates.current().localCandidate = &localEgressCandidate{info: result, evidence: *evidence}
 
 	return result, nil
 }

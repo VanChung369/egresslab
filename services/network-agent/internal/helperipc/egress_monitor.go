@@ -95,7 +95,7 @@ type monitorOverlayBackend interface {
 // health they were admitted on, with the UID the keeper got from the helper's configuration. The
 // caller holds l.mu.
 func (l *LabLifecycle) monitorOverlayLocked(p *preparedEgressLease, now time.Time) (MonitorTrafficOverlay, bool) {
-	plane := l.slot.proxyPlane.Load()
+	plane := l.tunnelStates.current().proxyPlane.Load()
 
 	if plane == nil || plane.reservationID != p.info.ReservationID || plane.profileID != p.info.ProfileID ||
 		plane.uid == 0 || plane.uid == ^uint32(0) || !plane.streaming() || !p.monitor.fresh(now) {
@@ -122,7 +122,7 @@ func (l *LabLifecycle) monitorDueLocked(p *preparedEgressLease, now time.Time) b
 	}
 
 	windowsEnd := p.monitor.renewBy().Add(-trafficWindowMinHealth)
-	plane := l.slot.proxyPlane.Load()
+	plane := l.tunnelStates.current().proxyPlane.Load()
 
 	return plane != nil && plane.reservationID == p.info.ReservationID && plane.streaming() &&
 		p.monitor.checkedAt.Before(windowsEnd) && !now.Before(windowsEnd)
@@ -186,7 +186,7 @@ func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
 
 // monitorPreparedLocked: the caller holds l.mu.
 func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeaseInfo, error) {
-	p := l.slot.preparedLease
+	p := l.tunnelStates.current().preparedLease
 
 	if l.closed || p == nil || ctx.Err() != nil {
 		return nil, nil
@@ -195,7 +195,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 	lab, exists := l.labs.get(p.info.ProfileID)
 
 	// Ownership is inconsistent: drop the authorization, but clean up no arbitrary namespace.
-	if !exists || lab.Namespace != p.info.Namespace || l.slot.tunnelProfile != p.info.ProfileID {
+	if !exists || lab.Namespace != p.info.Namespace || l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
 		l.blockCreation = true
 		l.invalidateEvidenceLocked(p.info.ProfileID)
 
@@ -226,7 +226,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return fail(err)
 	}
 
-	if generation != p.info.TunnelGeneration || l.slot.candidateGenerationContradicted {
+	if generation != p.info.TunnelGeneration || l.tunnelStates.current().candidateGenerationContradicted {
 		return fail(errors.New("tunnel generation changed"))
 	}
 
@@ -278,7 +278,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 
 	if observation.TunnelGeneration != expected.TunnelGeneration {
 		if observation.TunnelGeneration != "" {
-			l.slot.candidateGenerationContradicted = true
+			l.tunnelStates.current().candidateGenerationContradicted = true
 		}
 
 		return fail(errors.New("observation generation mismatch"))
@@ -315,7 +315,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return fail(err)
 	}
 
-	if current != expected.TunnelGeneration || l.slot.candidateGenerationContradicted {
+	if current != expected.TunnelGeneration || l.tunnelStates.current().candidateGenerationContradicted {
 		return fail(errors.New("generation changed during monitor"))
 	}
 
@@ -354,7 +354,7 @@ func (l *LabLifecycle) monitorUnansweredLocked(p *preparedEgressLease, lab LabIn
 		return l.faultMonitoredTunnelLocked(lab, err)
 	}
 
-	if current != generation || l.slot.candidateGenerationContradicted {
+	if current != generation || l.tunnelStates.current().candidateGenerationContradicted {
 		return l.faultMonitoredTunnelLocked(lab, errors.New("generation changed during monitor"))
 	}
 

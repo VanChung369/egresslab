@@ -136,7 +136,7 @@ type LabLifecycle struct {
 	multiProbes      MultiProbeTunnelBackend      // nil unless the multi-source probe is enabled
 	generationProbes GenerationProbeTunnelBackend // nil unless the generation-bound (V2) probe is enabled
 
-	slot profileTunnelState // the one tunnel
+	tunnelStates profileTunnelRegistry
 
 	// Kept apart from the tunnel's expiring authorization, for this helper epoch.
 	candidateRetirements map[string]*candidateRetirementRecord // by candidate reservation nonce
@@ -308,7 +308,7 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	if req.Operation == helperauth.OpCreateLab {
 		// The create-lab gate (the sealed backend's) would see the tunnel's own underlay table, and
 		// the lifecycle keeps one tunnel slot: no lab is created while a tunnel exists.
-		if l.slot.tunnelProfile != "" {
+		if l.tunnelStates.current().tunnelProfile != "" {
 			return LabInfo{}, errTunnelSlotBusy
 		}
 
@@ -474,9 +474,9 @@ func (l *LabLifecycle) Close() error {
 	l.closed = true
 	l.labs.close()
 	l.closeProxyStreamsLocked()
-	l.slot.verifiedEvidence = nil
-	l.slot.localCandidate = nil
-	l.slot.preparedLease = nil
+	l.tunnelStates.current().verifiedEvidence = nil
+	l.tunnelStates.current().localCandidate = nil
+	l.tunnelStates.current().preparedLease = nil
 
 	var errs []error
 
