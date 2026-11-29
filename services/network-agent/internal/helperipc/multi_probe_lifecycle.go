@@ -259,11 +259,6 @@ func (l *LabLifecycle) executeMultiProbe(
 		return MultiProbeInfo{}, errLabUncertain
 	}
 
-	// A prepared lease leaves through its own lifecycle, not by a new observation, even expired.
-	if l.tunnelStates.current().preparedLease != nil {
-		return MultiProbeInfo{}, errLabBusy
-	}
-
 	requested := *req.Intent
 
 	lab, exists := l.labs.get(requested.ProfileID)
@@ -279,8 +274,14 @@ func (l *LabLifecycle) executeMultiProbe(
 		return MultiProbeInfo{}, errLabFaulted
 	}
 
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID {
-		return MultiProbeInfo{}, errLabUncertain
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil {
+		return MultiProbeInfo{}, err
+	}
+
+	// A prepared lease leaves through its own lifecycle, not by a new observation, even expired.
+	if state.preparedLease != nil {
+		return MultiProbeInfo{}, errLabBusy
 	}
 
 	pin, err := l.multiProbes.MultiProbePolicyPin()
@@ -293,7 +294,7 @@ func (l *LabLifecycle) executeMultiProbe(
 	var expected helperauth.Intent
 
 	if generationBound {
-		generation, readErr := l.currentGenerationLocked(lab.Namespace)
+		generation, readErr := l.currentGenerationLocked(lab)
 		if readErr != nil {
 			return MultiProbeInfo{}, errLabUncertain
 		}
@@ -329,8 +330,8 @@ func (l *LabLifecycle) executeMultiProbe(
 	acceptedAt := time.Now()
 
 	// An accepted attempt drops the previous evidence and candidate, even if it then fails.
-	l.tunnelStates.current().verifiedEvidence = nil
-	l.tunnelStates.current().localCandidate = nil
+	state.verifiedEvidence = nil
+	state.localCandidate = nil
 
 	// Ownership is kept, as faulted, while the attempt runs.
 	faulted := lab
@@ -416,7 +417,7 @@ func (l *LabLifecycle) executeMultiProbe(
 
 	// Every source was verified and the backend resealed the firewall.
 	l.labs.set(lab.ProfileID, lab)
-	l.tunnelStates.current().verifiedEvidence = verified
+	state.verifiedEvidence = verified
 
 	return info, nil
 }
@@ -443,7 +444,8 @@ func ProbeEgressMulti(
 
 // unansweredProbeIntactLocked: the tunnel is still the one probed. The caller holds l.mu.
 func (l *LabLifecycle) unansweredProbeIntactLocked(lab LabInfo, generation string) bool {
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID || l.tunnelStates.current().candidateGenerationContradicted {
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil || state.candidateGenerationContradicted {
 		return false
 	}
 
@@ -451,7 +453,7 @@ func (l *LabLifecycle) unansweredProbeIntactLocked(lab LabInfo, generation strin
 		return true
 	}
 
-	current, err := l.currentGenerationLocked(lab.Namespace)
+	current, err := l.currentGenerationLocked(lab)
 
 	return err == nil && current == generation
 }

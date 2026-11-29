@@ -140,16 +140,17 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabFaulted
 	}
 
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID || l.tunnels == nil {
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil || l.tunnels == nil {
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
-	// One prepared lease per tunnel slot; not even an expired one is replaced.
-	if l.tunnelStates.current().preparedLease != nil {
+	// One prepared lease per tunnel; not even an expired one is replaced.
+	if state.preparedLease != nil {
 		return PreparedLeaseInfo{}, errLabBusy
 	}
 
-	candidate := l.tunnelStates.current().localCandidate
+	candidate := state.localCandidate
 	if !candidate.fresh(time.Now()) {
 		return PreparedLeaseInfo{}, errEvidenceUnavailable
 	}
@@ -174,8 +175,8 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
-	generation, err := l.currentGenerationLocked(lab.Namespace)
-	if err != nil || l.tunnelStates.current().candidateGenerationContradicted {
+	generation, err := l.currentGenerationLocked(lab)
+	if err != nil || state.candidateGenerationContradicted {
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
@@ -206,8 +207,8 @@ func (l *LabLifecycle) prepareEgressLease(
 	record.preparationNonce = nonce
 
 	// The consumption point: from here, no failure or timeout restores the candidate.
-	l.tunnelStates.current().localCandidate = nil
-	l.tunnelStates.current().verifiedEvidence = nil
+	state.localCandidate = nil
+	state.verifiedEvidence = nil
 
 	verifyCtx, cancel := context.WithDeadline(ctx, candidate.evidence.expiresAt)
 	defer cancel()
@@ -222,7 +223,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, err
 	}
 
-	current, err := l.currentGenerationLocked(lab.Namespace)
+	current, err := l.currentGenerationLocked(lab)
 	if err == nil && current != generation {
 		err = errors.New("tunnel generation changed during lease preparation")
 	}
@@ -253,7 +254,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errEvidenceUnavailable
 	}
 
-	l.tunnelStates.current().preparedLease = &preparedEgressLease{
+	state.preparedLease = &preparedEgressLease{
 		info:     result,
 		evidence: candidate.evidence,
 		monitor: egressMonitorHealth{

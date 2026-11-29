@@ -82,7 +82,7 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 		return errLabUnavailable
 	}
 
-	generation, err := l.currentGenerationLocked(lab.Namespace)
+	generation, err := l.currentGenerationLocked(lab)
 	if err != nil || generation != p.info.TunnelGeneration || l.tunnelStates.current().candidateGenerationContradicted {
 		return l.faultMonitoredTunnelLocked(lab, errLabUncertain)
 	}

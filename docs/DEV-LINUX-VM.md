@@ -2225,6 +2225,41 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Profile-aware authorization lookup (Step 40.1.3A, 2026-11-29)
+
+- **What changed.**
+  - `requireLocked(lab)` returns the registry's state for exactly that lab: same profile, same namespace, and the active one while there is one tunnel.
+  - These now use it instead of the active state:
+    - the generation-bound probe;
+    - the target read;
+    - the single-source probe;
+    - the candidate and its retirement record;
+    - the prepared lease;
+    - the generation read (`currentGenerationLocked(lab)`).
+  - `clearTunnelLocked` checks the state's profile before any cleanup.
+  - The revocation requires that lab's state too, before it consumes the capability.
+  - The prepared-lease `LAB_BUSY` checks of the candidate and of the probe moved from before the lab lookup to after it, still before the capability is consumed. Only another profile, or a lab no longer configured, now gets an earlier refusal instead of `LAB_BUSY`.
+- **Unchanged:** the monitor, proxy, retirement and lifecycle paths still read the active state; those are later steps.
+- **Checked:** every caller of the generation read already checked, before it, that its lab holds the tunnel, so the new refusal changes no case that worked. That includes the revocation path.
+- **Tests.**
+  - `profile_authorization_test.go`: a state whose namespace no longer matches its lab is refused, with no capability consumed, by:
+    - the target read;
+    - the generation-bound probe;
+    - the candidate;
+    - the lease;
+    - the single-source probe.
+  - These are refused too:
+    - a wrong owner's generation read, which also records no contradiction;
+    - the cleanup of a wrong owner;
+    - a candidate record for another namespace;
+    - a revocation on a faulted lab with a wrong owner, which keeps its capability.
+  - The active state alone, without its registry entry, authorizes nothing.
+  - 291 helperipc tests pass, the new ones 20 runs in a row; `go test ./...`, and `go vet` for Linux, Windows and macOS.
+- 11 mutations, 9 failed a test. The two left (the target read and the lease reading the active state) are equivalent while there is one tunnel: the generation read right after them refuses a wrong owner too. They will matter once several states exist.
+- **Codex, 2 findings, both fixed.**
+  - A revocation tolerates a faulted lab's generation read error, so it also let through the read's new ownership refusal. The capability was then consumed, and the cleanup refused. It needed an inconsistent registry. The revocation now calls `requireLocked` itself.
+  - Tests did not retry the probe's capability after its refusal, and did not cover a lookup by the active pointer alone.
+
 ### Tunnel state registry (Step 40.1.2, 2026-11-29)
 
 - **Registry.** `LabLifecycle.slot` became `tunnelStates`, a `profileTunnelRegistry`: states by profile, plus an atomic pointer to the active one; still at most one.

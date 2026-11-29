@@ -763,7 +763,7 @@ func TestContradictedGenerationGetsNoAuthorization(t *testing.T) {
 		f, backend, preparation := newPreparedLeaseFixture(t)
 		backend.generation = ipcGenerationB
 
-		if _, err := f.labs.currentGenerationLocked(f.lab.Namespace); err != nil || !f.labs.tunnelStates.current().candidateGenerationContradicted {
+		if _, err := f.labs.currentGenerationLocked(f.lab); err != nil || !f.labs.tunnelStates.current().candidateGenerationContradicted {
 			t.Fatal("contradiction not recorded")
 		}
 

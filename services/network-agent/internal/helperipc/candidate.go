@@ -130,10 +130,6 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabUncertain
 	}
 
-	if l.tunnelStates.current().preparedLease != nil {
-		return CandidateInfo{}, errLabBusy
-	}
-
 	requested := *req.Intent
 
 	lab, exists := l.labs.get(requested.ProfileID)
@@ -153,12 +149,17 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabFaulted
 	}
 
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID || l.tunnels == nil {
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil || l.tunnels == nil {
 		return CandidateInfo{}, errLabUncertain
 	}
 
+	if state.preparedLease != nil {
+		return CandidateInfo{}, errLabBusy
+	}
+
 	// The helper's evidence is the only source of the address.
-	evidence := l.tunnelStates.current().verifiedEvidence
+	evidence := state.verifiedEvidence
 	if !evidence.fresh(time.Now()) {
 		return CandidateInfo{}, errEvidenceUnavailable
 	}
@@ -182,7 +183,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabUncertain
 	}
 
-	generation, err := l.currentGenerationLocked(lab.Namespace)
+	generation, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return CandidateInfo{}, errLabUncertain
 	}
@@ -196,7 +197,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabAuthorization
 	}
 
-	if err := l.canTrackCandidateLocked(generation, req.Capability.Claims.Nonce); err != nil {
+	if err := l.canTrackCandidateLocked(state, generation, req.Capability.Claims.Nonce); err != nil {
 		return CandidateInfo{}, err
 	}
 
@@ -213,8 +214,8 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	}
 
 	// The consumption point: from here, no failure or timeout restores the evidence.
-	l.tunnelStates.current().verifiedEvidence = nil
-	l.tunnelStates.current().localCandidate = nil
+	state.verifiedEvidence = nil
+	state.localCandidate = nil
 
 	verifyCtx, cancel := context.WithDeadline(ctx, evidence.expiresAt)
 	defer cancel()
@@ -231,7 +232,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	}
 
 	// The tunnel verified; it must still be the generation the evidence names.
-	current, err := l.currentGenerationLocked(lab.Namespace)
+	current, err := l.currentGenerationLocked(lab)
 	if err == nil && current != generation {
 		err = errors.New("tunnel generation changed during the reservation")
 	}
@@ -282,7 +283,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, err
 	}
 
-	l.tunnelStates.current().localCandidate = &localEgressCandidate{info: result, evidence: *evidence}
+	state.localCandidate = &localEgressCandidate{info: result, evidence: *evidence}
 
 	return result, nil
 }

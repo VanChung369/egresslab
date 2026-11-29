@@ -221,7 +221,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return nil, nil
 	}
 
-	generation, err := l.currentGenerationLocked(lab.Namespace)
+	generation, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return fail(err)
 	}
@@ -310,7 +310,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return nil, l.monitorUnansweredLocked(p, lab, expected.TunnelGeneration, deadline, errClockStepped)
 	}
 
-	current, err := l.currentGenerationLocked(lab.Namespace)
+	current, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return fail(err)
 	}
@@ -349,7 +349,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 // before it, and the check runs again after egressMonitorRecheck. The caller holds l.mu.
 func (l *LabLifecycle) monitorUnansweredLocked(p *preparedEgressLease, lab LabInfo, generation string,
 	deadline time.Time, cause error) error {
-	current, err := l.currentGenerationLocked(lab.Namespace)
+	current, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return l.faultMonitoredTunnelLocked(lab, err)
 	}

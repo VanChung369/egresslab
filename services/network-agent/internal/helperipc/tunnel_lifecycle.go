@@ -113,7 +113,9 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 		return nil
 	}
 
-	if l.tunnels == nil || state.namespace != lab.Namespace || l.tunnelStates.active.Load() != state {
+	// Checked here: the generation read below refuses a wrong owner silently.
+	if l.tunnels == nil || state.tunnelProfile != lab.ProfileID || state.namespace != lab.Namespace ||
+		l.tunnelStates.active.Load() != state {
 		return errLabUncertain
 	}
 
@@ -124,7 +126,7 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 	// a contradiction seen now or by any earlier read does.
 	if generation != "" {
 		if l.generationProbes != nil {
-			_, _ = l.currentGenerationLocked(lab.Namespace)
+			_, _ = l.currentGenerationLocked(lab)
 		}
 
 		proofAllowed = l.generationProbes != nil && !state.candidateGenerationContradicted

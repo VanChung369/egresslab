@@ -138,11 +138,11 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		return MultiProbeTargetInfo{}, errLabFaulted
 	}
 
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID {
-		return MultiProbeTargetInfo{}, errLabUncertain
+	if _, err := l.tunnelStates.requireLocked(lab); err != nil {
+		return MultiProbeTargetInfo{}, err
 	}
 
-	generation, err := l.currentGenerationLocked(lab.Namespace)
+	generation, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return MultiProbeTargetInfo{}, errLabUncertain
 	}

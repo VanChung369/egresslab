@@ -25,6 +25,18 @@ func (r *profileTunnelRegistry) getLocked(profileID string) (*profileTunnelState
 	return state, ok
 }
 
+// requireLocked returns the state of exactly lab's tunnel. The active check holds while there is
+// one tunnel at most. The caller must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) requireLocked(lab LabInfo) (*profileTunnelState, error) {
+	state, exists := r.byProfile[lab.ProfileID]
+	if !exists || state == nil || state.tunnelProfile != lab.ProfileID || state.namespace != lab.Namespace ||
+		r.active.Load() != state {
+		return nil, errLabUncertain
+	}
+
+	return state, nil
+}
+
 // The caller must hold LabLifecycle.mu.
 func (r *profileTunnelRegistry) canClaimLocked() error {
 	if r.active.Load() != nil || len(r.byProfile) != 0 {

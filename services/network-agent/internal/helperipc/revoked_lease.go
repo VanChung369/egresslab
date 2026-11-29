@@ -24,9 +24,10 @@ type candidateRetirementRecord struct {
 
 // canTrackCandidateLocked refuses rather than evicts: an old record may still back a durable hold.
 // The caller must hold l.mu.
-func (l *LabLifecycle) canTrackCandidateLocked(generation, nonce string) error {
+func (l *LabLifecycle) canTrackCandidateLocked(state *profileTunnelState, generation, nonce string) error {
 	// A generation that can never be proven retired gets no new authorization.
-	if l.tunnelStates.current().candidateGenerationContradicted || l.tunnelStates.current().candidateGeneration != "" && l.tunnelStates.current().candidateGeneration != generation {
+	if state == nil || state.candidateGenerationContradicted ||
+		state.candidateGeneration != "" && state.candidateGeneration != generation {
 		return errLabUncertain
 	}
 
@@ -43,11 +44,21 @@ func (l *LabLifecycle) canTrackCandidateLocked(generation, nonce string) error {
 
 // The caller must hold l.mu.
 func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
-	if !candidate.valid() || l.tunnelStates.current().tunnelProfile != candidate.ProfileID {
+	if !candidate.valid() {
 		return errLabUncertain
 	}
 
-	if err := l.canTrackCandidateLocked(candidate.TunnelGeneration, candidate.ReservationNonce); err != nil {
+	lab, exists := l.labs.get(candidate.ProfileID)
+	if !exists || lab.Namespace != candidate.Namespace {
+		return errLabUncertain
+	}
+
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil {
+		return err
+	}
+
+	if err := l.canTrackCandidateLocked(state, candidate.TunnelGeneration, candidate.ReservationNonce); err != nil {
 		return err
 	}
 
@@ -56,7 +67,7 @@ func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
 	}
 
 	l.candidateRetirements[candidate.ReservationNonce] = &candidateRetirementRecord{candidate: candidate}
-	l.tunnelStates.current().candidateGeneration = candidate.TunnelGeneration
+	state.candidateGeneration = candidate.TunnelGeneration
 
 	return nil
 }
@@ -80,17 +91,22 @@ func (r *candidateRetirementRecord) bind(authorityID, reservationID string) {
 	r.reservationID = reservationID
 }
 
-// currentGenerationLocked reads the backend's generation and remembers one that contradicts the
-// slot's candidate-bearing generation, so that a later unreadable (faulted) tunnel cannot turn the
-// contradiction into retirement proof. The caller must hold l.mu.
-func (l *LabLifecycle) currentGenerationLocked(namespace string) (string, error) {
+// currentGenerationLocked reads the backend's generation of lab's tunnel and remembers one that
+// contradicts its candidate-bearing generation, so that a later unreadable (faulted) tunnel cannot
+// turn the contradiction into retirement proof. The caller must hold l.mu.
+func (l *LabLifecycle) currentGenerationLocked(lab LabInfo) (string, error) {
 	if l.generationProbes == nil {
 		return "", errLabUnavailable
 	}
 
-	current, err := l.generationProbes.CurrentTunnelGeneration(namespace)
-	if err == nil && l.tunnelStates.current().candidateGeneration != "" && current != l.tunnelStates.current().candidateGeneration {
-		l.tunnelStates.current().candidateGenerationContradicted = true
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil {
+		return "", err
+	}
+
+	current, err := l.generationProbes.CurrentTunnelGeneration(lab.Namespace)
+	if err == nil && state.candidateGeneration != "" && current != state.candidateGeneration {
+		state.candidateGenerationContradicted = true
 	}
 
 	return current, err
@@ -249,8 +265,13 @@ func (l *LabLifecycle) revokeEgressLease(
 		var exists bool
 
 		lab, exists = l.labs.get(candidate.ProfileID)
-		if !exists || lab.Namespace != candidate.Namespace || l.tunnelStates.current().tunnelProfile != candidate.ProfileID ||
-			l.tunnelStates.current().candidateGeneration != candidate.TunnelGeneration {
+		if !exists || lab.Namespace != candidate.Namespace {
+			return RevokedLeaseInfo{}, errLabUncertain
+		}
+
+		// Here, not only in the generation read: a faulted lab's read error is tolerated below.
+		state, err := l.tunnelStates.requireLocked(lab)
+		if err != nil || state.candidateGeneration != candidate.TunnelGeneration {
 			return RevokedLeaseInfo{}, errLabUncertain
 		}
 
@@ -262,8 +283,8 @@ func (l *LabLifecycle) revokeEgressLease(
 
 		// The helper tracks this generation, so a backend naming another one, now or earlier, is a
 		// contradiction no cleanup can turn into proof.
-		_, err := l.currentGenerationLocked(lab.Namespace)
-		if l.tunnelStates.current().candidateGenerationContradicted {
+		_, err = l.currentGenerationLocked(lab)
+		if state.candidateGenerationContradicted {
 			return RevokedLeaseInfo{}, fmt.Errorf("%w: backend reported another tunnel generation", errLabUncertain)
 		}
 

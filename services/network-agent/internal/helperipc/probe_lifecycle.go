@@ -150,8 +150,8 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 		return ProbeInfo{}, errLabFaulted
 	}
 
-	if l.tunnelStates.current().tunnelProfile != lab.ProfileID {
-		return ProbeInfo{}, errLabUncertain
+	if _, err := l.tunnelStates.requireLocked(lab); err != nil {
+		return ProbeInfo{}, err
 	}
 
 	if v == nil || req.Capability == nil {
