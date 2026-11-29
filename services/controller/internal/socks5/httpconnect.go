@@ -34,11 +34,13 @@ var (
 // the connection. Bytes the client sends after its request, before the answer, reach the destination
 // first.
 func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
-	resolve ResolveFunc) error {
-	defer client.Close()
-
+	resolve ResolveFunc) (err error) {
+	// The callback stays registered through closeClient's drain, so a cancel ends that too.
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
-	defer stop()
+	defer func() {
+		closeClient(client, err)
+		stop()
+	}()
 
 	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 

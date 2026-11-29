@@ -2252,6 +2252,15 @@ runs in the foreground until interrupted and changes no global readiness.
   a half-close), a destination that sends nothing for 60 s is closed too, which frees its helper
   slot (since 2026-11-28). A destination that keeps sending is never cut, and nothing applies while
   both sides are open.
+- **Refusals (since 2026-11-29).** A refused request, SOCKS5 or HTTP CONNECT, is answered, then
+  its connection gets a FIN. What the client still sends is read and dropped until it closes, for
+  at most 1 s and 64 KiB, and only then is the socket closed. Closing at once, with input still
+  unread (the rest of the request, or data the client sent early), sent a reset, and on Windows
+  the client lost the refusal it had not read yet. An empty domain is now refused once its port
+  has been read, so a request cut short before its port gets no answer, like any other truncated
+  request. A client that sends more than 64 KiB, or keeps sending past 1 s, can still get a reset.
+  The drain keeps the client's serving slot, far less long than the 60 s handshake timeout already
+  allows; stopping the endpoint ends it at once.
 
 Limits of this prototype: since Step 35 a short pause remains around each monitor check (see Monitor
 traffic overlay below); native Linux has not run it (WSL2 did on 2026-11-26, two Lima runtimes on

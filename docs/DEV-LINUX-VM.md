@@ -2225,6 +2225,32 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Refusals lost to a reset on Windows (2026-11-29)
+
+CI on Windows failed `TestDomainRefusals/empty_domain` for commit `def7aad`: `wsarecv: An existing connection was forcibly closed by the remote host`, got `[0 0]`, want `[5 1]`.
+- **Cause.** The SOCKS5 server answered an empty domain and closed the socket with the request's two port bytes still unread. A socket closed with unread input sends RST, and Windows then drops the reply the client has not read yet. The commit did not cause it; any refusal with input left unread could do the same.
+- **Reproduced.** `TestRefusalsSurviveALateRead` sends each request in one write together with its unparsed rest, and reads only after the server finished. Before the fix, all five cases failed 25 times out of 25 on Windows:
+  - an empty domain;
+  - a refused port with early data;
+  - an IPv6 address type;
+  - an unsupported command;
+  - an HTTP CONNECT 407 with 8 KiB of early data, beyond what the head reader buffers.
+- **Fix:**
+  - An empty domain is refused once its port has been read, as the external review proposed.
+  - Every refused connection, SOCKS5 or HTTP CONNECT, now gets its answer and a FIN. What the client still sends is read and dropped until it closes, for at most 1 s and 64 KiB, before the socket is closed.
+- **Codex, 6 findings, 2 fixed:**
+  - The context callback was unregistered before the drain, so a stop could wait out the 1 s.
+  - The test relied on sleeps and read only two reply bytes. It now reads the whole reply and a clean end.
+  - Documented, not changed:
+    - a drain keeps the client's serving slot for up to 1 s, far less than the 60 s handshake timeout already allows;
+    - past 64 KiB or 1 s a reset is still possible;
+    - a request cut short before its port now gets no answer, like any other truncated request;
+    - the tests shorten the linger to 100 ms.
+- **Evidence on Windows:**
+  - `go test ./...` for the controller passes; `go vet` passes for Windows, Linux and macOS.
+  - `TestDomainRefusals` and the new test passed 100 runs in a row, and the socks5 package 3 runs.
+  - 4 mutations each failed a test: either front end closing at once, no drain, and the old empty-domain path.
+
 ### Soak runs (scripts/soak)
 
 `scripts/soak/windows-wsl.ps1` runs one soak on Windows with a WSL runtime, and `scripts/soak/wsl-root.sh` is its root side. Start the orchestrator detached, so that it outlives the shell:

@@ -58,11 +58,13 @@ func ServeConn(ctx context.Context, client *net.TCPConn, username, password stri
 // resolved address then goes through dial like any IPv4 destination. Without resolve, domain names
 // are refused.
 func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
-	resolve ResolveFunc) error {
-	defer client.Close()
-
+	resolve ResolveFunc) (err error) {
+	// The callback stays registered through closeClient's drain, so a cancel ends that too.
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
-	defer stop()
+	defer func() {
+		closeClient(client, err)
+		stop()
+	}()
 
 	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 
@@ -86,6 +88,7 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 
 	var ip netip.Addr
 	var domain string
+	var nameless bool
 
 	switch header[3] {
 	case 1: // IPv4
@@ -107,17 +110,15 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 			return err
 		}
 
-		if length[0] == 0 {
-			_ = reply(client, replyGeneralFailure, netip.AddrPort{})
-			return errors.New("empty domain")
-		}
-
 		raw := make([]byte, int(length[0]))
 		if _, err := io.ReadFull(client, raw); err != nil {
 			return err
 		}
 
 		domain = string(raw)
+
+		// Refused below, once the whole request, port included, has been read.
+		nameless = domain == ""
 
 	default:
 		_ = reply(client, replyAddressNotSupported, netip.AddrPort{})
@@ -130,6 +131,11 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	}
 
 	port := binary.BigEndian.Uint16(portBytes[:])
+
+	if nameless {
+		_ = reply(client, replyGeneralFailure, netip.AddrPort{})
+		return errors.New("empty domain")
+	}
 
 	// Refused before anything is resolved.
 	if refusedPort(port) {
@@ -175,6 +181,27 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	relay(client, target, nil)
 
 	return nil
+}
+
+// refuseLinger bounds how long a refused client is still read before its connection is closed.
+var refuseLinger = time.Second
+
+const refuseDrainLimit = 64 << 10
+
+// closeClient closes a client connection; after a refusal (err set), without a reset. A socket
+// closed with unread input sends RST (Windows always does), and the client may then lose the
+// refusal it has not read yet: the request's unparsed rest, or data it sent early. So a refused
+// client first gets a FIN, and what it still sends is read and dropped until it closes, for at most
+// refuseLinger and refuseDrainLimit bytes; past those, a reset is still possible. The drain keeps
+// the client's serving slot, far less long than the handshake timeout already allows.
+func closeClient(client *net.TCPConn, err error) {
+	if err != nil {
+		_ = client.CloseWrite()
+		_ = client.SetReadDeadline(time.Now().Add(refuseLinger))
+		_, _ = io.CopyN(io.Discard, client, refuseDrainLimit)
+	}
+
+	_ = client.Close()
 }
 
 // refusedPort: no CONNECT reaches port 0 or a DNS port, whatever the destination.
