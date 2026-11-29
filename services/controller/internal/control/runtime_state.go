@@ -250,8 +250,64 @@ func (s *RuntimeState) RemoveBinding(profileID string) {
 	s.Bindings = kept
 }
 
-// Save writes atomically. Concurrent lab CLI runs are not coordinated.
-func (s *RuntimeState) Save() error {
+// runtimeStateLockFile serializes the writers of runtimes.json across processes. The state file is
+// replaced by a rename, so it cannot hold the lock itself.
+const runtimeStateLockFile = "runtimes.lock"
+
+var (
+	// runtimeStateLockWait bounds the wait for another process's update. No update spans a runtime
+	// call, so a longer wait means a process is stuck.
+	runtimeStateLockWait = 10 * time.Second
+
+	ErrRuntimeStateBusy = errors.New("runtimes.json is locked by another process")
+)
+
+// UpdateRuntimeState reads runtimes.json under its exclusive lock, applies change and writes the
+// result, so that concurrent lab CLI and serve-endpoint processes never undo each other's changes.
+// change runs while every other writer waits: it must not call a runtime.
+func UpdateRuntimeState(dataDir string, change func(*RuntimeState) error) (*RuntimeState, error) {
+	lock, err := lockRuntimeState(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+
+	state, err := LoadRuntimeState(dataDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := change(state); err != nil {
+		return nil, err
+	}
+
+	if err := state.save(); err != nil {
+		return nil, err
+	}
+
+	return state, nil
+}
+
+func lockRuntimeState(dataDir string) (*os.File, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+
+	path := filepath.Join(dataDir, runtimeStateLockFile)
+
+	file, err := lockNamedFileWithin(path, runtimeStateLockWait, 20*time.Millisecond)
+	switch {
+	case errors.Is(err, ErrReservationBusy):
+		return nil, ErrRuntimeStateBusy
+	case err != nil:
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+
+	return file, nil
+}
+
+// save writes atomically; callers go through UpdateRuntimeState.
+func (s *RuntimeState) save() error {
 	if err := s.validate(); err != nil {
 		return err
 	}

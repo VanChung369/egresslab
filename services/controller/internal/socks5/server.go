@@ -1,7 +1,7 @@
 // Package socks5 serves one SOCKS5 CONNECT (RFC 1928) with username/password authentication
-// (RFC 1929), to an IPv4 address or a domain name. It never dials and never asks the host's
-// resolver: every connection, DNS queries included, goes through DialFunc, which the trusted runtime
-// transport provides.
+// (RFC 1929), or one HTTP CONNECT with Basic proxy authentication (httpconnect.go), to an IPv4
+// address or a domain name. It never dials and never asks the host's resolver: every connection, DNS
+// queries included, goes through DialFunc, which the trusted runtime transport provides.
 package socks5
 
 import (
@@ -23,6 +23,11 @@ var handshakeTimeout = time.Minute
 
 // uploadIdleAfterFin bounds a client that keeps its side open after the destination finished.
 var uploadIdleAfterFin = 30 * time.Second
+
+// downloadIdleAfterFin bounds a destination that sends nothing after the client finished: until it
+// closes, the stream holds one of the runtime's stream slots. A destination that keeps sending is
+// never cut, and nothing applies while both sides are open.
+var downloadIdleAfterFin = time.Minute
 
 // Reply codes (RFC 1928, section 6).
 const (
@@ -127,20 +132,13 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	port := binary.BigEndian.Uint16(portBytes[:])
 
 	// Refused before anything is resolved.
-	if port == 0 || port == 53 || port == 853 {
+	if refusedPort(port) {
 		_ = reply(client, replyNotAllowed, netip.AddrPort{})
 		return ErrNotAllowed
 	}
 
 	if domain != "" {
-		// Resolution starts the budget over, so that even a failure still gets its reply out.
-		_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
-
-		resolved, err := resolve(ctx, domain)
-		if err == nil && !resolved.Is4() {
-			err = errDNSNoAnswer
-		}
-
+		resolved, err := resolveDomain(ctx, client, resolve, domain)
 		if err != nil {
 			code := byte(replyGeneralFailure)
 			if errors.Is(err, ErrNotAllowed) {
@@ -149,13 +147,10 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 
 			_ = reply(client, code, netip.AddrPort{})
 
-			return fmt.Errorf("isolated DNS resolution failed: %w", err)
+			return err
 		}
 
 		ip = resolved
-
-		// The dial keeps the budget it had without a name to resolve.
-		_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 	}
 
 	destination := netip.AddrPortFrom(ip, port)
@@ -177,6 +172,40 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 		return err
 	}
 
+	relay(client, target, nil)
+
+	return nil
+}
+
+// refusedPort: no CONNECT reaches port 0 or a DNS port, whatever the destination.
+func refusedPort(port uint16) bool {
+	return port == 0 || port == 53 || port == 853
+}
+
+// resolveDomain resolves a CONNECT's name. Resolution starts client's handshake budget over, so that
+// even a failure still gets its reply out, and the dial then keeps the budget it had without a name.
+func resolveDomain(ctx context.Context, client net.Conn, resolve ResolveFunc, domain string) (netip.Addr, error) {
+	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
+
+	resolved, err := resolve(ctx, domain)
+	if err == nil && !resolved.Is4() {
+		err = errDNSNoAnswer
+	}
+
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("isolated DNS resolution failed: %w", err)
+	}
+
+	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
+
+	return resolved, nil
+}
+
+// relay carries an accepted CONNECT both ways until both directions end, after sending early, the
+// bytes the client sent before its CONNECT was answered. Each side's finish is forwarded, and a
+// half-closed relay is bounded: by uploadIdleAfterFin after the destination finished, and by
+// downloadIdleAfterFin of silence after the client finished. The caller closes target.
+func relay(client *net.TCPConn, target Stream, early []byte) {
 	_ = client.SetDeadline(time.Time{})
 
 	finished := make(chan struct{})
@@ -196,11 +225,59 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 
 	var downloaded atomic.Bool
 
+	// Monotonic: a wall-clock step neither cuts a sending destination nor extends a silent one.
+	relayStart := time.Now()
+	elapsed := func() time.Duration { return time.Since(relayStart) }
+
+	// The last byte from the destination, or the client's finish if later.
+	var lastDownload atomic.Int64
+
+	// Armed once, at the client's finish; it rearms itself while the destination still sends.
+	var (
+		idle        *time.Timer
+		idleMu      sync.Mutex
+		idleStopped bool
+	)
+
+	idleCheck := func() {
+		quiet := elapsed() - time.Duration(lastDownload.Load())
+		if quiet >= downloadIdleAfterFin {
+			_ = target.Close()
+			_ = client.Close()
+
+			return
+		}
+
+		idleMu.Lock()
+		if !idleStopped {
+			idle.Reset(downloadIdleAfterFin - quiet)
+		}
+		idleMu.Unlock()
+	}
+
+	defer func() {
+		idleMu.Lock()
+		idleStopped = true
+		if idle != nil {
+			idle.Stop()
+		}
+		idleMu.Unlock()
+	}()
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
+
+		if len(early) > 0 {
+			if _, err := target.Write(early); err != nil {
+				_ = target.Close()
+				_ = client.Close()
+
+				return
+			}
+		}
 
 		buf := make([]byte, 32*1024)
 
@@ -220,7 +297,19 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 			}
 
 			if errors.Is(err, io.EOF) {
+				// Armed before the FIN: forwarding it can block behind a full upload pipe.
+				if !downloaded.Load() {
+					lastDownload.Store(int64(elapsed()))
+
+					idleMu.Lock()
+					if !idleStopped {
+						idle = time.AfterFunc(downloadIdleAfterFin, idleCheck)
+					}
+					idleMu.Unlock()
+				}
+
 				_ = target.CloseWrite()
+
 				return
 			}
 
@@ -236,11 +325,31 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	go func() {
 		defer wg.Done()
 
-		if _, err := io.Copy(client, target); err != nil {
-			_ = target.Close()
-			_ = client.Close()
+		buf := make([]byte, 32*1024)
 
-			return
+		for {
+			n, err := target.Read(buf)
+			if n > 0 {
+				lastDownload.Store(int64(elapsed()))
+
+				if _, werr := client.Write(buf[:n]); werr != nil {
+					_ = target.Close()
+					_ = client.Close()
+
+					return
+				}
+			}
+
+			if errors.Is(err, io.EOF) {
+				break
+			}
+
+			if err != nil {
+				_ = target.Close()
+				_ = client.Close()
+
+				return
+			}
 		}
 
 		_ = client.CloseWrite()
@@ -251,8 +360,6 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	}()
 
 	wg.Wait()
-
-	return nil
 }
 
 // authenticate offers only username/password and compares both in constant time.

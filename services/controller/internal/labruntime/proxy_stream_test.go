@@ -47,6 +47,9 @@ func TestFakeProxyHelperctl(t *testing.T) {
 	case "refuse":
 		writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":false,"code":"AUTHORIZATION_DENIED"}`)
 		os.Exit(1)
+	case "unreachable":
+		writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":false,"code":"RUNTIME_UNAVAILABLE"}`)
+		os.Exit(1)
 	case "garbage":
 		writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":true,"bound_ipv4":"not-an-ip","bound_port":1}`)
 		os.Exit(0)
@@ -212,15 +215,25 @@ func TestProxyStreamTransportRefusals(t *testing.T) {
 	t.Run("helper refused", func(t *testing.T) {
 		_, err := (&commandTransport{l: &fakeProxyLauncher{mode: "refuse"}}).OpenProxyStream(context.Background(),
 			proxyCapability())
-		if ErrorCode(err) != CodeAuthorizationDenied {
+		if ErrorCode(err) != CodeAuthorizationDenied || !errors.Is(err, ErrHelperRefusedStream) {
 			t.Fatalf("unexpected result: %v", err)
 		}
 	})
 
+	// A destination the helper could not reach: what the controller's DNS cache acts on.
+	t.Run("destination unreachable", func(t *testing.T) {
+		_, err := (&commandTransport{l: &fakeProxyLauncher{mode: "unreachable"}}).OpenProxyStream(context.Background(),
+			proxyCapability())
+		if ErrorCode(err) != CodeRuntimeUnavailable || !errors.Is(err, ErrHelperRefusedStream) {
+			t.Fatalf("unexpected result: %v", err)
+		}
+	})
+
+	// Only the helper's own answer counts as its refusal.
 	t.Run("invalid acknowledgement", func(t *testing.T) {
 		if _, err := (&commandTransport{l: &fakeProxyLauncher{mode: "garbage"}}).OpenProxyStream(context.Background(),
-			proxyCapability()); err == nil {
-			t.Fatal("invalid acknowledgement accepted")
+			proxyCapability()); err == nil || errors.Is(err, ErrHelperRefusedStream) {
+			t.Fatalf("invalid acknowledgement: %v", err)
 		}
 	})
 

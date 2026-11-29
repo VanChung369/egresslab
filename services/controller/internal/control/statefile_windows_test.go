@@ -170,7 +170,7 @@ func stressStateFiles(t *testing.T, dir string, pause time.Duration) {
 		t.Fatal(err)
 	}
 
-	if err := runtimes.Save(); err != nil {
+	if err := runtimes.save(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -221,7 +221,7 @@ func stressStateFiles(t *testing.T, dir string, pause time.Duration) {
 		}
 
 		if err == nil {
-			err = runtimes.Save()
+			err = runtimes.save()
 		}
 
 		saves += 3

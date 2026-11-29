@@ -319,6 +319,10 @@ func TestRecoveryFlags(t *testing.T) {
 		{"-approve", "-recover", "-recover-ip", "nearby", "serve-endpoint", endpoint},
 		{"-approve", "-recover", "-recover-attempts", "0", "serve-endpoint", endpoint},
 		{"-approve", "-recover", "-recover-attempts", "21", "serve-endpoint", endpoint},
+		{"-approve", "-recover-window", "24h", "serve-endpoint", endpoint},
+		{"-approve", "-recover", "-recover-window", "59m", "serve-endpoint", endpoint},
+		{"-approve", "-recover", "-recover-window", "169h", "serve-endpoint", endpoint},
+		{"-approve", "-recover", "-recover-window", "0s", "serve-endpoint", endpoint},
 	} {
 		if err := h.run(args...); err == nil || !strings.Contains(err.Error(), "recover") {
 			t.Errorf("%q: %v", args, err)
@@ -444,6 +448,13 @@ func TestServeEndpointRecoveryNeedsTheSameHelperAndEndpoint(t *testing.T) {
 				t.Error(err)
 			}
 		}, want: "endpoint"},
+		// The listener keeps its protocol and port: a route stored with others is not recovered.
+		{mode: "protocol changed", change: func(e *endpointHarness) {
+			editStoredEndpoint(t, e.dir, `"protocol": "socks5"`, `"protocol": "http-connect"`)
+		}, want: "endpoint or its runtime changed"},
+		{mode: "port changed", change: func(e *endpointHarness) {
+			editStoredEndpoint(t, e.dir, fmt.Sprintf(`"port": %d`, e.endpoint.Port), fmt.Sprintf(`"port": %d`, e.endpoint.Port+1))
+		}, want: "endpoint or its runtime changed"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			shortRecoveryTimings(t)
@@ -479,6 +490,142 @@ func TestServeEndpointRecoveryNeedsTheSameHelperAndEndpoint(t *testing.T) {
 				t.Fatal("a lab was made after the change")
 			}
 		})
+	}
+}
+
+// An endpoint changed after the preflight, while the new route is built, is caught when that route
+// is read: the recovery stops before it serves.
+func TestServeEndpointRecoveryRereadsTheEndpoint(t *testing.T) {
+	shortRecoveryTimings(t)
+
+	e := newEndpointHarness(t)
+	e.policy = recoveryPolicy{enabled: true, sameIP: true, attempts: 3}
+
+	start := e.rt.listCalls
+	e.rt.onListLabs = func(call int) {
+		if call == start+2 {
+			e.rt.fault(e.profile.ID)
+
+			// The new lab exists; its tunnel is being connected.
+			e.rt.onRecord = func(op string) {
+				if op == "ConnectTunnel" {
+					editStoredEndpoint(t, e.dir, `"protocol": "socks5"`, `"protocol": "http-connect"`)
+				}
+			}
+		}
+	}
+
+	running := e.serve(t)
+
+	if err := waitForEnd(t, running); err == nil || !strings.Contains(err.Error(), "endpoint or its runtime changed") {
+		t.Fatalf("endpoint ended with %v", err)
+	}
+}
+
+// A helper restarted right after the attempt's preflight is refused by the next signed step: no lab
+// is made on the new epoch, so no hold can be left there either.
+func TestServeEndpointRecoveryRefusesAHelperRestartedAfterThePreflight(t *testing.T) {
+	shortRecoveryTimings(t)
+
+	e := newEndpointHarness(t)
+	e.policy = recoveryPolicy{enabled: true, sameIP: true, attempts: 3}
+
+	var created int
+	var once sync.Once
+
+	start := e.rt.listCalls
+	e.rt.onListLabs = func(call int) {
+		if call != start+2 {
+			return
+		}
+
+		created = len(e.rt.created)
+		e.rt.fault(e.profile.ID)
+
+		e.rt.onRecord = func(op string) {
+			if op != "DeleteLab" {
+				return
+			}
+
+			// The next read is the preflight's; it still sees epoch1, and the helper restarts after it.
+			e.rt.mu.Lock()
+			e.rt.onHelperInfo = func(int) {
+				once.Do(func() {
+					e.rt.mu.Lock()
+					e.rt.info.HelperID = epoch2
+					e.rt.mu.Unlock()
+				})
+			}
+			e.rt.mu.Unlock()
+		}
+	}
+
+	running := e.serve(t)
+
+	if err := waitForEnd(t, running); labruntime.ErrorCode(err) != labruntime.CodeRuntimeUntrusted ||
+		!strings.Contains(err.Error(), "helper changed") {
+		t.Fatalf("endpoint ended with %v", err)
+	}
+
+	if len(e.rt.created) != created {
+		t.Fatal("a lab was made on the restarted helper")
+	}
+}
+
+// One supervisor per profile: a second -recover process for it is refused before it serves; one
+// without -recover still serves.
+func TestServeEndpointOneSupervisorPerProfile(t *testing.T) {
+	e := newEndpointHarness(t)
+
+	owner, err := control.LockProfileRecovery(e.dir, e.profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+
+	// Bounded: an endpoint that is not refused serves until its context ends.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	s := &session{d: e.deps(), dataDir: e.dir, ctx: ctx}
+	if err := s.serveEndpoint(e.endpoint.ID, recoveryPolicy{enabled: true, sameIP: true, attempts: 1}); !errors.Is(err, control.ErrProfileSupervised) {
+		t.Fatalf("second supervisor: %v", err)
+	}
+
+	if len(e.rt.streamCalls) != 0 {
+		t.Fatal("the refused endpoint served")
+	}
+
+	running := e.serve(t)
+
+	if err := running.stop(); err != nil {
+		t.Fatalf("endpoint without -recover: %v", err)
+	}
+}
+
+// Without a window every attempt counts for good; with one, only those within it.
+func TestRecoveryBudget(t *testing.T) {
+	at := time.Unix(1795500000, 0)
+
+	lifetime := &recoveryBudget{limit: 2}
+	lifetime.spend(at)
+	lifetime.spend(at.Add(time.Hour))
+
+	if !lifetime.exhausted(at.Add(30 * 24 * time.Hour)) {
+		t.Fatal("a lifetime budget refilled")
+	}
+
+	windowed := &recoveryBudget{limit: 2, window: 24 * time.Hour}
+	windowed.spend(at)
+	windowed.spend(at.Add(time.Hour))
+
+	switch {
+	case !windowed.exhausted(at.Add(23 * time.Hour)):
+		t.Fatal("two attempts within the window left room")
+	case windowed.exhausted(at.Add(24 * time.Hour)):
+		t.Fatal("an attempt older than the window still counted")
+	case windowed.used(at.Add(25*time.Hour)) != 0:
+		t.Fatalf("used %d after the window", windowed.used(at.Add(25*time.Hour)))
 	}
 }
 

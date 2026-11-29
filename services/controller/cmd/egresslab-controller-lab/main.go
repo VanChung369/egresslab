@@ -61,6 +61,8 @@ type session struct {
 	dataDir  string
 	provider labruntime.RuntimeProvider
 	ctx      context.Context
+
+	expectHelper string // set during a recovery: the helper epoch that prepared the faulted hold
 }
 
 func run(argv []string, d deps) error {
@@ -74,6 +76,8 @@ func run(argv []string, d deps) error {
 	recover := flags.Bool("recover", false, "serve-endpoint: replace a faulted route automatically, as approved here")
 	recoverIP := flags.String("recover-ip", "same", "serve-endpoint -recover: accept only the same address (same) or any")
 	recoverAttempts := flags.Int("recover-attempts", 3, "serve-endpoint -recover: automatic attempts for this process")
+	recoverWindow := flags.Duration("recover-window", 0,
+		"serve-endpoint -recover: count only the attempts of the last window (1h to 168h); default: the whole process")
 
 	if err := flags.Parse(argv); err != nil {
 		return err
@@ -84,7 +88,7 @@ func run(argv []string, d deps) error {
 		return usageError()
 	}
 
-	policy, err := recoveryPolicyFromFlags(flags, *recover, *recoverIP, *recoverAttempts, args[0])
+	policy, err := recoveryPolicyFromFlags(flags, *recover, *recoverIP, *recoverAttempts, *recoverWindow, args[0])
 	if err != nil {
 		return err
 	}
@@ -129,6 +133,12 @@ func run(argv []string, d deps) error {
 			return usageError()
 		}
 		return s.listReservations()
+
+	case "endpoint-credentials", "rotate-endpoint-credentials":
+		if len(args) != 2 || !control.ValidEndpointID(args[1]) {
+			return usageError()
+		}
+		return s.endpointCredentials(args[1], args[0] == "rotate-endpoint-credentials")
 	}
 
 	if err := checkArgs(args); err != nil {
@@ -233,15 +243,18 @@ func run(argv []string, d deps) error {
 
 // recoveryPolicyFromFlags accepts the recovery flags only for serve-endpoint, and its tuning flags
 // only with -recover.
-func recoveryPolicyFromFlags(flags *flag.FlagSet, enabled bool, ip string, attempts int, command string) (recoveryPolicy, error) {
+func recoveryPolicyFromFlags(flags *flag.FlagSet, enabled bool, ip string, attempts int, window time.Duration,
+	command string) (recoveryPolicy, error) {
 	tuned := false
 
-	given := false
+	given, windowGiven := false, false
 
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "recover":
 			given = true
+		case "recover-window":
+			tuned, windowGiven = true, true
 		case "recover-ip", "recover-attempts":
 			tuned = true
 		}
@@ -251,14 +264,16 @@ func recoveryPolicyFromFlags(flags *flag.FlagSet, enabled bool, ip string, attem
 	case (given || tuned) && command != "serve-endpoint":
 		return recoveryPolicy{}, errors.New("-recover applies to serve-endpoint only")
 	case tuned && !enabled:
-		return recoveryPolicy{}, errors.New("-recover-ip and -recover-attempts need -recover")
+		return recoveryPolicy{}, errors.New("-recover-ip, -recover-attempts and -recover-window need -recover")
 	case ip != "same" && ip != "any":
 		return recoveryPolicy{}, errors.New("-recover-ip must be same or any")
 	case attempts < 1 || attempts > recoveryMaxAttempts:
 		return recoveryPolicy{}, fmt.Errorf("-recover-attempts must be 1 to %d", recoveryMaxAttempts)
+	case (windowGiven || window != 0) && (window < recoveryMinWindow || window > recoveryMaxWindow):
+		return recoveryPolicy{}, fmt.Errorf("-recover-window must be %s to %s", recoveryMinWindow, recoveryMaxWindow)
 	}
 
-	return recoveryPolicy{enabled: enabled, sameIP: ip == "same", attempts: attempts}, nil
+	return recoveryPolicy{enabled: enabled, sameIP: ip == "same", attempts: attempts, window: window}, nil
 }
 
 func checkArgs(args []string) error {
@@ -385,11 +400,6 @@ func (s *session) trustRuntime() (control.TrustedRuntime, error) {
 			"the helper reports no runtime ID (it needs /etc/machine-id)")
 	}
 
-	state, err := control.LoadRuntimeState(s.dataDir)
-	if err != nil {
-		return control.TrustedRuntime{}, err
-	}
-
 	rt := control.TrustedRuntime{
 		ID:              info.RuntimeID,
 		Provider:        s.provider.Kind(),
@@ -398,26 +408,51 @@ func (s *session) trustRuntime() (control.TrustedRuntime, error) {
 		TrustedAt:       s.d.now().UTC(),
 	}
 
-	if err := state.Trust(rt); err != nil {
-		return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted, err.Error())
+	state, err := control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
+		if err := state.Trust(rt); err != nil {
+			return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, err.Error())
+		}
+
+		return nil
+	})
+	if err != nil {
+		return control.TrustedRuntime{}, err
 	}
 
 	trusted, _ := state.RuntimeFor(rt.Provider, rt.Target)
 
-	return trusted, state.Save()
+	return trusted, nil
 }
 
 func (s *session) untrustRuntime(id string) (any, error) {
-	state, err := control.LoadRuntimeState(s.dataDir)
-	if err != nil {
-		return nil, err
+	return control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
+		if err := state.Untrust(id); err != nil {
+			return labruntime.Errorf(labruntime.CodeInvalidRequest, err.Error())
+		}
+
+		return nil
+	})
+}
+
+func sameBinding(a, b control.RuntimeBinding) bool {
+	return a.ProfileID == b.ProfileID && a.RuntimeID == b.RuntimeID && a.Namespace == b.Namespace &&
+		a.HelperEpoch == b.HelperEpoch && a.UpdatedAt.Equal(b.UpdatedAt)
+}
+
+// requireBoundRuntime: inside an update, the runtime must still be trusted as rt and the profile
+// bound to nothing else, so that an untrust-runtime or a rebind meanwhile wins over this process.
+func requireBoundRuntime(state *control.RuntimeState, kind, target string, rt control.TrustedRuntime, profileID string) error {
+	current, ok := state.RuntimeFor(kind, target)
+	if !ok || current.ID != rt.ID {
+		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the runtime is no longer trusted")
 	}
 
-	if err := state.Untrust(id); err != nil {
-		return nil, labruntime.Errorf(labruntime.CodeInvalidRequest, err.Error())
+	if binding, bound := state.Binding(profileID); bound && binding.RuntimeID != rt.ID {
+		return labruntime.Errorf(labruntime.CodeOwnershipMismatch,
+			fmt.Sprintf("profile is bound to runtime %s", binding.RuntimeID))
 	}
 
-	return state, state.Save()
+	return nil
 }
 
 // currentRuntime checks that the runtime reached now is the trusted one for this provider target.
@@ -441,6 +476,13 @@ func (s *session) currentRuntime(state *control.RuntimeState) (control.TrustedRu
 	if info.RuntimeID != rt.ID {
 		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
 			fmt.Sprintf("%s reports runtime %q, but %s is trusted there", s.provider.Name(), info.RuntimeID, rt.ID))
+	}
+
+	// Every capability is minted for this HelperID, and the helper refuses any other, so a recovery
+	// can never act on a helper restarted after its preflight.
+	if s.expectHelper != "" && info.HelperID != s.expectHelper {
+		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
+			"the helper changed during the recovery")
 	}
 
 	return rt, info, nil
@@ -490,13 +532,22 @@ func (s *session) createLab(profileID string) (control.LabInfo, error) {
 		return control.LabInfo{}, err
 	}
 
-	// The profile is bound before the kernel changes, so an uncertain result can only ever be
-	// a lab on this runtime.
-	if err := state.SetBinding(control.RuntimeBinding{ProfileID: profile.ID, RuntimeID: rt.ID, UpdatedAt: s.d.now().UTC()}); err != nil {
-		return control.LabInfo{}, err
-	}
+	kind, target := s.provider.Kind(), s.provider.Target()
 
-	if err := state.Save(); err != nil {
+	// The profile is bound before the kernel changes, so an uncertain result can only ever be
+	// a lab on this runtime. The checks above are made again on the state read under the lock.
+	_, err = control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
+		if err := requireBoundRuntime(state, kind, target, rt, profile.ID); err != nil {
+			return err
+		}
+
+		if binding, bound := state.Binding(profile.ID); bound && binding.Namespace != "" && binding.HelperEpoch == info.HelperID {
+			return labruntime.Errorf(labruntime.CodeLabExists, fmt.Sprintf("profile already has lab %s; delete-lab first", binding.Namespace))
+		}
+
+		return state.SetBinding(control.RuntimeBinding{ProfileID: profile.ID, RuntimeID: rt.ID, UpdatedAt: s.d.now().UTC()})
+	})
+	if err != nil {
 		return control.LabInfo{}, err
 	}
 
@@ -514,10 +565,13 @@ func (s *session) createLab(profileID string) (control.LabInfo, error) {
 	record := control.RuntimeBinding{ProfileID: profile.ID, RuntimeID: rt.ID, Namespace: lab.Namespace,
 		HelperEpoch: info.HelperID, UpdatedAt: s.d.now().UTC()}
 
-	if err = state.SetBinding(record); err == nil {
-		err = state.Save()
-	}
+	_, err = control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
+		if err := requireBoundRuntime(state, kind, target, rt, profile.ID); err != nil {
+			return err
+		}
 
+		return state.SetBinding(record)
+	})
 	if err != nil {
 		return lab, fmt.Errorf("lab %s created but its record was not saved (delete-lab still works): %w", lab.Namespace, err)
 	}
@@ -544,7 +598,7 @@ func (s *session) existingLab(profileID, namespace, operation string) (control.L
 	// An unbound profile (for example after untrust-runtime) is judged by the helper alone.
 	binding, bound := state.Binding(profileID)
 	if !bound {
-		binding = control.RuntimeBinding{ProfileID: profileID, RuntimeID: rt.ID}
+		binding = control.RuntimeBinding{RuntimeID: rt.ID}
 	}
 
 	if binding.RuntimeID != rt.ID {
@@ -582,15 +636,47 @@ func (s *session) existingLab(profileID, namespace, operation string) (control.L
 		return lab, nil
 	}
 
-	binding.Namespace, binding.HelperEpoch, binding.UpdatedAt = "", "", s.d.now().UTC()
-	if !remove {
-		binding.Namespace, binding.HelperEpoch = namespace, info.HelperID
-	}
+	kind, target := s.provider.Kind(), s.provider.Target()
 
-	if err = state.SetBinding(binding); err == nil {
-		err = state.Save()
-	}
+	// Read again under the lock: an untrust-runtime, unbind-profile, rebind or another lab's record
+	// written during the helper call wins.
+	_, err = control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
+		record, nowBound := state.Binding(profileID)
 
+		if remove {
+			// Only a record naming the deleted lab is cleared. Namespaces are random, so that record
+			// is this lab's, whichever helper epoch wrote it.
+			if !nowBound || record.RuntimeID != rt.ID || record.Namespace != namespace {
+				return nil
+			}
+
+			record.Namespace, record.HelperEpoch, record.UpdatedAt = "", "", s.d.now().UTC()
+
+			return state.SetBinding(record)
+		}
+
+		if err := requireBoundRuntime(state, kind, target, rt, profileID); err != nil {
+			return err
+		}
+
+		if nowBound != bound || (bound && !sameBinding(record, binding)) {
+			// A disconnect changes no record of its own; a verify is asked again.
+			if operation == "disconnect" {
+				return nil
+			}
+
+			return labruntime.Errorf(labruntime.CodeOwnershipMismatch,
+				"the profile's record changed during the helper call; run verify-lab again")
+		}
+
+		if !nowBound {
+			record = control.RuntimeBinding{ProfileID: profileID, RuntimeID: rt.ID}
+		}
+
+		record.Namespace, record.HelperEpoch, record.UpdatedAt = namespace, info.HelperID, s.d.now().UTC()
+
+		return state.SetBinding(record)
+	})
 	if err != nil {
 		return lab, fmt.Errorf("lab %s: the helper succeeded but the controller record was not saved: %w", namespace, err)
 	}
@@ -632,9 +718,16 @@ func (s *session) unbindProfile(profileID string) (any, error) {
 		}
 	}
 
-	state.RemoveBinding(profileID)
+	return control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
+		// A binding changed after the helper was asked (a create-lab meanwhile) wins.
+		if current, bound := state.Binding(profileID); bound && !sameBinding(current, binding) {
+			return labruntime.Errorf(labruntime.CodeLabExists, "the profile's binding changed meanwhile; run unbind-profile again")
+		}
 
-	return state, state.Save()
+		state.RemoveBinding(profileID)
+
+		return nil
+	})
 }
 
 func dataDirectory() (string, error) {
@@ -691,7 +784,9 @@ func usageError() error {
 		"  probe-egress PROFILE_ID NAMESPACE | probe-egress-multi PROFILE_ID NAMESPACE\n" +
 		"  multi-probe-target PROFILE_ID NAMESPACE | reserve-egress PROFILE_ID NAMESPACE\n" +
 		"  release-egress RESERVATION_ID | recover-egress RESERVATION_ID\n" +
+		"  endpoint-credentials ENDPOINT_ID | rotate-endpoint-credentials ENDPOINT_ID\n" +
 		"  serve-socks RESERVATION_ID PORT (127.0.0.1 only, foreground)\n" +
 		"  serve-endpoint ENDPOINT_ID (its runtime and reservation from the stored configuration)\n" +
-		"    with -recover [-recover-ip same|any] [-recover-attempts N]: replace a faulted route automatically")
+		"    with -recover [-recover-ip same|any] [-recover-attempts N] [-recover-window D]: replace a faulted\n" +
+		"    route automatically; one -recover process per profile")
 }

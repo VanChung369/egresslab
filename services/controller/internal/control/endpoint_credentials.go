@@ -1,0 +1,232 @@
+package control
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+// An endpoint's credentials are derived, never stored: the controller key signs a message naming the
+// endpoint and a random rotation nonce, and both values are a hash of that signature (Ed25519 signs
+// deterministically). Only the nonce, worthless without the key, is kept on disk; the credentials
+// are as protected as the key itself. The domain keeps the message from ever reading as a helper
+// capability, and the signature never leaves this process.
+const endpointCredentialDomain = "egresslab/endpoint-credentials/v1\x00"
+
+const (
+	endpointCredentialDir  = "endpoint-credentials"
+	endpointCredentialLock = "endpoint-credentials.lock"
+)
+
+var (
+	endpointNoncePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+	endpointCredentialLockWait = 10 * time.Second
+
+	ErrEndpointCredentialsBusy    = errors.New("endpoint credentials are locked by another process")
+	ErrEndpointCredentialsDamaged = errors.New("the endpoint's credential nonce is damaged; rotate its credentials")
+	ErrEndpointNonceUnsynced      = errors.New("the endpoint's new credentials are in force, but their folder was not synced: a crash could undo them")
+)
+
+// EndpointCredentials authenticate the local clients of one served endpoint.
+type EndpointCredentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// LoadEndpointCredentials returns endpointID's credentials, choosing its first nonce if it has none.
+func LoadEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
+	return endpointCredentials(dataDir, signer, endpointID, false)
+}
+
+// RotateEndpointCredentials replaces endpointID's nonce and returns the new credentials. A listener
+// already running keeps the ones it started with.
+func RotateEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
+	return endpointCredentials(dataDir, signer, endpointID, true)
+}
+
+// endpointCredentials works under the credentials lock: the endpoint must still be stored, and a new
+// nonce is written only once its credentials are derived, so a failed signature changes nothing.
+func endpointCredentials(dataDir string, signer LabSigner, endpointID string, rotate bool) (EndpointCredentials, error) {
+	if !ValidEndpointID(endpointID) {
+		return EndpointCredentials{}, ErrValidation
+	}
+
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return EndpointCredentials{}, err
+	}
+
+	lock, err := lockEndpointCredentials(dataDir, endpointCredentialLockWait)
+	if err != nil {
+		return EndpointCredentials{}, err
+	}
+	defer lock.Close()
+
+	// Checked under the lock: a deletion either comes first, or removes the nonce after this.
+	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+		return EndpointCredentials{}, err
+	}
+
+	dir := filepath.Join(dataDir, endpointCredentialDir)
+	path := filepath.Join(dir, endpointID)
+	nonce := ""
+
+	if !rotate {
+		data, err := readStateFile(path)
+
+		switch {
+		case err == nil && !endpointNoncePattern.Match(data):
+			return EndpointCredentials{}, ErrEndpointCredentialsDamaged
+		case err == nil:
+			nonce = string(data)
+		case !errors.Is(err, os.ErrNotExist):
+			return EndpointCredentials{}, err
+		}
+	}
+
+	fresh := nonce == ""
+
+	if fresh {
+		var raw [16]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return EndpointCredentials{}, err
+		}
+
+		nonce = hex.EncodeToString(raw[:])
+	}
+
+	credentials, err := deriveEndpointCredentials(signer, endpointID, nonce)
+	if err != nil {
+		return EndpointCredentials{}, err
+	}
+
+	if fresh {
+		if err := writeEndpointNonce(dataDir, dir, path, nonce); err != nil {
+			return EndpointCredentials{}, err
+		}
+	}
+
+	return credentials, nil
+}
+
+func deriveEndpointCredentials(signer LabSigner, endpointID, nonce string) (EndpointCredentials, error) {
+	signature, err := signer.Sign([]byte(endpointCredentialDomain + endpointID + "\x00" + nonce))
+	if err != nil {
+		return EndpointCredentials{}, err
+	}
+	defer clear(signature)
+
+	if len(signature) != ed25519.SignatureSize {
+		return EndpointCredentials{}, errors.New("signer returned an invalid signature")
+	}
+
+	digest := sha256.Sum256(signature)
+	defer clear(digest[:])
+
+	return EndpointCredentials{Username: hex.EncodeToString(digest[:8]), Password: hex.EncodeToString(digest[8:24])}, nil
+}
+
+func lockEndpointCredentials(dataDir string, wait time.Duration) (*os.File, error) {
+	path := filepath.Join(dataDir, endpointCredentialLock)
+
+	lock, err := lockNamedFileWithin(path, wait, 20*time.Millisecond)
+	switch {
+	case errors.Is(err, ErrReservationBusy):
+		return nil, ErrEndpointCredentialsBusy
+	case err != nil:
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+
+	return lock, nil
+}
+
+func requireStoredEndpoint(dataDir, endpointID string) error {
+	store, err := NewStore(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		return err
+	}
+
+	for _, endpoint := range store.Endpoints() {
+		if endpoint.ID == endpointID {
+			return nil
+		}
+	}
+
+	return ErrNotFound
+}
+
+// writeEndpointNonce replaces the nonce durably. Once the replace succeeded, a failure to sync is
+// ErrEndpointNonceUnsynced: the new credentials are in force, but a crash could still undo them.
+func writeEndpointNonce(dataDir, dir, path, nonce string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+
+	// Every write syncs the data folder too, so that a folder made by an earlier write whose sync
+	// failed is durable before this one is reported.
+	if err := syncDir(dataDir); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".nonce-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+
+	if _, err := tmp.WriteString(nonce); err != nil {
+		tmp.Close()
+		return err
+	}
+
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	if err := replaceStateFile(tmp.Name(), path); err != nil {
+		return err
+	}
+
+	// A rotation already reported must survive a crash, or the old password would be valid again.
+	if err := syncDir(dir); err != nil {
+		return errors.Join(ErrEndpointNonceUnsynced, err)
+	}
+
+	return nil
+}
+
+// endpointCredentialRemoveWait bounds how long a deletion, which holds the store's own lock, waits
+// for a credentials command.
+var endpointCredentialRemoveWait = 2 * time.Second
+
+// removeEndpointCredentials forgets a deleted endpoint's nonce, best effort: a nonce left behind
+// (the lock busy past the wait, or a file the platform refuses to delete) is harmless, since an
+// endpoint ID is never reused and the nonce alone yields nothing.
+func removeEndpointCredentials(dataDir, endpointID string) {
+	if !ValidEndpointID(endpointID) {
+		return
+	}
+
+	if lock, err := lockEndpointCredentials(dataDir, endpointCredentialRemoveWait); err == nil {
+		defer lock.Close()
+	}
+
+	_ = os.Remove(filepath.Join(dataDir, endpointCredentialDir, endpointID))
+}

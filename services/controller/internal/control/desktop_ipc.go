@@ -48,17 +48,7 @@ func LockControllerStore(root string) (*os.File, error) {
 		return nil, err
 	}
 
-	path := filepath.Join(root, "controller-writer.lock")
-
-	file, err := openLockedReservationFile(path, false, false)
-	if errors.Is(err, os.ErrNotExist) {
-		file, err = openLockedReservationFile(path, true, false)
-
-		if errors.Is(err, os.ErrExist) {
-			file, err = openLockedReservationFile(path, false, false)
-		}
-	}
-
+	file, err := lockNamedFile(filepath.Join(root, "controller-writer.lock"))
 	if errors.Is(err, ErrReservationBusy) {
 		return nil, ErrControllerRunning
 	}

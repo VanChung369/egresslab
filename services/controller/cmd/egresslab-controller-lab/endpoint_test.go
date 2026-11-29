@@ -3,14 +3,18 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -179,6 +183,12 @@ type endpointHarness struct {
 func newEndpointHarness(t *testing.T) *endpointHarness {
 	t.Helper()
 
+	return newEndpointHarnessFor(t, "socks5")
+}
+
+func newEndpointHarnessFor(t *testing.T, protocol string) *endpointHarness {
+	t.Helper()
+
 	h := newHarness(t)
 	h.now = time.Now
 
@@ -193,7 +203,7 @@ func newEndpointHarness(t *testing.T) *endpointHarness {
 	}
 
 	// Chosen last: the port stays free only for the moment until the listener binds it.
-	endpoint, err := store.CreateEndpoint("Test SOCKS", "socks5", h.profile.ID, freeLoopbackPort(t))
+	endpoint, err := store.CreateEndpoint("Test endpoint", protocol, h.profile.ID, freeLoopbackPort(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +212,8 @@ func newEndpointHarness(t *testing.T) *endpointHarness {
 }
 
 type runningEndpoint struct {
-	Listen, Username, Password string
-	ReservationID              string `json:"reservation_id"`
+	Listen, Protocol, Username, Password string
+	ReservationID                        string `json:"reservation_id"`
 
 	done <-chan error // the endpoint ended by itself
 	stop func() error
@@ -350,28 +360,217 @@ func TestServeEndpointConcurrentClients(t *testing.T) {
 	}
 }
 
-// Only SOCKS5 on loopback is served.
-func TestEndpointPlanRefusesOtherEndpoints(t *testing.T) {
+// An HTTP CONNECT endpoint is served like a SOCKS5 one: the same plan, credentials and per-CONNECT
+// authorization, and a change of protocol while it runs stops new streams.
+func TestServeHTTPConnectEndpoint(t *testing.T) {
+	e := newEndpointHarnessFor(t, "http-connect")
+
+	running := e.serve(t)
+	if running.Protocol != "http-connect" {
+		t.Fatalf("served %q", running.Protocol)
+	}
+
+	connect := func(user, pass string) int {
+		t.Helper()
+
+		c, err := net.DialTimeout("tcp4", running.Listen, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+
+		auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+		if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\nProxy-Authorization: Basic %s\r\n\r\n",
+			testSocksDestination, auth); err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+
+		return resp.StatusCode
+	}
+
+	if status := connect(running.Username, "wrong"); status != http.StatusProxyAuthRequired {
+		t.Fatalf("a wrong password answered %d", status)
+	}
+
+	// Minted and handed to the transport, whose fake refuses to open it.
+	if status := connect(running.Username, running.Password); status != http.StatusBadGateway {
+		t.Fatalf("CONNECT answered %d", status)
+	}
+
+	// The stored protocol is part of the route the guard compares: the same endpoint, edited to SOCKS5.
+	editStoredEndpoint(t, e.dir, `"protocol": "http-connect"`, `"protocol": "socks5"`)
+
+	if status := connect(running.Username, running.Password); status != http.StatusForbidden {
+		t.Fatalf("CONNECT after the endpoint changed answered %d", status)
+	}
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read once the listener has ended: one stream, minted before the change.
+	if len(e.rt.streamCalls) != 1 || e.rt.streamCalls[0].Claims.Intent.DestinationIPv4 != "93.184.216.34" ||
+		e.rt.streamCalls[0].Claims.Intent.ReservationID != running.ReservationID {
+		t.Fatalf("unexpected streams: %d", len(e.rt.streamCalls))
+	}
+}
+
+// editStoredEndpoint rewrites state.json as another process would, replacing the file whole. It
+// reports with t.Error, so that a hook running in another goroutine may call it.
+func editStoredEndpoint(t *testing.T, dir, old, new string) {
+	t.Helper()
+
+	path := filepath.Join(dir, "state.json")
+
+	state, err := os.ReadFile(path)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	edited := bytes.Replace(state, []byte(old), []byte(new), 1)
+	if bytes.Equal(edited, state) {
+		t.Errorf("no %s to edit", old)
+		return
+	}
+
+	tmp := path + ".edit"
+	if err := os.WriteFile(tmp, edited, 0o600); err != nil {
+		t.Error(err)
+		return
+	}
+
+	if err := os.Rename(tmp, path); err != nil {
+		t.Error(err)
+	}
+}
+
+type printedCredentials struct {
+	EndpointID string `json:"endpoint_id"`
+	Protocol   string
+	Listen     string
+	Username   string
+	Password   string
+	Rotated    bool
+}
+
+func (e *endpointHarness) credentials(t *testing.T, command string) printedCredentials {
+	t.Helper()
+
+	e.mustRun(command, e.endpoint.ID)
+
+	var printed printedCredentials
+	if err := json.Unmarshal(e.out.Bytes(), &printed); err != nil {
+		t.Fatal(err)
+	}
+
+	return printed
+}
+
+// An endpoint keeps its credentials across starts until they are rotated; the old ones are refused
+// from the next start on.
+func TestServeEndpointKeepsItsCredentials(t *testing.T) {
+	e := newEndpointHarness(t)
+
+	first := e.serve(t)
+	if code := first.connect(t); code != 1 {
+		t.Fatalf("CONNECT answered %d", code)
+	}
+
+	if err := first.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	printed := e.credentials(t, "endpoint-credentials")
+	if printed.EndpointID != e.endpoint.ID || printed.Protocol != "socks5" || printed.Listen != first.Listen ||
+		printed.Username != first.Username || printed.Password != first.Password || printed.Rotated {
+		t.Fatal("endpoint-credentials disagrees with the listener")
+	}
+
+	second := e.serve(t)
+	if second.Username != first.Username || second.Password != first.Password {
+		t.Fatal("a restart changed the credentials")
+	}
+
+	if err := second.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated := e.credentials(t, "rotate-endpoint-credentials")
+	if !rotated.Rotated || rotated.Username == first.Username || rotated.Password == first.Password {
+		t.Fatal("the rotation kept the credentials")
+	}
+
+	third := e.serve(t)
+	if third.Username != rotated.Username || third.Password != rotated.Password {
+		t.Fatal("the next start ignored the rotation")
+	}
+
+	if _, err := socksConnectCode(third.Listen, first.Username, first.Password, testSocksDestination); err == nil {
+		t.Fatal("the rotated-out credentials were accepted")
+	}
+
+	if code := third.connect(t); code != 1 {
+		t.Fatalf("CONNECT with the new credentials answered %d", code)
+	}
+
+	if err := third.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A rotation finished while the listener starts, before it binds, is the one it serves.
+	var during control.EndpointCredentials
+
+	start := e.rt.helperInfoCalls
+	e.rt.onHelperInfo = func(call int) {
+		if call == start+1 {
+			var err error
+			if during, err = control.RotateEndpointCredentials(e.dir, e.keys, e.endpoint.ID); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	fourth := e.serve(t)
+	if during.Password == "" || fourth.Username != during.Username || fourth.Password != during.Password {
+		t.Fatal("the listener served credentials rotated out before it bound")
+	}
+
+	if err := fourth.stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndpointCredentialsArguments(t *testing.T) {
 	h := newHarness(t)
-	h.mustRun("-approve", "init-reservations")
 
-	store, err := control.NewStore(filepath.Join(h.dir, "state.json"))
-	if err != nil {
-		t.Fatal(err)
+	for _, args := range [][]string{
+		{"endpoint-credentials"},
+		{"endpoint-credentials", "proxy_0123456789abcdef", "extra"},
+		{"rotate-endpoint-credentials", "../proxy_0123456789abcdef"},
+	} {
+		if err := h.run(args...); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
+			t.Fatalf("%q: %v", args, err)
+		}
 	}
 
-	endpoint, err := store.CreateEndpoint("HTTP", "http-connect", h.profile.ID, 1082)
-	if err != nil {
-		t.Fatal(err)
+	if err := h.run("endpoint-credentials", "proxy_0123456789abcdef"); !errors.Is(err, control.ErrNotFound) {
+		t.Fatalf("unknown endpoint: %v", err)
 	}
 
-	authority, err := control.OpenReservationAuthority(h.dir, h.keys)
-	if err != nil {
-		t.Fatal(err)
+	if err := h.run("rotate-endpoint-credentials", "proxy_0123456789abcdef"); !errors.Is(err, control.ErrNotFound) {
+		t.Fatalf("rotating an unknown endpoint: %v", err)
 	}
 
-	if _, err := readEndpointPlan(h.dir, endpoint.ID, authority); err == nil ||
-		!strings.Contains(err.Error(), "only SOCKS5") {
-		t.Fatalf("HTTP CONNECT endpoint accepted: %v", err)
+	if _, err := os.Stat(filepath.Join(h.dir, "endpoint-credentials", "proxy_0123456789abcdef")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an unknown endpoint got a nonce: %v", err)
 	}
 }

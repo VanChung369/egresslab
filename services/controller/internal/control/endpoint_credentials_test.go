@@ -1,0 +1,310 @@
+package control
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var credentialHex = regexp.MustCompile(`^[0-9a-f]+$`)
+
+// credentialFixture stores two endpoints in a new data folder.
+func credentialFixture(t *testing.T) (dir string, store *Store, a, b string) {
+	t.Helper()
+
+	dir = t.TempDir()
+
+	store, err := NewStore(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := store.CreateProfile("Credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := store.CreateEndpoint("First", "socks5", profile.ID, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := store.CreateEndpoint("Second", "http-connect", profile.ID, 1081)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return dir, store, first.ID, second.ID
+}
+
+func readNonce(t *testing.T, dir, endpointID string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(dir, endpointCredentialDir, endpointID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
+}
+
+// Stable across loads, distinct per endpoint and per key, replaced by a rotation of that endpoint
+// only, and never written to disk.
+func TestEndpointCredentialsStableAndRotatable(t *testing.T) {
+	dir, _, a, b := credentialFixture(t)
+	signer := newSeedSigner()
+
+	first, err := LoadEndpointCredentials(dir, signer, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(first.Username) != 16 || len(first.Password) != 32 ||
+		!credentialHex.MatchString(first.Username) || !credentialHex.MatchString(first.Password) {
+		t.Fatalf("unexpected credential shape: %d, %d characters", len(first.Username), len(first.Password))
+	}
+
+	if again, err := LoadEndpointCredentials(dir, signer, a); err != nil || again != first {
+		t.Fatalf("credentials changed between loads: %v", err)
+	}
+
+	other, err := LoadEndpointCredentials(dir, signer, b)
+	if err != nil || other.Username == first.Username || other.Password == first.Password {
+		t.Fatalf("two endpoints share credentials: %v", err)
+	}
+
+	otherKey := &seedSigner{private: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
+	if derived, err := LoadEndpointCredentials(dir, otherKey, a); err != nil || derived.Password == first.Password {
+		t.Fatalf("another key derived the same password: %v", err)
+	}
+
+	rotated, err := RotateEndpointCredentials(dir, signer, a)
+	if err != nil || rotated.Username == first.Username || rotated.Password == first.Password {
+		t.Fatalf("rotation kept the credentials: %v", err)
+	}
+
+	if again, err := LoadEndpointCredentials(dir, signer, a); err != nil || again != rotated {
+		t.Fatalf("a load after the rotation: %v", err)
+	}
+
+	if again, err := LoadEndpointCredentials(dir, signer, b); err != nil || again != other {
+		t.Fatalf("the rotation changed another endpoint: %v", err)
+	}
+
+	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+
+		for _, secret := range []string{first.Username, first.Password, rotated.Username, rotated.Password, other.Password} {
+			if strings.Contains(string(data), secret) {
+				t.Errorf("%s holds a credential", filepath.Base(path))
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if nonce := readNonce(t, dir, a); !endpointNoncePattern.MatchString(nonce) {
+		t.Fatal("unexpected nonce file")
+	}
+}
+
+type shortSigner struct{ seedSigner }
+
+func (shortSigner) Sign([]byte) ([]byte, error) { return []byte("short"), nil }
+
+type refusingSigner struct{ seedSigner }
+
+func (refusingSigner) Sign([]byte) ([]byte, error) { return nil, errors.New("the key is locked") }
+
+func TestEndpointCredentialsRefusals(t *testing.T) {
+	dir, _, a, b := credentialFixture(t)
+	signer := newSeedSigner()
+
+	for _, id := range []string{"", "../" + a, strings.ToUpper(a), "profile_0123456789abcdef"} {
+		if _, err := LoadEndpointCredentials(dir, signer, id); !errors.Is(err, ErrValidation) {
+			t.Fatalf("%q accepted: %v", id, err)
+		}
+	}
+
+	if _, err := LoadEndpointCredentials(dir, signer, "proxy_0123456789abcdef"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an endpoint that is not stored: %v", err)
+	}
+
+	if entries, _ := os.ReadDir(filepath.Join(dir, endpointCredentialDir)); len(entries) != 0 {
+		t.Fatalf("refused loads left %d nonces", len(entries))
+	}
+
+	// A failed signature writes nothing: neither a first nonce nor a rotation.
+	for _, failing := range []LabSigner{&shortSigner{*signer}, &refusingSigner{*signer}} {
+		if _, err := LoadEndpointCredentials(dir, failing, a); err == nil {
+			t.Fatal("a failed signature was accepted")
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, a)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a failed first load wrote a nonce: %v", err)
+	}
+
+	before, err := LoadEndpointCredentials(dir, signer, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nonce := readNonce(t, dir, a)
+
+	if _, err := RotateEndpointCredentials(dir, &refusingSigner{*signer}, a); err == nil {
+		t.Fatal("a rotation without a signature succeeded")
+	}
+
+	if readNonce(t, dir, a) != nonce {
+		t.Fatal("a failed rotation replaced the nonce")
+	}
+
+	if after, err := LoadEndpointCredentials(dir, signer, a); err != nil || after != before {
+		t.Fatalf("a failed rotation changed the credentials: %v", err)
+	}
+
+	// A damaged nonce is refused, never silently replaced; a rotation replaces it.
+	if err := os.WriteFile(filepath.Join(dir, endpointCredentialDir, a), []byte("not a nonce"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadEndpointCredentials(dir, signer, a); !errors.Is(err, ErrEndpointCredentialsDamaged) {
+		t.Fatalf("damaged nonce: %v", err)
+	}
+
+	rotated, err := RotateEndpointCredentials(dir, signer, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if loaded, err := LoadEndpointCredentials(dir, signer, a); err != nil || loaded != rotated {
+		t.Fatalf("after replacing the damaged nonce: %v", err)
+	}
+
+	lock, err := lockNamedFile(filepath.Join(dir, endpointCredentialLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	saved := endpointCredentialLockWait
+	endpointCredentialLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { endpointCredentialLockWait = saved })
+
+	if _, err := LoadEndpointCredentials(dir, signer, b); !errors.Is(err, ErrEndpointCredentialsBusy) {
+		t.Fatalf("locked credentials: %v", err)
+	}
+}
+
+type lockedSigner struct {
+	mu sync.Mutex
+	seedSigner
+}
+
+func (s *lockedSigner) Sign(message []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.seedSigner.Sign(message)
+}
+
+// Concurrent first loads choose one nonce between them.
+func TestEndpointCredentialsConcurrentFirstLoads(t *testing.T) {
+	dir, _, a, _ := credentialFixture(t)
+	signer := &lockedSigner{seedSigner: *newSeedSigner()}
+
+	const loaders = 16
+
+	results := make([]EndpointCredentials, loaders)
+	errs := make([]error, loaders)
+
+	var wg sync.WaitGroup
+
+	for i := range loaders {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+			results[i], errs[i] = LoadEndpointCredentials(dir, signer, a)
+		}()
+	}
+
+	wg.Wait()
+
+	for i := range loaders {
+		if errs[i] != nil || results[i] != results[0] {
+			t.Fatalf("loader %d: %v", i, errs[i])
+		}
+	}
+}
+
+// A deletion removes the nonce, and a deleted endpoint gets no new one.
+func TestDeleteEndpointForgetsItsCredentials(t *testing.T) {
+	dir, store, a, b := credentialFixture(t)
+	signer := newSeedSigner()
+
+	for _, id := range []string{a, b} {
+		if _, err := LoadEndpointCredentials(dir, signer, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.DeleteEndpoint(a); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, a)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the deleted endpoint's nonce remains: %v", err)
+	}
+
+	for _, load := range []func(string, LabSigner, string) (EndpointCredentials, error){LoadEndpointCredentials, RotateEndpointCredentials} {
+		if _, err := load(dir, signer, a); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("a deleted endpoint: %v", err)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, a)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a deleted endpoint got a new nonce: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, b)); err != nil {
+		t.Fatalf("the other endpoint's nonce: %v", err)
+	}
+
+	// A credentials command holding the lock delays the removal, never the deletion's outcome.
+	lock, err := lockNamedFile(filepath.Join(dir, endpointCredentialLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	saved := endpointCredentialRemoveWait
+	endpointCredentialRemoveWait = 100 * time.Millisecond
+	t.Cleanup(func() { endpointCredentialRemoveWait = saved })
+
+	if err := store.DeleteEndpoint(b); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, b)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a busy lock kept the nonce: %v", err)
+	}
+}

@@ -36,9 +36,18 @@ var helperCodes = map[string]bool{
 type Error struct {
 	Code    string
 	Message string
+
+	cause error // what errors.Is also finds
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+func (e *Error) Unwrap() error { return e.cause }
+
+// ErrHelperRefusedStream: the helper itself answered a proxy stream with a refusal, as opposed to a
+// runtime or transport failure before its answer. With CodeRuntimeUnavailable, the destination's
+// dial failed.
+var ErrHelperRefusedStream = errors.New("helper refused the proxy stream")
 
 func Errorf(code, message string) error { return &Error{Code: code, Message: message} }
 

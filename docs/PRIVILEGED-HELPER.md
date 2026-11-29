@@ -728,8 +728,10 @@ The controller lab CLI keeps `runtimes.json` next to `state.json`:
 - **`unbind-profile`** releases a profile once its runtime owns no lab for it. **`untrust-runtime`**
   removes a runtime that is gone, with its bindings. Labs inside it are not touched.
 
-Concurrent lab CLI runs are not coordinated. The HTTP controller does not read `runtimes.json`
-yet.
+Every write of `runtimes.json` (since 2026-11-28) reads the file again under an exclusive OS lock on
+`runtimes.lock` and applies only its own change, so concurrent lab CLI and `serve-endpoint`
+processes do not undo each other: an `untrust-runtime` or a rebind meanwhile wins. No write holds
+the lock across a helper call. The HTTP controller does not read `runtimes.json` yet.
 
 ## Managed WireGuard vault
 
@@ -2107,7 +2109,8 @@ runs in the foreground until interrupted and changes no global readiness.
   to end ends the windows. At most 32 streams per helper, admitted and waiting together: each
   keeps one of the helper's 40 connections, which leaves 8 for a release and other operations, and a
   33rd is refused with `LAB_BUSY` before its capability is consumed (eight streams and sixteen
-  connections until 2026-11-27). A client that half-closes keeps its download; while the download runs, one
+  connections until 2026-11-27). A client that half-closes keeps its download as long as the
+  destination sends (the controller ends it after 60 s of silence, since 2026-11-28); while the download runs, one
   whose connection to the helper is gone entirely (the socket reports a hang-up) ends its stream even
   if the destination neither sends nor reads, so a stale stream never holds a slot. (Step 34 had one stream per helper, and a new one replaced it.) A stream lives at most
   24 hours (30 minutes until 2026-11-27, which cut long-lived connections such as WebSockets), and
@@ -2151,7 +2154,10 @@ runs in the foreground until interrupted and changes no global readiness.
 - **Client handling.** Up to 32 clients are served at once (one at a time in Step 34, eight until
   2026-11-27), as many as the helper admits; up to 32 more wait up to 10 s for a slot, the rest are
   refused. After the
-  destination finished, an idle client is closed after 30 s.
+  destination finished, an idle client is closed after 30 s. After the client finished (a close or
+  a half-close), a destination that sends nothing for 60 s is closed too, which frees its helper
+  slot (since 2026-11-28). A destination that keeps sending is never cut, and nothing applies while
+  both sides are open.
 
 Limits of this prototype: since Step 35 a short pause remains around each monitor check (see Monitor
 traffic overlay below); native Linux has not run it (WSL2 did on 2026-11-26, two Lima runtimes on
@@ -2159,9 +2165,9 @@ traffic overlay below); native Linux has not run it (WSL2 did on 2026-11-26, two
 
 ### Endpoint-to-runtime integration (Step 35)
 
-`egresslab-controller-lab -approve serve-endpoint ENDPOINT_ID` serves a SOCKS5 endpoint stored by
-the desktop or the HTTP API (`state.json`): only `socks5` on `127.0.0.1` with a port of at least
-1024. The command takes no runtime flag; it resolves the endpoint's profile, the profile's runtime
+`egresslab-controller-lab -approve serve-endpoint ENDPOINT_ID` serves an endpoint stored by the
+desktop or the HTTP API (`state.json`): `socks5` or, since 2026-11-28, `http-connect`, on
+`127.0.0.1` with a port of at least 1024. The command takes no runtime flag; it resolves the endpoint's profile, the profile's runtime
 binding (runtime, namespace, helper epoch), that runtime's trust record and the profile's durable
 hold, requires them all to agree and the runtime's helper to be the epoch that prepared the hold, and
 then serves exactly that reservation and generation. For every CONNECT, after the helper call,
@@ -2173,6 +2179,65 @@ helper epoch, namespace, runtime or key). Both are refused until a new approved 
 only stores endpoint definitions; its start still answers 409. On Windows, these per-CONNECT reads
 and the API's saves of the same files no longer collide: readers share delete access, and saves
 rename with POSIX semantics, retrying transient refusals.
+
+**Credentials (since 2026-11-28).** `serve-endpoint` keeps an endpoint's username and password
+across starts, so an application is configured once; `serve-socks` still draws new ones at every
+start.
+- **Derived, never stored.** The controller key signs `egresslab/endpoint-credentials/v1\0`, the
+  endpoint ID, `\0` and a random rotation nonce. The username is the first 8 bytes and the password
+  the next 16 bytes of the SHA-256 of that Ed25519 signature, which is deterministic.
+- **On disk.** Only the nonce, in `endpoint-credentials/ENDPOINT_ID` next to `state.json`. It is
+  read and written under `endpoint-credentials.lock`, only for an endpoint still stored. On Linux
+  and macOS every new nonce is synced with its folder, and that folder with the data folder; Windows
+  has no folder sync. A sync that fails after the replace is reported as such: the new credentials
+  are in force, but a crash could undo them. The nonce is worthless without the key, so at rest the
+  credentials are as protected as the key itself (DPAPI, the Keychain or the owner-only file).
+- **Printed.** The listener's start line and both commands print the pair. Unlike the per-process
+  pair before, it stays valid across restarts, so a captured start line (the soak's
+  `endpoint-out.json`, a supervisor's log) is as sensitive as the password until a rotation and a
+  restart of every listener that started with it.
+- **Never a capability.** Capabilities are signed under `egresslab/helper-capability/v1\0`, and the
+  helper prepends that domain before it verifies, so this signature can never pass as one. It never
+  leaves the process.
+- **Commands.** `endpoint-credentials ENDPOINT_ID` prints them with the endpoint's protocol and
+  address; `rotate-endpoint-credentials ENDPOINT_ID` replaces the nonce. Both are local (no runtime,
+  no reservation authority, no `-approve`). A listener reads the credentials once its port is bound,
+  and keeps them until it is restarted.
+- **Failures.** A new nonce is written only after its credentials are derived, so a refused
+  signature (a locked Keychain, say) changes nothing. A nonce that is not 32 hex digits is refused
+  until it is rotated. A missing nonce is chosen anew, which changes the credentials; so does an
+  edit that leaves 32 hex digits. Deleting the endpoint removes its nonce, best effort: a nonce left
+  behind yields nothing, and an endpoint ID is never reused.
+
+**HTTP CONNECT (since 2026-11-28).** An `http-connect` endpoint answers HTTP/1.x `CONNECT
+host:port` with Basic proxy authentication (`Proxy-Authorization`, exactly one, both parts compared
+in constant time; 407 with a `Basic realm="EgressLab"` challenge otherwise). After the request, the
+destination takes the SOCKS5 path: the same port refusals (0, 53 and 853, before resolution), the
+isolated resolver for a name, the same per-CONNECT authorization and the same relay with its
+half-close bounds. Bytes a client sends behind its request, before the answer, reach the
+destination first.
+- **The head** is read strictly, not by net/http's lenient reader: lines end in CRLF or LF, the
+  method and each field name are tokens, a field name is directly followed by its colon, and a
+  folded line, a bare CR, or a control character in a field value (DEL included) is refused.
+  HTTP/1.1 needs exactly one valid `Host` (a name or a bracketed IPv6 address, with an optional
+  decimal port), HTTP/1.0 at most one; it need not repeat the authority. A malformed request is
+  answered 400 before its credentials are checked, then come 407 and 405.
+  `Transfer-Encoding` and a `Content-Length` other than 0 are refused whatever the version (HTTP/1.0
+  readers ignore `Transfer-Encoding`, and content would be relayed as tunnel data).
+- **The authority** is `host:port` with a canonical decimal port; the host is an IPv4 address or a
+  name of letters, digits, dots and hyphens.
+- Refused, each closing the connection: any other method, so nothing is forwarded in absolute form
+  (405, `Allow: CONNECT`); a head over 16 KiB, a version other than HTTP/1.0 or 1.1, framing fields,
+  or a malformed authority, a bracketed IPv4 address or a padded port among them (400); a bracketed
+  IPv6 address or a refused port (403).
+- After the request: 403 when the destination policy or the resolver refuses, 502 when resolution
+  or the stream fails.
+- The guard compares the stored protocol too, so an endpoint edited to another protocol stops new
+  streams. An automatic recovery stops instead of serving a route stored with another protocol or
+  port, which the running listener no longer matches (a port change was accepted before
+  2026-11-28). The check runs before the new lab and again once the new route is read; a change
+  caught only then leaves the new hold, which `release-egress` releases. Error lines name neither
+  the host nor the credentials.
 
 Several streams per runtime (Step 35): the helper's streams share one keeper and its traffic windows
 (see Traffic windows and Preemption above), and `serve-socks` and `serve-endpoint` serve up to 32 (eight until 2026-11-27)
@@ -2252,14 +2317,39 @@ host's resolver.
     CNAME or any address record (of either family, well formed or not).
 
   Only a public IPv4 answer counts, by the controller's own test. Answers the mint would refuse (the
-  probe sources) are skipped, so that a later allowed one is taken. There is no cache and no
-  fallback.
+  probe sources) are skipped, so that a later allowed one is taken. There is no fallback.
+- **Cache (since 2026-11-28).** Each route keeps its answers for the clients it serves; a recovery's
+  new route starts empty, and `serve-socks` keeps one for its run.
+  - An answer is kept for the shortest TTL of the records on its way (CNAMEs included), counted
+    from its arrival rather than from the end of the stream's exit wait, at most 5 minutes, and for
+    at most 1024 names; a full cache drops expired names first. Time is monotonic, so a clock step
+    changes nothing.
+  - Only public IPv4 addresses are kept from an answer. Never kept: a failure of any kind, or an
+    answer without a TTL or without such an address. An answer that expires during the stream's
+    exit wait still serves the lookups that asked for it, but is not kept; an expired answer is
+    never served from the cache. An answer whose public addresses the destination policy all
+    refuses is kept, and refused again at each lookup.
+  - The destination policy is applied to kept addresses at every lookup, as to fresh ones.
+  - Concurrent lookups of a name share one query, so a page's parallel connections cost one stream
+    slot instead of one each. Every client's lookup runs on the listener's context today, so a
+    client that leaves does not end a shared query; should a query's own context end, a lookup
+    waiting on it asks again rather than take that failure.
+  - When the helper itself answered that it could not reach the address a client's lookup gave
+    (its refusal with `RUNTIME_UNAVAILABLE`), the answer is dropped, so a dead address is not kept
+    for the whole TTL. A runtime failure before an answer, `LAB_BUSY` and other refusals keep it.
+    helperctl answers for a helper it cannot reach with the same `RUNTIME_UNAVAILABLE` frame, so a
+    helper that went away also drops the answers its failing clients used; telling the two apart
+    would need a change to the helperctl frame. Either way a dropped answer costs one query, as
+    does a late failure that drops a newer answer holding the same address.
 - **The CONNECT.** The resolved address is dialed like any IPv4 destination: the destination
   policy and the signed capability still decide. Ports 53 and 853 are refused before resolution.
-- **The query's stream.** It is closed before the CONNECT. After an answer, and only while the
+- **The query's stream.** A name answered from the cache opens none. A query's stream is closed
+  before the CONNECT. After an answer, and only while the
   listener runs, the resolver waits up to 3 s for the runtime process to exit; a client that leaves
   meanwhile does not shorten the wait. The helper releases the
-  slot on its own, without acknowledging it, so with seven other streams running, a domain CONNECT
-  may occasionally get `LAB_BUSY`.
+  slot on its own, without acknowledging it, so with 31 other streams running, a domain CONNECT
+  may occasionally get `LAB_BUSY`. An answer whose public addresses the destination policy all
+  refuses (the probe sources) still counts as an answer here, so its clients wait for the exit too
+  before they are refused.
 - **Privacy.** Google sees the queried names, coming from the VPN's address, without the client
   subnet.

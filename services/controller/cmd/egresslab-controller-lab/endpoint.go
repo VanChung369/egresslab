@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -13,12 +15,14 @@ import (
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+	"github.com/VanChung369/egresslab/services/controller/internal/socks5"
 )
 
 // endpointRoute is what the stored endpoint, the profile's runtime binding and the trusted runtime
 // say, without the reservation journal.
 type endpointRoute struct {
 	EndpointID      string
+	Protocol        string
 	Port            int
 	ProfileID       string
 	RuntimeID       string
@@ -38,31 +42,34 @@ type endpointPlan struct {
 	IPv4          string
 }
 
-func readEndpointRoute(dataDir, endpointID string) (endpointRoute, error) {
+func lookupEndpoint(dataDir, endpointID string) (control.ProxyEndpoint, error) {
 	if !control.ValidEndpointID(endpointID) {
-		return endpointRoute{}, control.ErrValidation
+		return control.ProxyEndpoint{}, control.ErrValidation
 	}
 
 	store, err := control.NewStore(filepath.Join(dataDir, "state.json"))
 	if err != nil {
-		return endpointRoute{}, err
+		return control.ProxyEndpoint{}, err
 	}
-
-	var endpoint control.ProxyEndpoint
 
 	for _, item := range store.Endpoints() {
 		if item.ID == endpointID {
-			endpoint = item
-			break
+			return item, nil
 		}
 	}
 
-	if endpoint.ID == "" {
-		return endpointRoute{}, control.ErrNotFound
+	return control.ProxyEndpoint{}, control.ErrNotFound
+}
+
+func readEndpointRoute(dataDir, endpointID string) (endpointRoute, error) {
+	endpoint, err := lookupEndpoint(dataDir, endpointID)
+	if err != nil {
+		return endpointRoute{}, err
 	}
 
-	if endpoint.Protocol != "socks5" || endpoint.ListenHost != "127.0.0.1" || !validSocksPort(strconv.Itoa(endpoint.Port)) {
-		return endpointRoute{}, errors.New("unsupported proxy endpoint: only SOCKS5 on 127.0.0.1 is served")
+	if (endpoint.Protocol != "socks5" && endpoint.Protocol != "http-connect") || endpoint.ListenHost != "127.0.0.1" ||
+		!validSocksPort(strconv.Itoa(endpoint.Port)) {
+		return endpointRoute{}, errors.New("unsupported proxy endpoint: only SOCKS5 or HTTP CONNECT on 127.0.0.1 is served")
 	}
 
 	state, err := control.LoadRuntimeState(dataDir)
@@ -79,6 +86,7 @@ func readEndpointRoute(dataDir, endpointID string) (endpointRoute, error) {
 		if rt.ID == binding.RuntimeID {
 			return endpointRoute{
 				EndpointID:      endpoint.ID,
+				Protocol:        endpoint.Protocol,
 				Port:            endpoint.Port,
 				ProfileID:       endpoint.ProfileID,
 				RuntimeID:       binding.RuntimeID,
@@ -140,6 +148,21 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 		return reservationCommandError(err)
 	}
 
+	// One supervisor per profile, next to the holds. Several endpoints of a profile can still be
+	// served, all but one without -recover.
+	if policy.enabled {
+		root, err := s.d.reservationRoot()
+		if err != nil {
+			return errors.Join(control.ErrReservationUnavailable, err)
+		}
+
+		owner, err := control.LockProfileRecovery(root, plan.ProfileID)
+		if err != nil {
+			return fmt.Errorf("profile %s: %w", plan.ProfileID, err)
+		}
+		defer owner.Close()
+	}
+
 	var options labruntime.Options
 
 	switch plan.Provider {
@@ -172,7 +195,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 	var current atomic.Pointer[endpointLive]
 	current.Store(live)
 
-	route := func() *socksRoute {
+	route := func() *proxyRoute {
 		if live := current.Load(); live != nil {
 			return &live.route
 		}
@@ -180,8 +203,12 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 		return nil
 	}
 
+	credentials := func() (control.EndpointCredentials, error) {
+		return control.LoadEndpointCredentials(s.dataDir, keys, endpointID)
+	}
+
 	if !policy.enabled {
-		return s.serveSocksWithAuthority(strconv.Itoa(plan.Port), authority, keys, route)
+		return s.serveProxy(strconv.Itoa(plan.Port), plan.Protocol, credentials, authority, keys, route)
 	}
 
 	parent := s.ctx
@@ -213,7 +240,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 
 	serving := *s
 	serving.ctx = ctx
-	err = serving.serveSocksWithAuthority(strconv.Itoa(plan.Port), authority, keys, route)
+	err = serving.serveProxy(strconv.Itoa(plan.Port), plan.Protocol, credentials, authority, keys, route)
 
 	stop()
 	supervisor.Wait()
@@ -222,6 +249,45 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 	// only that interruption.
 	if stopped != nil && !errors.Is(stopped, context.Canceled) && !errors.Is(stopped, context.DeadlineExceeded) {
 		return stopped
+	}
+
+	return err
+}
+
+// endpointCredentials prints a stored endpoint's credentials, after replacing them when rotate is
+// set. Local only: it reaches neither a runtime nor the reservation authority.
+func (s *session) endpointCredentials(endpointID string, rotate bool) error {
+	endpoint, err := lookupEndpoint(s.dataDir, endpointID)
+	if err != nil {
+		return err
+	}
+
+	keys, err := s.d.openKeys(s.dataDir)
+	if err != nil {
+		return err
+	}
+
+	load := control.LoadEndpointCredentials
+	if rotate {
+		load = control.RotateEndpointCredentials
+	}
+
+	credentials, err := load(s.dataDir, keys, endpoint.ID)
+	if err != nil {
+		return err
+	}
+
+	err = s.print(struct {
+		EndpointID string `json:"endpoint_id"`
+		Protocol   string `json:"protocol"`
+		Listen     string `json:"listen"`
+		control.EndpointCredentials
+		Rotated bool `json:"rotated"`
+	}{endpoint.ID, endpoint.Protocol, net.JoinHostPort(endpoint.ListenHost, strconv.Itoa(endpoint.Port)), credentials, rotate})
+
+	// Like a hold's receipt: a lost printout must not read as a refused rotation.
+	if err != nil && rotate {
+		return fmt.Errorf("credentials rotated but not printed; run endpoint-credentials: %w", err)
 	}
 
 	return err
@@ -250,7 +316,7 @@ func (s *session) requirePreparingHelper(ctx context.Context, plan endpointPlan)
 type endpointLive struct {
 	plan  endpointPlan
 	hold  control.EgressReservation
-	route socksRoute
+	route proxyRoute
 }
 
 func (s *session) endpointLive(endpointID string, plan endpointPlan, authority *control.ReservationAuthority) (*endpointLive, error) {
@@ -281,6 +347,6 @@ func (s *session) endpointLive(endpointID string, plan endpointPlan, authority *
 	return &endpointLive{
 		plan:  plan,
 		hold:  hold,
-		route: socksRoute{reservationID: plan.ReservationID, identIPv4: hold.IdentIPv4, guard: guard},
+		route: proxyRoute{reservationID: plan.ReservationID, identIPv4: hold.IdentIPv4, guard: guard, dns: socks5.NewDNSCache()},
 	}, nil
 }

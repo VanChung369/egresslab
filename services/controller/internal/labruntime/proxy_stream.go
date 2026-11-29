@@ -140,7 +140,7 @@ func (t *commandTransport) OpenProxyStream(ctx context.Context, capability contr
 			code = CodeInternal
 		}
 
-		return nil, Errorf(code, "helper refused the proxy stream")
+		return nil, &Error{Code: code, Message: "helper refused the proxy stream", cause: ErrHelperRefusedStream}
 	}
 
 	bound, err := netip.ParseAddr(ack.BoundIPv4)

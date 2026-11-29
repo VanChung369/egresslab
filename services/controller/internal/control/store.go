@@ -248,6 +248,8 @@ func (s *Store) DeleteEndpoint(id string) error {
 			return err
 		}
 
+		removeEndpointCredentials(filepath.Dir(s.path), id)
+
 		return nil
 	}
 

@@ -19,9 +19,42 @@ type recoveryPolicy struct {
 	enabled  bool
 	sameIP   bool
 	attempts int
+	window   time.Duration // 0: attempts count for the whole process; else only those within it
 }
 
-const recoveryMaxAttempts = 20
+const (
+	recoveryMaxAttempts = 20
+	recoveryMinWindow   = time.Hour
+	recoveryMaxWindow   = 7 * 24 * time.Hour
+)
+
+// recoveryBudget counts the automatic attempts the policy allows: every attempt of the process, or
+// with a window only those started within the last window.
+type recoveryBudget struct {
+	limit  int
+	window time.Duration
+	spent  []time.Time
+}
+
+func (b *recoveryBudget) used(now time.Time) int {
+	if b.window > 0 {
+		kept := b.spent[:0]
+
+		for _, at := range b.spent {
+			if now.Sub(at) < b.window {
+				kept = append(kept, at)
+			}
+		}
+
+		b.spent = kept
+	}
+
+	return len(b.spent)
+}
+
+func (b *recoveryBudget) exhausted(now time.Time) bool { return b.used(now) >= b.limit }
+
+func (b *recoveryBudget) spend(now time.Time) { b.spent = append(b.spent, now) }
 
 // Spacing of the supervisor; variables so that tests can shorten them.
 var (
@@ -45,11 +78,19 @@ func logRecovery(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "serve-endpoint: recovery: "+format+"\n", args...)
 }
 
+func windowNote(window time.Duration) string {
+	if window == 0 {
+		return ""
+	}
+
+	return " in the last " + window.String()
+}
+
 // superviseEndpoint watches the served route and replaces it after a fault. It returns only when the
 // endpoint must stop: ctx ended (nil), or anything it may not recover from automatically.
 func (s *session) superviseEndpoint(ctx context.Context, endpointID string, authority *control.ReservationAuthority,
 	current *atomic.Pointer[endpointLive], policy recoveryPolicy) error {
-	used := 0
+	budget := &recoveryBudget{limit: policy.attempts, window: policy.window}
 	unreadable := 0
 
 	tick := time.NewTicker(recoveryPoll)
@@ -97,22 +138,27 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 		current.Store(nil)
 
 		// With no attempt left, nothing is released or deleted: the operator decides.
-		if used >= policy.attempts {
+		if budget.exhausted(time.Now()) {
 			logRecovery("lab faulted; no attempt left, the faulted hold and lab are left as they are")
 			return errRecoveryExceeded
 		}
 
 		logRecovery("lab faulted; new connections are refused until the route is replaced")
 
-		next, err := s.recoverEndpoint(ctx, endpointID, authority, live, policy, &used)
+		// Every step of the recovery acts only on the helper that prepared the faulted hold.
+		recovering := *s
+		recovering.expectHelper = live.plan.Owner.HelperEpoch
+
+		next, err := recovering.recoverEndpoint(ctx, endpointID, authority, live, policy, budget)
 		if err != nil {
 			logRecovery("stopped: %v", err)
 			return err
 		}
 
 		current.Store(next)
-		logRecovery("route replaced: reservation %s, same address %t, attempts used %d of %d",
-			next.plan.ReservationID, next.hold.IPv4 == live.hold.IPv4, used, policy.attempts)
+		logRecovery("route replaced: reservation %s, same address %t, attempts used %d of %d%s",
+			next.plan.ReservationID, next.hold.IPv4 == live.hold.IPv4, budget.used(time.Now()), policy.attempts,
+			windowNote(policy.window))
 	}
 }
 
@@ -171,7 +217,7 @@ func (s *session) operation(ctx context.Context) (*session, context.CancelFunc) 
 // recoverEndpoint releases the faulted hold, then builds and reserves a new route as the policy
 // allows. Any release failure, uncertain state or exhausted budget stops it, leaving what it holds.
 func (s *session) recoverEndpoint(ctx context.Context, endpointID string, authority *control.ReservationAuthority,
-	faulted *endpointLive, policy recoveryPolicy, used *int) (*endpointLive, error) {
+	faulted *endpointLive, policy recoveryPolicy, budget *recoveryBudget) (*endpointLive, error) {
 	profileID := faulted.plan.ProfileID
 
 	released, err := s.releaseFaulted(ctx, faulted.plan.ReservationID)
@@ -196,11 +242,11 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 	backoff := recoveryBackoff
 
 	for {
-		if *used >= policy.attempts {
+		if budget.exhausted(time.Now()) {
 			return nil, errRecoveryExceeded
 		}
 
-		*used++
+		budget.spend(time.Now())
 
 		next, namespace, err := s.recoveryAttempt(ctx, endpointID, authority, faulted, policy)
 		if err == nil {
@@ -211,7 +257,7 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 			return nil, err
 		}
 
-		logRecovery("attempt %d of %d failed: %v", *used, policy.attempts, err)
+		logRecovery("attempt %d of %d%s failed: %v", budget.used(time.Now()), policy.attempts, windowNote(policy.window), err)
 
 		// At once, not after the backoff: the lab this attempt left must not outlive it.
 		if namespace != "" {
@@ -325,7 +371,8 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 
 	lab, err := op.createLab(profileID)
 	if err != nil {
-		return nil, "", fmt.Errorf("create lab: %w", err)
+		// A lab created without its record is still this attempt's to drop.
+		return nil, lab.Namespace, fmt.Errorf("create lab: %w", err)
 	}
 
 	namespace := lab.Namespace
@@ -409,6 +456,10 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 		return nil, namespace, &recoveryStop{errors.New("the recovered route names another hold or helper")}
 	}
 
+	if !sameServedEndpoint(plan.endpointRoute, faulted.plan.endpointRoute) {
+		return nil, namespace, &recoveryStop{errors.New("the endpoint or its runtime changed")}
+	}
+
 	if err := s.requirePreparingHelper(ctx, plan); err != nil {
 		return nil, namespace, &recoveryStop{err}
 	}
@@ -421,6 +472,14 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 	return live, "", nil
 }
 
+// sameServedEndpoint: what a recovery may not change. The listener keeps the port and protocol it
+// started with, so a route stored with others would no longer describe it; the namespace and the
+// helper epoch are what a recovery replaces.
+func sameServedEndpoint(a, b endpointRoute) bool {
+	return a.EndpointID == b.EndpointID && a.Protocol == b.Protocol && a.Port == b.Port && a.ProfileID == b.ProfileID &&
+		a.RuntimeID == b.RuntimeID && a.Provider == b.Provider && a.Target == b.Target && a.PublicKeySHA256 == b.PublicKeySHA256
+}
+
 // attemptPreflight: the endpoint, its runtime's trust and the helper epoch must still be those the
 // recovery was approved for; anything else stops it before a lab is made.
 func (s *session) attemptPreflight(ctx context.Context, endpointID string, faulted *endpointLive) error {
@@ -429,9 +488,7 @@ func (s *session) attemptPreflight(ctx context.Context, endpointID string, fault
 		return &recoveryStop{fmt.Errorf("endpoint: %w", err)}
 	}
 
-	if route.ProfileID != faulted.plan.ProfileID || route.RuntimeID != faulted.plan.RuntimeID ||
-		route.Provider != faulted.plan.Provider || route.Target != faulted.plan.Target ||
-		route.PublicKeySHA256 != faulted.plan.PublicKeySHA256 {
+	if !sameServedEndpoint(route, faulted.plan.endpointRoute) {
 		return &recoveryStop{errors.New("the endpoint or its runtime changed")}
 	}
 

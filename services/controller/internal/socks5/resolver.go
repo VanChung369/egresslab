@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,99 +137,138 @@ func validHostname(name string) bool {
 // NewIsolatedResolver resolves names with DNS over HTTPS through dial, the same signed stream
 // transport as the CONNECTs, so a query leaves through the reservation's own tunnel and nothing
 // asks the host's resolver. Each query opens one stream, to 8.8.8.8:443, and verifies dns.google's
-// certificate against the built-in roots. There is no cache and no fallback. accept, when set,
-// skips answers the dial's destination policy would refuse, so that a later allowed one is taken.
+// certificate against the built-in roots. There is no fallback. accept, when set, skips answers the
+// dial's destination policy would refuse, so that a later allowed one is taken.
 func NewIsolatedResolver(dial DialFunc, accept func(netip.Addr) bool) ResolveFunc {
+	return NewCachingResolver(dial, accept, nil)
+}
+
+// NewCachingResolver is NewIsolatedResolver that keeps answers in cache, when set, for the clients
+// of one route.
+func NewCachingResolver(dial DialFunc, accept func(netip.Addr) bool, cache *DNSCache) ResolveFunc {
 	roots, err := dohRoots()
 	if err != nil {
 		return func(context.Context, string) (netip.Addr, error) { return netip.Addr{}, err }
 	}
 
-	return newIsolatedResolver(dial, roots, accept)
+	return newCachingResolver(dial, roots, accept, cache)
 }
 
 func newIsolatedResolver(dial DialFunc, roots *x509.CertPool, accept func(netip.Addr) bool) ResolveFunc {
-	return func(parent context.Context, name string) (resolved netip.Addr, resultErr error) {
+	return newCachingResolver(dial, roots, accept, nil)
+}
+
+func newCachingResolver(dial DialFunc, roots *x509.CertPool, accept func(netip.Addr) bool, cache *DNSCache) ResolveFunc {
+	return func(ctx context.Context, name string) (netip.Addr, error) {
 		name = canonicalDNSName(name)
 
 		if dial == nil || roots == nil || !validHostname(name) {
 			return netip.Addr{}, ErrNotAllowed
 		}
 
-		ctx, cancel := context.WithTimeout(parent, dnsTimeout)
-		defer cancel()
+		query := func(ctx context.Context) ([]netip.Addr, time.Time, error) {
+			return queryDoH(ctx, dial, roots, name)
+		}
 
-		// Opened before the HTTP client starts, so it is never left to a dial still in progress.
-		stream, err := dial(ctx, dohAddress)
+		var addresses []netip.Addr
+		var err error
+
+		if cache == nil {
+			addresses, _, err = query(ctx)
+		} else {
+			addresses, err = cache.lookup(ctx, name, query)
+		}
+
 		if err != nil {
 			return netip.Addr{}, err
 		}
 
-		conn, closeStream := bridgeDNSStream(ctx, stream)
+		return pickDNSAddress(addresses, accept)
+	}
+}
 
-		// Only an answer is followed by a CONNECT that needs the stream's slot.
-		defer func() { releaseDNSStream(parent, stream, closeStream, resultErr == nil) }()
+// queryDoH asks for name's addresses over one stream, and when the answer expires: its TTL counts
+// from its arrival, not from the end of the wait for the stream's exit.
+func queryDoH(parent context.Context, dial DialFunc, roots *x509.CertPool, name string) (
+	addresses []netip.Addr, expires time.Time, resultErr error) {
+	ctx, cancel := context.WithTimeout(parent, dnsTimeout)
+	defer cancel()
 
-		var handed atomic.Bool
+	// Opened before the HTTP client starts, so it is never left to a dial still in progress.
+	stream, err := dial(ctx, dohAddress)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 
-		transport := &http.Transport{
-			Proxy:               nil,
-			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: 15 * time.Second,
-			TLSClientConfig:     &tls.Config{ServerName: dohName, MinVersion: tls.VersionTLS12, RootCAs: roots},
-			DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
-				if address != dohDial || !handed.CompareAndSwap(false, true) {
-					return nil, ErrNotAllowed
-				}
+	conn, closeStream := bridgeDNSStream(ctx, stream)
 
-				return conn, nil
-			},
-		}
-		defer transport.CloseIdleConnections()
+	// Only an answer is followed by a CONNECT that needs the stream's slot.
+	defer func() { releaseDNSStream(parent, stream, closeStream, resultErr == nil) }()
 
-		client := &http.Client{
-			Transport:     transport,
-			Timeout:       dnsTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return errDNSRedirect },
-		}
+	var handed atomic.Bool
 
-		query := url.Values{
-			"name":               {name},
-			"type":               {"A"},
-			"cd":                 {"0"},
-			"edns_client_subnet": {"0.0.0.0/0"},
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dohQuery+query.Encode(), nil)
-		if err != nil {
-			return netip.Addr{}, err
-		}
-
-		req.Header.Set("Accept", "application/dns-json")
-
-		resp, err := client.Do(req)
-		if err != nil {
-			// Without the URL, which names the host.
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
-				err = urlErr.Err
+	transport := &http.Transport{
+		Proxy:               nil,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: 15 * time.Second,
+		TLSClientConfig:     &tls.Config{ServerName: dohName, MinVersion: tls.VersionTLS12, RootCAs: roots},
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			if address != dohDial || !handed.CompareAndSwap(false, true) {
+				return nil, ErrNotAllowed
 			}
 
-			return netip.Addr{}, err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return netip.Addr{}, errors.New("DNS resolver refused the request")
-		}
-
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDNSResponse+1))
-		if err != nil || len(raw) > maxDNSResponse {
-			return netip.Addr{}, errors.New("invalid DNS response size")
-		}
-
-		return parseDNSAnswer(raw, name, accept)
+			return conn, nil
+		},
 	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       dnsTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errDNSRedirect },
+	}
+
+	query := url.Values{
+		"name":               {name},
+		"type":               {"A"},
+		"cd":                 {"0"},
+		"edns_client_subnet": {"0.0.0.0/0"},
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dohQuery+query.Encode(), nil)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+
+	req.Header.Set("Accept", "application/dns-json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		// Without the URL, which names the host.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+
+		return nil, time.Time{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, time.Time{}, errors.New("DNS resolver refused the request")
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDNSResponse+1))
+	if err != nil || len(raw) > maxDNSResponse {
+		return nil, time.Time{}, errors.New("invalid DNS response size")
+	}
+
+	addresses, ttl, err := parseDNSAddresses(raw, name)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+
+	return addresses, time.Now().Add(ttl), nil
 }
 
 // releaseDNSStream closes the stream and, when wait is set, waits briefly until the runtime has
@@ -284,6 +325,7 @@ func bridgeDNSStream(ctx context.Context, stream Stream) (net.Conn, func()) {
 type dnsRecord struct {
 	Name string `json:"name"`
 	Type int    `json:"type"`
+	TTL  int64  `json:"TTL"`
 	Data string `json:"data"`
 }
 
@@ -299,33 +341,57 @@ func canonicalDNSName(name string) string {
 }
 
 // parseDNSAnswer takes the first public IPv4 address that accept allows (any, when nil) the answer
-// gives for name, directly or through at most maxDNSAliases CNAMEs. Every record of each name on the
-// way is checked first: a name with an alias has exactly one CNAME and no address record of either
-// family, well formed or not.
+// gives for name.
 func parseDNSAnswer(data []byte, name string, accept func(netip.Addr) bool) (netip.Addr, error) {
+	addresses, _, err := parseDNSAddresses(data, name)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+
+	return pickDNSAddress(addresses, accept)
+}
+
+// pickDNSAddress takes the first public IPv4 address that accept allows (any, when nil).
+func pickDNSAddress(addresses []netip.Addr, accept func(netip.Addr) bool) (netip.Addr, error) {
+	for _, ip := range addresses {
+		if publicIPv4(ip) && (accept == nil || accept(ip)) {
+			return ip, nil
+		}
+	}
+
+	return netip.Addr{}, errDNSNoAnswer
+}
+
+// parseDNSAddresses returns the public IPv4 addresses the answer gives for name, directly or through at most
+// maxDNSAliases CNAMEs, and the shortest TTL of the records on that way (0 when one has none). Every
+// record of each name on the way is checked first: a name with an alias has exactly one CNAME and no
+// address record of either family, well formed or not.
+func parseDNSAddresses(data []byte, name string) ([]netip.Addr, time.Duration, error) {
 	var response dnsResponse
 
 	if err := json.Unmarshal(data, &response); err != nil {
-		return netip.Addr{}, errDNSResponse
+		return nil, 0, errDNSResponse
 	}
 
 	if response.Status == nil || *response.Status != 0 || response.TC || len(response.Question) != 1 ||
 		response.Question[0].Type != 1 || canonicalDNSName(response.Question[0].Name) != name ||
 		len(response.Answer) > 128 {
-		return netip.Addr{}, errDNSResponse
+		return nil, 0, errDNSResponse
 	}
 
 	current := name
 	seen := map[string]bool{}
+	ttl := int64(math.MaxInt64)
 
 	for aliases := 0; ; aliases++ {
 		if seen[current] {
-			return netip.Addr{}, errors.New("DNS alias loop")
+			return nil, 0, errors.New("DNS alias loop")
 		}
 
 		seen[current] = true
 		alias := ""
 		addressRecords := 0
+		aliasTTL := int64(0)
 		var addresses []netip.Addr
 
 		for _, record := range response.Answer {
@@ -337,8 +403,11 @@ func parseDNSAnswer(data []byte, name string, accept func(netip.Addr) bool) (net
 			case 1: // A
 				addressRecords++
 
-				if ip, err := netip.ParseAddr(record.Data); err == nil {
+				// Only an address some route could use is kept, so that an answer without one is a
+				// failure, never cached.
+				if ip, err := netip.ParseAddr(record.Data); err == nil && publicIPv4(ip) {
 					addresses = append(addresses, ip)
+					ttl = min(ttl, record.TTL)
 				}
 
 			case 28: // AAAA
@@ -347,27 +416,222 @@ func parseDNSAnswer(data []byte, name string, accept func(netip.Addr) bool) (net
 			case 5: // CNAME
 				next := canonicalDNSName(record.Data)
 				if alias != "" || !validHostname(next) {
-					return netip.Addr{}, errors.New("invalid DNS alias")
+					return nil, 0, errors.New("invalid DNS alias")
 				}
 
-				alias = next
+				alias, aliasTTL = next, record.TTL
 			}
 		}
 
 		if alias == "" {
-			for _, ip := range addresses {
-				if publicIPv4(ip) && (accept == nil || accept(ip)) {
-					return ip, nil
-				}
+			if len(addresses) == 0 {
+				return nil, 0, errDNSNoAnswer
 			}
 
-			return netip.Addr{}, errDNSNoAnswer
+			// Clamped before the conversion, which a huge TTL would overflow.
+			return addresses, time.Duration(min(max(ttl, 0), int64(dnsCacheMaxTTL/time.Second))) * time.Second, nil
 		}
 
 		if addressRecords != 0 || aliases == maxDNSAliases {
-			return netip.Addr{}, errors.New("invalid DNS alias")
+			return nil, 0, errors.New("invalid DNS alias")
 		}
 
+		ttl = min(ttl, aliasTTL)
 		current = alias
+	}
+}
+
+// DNSCache keeps one route's answers, so that the lookups of its clients share them, and lets
+// concurrent lookups of a name share one query: a page's parallel connections then cost one stream
+// slot, not one each. An answer is kept for its TTL, at most dnsCacheMaxTTL, and for at most
+// dnsCacheMaxEntries names. A failure is never kept, an expired answer never served, and an answer
+// whose address a CONNECT could not reach is dropped (Forget).
+type DNSCache struct {
+	mu       sync.Mutex
+	entries  map[string]dnsEntry
+	inflight map[string]*dnsCall
+
+	waiting func(name string) // tests only: a lookup is about to wait on another's query
+}
+
+const (
+	dnsCacheMaxTTL     = 5 * time.Minute
+	dnsCacheMaxEntries = 1024
+)
+
+type dnsEntry struct {
+	addresses []netip.Addr
+	expires   time.Time // with its monotonic reading: a wall-clock step changes nothing
+}
+
+type dnsCall struct {
+	done      chan struct{}
+	addresses []netip.Addr
+	err       error
+	abandoned bool // its caller's context ended: the failure is not the answer
+}
+
+func NewDNSCache() *DNSCache {
+	return &DNSCache{entries: map[string]dnsEntry{}, inflight: map[string]*dnsCall{}}
+}
+
+// lookup returns name's kept addresses, or queries them once for every concurrent caller. A caller
+// waiting on a query whose own caller went away asks again.
+func (c *DNSCache) lookup(ctx context.Context, name string,
+	query func(context.Context) ([]netip.Addr, time.Time, error)) ([]netip.Addr, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		c.mu.Lock()
+
+		if entry, ok := c.entries[name]; ok {
+			if time.Now().Before(entry.expires) {
+				c.mu.Unlock()
+				return entry.addresses, nil
+			}
+
+			delete(c.entries, name)
+		}
+
+		if call, ok := c.inflight[name]; ok {
+			c.mu.Unlock()
+
+			if c.waiting != nil {
+				c.waiting(name)
+			}
+
+			select {
+			case <-call.done:
+			case <-ctx.Done():
+			}
+
+			// A caller whose context ended takes no result, even one that arrived together with the end.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+
+			if call.abandoned {
+				continue
+			}
+
+			return call.addresses, call.err
+		}
+
+		// Checked again under the lock: a caller whose context ended while it waited for the lock
+		// starts no query.
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return nil, err
+		}
+
+		call := &dnsCall{done: make(chan struct{})}
+		c.inflight[name] = call
+		c.mu.Unlock()
+
+		return c.lead(ctx, name, call, query)
+	}
+}
+
+var errDNSQueryUnfinished = errors.New("DNS query did not finish")
+
+// lead runs name's query for every caller. Its result is published, and the name released, on every
+// way out of the query, a panic included.
+func (c *DNSCache) lead(ctx context.Context, name string, call *dnsCall,
+	query func(context.Context) ([]netip.Addr, time.Time, error)) (addresses []netip.Addr, err error) {
+	var expires time.Time
+
+	err = errDNSQueryUnfinished
+
+	defer func() {
+		call.addresses, call.err, call.abandoned = addresses, err, err != nil && ctx.Err() != nil
+
+		c.mu.Lock()
+		delete(c.inflight, name)
+
+		if err == nil && time.Now().Before(expires) {
+			c.keep(name, addresses, expires)
+		}
+
+		c.mu.Unlock()
+		close(call.done)
+	}()
+
+	addresses, expires, err = query(ctx)
+
+	return addresses, err
+}
+
+// keep stores an answer until expires, at most dnsCacheMaxTTL from now, making room first: expired
+// entries go, then any.
+func (c *DNSCache) keep(name string, addresses []netip.Addr, expires time.Time) {
+	now := time.Now()
+
+	if latest := now.Add(dnsCacheMaxTTL); expires.After(latest) {
+		expires = latest
+	}
+
+	if _, exists := c.entries[name]; !exists && len(c.entries) >= dnsCacheMaxEntries {
+		for key, entry := range c.entries {
+			if !now.Before(entry.expires) {
+				delete(c.entries, key)
+			}
+		}
+
+		for key := range c.entries {
+			if len(c.entries) < dnsCacheMaxEntries {
+				break
+			}
+
+			delete(c.entries, key)
+		}
+	}
+
+	c.entries[name] = dnsEntry{addresses: addresses, expires: expires}
+}
+
+// ForgetUnreachable wraps one client's dial and resolve, used one after the other: when the dial to
+// the address the lookup gave fails and unreachable says the address is at fault, cache drops the
+// answer. Other failures (a busy runtime, a refusal) say nothing about the address and keep it.
+func ForgetUnreachable(dial DialFunc, resolve ResolveFunc, cache *DNSCache, unreachable func(error) bool) (DialFunc, ResolveFunc) {
+	var name string
+	var resolved netip.Addr
+
+	noting := func(ctx context.Context, host string) (netip.Addr, error) {
+		ip, err := resolve(ctx, host)
+		if err == nil {
+			name, resolved = host, ip
+		}
+
+		return ip, err
+	}
+
+	forgetting := func(ctx context.Context, destination netip.AddrPort) (Stream, error) {
+		stream, err := dial(ctx, destination)
+		if err != nil && name != "" && destination.Addr() == resolved && unreachable(err) {
+			cache.Forget(name, resolved)
+		}
+
+		return stream, err
+	}
+
+	return forgetting, noting
+}
+
+// Forget drops name's kept answer if it holds ip, after a CONNECT to ip failed, so that the next
+// lookup asks again instead of keeping a dead address for the whole TTL.
+func (c *DNSCache) Forget(name string, ip netip.Addr) {
+	if c == nil {
+		return
+	}
+
+	name = canonicalDNSName(name)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if entry, ok := c.entries[name]; ok && slices.Contains(entry.addresses, ip) {
+		delete(c.entries, name)
 	}
 }

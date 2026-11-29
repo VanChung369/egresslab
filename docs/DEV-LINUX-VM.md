@@ -365,7 +365,7 @@ egresslab-controller-lab -approve release-egress <reservation ID>               
 egresslab-controller-lab -approve recover-egress <reservation ID>                       # only after a helper crash and a guest reboot
 egresslab-controller-lab -approve serve-socks <reservation ID> 1080                    # SOCKS5 on 127.0.0.1:1080, foreground
 egresslab-controller-lab -approve serve-endpoint <endpoint ID>                          # a stored SOCKS5 endpoint, foreground
-egresslab-controller-lab -approve -recover [-recover-ip same|any] [-recover-attempts N] serve-endpoint <endpoint ID>   # replaces a faulted route
+egresslab-controller-lab -approve -recover [-recover-ip same|any] [-recover-attempts N] [-recover-window D] serve-endpoint <endpoint ID>   # replaces a faulted route; one per profile
 ```
 
 `disconnect` and `delete-lab` never release a durable reservation; only `release-egress` does, through the runtime and helper process that hold it, or `recover-egress` after that helper crashed and the guest rebooted (Step 31E.3). Do not copy an authority between hosts or run `init-reservations` again to work around a mismatch.
@@ -1638,7 +1638,7 @@ Tests:
   - `go vet` for Windows, Linux and macOS;
   - on WSL, as the normal user and with test binaries built on Windows: the probe tests above plus the Linux-only `TestManagedProbeFailureReason`, `TestManagedProbeWorkerError`, `TestManagedProbeReasonsRoundTrip` and `TestProbeFailure`;
   - after the soak (go1.27.4 on WSL, as the normal user): `go vet ./...`, `go test ./...` and `go test -race ./...` for the whole module.
-- Installed in WSL `/usr/local/bin` after the soak's teardown, built from `c5b661f` (helper `b2147388`, probe `f973d429`). The `56e03a8` binaries are in `/root/egresslab-bin-backup-56e03a8`. The helper started with the soak's flags and answered `ping` and `list-labs`, and nothing was left after it stopped. No hold has run on it yet.
+- Installed in WSL `/usr/local/bin` after the soak's teardown, built from `c5b661f` (helper `b2147388`, probe `f973d429`). The `56e03a8` binaries are in `/root/egresslab-bin-backup-56e03a8`. The helper started with the soak's flags and answered `ping` and `list-labs`, and nothing was left after it stopped. A third soak run with a real hold started on it at 16:19 the same day.
 
 Codex reviewed it once and found six issues; five were fixed:
 - Fixed: a cut plus a clock step at the finish was soft, so a handshake that went stale during the attempt was never checked. It now faults.
@@ -1904,7 +1904,8 @@ Tests:
 ### Automatic route recovery (2026-11-27)
 
 `serve-endpoint -recover` replaces a faulted route without a new start.
-- **Approval.** `-approve -recover` approves, for this process only and only for the endpoint's profile, up to `-recover-attempts` automatic attempts (default 3, at most 20). With `-recover-ip same` (the default) a new route must come back at the faulted hold's address; `any` accepts another one. Without `-recover`, nothing changes: a later hold needs a new, approved start.
+- **Approval.** `-approve -recover` approves, for this process only and only for the endpoint's profile, up to `-recover-attempts` automatic attempts (default 3, at most 20). They count for the whole process, unless `-recover-window` (1 h to 168 h, since 2026-11-28) counts only those of the last window. With `-recover-ip same` (the default) a new route must come back at the faulted hold's address; `any` accepts another one. Without `-recover`, nothing changes: a later hold needs a new, approved start.
+- **One supervisor per profile** (since 2026-11-28). A `-recover` process holds `recover-<profile>.lock` in the reservation authority's folder (where the holds are, whatever `EGRESSLAB_DATA_DIR` says), and a second one for the same profile refuses to start. Endpoints of the profile without `-recover` still serve, and still need a new start after a fault.
 - **What triggers it.** A supervisor polls the helper every 5 s. Only a `faulted` state of the served lab, read from the helper epoch, runtime and key that prepared the hold, starts a recovery. Anything else stops the endpoint and touches nothing:
   - a lab that is missing, in another namespace, or `sealed`;
   - another helper epoch;
@@ -1929,7 +1930,7 @@ Tests:
 - **Restarting the endpoint** with a hold and a faulted lab resumes the recovery. Without a hold, a crash between release and reserve, it refuses to start, as before.
 - **Limits:**
   - each recovery adds a hold and a helper retirement record, so the journal (4096 reservations) and the helper's records (1024 per epoch) bound how often a profile can recover;
-  - `createLab` writes `runtimes.json` back whole, so an `untrust-runtime` run at that very moment can be undone; each attempt checks the trust first, which narrows the window without closing it.
+  - until 2026-11-28, `createLab` wrote `runtimes.json` back whole, so an `untrust-runtime` run at that very moment could be undone. Fixed since: see "Concurrency fixes after the external review".
 
 Tests (fake runtime, real authority):
 - recovery at the same address, the new hold minted, and the faulted lab deleted;
@@ -1966,7 +1967,133 @@ Tests (fake runtime, real authority):
   - two tests were too weak.
 - Codex also flagged two points left as they are:
   - a hold committed at another address: the sticky pin prevents it;
-  - the `untrust-runtime` race: noted above.
+  - the `untrust-runtime` race: noted above (fixed on 2026-11-28, below).
+
+### Concurrency fixes after the external review (2026-11-28)
+
+An external review of `c5b661f` found these in the controller. Each was checked against the code before it was fixed. Nothing changed in the network agent.
+- **`runtimes.json` lost updates.**
+  - Before: `createLab` and `existingLab` read the file, called the helper (seconds), then wrote back what they had read.
+  - So an `untrust-runtime` meanwhile could be undone. Worse, two `serve-endpoint` processes recovering on two runtimes that share one data folder (one host outage faults both) could each drop the binding the other had just written. The loser's listener then refused every CONNECT ("endpoint binding changed"), or its recovery stopped.
+  - Now every write goes through `control.UpdateRuntimeState`. It takes an exclusive OS lock on `runtimes.lock` (the state file is replaced by a rename, so it cannot carry the lock), reads the file again and applies only its own change.
+  - Trust and binding are checked again inside the lock: an untrust, unbind or rebind meanwhile wins.
+  - `delete-lab` clears only a record that names the deleted lab (namespaces are random).
+  - `verify-lab` writes only if the record is still the one it checked before the helper call, and otherwise asks to be run again. `disconnect` then writes nothing.
+  - No write holds the lock across a helper call. A lock held more than 10 s is reported as `runtimes.json is locked by another process`.
+  - `Save` is no longer exported, so the compiler finds any writer that skips the lock.
+- **The helper epoch during a recovery.** Before, the preflight checked the epoch, but `createLab` and the steps after it read `HelperInfo` again and signed for whatever epoch answered. A helper restarted in between got a lab and a hold, and only then did the recovery stop, leaving that hold to release by hand. Now the recovery's session carries the faulted hold's epoch, and `currentRuntime`, which every signed step goes through, refuses any other. The capability carries the epoch read there, and the helper refuses any epoch but its own, so the race is closed rather than narrowed.
+- **One supervisor per profile.** Several endpoints may share a profile. Two `-recover` processes on it would both see the fault: one releases, and the other stops with its listener. Now `-recover` holds `recover-<profile>.lock` next to the holds, and a second one refuses to start. It waits up to 2 s first, because Windows may release a closed handle's lock a moment late. This costs something: one endpoint per profile recovers, and the others (without `-recover`) still need a new start after a fault. Serving several endpoints from one supervisor is left for later.
+- **Half-closed streams.** After the client finished, a destination that sent nothing kept its helper slot until it closed (2 to 12 min in the first soak). The relay now ends it after 60 s of silence. DoH lookups were not the cause: they close their stream after each query.
+  - The timer rearms itself on every byte, so a destination that keeps sending is never cut, and nothing applies while both sides are open.
+  - It measures monotonic time, so a clock step does not move it.
+  - It is armed before the FIN is forwarded, because that write can block behind a full upload pipe.
+- **Recovery budget.** The budget is intended, so the default is unchanged. `-recover-window` (1 h to 168 h) can count only the attempts of the last window, so an unattended endpoint is not stopped by faults spread over weeks.
+- Also fixed: when `createLab` created a lab but could not save its record, the attempt reported no namespace, so its lab was never dropped.
+
+Tests:
+- `TestUpdateRuntimeStateSerializesWriters` (16 writers, each with its own handle, all bindings kept) and `TestUpdateRuntimeStateRefusals` (a failing change writes nothing; a held lock is reported).
+- `TestCreateLabKeepsAnUntrustMeanwhile` and `TestLabRecordsKeepOtherWritersChanges`, which write during the helper call of `create-lab` and `delete-lab`.
+- `TestServeEndpointRecoveryRefusesAHelperRestartedAfterThePreflight`: no lab is made on the new epoch.
+- `TestLockProfileRecovery` and `TestServeEndpointOneSupervisorPerProfile`.
+- `TestSilentDestinationAfterClientFin`, `TestSendingDestinationAfterClientFin` (12 bytes over 1.2 s with a 1 s bound) and `TestSilentDestinationBothSidesOpen`.
+- `TestRecoveryBudget` and the new flag cases.
+- 10 mutations, each failed a test:
+  - no epoch check; the committed `main.go` (unlocked writes); no OS lock; no profile lock;
+  - the idle timer never armed; the timer ignoring traffic; the timer armed after the FIN;
+  - the window ignored;
+  - `delete-lab` clearing any record; `verify-lab` ignoring a change.
+- `TestLateLabCommandsKeepANewerRecord` (a newer lab's record written during `delete-lab` and `verify-lab`) and `TestSilentDestinationAfterBlockedFin` came with the Codex round below.
+- Passed on Windows: `go test ./...`, `go vet` for Windows, Linux and macOS, and the new tests 5 times in a row. The race detector needs WSL and waits until the running soak has ended.
+
+Codex reviewed it and found eleven issues; nine were fixed:
+- Fixed: a late `verify-lab` could overwrite a newer lab's record, and a late `delete-lab` could clear one written by a newer helper epoch.
+- Fixed: the profile lock sat in the data folder, so two data folders could supervise one hold. It now sits next to the holds.
+- Fixed: Windows may release a closed handle's lock late, so the profile lock now waits up to 2 s.
+- Fixed: a FIN blocked behind a full upload pipe kept the idle timer from starting.
+- Fixed: the timer used wall-clock time, and it could rearm itself once after the relay ended.
+- Fixed: `-recover-window=0s` slipped past the range check.
+- Fixed in the tests: one test raced with its cleanup over the bound, and the destination fixture held sockets for a minute.
+- Left as they are:
+  - **An `unbind-profile` run while a `create-lab` is in flight can be undone.** The unbind finds no lab yet. The create's lab then gets its record back, which describes what exists. If the profile was meanwhile bound to another runtime, the create reports that its record was not saved, and the lab waits for the helper's shutdown or `egresslab-lab-recover`.
+  - **A `runtimes.json` that stays unreadable or untrusted after a recovery's `create-lab` leaves that lab.** The recovery stops and leaves what exists, as it does for every uncertain state.
+- Not covered by a test:
+  - the clock fix and the late rearm, which have no fake clock to drive them;
+  - the profile lock's place next to the holds (the tests use one folder for both), its 2 s wait, and the namespace an attempt hands back after a record failure.
+- What the evidence covers:
+  - only the Windows lock path has run; on Linux and macOS the lock code has only compiled under `go vet`;
+  - the bound is proven at the relay, but that closing the stream frees the helper's slot follows from the helper's design and has not been measured;
+  - the third soak run (from 16:19) uses the `c5b661f` controller, so it exercises none of these fixes. Those binaries also ignore the new lock files, so the new CLI stays away from the real data folder until that run ends.
+
+### Endpoint credentials, HTTP CONNECT and a DNS cache (2026-11-28)
+
+Three changes for serving several applications through one endpoint, each reviewed by Codex separately. All are in the controller; the network agent did not change. `docs/PRIVILEGED-HELPER.md` has the details.
+- **Stable credentials.** `serve-endpoint` keeps an endpoint's username and password across starts, so an application is configured once.
+  - They are derived from a signature of the controller key over the endpoint ID and a random rotation nonce. Only the nonce is on disk, in `endpoint-credentials/`.
+  - `endpoint-credentials ENDPOINT_ID` prints them; `rotate-endpoint-credentials ENDPOINT_ID` replaces them, from the next start of each listener.
+  - `serve-socks` still draws new ones at every start.
+  - The start line keeps its fields and adds `protocol`. The pair it prints now stays valid across restarts, so it is as sensitive as the password.
+- **HTTP CONNECT.** `serve-endpoint` serves `http-connect` endpoints, which the store already accepted, with Basic proxy authentication.
+  - It reads the head strictly, not with net/http's lenient reader, and accepts only `CONNECT host:port`.
+  - From there it is the SOCKS5 path: the same port refusals, resolver, per-CONNECT authorization and relay, which is now one function shared by both front ends.
+- **DNS cache.** Each route keeps its DoH answers for their TTL (at most 5 minutes, 1024 names).
+  - Concurrent lookups of a name share one query and one stream slot, and a name already kept opens no stream at all.
+  - Failures are never kept. An answer is dropped when the helper could not reach its address.
+- **Fixed on the way:** an automatic recovery accepted a route whose stored port had changed, although the listener stays on its port. It now stops when the port or the protocol differs. A change it finds only after the new hold is prepared leaves that hold for `release-egress`.
+
+Codex reviewed each step, and the fixes of one went into the next review; the fixes of the last round had a review of their own:
+- **Credentials, 6 findings, all fixed.**
+  - A refused signature (a locked Keychain) could still change the credentials: the nonce is now written only after the signature.
+  - A deletion during a credentials command could leave a nonce for the deleted endpoint: the endpoint is checked, and the nonce removed, under the same lock.
+  - The nonce's folder was not synced.
+  - `serve-endpoint` read the credentials before its slow start, so a rotation meanwhile was missed: they are read once the port is bound.
+  - Two doc claims were too strong: that a captured pair dies with the process, and what counts as a damaged nonce.
+- **HTTP CONNECT, 9 findings, all fixed.**
+  - A recovery could serve an endpoint edited to the other protocol (see above).
+  - net/http's reader ignored `Transfer-Encoding` on HTTP/1.0 and accepted a field name followed by a space, so it was replaced by a strict reader.
+  - The authority check let a path with a port reach the resolver, and accepted a bracketed IPv4 address.
+  - A failed folder sync after a rotation read as a plain failure, and a new folder was never synced with its parent.
+  - The doc said a rotation alone retires a captured pair.
+  - One test read the fake runtime's state without synchronization, and one test was missing at the 16 KiB head limit.
+- **DNS cache, 9 findings, 7 fixed.**
+  - The TTL counted from the end of the stream's exit wait: it now counts from the answer.
+  - An `A` record holding an IPv6 or a private address was kept as an answer: only public IPv4 addresses are kept now.
+  - Any `RUNTIME_UNAVAILABLE`, even a runtime that failed before the helper answered, dropped answers: only the helper's own refusal does, now marked by `labruntime.ErrHelperRefusedStream`.
+  - A query that panicked kept its name in flight, and a canceled caller could still start a query.
+  - The strict reader accepted two `Host` fields or none, and control characters in field values.
+  - A nonce write after a failed parent sync skipped that sync.
+  - The second recovery check had no test.
+  - Left as they are:
+    - a late failed dial can drop a newer answer holding the same address, which costs one query;
+    - after the 3 s exit wait a domain CONNECT can still meet `LAB_BUSY` when 31 other streams run (the doc said seven, from the old cap).
+- **The fixes of the DNS round, 5 findings, 4 fixed.**
+  - A lookup whose context ended while it waited for the lock could still start a query, and a waiting one could take a result that arrived with its end.
+  - `Host: example.com:abc` passed the character check; a malformed request now gets 400 before its credentials are checked.
+  - The doc overstated expiry: an answer that expires during the exit wait still serves its own lookups.
+  - The panic test had no waiting lookup, and the curl test read `.curlrc` (now `-q`).
+  - Left: helperctl answers for a helper it cannot reach with the same `RUNTIME_UNAVAILABLE` frame as the helper's own refusal, so such an outage drops the answers its failing clients used. Telling them apart needs a helperctl frame change, which waits for a runtime update. It costs one query per name.
+
+Tests:
+- `TestEndpointCredentialsStableAndRotatable`, `TestEndpointCredentialsRefusals`, `TestEndpointCredentialsConcurrentFirstLoads` (16 loaders) and `TestDeleteEndpointForgetsItsCredentials`.
+- `TestServeEndpointKeepsItsCredentials`, including a rotation while the listener starts, and `TestEndpointCredentialsArguments`.
+- `TestHTTPConnectRelaysEarlyData`, `TestHTTPConnectByDomainName`, `TestHTTPConnectAcceptsHTTP10`, `TestHTTPConnectEarlyDataAtTheHeadLimit` and `TestHTTPConnectSilentDestinationAfterClientFin`.
+- `TestHTTPConnectRefusals`: 38 cases.
+- `TestServeHTTPConnectEndpoint`, the protocol and port cases of `TestServeEndpointRecoveryNeedsTheSameHelperAndEndpoint`, and `TestServeEndpointRecoveryRereadsTheEndpoint`.
+- The cache tests in `resolver_cache_test.go`: TTL and expiry, failures never kept, policy at lookup, one shared query, an abandoned query, a panicked query, TTL from the answer, `ForgetUnreachable`, bounds and the shortest TTL on the way.
+- `TestHTTPConnectWithCurl` runs the real curl (HTTP/1.1 with a name and an address, HTTP/1.0, and without credentials for the 407) against `ServeHTTPConnect`, with a local page as every destination; it is skipped without curl.
+- The transport test pins that the helper's `RUNTIME_UNAVAILABLE` refusal keeps its code and the refusal marker, which is what the cache acts on.
+- Passed on Windows: `go test ./...` and `go vet` for Windows, Linux and macOS.
+- 25 mutations, each failed a test (the 10 of the concurrency fixes above still fail theirs too):
+  - credentials: read before the bind; the nonce written before the signature; a deleted endpoint not checked; the nonce kept on deletion;
+  - HTTP CONNECT: early data dropped; authorization ignored; ports not refused; the guard and the recovery ignoring the protocol or port; the recovered route not compared; `Transfer-Encoding` on HTTP/1.0; lenient field names; brackets, `Host` and field values unchecked;
+  - DNS cache: answers never expiring; failures kept; no shared query; an abandoned query not retried; an unreachable address kept; no bound; the alias TTL ignored; the TTL counted from the keep; unusable addresses kept; any runtime failure counting as the helper's refusal.
+
+What the evidence covers:
+- Unit and fake-runtime tests, and curl against the HTTP CONNECT front end alone. No browser has used an `http-connect` endpoint, and no real runtime has served one: the soak run holds the runtime, and the new CLI stays away from the real data folder until it ends.
+- Not covered by a test:
+  - the predicate in `socks.go` that joins the refusal marker with `RUNTIME_UNAVAILABLE` (the marker and the wrapper are tested on their own);
+  - the folder syncs, which do nothing on Windows;
+  - the credentials lock on Linux and macOS, which has only compiled.
+- The race detector waits for WSL after the soak run.
 
 ### Soak runs (scripts/soak)
 
@@ -2016,7 +2143,7 @@ First run, on 2026-11-28 with the user's approval:
 Findings:
 - **Latency.** A new connection waits for the keeper's next traffic window (about 6 s), and a hostname request opens two in a row (the DoH lookup, then the CONNECT). That gives medians of about 5 s and a tail near 15 s. It is the traffic gate's design, and it matters for a messaging client's first connections.
 - **A fault ends a stream as a FIN.** When the helper closes a stream after a fault, `helperctl` forwards it as the destination's FIN, so the client gets a clean half-close after any data still buffered. The rate-limited download read its buffered data for six more minutes before it ended. An application that reads as data arrives sees it at once.
-- **Half-closed streams linger.** After a client closes, its stream lives until the destination closes too: 2 to 12 minutes here, each holding one of the 32 slots.
+- **Half-closed streams linger.** After a client closes, its stream lives until the destination closes too: 2 to 12 minutes here, each holding one of the 32 slots. Since 2026-11-28 the relay ends such a stream after a minute with nothing from the destination.
 
 Second run, planned for 24 hours, on 2026-11-28 with the user's approval:
 - Setup: the same binaries, `-recover-attempts 5`, no injected fault.

@@ -60,26 +60,53 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 		return reservationCommandError(err)
 	}
 
-	route := &socksRoute{reservationID: reservationID, identIPv4: hold.IdentIPv4}
+	route := &proxyRoute{reservationID: reservationID, identIPv4: hold.IdentIPv4, dns: socks5.NewDNSCache()}
 
-	return s.serveSocksWithAuthority(portArg, authority, keys, func() *socksRoute { return route })
+	// An ad hoc listener has no endpoint to keep credentials for: new ones on every start.
+	credentials := func() (control.EndpointCredentials, error) {
+		var fresh control.EndpointCredentials
+
+		var err error
+		if fresh.Username, err = randomToken(8); err != nil {
+			return control.EndpointCredentials{}, err
+		}
+
+		fresh.Password, err = randomToken(16)
+
+		return fresh, err
+	}
+
+	return s.serveProxy(portArg, "socks5", credentials, authority, keys, func() *proxyRoute { return route })
 }
 
-// socksRoute is what one CONNECT is minted for: the hold, its ident pin for the resolver's answers,
-// and the guard that must hold after the mint and before the capability is sent.
-type socksRoute struct {
+// proxyRoute is what one CONNECT is minted for: the hold, its ident pin for the resolver's answers,
+// and the guard that must hold after the mint and before the capability is sent. Its DNS answers
+// live and end with it.
+type proxyRoute struct {
 	reservationID string
 	identIPv4     string
 	guard         func() error
+	dns           *socks5.DNSCache
 }
 
 // errRouteRecovering refuses a CONNECT while an automatic recovery replaces the route.
 var errRouteRecovering = errors.New("the route is being recovered")
 
-// serveSocksWithAuthority reads route once per CONNECT; nil refuses it. The first route is the one
-// printed at start.
-func (s *session) serveSocksWithAuthority(portArg string, authority *control.ReservationAuthority,
-	keys control.LabSigner, route func() *socksRoute) error {
+// serveProxy serves protocol (socks5 or http-connect) and reads route once per CONNECT; nil refuses
+// it. The first route is the one printed at start. The credentials are read once the port is bound,
+// so that a rotation finished before then is the one served.
+func (s *session) serveProxy(portArg, protocol string, credentials func() (control.EndpointCredentials, error),
+	authority *control.ReservationAuthority, keys control.LabSigner, route func() *proxyRoute) error {
+	serveConn := socks5.ServeConnWithResolver
+
+	switch protocol {
+	case "socks5":
+	case "http-connect":
+		serveConn = socks5.ServeHTTPConnect
+	default:
+		return errors.New("unsupported proxy protocol")
+	}
+
 	port, _ := strconv.ParseUint(portArg, 10, 16)
 
 	first := route()
@@ -118,15 +145,16 @@ func (s *session) serveSocksWithAuthority(portArg string, authority *control.Res
 	}
 	defer listener.Close()
 
-	username, err := randomToken(8)
+	served, err := credentials()
 	if err != nil {
 		return err
 	}
 
-	password, err := randomToken(16)
-	if err != nil {
-		return err
+	if served.Username == "" || served.Password == "" {
+		return errors.New("listener credentials are missing")
 	}
+
+	username, password := served.Username, served.Password
 
 	parent := s.ctx
 	if parent == nil {
@@ -143,17 +171,18 @@ func (s *session) serveSocksWithAuthority(portArg string, authority *control.Res
 
 	if err := s.print(struct {
 		Listen        string `json:"listen"`
+		Protocol      string `json:"protocol"`
 		Username      string `json:"username"`
 		Password      string `json:"password"`
 		ReservationID string `json:"reservation_id"`
 		NetworkReady  bool   `json:"network_ready"`
-	}{listener.Addr().String(), username, password, first.reservationID, false}); err != nil {
+	}{listener.Addr().String(), protocol, username, password, first.reservationID, false}); err != nil {
 		return err
 	}
 
 	// A client is served on the route it found when it connected, for its DNS and its CONNECT: a
 	// recovery meanwhile never mixes the old route with the new one. Without a route, both refuse.
-	handlers := func(current *socksRoute) (socks5.DialFunc, socks5.ResolveFunc) {
+	handlers := func(current *proxyRoute) (socks5.DialFunc, socks5.ResolveFunc) {
 		dial := func(ctx context.Context, destination netip.AddrPort) (socks5.Stream, error) {
 			if current == nil {
 				return nil, errors.Join(socks5.ErrNotAllowed, errRouteRecovering)
@@ -199,12 +228,23 @@ func (s *session) serveSocksWithAuthority(portArg string, authority *control.Res
 
 		// DNS goes through dial too: the same trust, reservation, binding and signed capability checks.
 		// Answers the mint would refuse (the probe sources, say) are skipped; the port is checked before
-		// resolution and again by the mint.
-		resolve := socks5.NewIsolatedResolver(dial, func(ip netip.Addr) bool {
-			return current != nil && control.ValidLabProxyDestination(netip.AddrPortFrom(ip, 443), current.identIPv4)
-		})
+		// resolution and again by the mint. The route's clients share its answers; a recovery's new
+		// route starts with none.
+		var cache *socks5.DNSCache
+		if current != nil {
+			cache = current.dns
+		}
 
-		return dial, resolve
+		resolve := socks5.NewCachingResolver(dial, func(ip netip.Addr) bool {
+			return current != nil && control.ValidLabProxyDestination(netip.AddrPortFrom(ip, 443), current.identIPv4)
+		}, cache)
+
+		// The helper answers a destination it could not reach with RUNTIME_UNAVAILABLE. A runtime that
+		// failed before the helper answered, LAB_BUSY and refusals say nothing about the address.
+		return socks5.ForgetUnreachable(dial, resolve, cache, func(err error) bool {
+			return errors.Is(err, labruntime.ErrHelperRefusedStream) &&
+				labruntime.ErrorCode(err) == labruntime.CodeRuntimeUnavailable
+		})
 	}
 
 	slot := make(chan struct{}, socksMaxClients)
@@ -262,8 +302,8 @@ func (s *session) serveSocksWithAuthority(portArg string, authority *control.Res
 
 			dial, resolve := handlers(route())
 
-			if err := socks5.ServeConnWithResolver(ctx, conn, username, password, dial, resolve); err != nil {
-				fmt.Fprintln(os.Stderr, "serve-socks:", err)
+			if err := serveConn(ctx, conn, username, password, dial, resolve); err != nil {
+				fmt.Fprintln(os.Stderr, "proxy client:", err)
 			}
 		}()
 	}

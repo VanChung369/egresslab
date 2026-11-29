@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,6 +58,8 @@ type harness struct {
 	done    chan error
 	cancel  context.CancelFunc
 	resolve ResolveFunc // nil: domain names refused, as ServeConn does
+
+	httpConnect bool // serve HTTP CONNECT instead of SOCKS5
 }
 
 func serve(t *testing.T, h *harness) *net.TCPConn {
@@ -93,6 +96,11 @@ func serve(t *testing.T, h *harness) *net.TCPConn {
 		c, err := l.AcceptTCP()
 		if err != nil {
 			h.done <- err
+			return
+		}
+
+		if h.httpConnect {
+			h.done <- ServeHTTPConnect(ctx, c, testUser, testPass, dial, h.resolve)
 			return
 		}
 
@@ -404,5 +412,170 @@ func TestIdleClientAfterDestinationFin(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("an idle client held the connection after the destination finished")
+	}
+}
+
+// destinationAfterClientFin serves one connection: it reads the client's side to its end, then
+// sends one byte per gap, count times, and keeps its side open for hold or until the test ends.
+func destinationAfterClientFin(t *testing.T, count int, gap, hold time.Duration) DialFunc {
+	t.Helper()
+
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ended := make(chan struct{})
+	t.Cleanup(func() {
+		close(ended)
+		_ = l.Close()
+	})
+
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+
+		_, _ = io.Copy(io.Discard, c)
+
+		for range count {
+			time.Sleep(gap)
+
+			if _, err := c.Write([]byte{'x'}); err != nil {
+				return
+			}
+		}
+
+		select {
+		case <-time.After(hold):
+		case <-ended:
+		}
+	}()
+
+	return func(context.Context, netip.AddrPort) (Stream, error) {
+		conn, err := net.Dial("tcp4", l.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+
+		return tcpStream{conn.(*net.TCPConn)}, nil
+	}
+}
+
+// After the client finished, a silent destination no longer holds the stream.
+func TestSilentDestinationAfterClientFin(t *testing.T) {
+	saved := downloadIdleAfterFin
+	downloadIdleAfterFin = 300 * time.Millisecond
+	t.Cleanup(func() { downloadIdleAfterFin = saved })
+
+	c, done := connectThrough(t, destinationAfterClientFin(t, 0, 0, time.Minute))
+
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a silent destination held the stream after the client finished")
+	}
+}
+
+// blockedFinStream forwards like tcpStream, but its FIN waits until the stream is closed, as a FIN
+// behind a full upload pipe does.
+type blockedFinStream struct {
+	tcpStream
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func (s blockedFinStream) CloseWrite() error {
+	<-s.closed
+	return net.ErrClosed
+}
+
+func (s blockedFinStream) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return s.tcpStream.Close()
+}
+
+// A FIN that cannot be forwarded does not keep a silent destination's stream past the bound.
+func TestSilentDestinationAfterBlockedFin(t *testing.T) {
+	saved := downloadIdleAfterFin
+	downloadIdleAfterFin = 300 * time.Millisecond
+	t.Cleanup(func() { downloadIdleAfterFin = saved })
+
+	dial := destinationAfterClientFin(t, 0, 0, time.Minute)
+
+	c, done := connectThrough(t, func(ctx context.Context, to netip.AddrPort) (Stream, error) {
+		stream, err := dial(ctx, to)
+		if err != nil {
+			return nil, err
+		}
+
+		return blockedFinStream{stream.(tcpStream), make(chan struct{}), &sync.Once{}}, nil
+	})
+
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a blocked FIN kept the stream")
+	}
+}
+
+// A destination that keeps sending after the client finished is never cut, however long it takes:
+// 12 bytes 100 ms apart outlast a 1 s bound that each byte rearms.
+func TestSendingDestinationAfterClientFin(t *testing.T) {
+	saved := downloadIdleAfterFin
+	downloadIdleAfterFin = time.Second
+	t.Cleanup(func() { downloadIdleAfterFin = saved })
+
+	c, done := connectThrough(t, destinationAfterClientFin(t, 12, 100*time.Millisecond, 0))
+
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	if data, err := io.ReadAll(c); err != nil || string(data) != "xxxxxxxxxxxx" {
+		t.Fatalf("download after the client finished: %q %v", data, err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay did not end after the destination finished")
+	}
+}
+
+// While both sides are open, a silent destination is never cut.
+func TestSilentDestinationBothSidesOpen(t *testing.T) {
+	saved := downloadIdleAfterFin
+	downloadIdleAfterFin = 200 * time.Millisecond
+	t.Cleanup(func() { downloadIdleAfterFin = saved })
+
+	c, done := connectThrough(t, destinationAfterClientFin(t, 0, 0, time.Minute))
+
+	select {
+	case err := <-done:
+		t.Fatalf("a silent destination was cut while the client was still open: %v", err)
+	case <-time.After(time.Second):
+	}
+
+	// Ended here, not by the cleanup, which restores the bound the relay reads.
+	_ = c.Close()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay outlived its client")
 	}
 }

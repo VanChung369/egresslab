@@ -34,7 +34,7 @@ func TestRuntimeStateRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := state.Save(); err != nil {
+	if err := state.save(); err != nil {
 		t.Fatal(err)
 	}
 
