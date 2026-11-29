@@ -94,11 +94,15 @@ type monitorOverlayBackend interface {
 // monitorOverlayLocked is offered only for running streams of the monitored reservation, on the
 // health they were admitted on, with the UID the keeper got from the helper's configuration. The
 // caller holds l.mu.
-func (l *LabLifecycle) monitorOverlayLocked(p *preparedEgressLease, now time.Time) (MonitorTrafficOverlay, bool) {
-	plane := l.tunnelStates.current().proxyPlane.Load()
+func (l *LabLifecycle) monitorOverlayLocked(state *profileTunnelState, p *preparedEgressLease, now time.Time) (MonitorTrafficOverlay, bool) {
+	if state == nil || state.preparedLease != p {
+		return MonitorTrafficOverlay{}, false
+	}
 
-	if plane == nil || plane.reservationID != p.info.ReservationID || plane.profileID != p.info.ProfileID ||
-		plane.uid == 0 || plane.uid == ^uint32(0) || !plane.streaming() || !p.monitor.fresh(now) {
+	plane := state.proxyPlane.Load()
+
+	if !plane.matchesPreparedLease(p) || plane.uid == 0 || plane.uid == ^uint32(0) || !plane.streaming() ||
+		!p.monitor.fresh(now) {
 		return MonitorTrafficOverlay{}, false
 	}
 
@@ -111,7 +115,7 @@ func (l *LabLifecycle) monitorOverlayLocked(p *preparedEgressLease, now time.Tim
 // a pause of several seconds sets TCP's retransmission back off further. The caller holds l.mu.
 // A check that itself ended past that point leaves no window to follow, and goes by the routine
 // schedule.
-func (l *LabLifecycle) monitorDueLocked(p *preparedEgressLease, now time.Time) bool {
+func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEgressLease, now time.Time) bool {
 	// After a check without an answer, the next one is due at its recheck, streams or not.
 	if !p.monitor.recheckAt.IsZero() {
 		return !now.Before(p.monitor.recheckAt)
@@ -122,17 +126,17 @@ func (l *LabLifecycle) monitorDueLocked(p *preparedEgressLease, now time.Time) b
 	}
 
 	windowsEnd := p.monitor.renewBy().Add(-trafficWindowMinHealth)
-	plane := l.tunnelStates.current().proxyPlane.Load()
+	plane := state.proxyPlane.Load()
 
-	return plane != nil && plane.reservationID == p.info.ReservationID && plane.streaming() &&
+	return plane.matchesPreparedLease(p) && plane.streaming() &&
 		p.monitor.checkedAt.Before(windowsEnd) && !now.Before(windowsEnd)
 }
 
 // probeMonitoredGenerationLocked runs the monitor's probe, with the overlay when there is one and the
 // backend supports it. The caller holds l.mu.
-func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, p *preparedEgressLease, namespace,
-	generation string) (MultiProbeObservation, error) {
-	if overlay, ok := l.monitorOverlayLocked(p, time.Now()); ok {
+func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state *profileTunnelState,
+	p *preparedEgressLease, namespace, generation string) (MultiProbeObservation, error) {
+	if overlay, ok := l.monitorOverlayLocked(state, p, time.Now()); ok {
 		if backend, supported := l.generationProbes.(monitorOverlayBackend); supported {
 			return backend.ProbeConfiguredMultiForGenerationWithOverlay(ctx, namespace, generation, overlay)
 		}
@@ -184,22 +188,48 @@ func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
 	return err
 }
 
-// monitorPreparedLocked: the caller holds l.mu.
+// monitorPreparedLocked checks the registered attempt's prepared lease. The caller holds l.mu.
 func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeaseInfo, error) {
-	p := l.tunnelStates.current().preparedLease
-
-	if l.closed || p == nil || ctx.Err() != nil {
+	if l.closed || ctx.Err() != nil {
 		return nil, nil
 	}
 
-	lab, exists := l.labs.get(p.info.ProfileID)
+	state, err := l.tunnelStates.singleStateLocked()
+	if err != nil {
+		return nil, l.containPreparedOwnershipLocked()
+	}
 
-	// Ownership is inconsistent: drop the authorization, but clean up no arbitrary namespace.
-	if !exists || lab.Namespace != p.info.Namespace || l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
-		l.blockCreation = true
-		l.invalidateAllAuthorizationLocked()
+	if state == nil || state.preparedLease == nil {
+		return nil, nil
+	}
 
-		return nil, errLabUncertain
+	return l.monitorProfilePreparedLocked(ctx, state)
+}
+
+// monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu.
+func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *profileTunnelState) (*PreparedLeaseInfo, error) {
+	if l.closed || ctx.Err() != nil {
+		return nil, nil
+	}
+
+	registered, err := l.tunnelStates.singleStateLocked()
+	if err != nil {
+		return nil, l.containPreparedOwnershipLocked()
+	}
+
+	// A late check leaves a newer attempt alone.
+	if state == nil || registered != state {
+		return nil, nil
+	}
+
+	p := state.preparedLease
+	if p == nil {
+		return nil, nil
+	}
+
+	lab, err := l.preparedOwnerLocked(state, p)
+	if err != nil {
+		return nil, l.refusePreparedOwnerLocked(state, err)
 	}
 
 	fail := func(err error) (*PreparedLeaseInfo, error) {
@@ -217,7 +247,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return fail(errors.New("monitor health expired"))
 	}
 
-	if !l.monitorDueLocked(p, now) {
+	if !l.monitorDueLocked(state, p, now) {
 		return nil, nil
 	}
 
@@ -226,7 +256,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return fail(err)
 	}
 
-	if generation != p.info.TunnelGeneration || l.tunnelStates.current().candidateGenerationContradicted {
+	if generation != p.info.TunnelGeneration || state.candidateGenerationContradicted {
 		return fail(errors.New("tunnel generation changed"))
 	}
 
@@ -258,14 +288,14 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 	}
 
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)
-	observation, err := l.probeMonitoredGenerationLocked(probeCtx, p, lab.Namespace, expected.TunnelGeneration)
+	observation, err := l.probeMonitoredGenerationLocked(probeCtx, state, p, lab.Namespace, expected.TunnelGeneration)
 	probeErr := probeCtx.Err()
 	cancel()
 
 	finishedAt := time.Now()
 
 	if err != nil && errors.Is(err, ErrProbeSourceUnavailable) && probeErr == nil {
-		return nil, l.monitorUnansweredLocked(p, lab, expected.TunnelGeneration, deadline, err)
+		return nil, l.monitorUnansweredLocked(state, p, lab, expected.TunnelGeneration, deadline, err)
 	}
 
 	if err != nil {
@@ -278,7 +308,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 
 	if observation.TunnelGeneration != expected.TunnelGeneration {
 		if observation.TunnelGeneration != "" {
-			l.tunnelStates.current().candidateGenerationContradicted = true
+			state.candidateGenerationContradicted = true
 		}
 
 		return fail(errors.New("observation generation mismatch"))
@@ -307,7 +337,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 	}
 
 	if !stable {
-		return nil, l.monitorUnansweredLocked(p, lab, expected.TunnelGeneration, deadline, errClockStepped)
+		return nil, l.monitorUnansweredLocked(state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
 	}
 
 	current, err := l.currentGenerationLocked(lab)
@@ -315,14 +345,14 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 		return fail(err)
 	}
 
-	if current != expected.TunnelGeneration || l.tunnelStates.current().candidateGenerationContradicted {
+	if current != expected.TunnelGeneration || state.candidateGenerationContradicted {
 		return fail(errors.New("generation changed during monitor"))
 	}
 
 	checkedAt := time.Now()
 
 	if !l.attemptClockStable(startedAt, checkedAt) || !l.attemptClockStable(finishedAt, checkedAt) {
-		return nil, l.monitorUnansweredLocked(p, lab, expected.TunnelGeneration, deadline, errClockStepped)
+		return nil, l.monitorUnansweredLocked(state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
 	}
 
 	age := checkedAt.Sub(observation.ObservedAt)
@@ -347,14 +377,14 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeas
 // the backend verified the tunnel unchanged.
 // Nothing is renewed: the health keeps its expiry, which still cuts the tunnel if no check succeeds
 // before it, and the check runs again after egressMonitorRecheck. The caller holds l.mu.
-func (l *LabLifecycle) monitorUnansweredLocked(p *preparedEgressLease, lab LabInfo, generation string,
-	deadline time.Time, cause error) error {
+func (l *LabLifecycle) monitorUnansweredLocked(state *profileTunnelState, p *preparedEgressLease, lab LabInfo,
+	generation string, deadline time.Time, cause error) error {
 	current, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return l.faultMonitoredTunnelLocked(lab, err)
 	}
 
-	if current != generation || l.tunnelStates.current().candidateGenerationContradicted {
+	if current != generation || state.candidateGenerationContradicted {
 		return l.faultMonitoredTunnelLocked(lab, errors.New("generation changed during monitor"))
 	}
 

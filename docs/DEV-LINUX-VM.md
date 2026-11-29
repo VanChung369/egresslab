@@ -2225,6 +2225,42 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Profile-aware monitor and traffic gate (Step 40.1.3C, 2026-11-29)
+
+- **Monitor.**
+  - The monitor reaches the registered attempt through `singleStateLocked`, a stand-in until it walks the registry, and checks that attempt's lease through `preparedOwnerLocked`. The lease must be the state's own, on the state's lab, profile, namespace and candidate generation.
+  - The overlay and the "due while streams run" rule now take only a plane that `matchesPreparedLease`: same profile, reservation and full revocation intent, generation included. Before, the reservation and profile were enough.
+  - The contradiction flag is read from the state.
+- **Traffic gate.**
+  - The keeper opens windows through `withProfileTrafficWindow`, bound to its own state and plane. A keeper of an older attempt, a plane that is no longer the state's or no longer matches the lease, a cancelled plane, or another UID is refused with `errLabAuthorization`. Nothing is faulted, so a late keeper cannot hurt a newer attempt.
+  - `WithPreparedTrafficWindow` stays for the tests.
+- **Two kinds of inconsistency.**
+  - An inconsistent registry, which no longer tells which lab owns the kernel resources, runs `containPreparedOwnershipLocked`:
+    - `blockCreation`;
+    - every state's authorization dropped;
+    - every lab contained and faulted, with no cleanup and no retirement proof.
+  - A lease that is not its attempt's (another profile, namespace or generation) under a consistent registry drops that state's authorization and sets `blockCreation`. The attempt's release and cleanup stay open, so the address can still be freed.
+  - Before, both only set `blockCreation` and dropped the authorization. A failed VPN check still cleans up its own tunnel, as before.
+- Unchanged: the verification deadlines, the firewall, reservations, the lock and the one-tunnel gate. The only `current()` left is in the proxy and policy paths.
+- **Tests.**
+  - The overlay test binds its planes to the lease and refuses a plane of another generation or profile.
+  - `profile_traffic_window_test.go`: these are refused without faulting the current attempt:
+    - an older attempt's keeper;
+    - an old plane, while the current one still opens;
+    - a plane of another generation.
+  - The current plane is also refused for another UID, or once cancelled.
+  - Contained without probe, cleanup or retirement proof, and not deletable afterwards: the monitor and the gate on an inconsistent registry.
+  - A lease mismatched in namespace or generation loses its authorization without containment, and its release then retires the generation.
+  - A streaming plane of another generation does not bring the check forward.
+  - 318 helperipc tests pass, the new ones 20 runs in a row and the monitor and gate tests 10; `go test ./...`, and `go vet` for Linux, Windows and macOS.
+- 13 mutations, 12 failed a test. The one left is the gate's explicit ownership check, which is equivalent in a one-lab fixture: without it the generation read refuses the wrong owner, and the cleanup's own containment gives the same result for that lab. It differs only in whether other labs are contained too, and the fixture cannot add a lab while a tunnel exists.
+- **Codex, 1 finding and 2 test gaps, all fixed.**
+  - Containing every lab on a lease mismatch alone stranded labs of other profiles, and blocked the attempt's own release, which needs its cleanup to retire the generation. So the address stayed held. A lease mismatch under a consistent registry now drops only that attempt's authorization.
+  - The wrong-generation overlay case was already due by the interval, so it did not test the early-check rule. A streaming case of another generation now does.
+  - The gate tests lacked a cancelled current plane and another UID.
+  - Not covered here: the keeper's own exit after a refusal, with a replacement plane published, which only runs on Linux.
+- Not run: the keeper itself, which only builds on Linux, and the race detector.
+
 ### Profile-aware cleanup and revocation (Step 40.1.3B, 2026-11-29)
 
 - **Cleanup by state.** `cleanupStateLocked(lab)` tells a lab without a tunnel from broken ownership. These are refused as inconsistent:

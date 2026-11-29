@@ -27,10 +27,38 @@ type trafficWindowBackend interface {
 
 // WithPreparedTrafficWindow opens the kernel-timed data-plane gate for the prepared reservation's
 // exact generation and address, only on fresh monitoring health, and never past the monitor's
-// renewal deadline: windows chain through the check interval, and a due check goes first. It is reserved for the trusted data plane: uid comes from local provisioning, never from
-// an application or IPC request. A failed window faults the tunnel; the durable hold stays.
+// renewal deadline: windows chain through the check interval, and a due check goes first. It is
+// reserved for the trusted data plane: uid comes from local provisioning, never from an application
+// or IPC request. A failed window faults the tunnel; the durable hold stays.
 func (l *LabLifecycle) WithPreparedTrafficWindow(
 	ctx context.Context,
+	reservationID string,
+	uid uint32,
+	run func(context.Context) error,
+) error {
+	return l.withPreparedTrafficWindow(ctx, nil, nil, reservationID, uid, run)
+}
+
+// withProfileTrafficWindow is WithPreparedTrafficWindow bound to the attempt and plane of the keeper
+// that asks: an older keeper is refused without faulting the current attempt.
+func (l *LabLifecycle) withProfileTrafficWindow(
+	ctx context.Context,
+	state *profileTunnelState,
+	plane *proxyPlane,
+	uid uint32,
+	run func(context.Context) error,
+) error {
+	if state == nil || plane == nil {
+		return errLabInvalid
+	}
+
+	return l.withPreparedTrafficWindow(ctx, state, plane, plane.reservationID, uid, run)
+}
+
+func (l *LabLifecycle) withPreparedTrafficWindow(
+	ctx context.Context,
+	expectedState *profileTunnelState,
+	expectedPlane *proxyPlane,
 	reservationID string,
 	uid uint32,
 	run func(context.Context) error,
@@ -47,19 +75,32 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 	l.labs.settle(true)
 	defer l.labs.settle(false)
 
-	p := l.tunnelStates.current().preparedLease
-
-	if l.closed || p == nil || p.info.ReservationID != reservationID {
+	if l.closed {
 		return errLabAuthorization
 	}
 
-	lab, exists := l.labs.get(p.info.ProfileID)
+	state, err := l.tunnelStates.singleStateLocked()
+	if err != nil {
+		return l.containPreparedOwnershipLocked()
+	}
 
-	if !exists || lab.Namespace != p.info.Namespace || l.tunnelStates.current().tunnelProfile != p.info.ProfileID {
-		l.blockCreation = true
-		l.invalidateAllAuthorizationLocked()
+	if state == nil || expectedState != nil && state != expectedState {
+		return errLabAuthorization
+	}
 
-		return errLabUncertain
+	p := state.preparedLease
+	if p == nil || p.info.ReservationID != reservationID {
+		return errLabAuthorization
+	}
+
+	lab, err := l.preparedOwnerLocked(state, p)
+	if err != nil {
+		return l.refusePreparedOwnerLocked(state, err)
+	}
+
+	if expectedPlane != nil && (state.proxyPlane.Load() != expectedPlane || !expectedPlane.matchesPreparedLease(p) ||
+		expectedPlane.ctx.Err() != nil || expectedPlane.uid != uid) {
+		return errLabAuthorization
 	}
 
 	if l.blockCreation || lab.State != LabTunnelConfigured || !p.info.valid() {
@@ -83,7 +124,7 @@ func (l *LabLifecycle) WithPreparedTrafficWindow(
 	}
 
 	generation, err := l.currentGenerationLocked(lab)
-	if err != nil || generation != p.info.TunnelGeneration || l.tunnelStates.current().candidateGenerationContradicted {
+	if err != nil || generation != p.info.TunnelGeneration || state.candidateGenerationContradicted {
 		return l.faultMonitoredTunnelLocked(lab, errLabUncertain)
 	}
 

@@ -1041,8 +1041,10 @@ Known gaps:
     once its tunnel is confirmed gone. Since Step 40.1.3A the probes, candidate and lease look up
     the requesting lab's own state. Since Step 40.1.3B cleanup, verify and disconnect do too.
     They contain inconsistent ownership with `blockCreation` instead of going ahead, and a release
-    preempts only its own reservation's streams. The registry still holds at most one, and the
-    monitor and proxy paths still go through the one active state;
+    preempts only its own reservation's streams. Since Step 40.1.3C the monitor and the traffic
+    gate check the registered attempt's own lease and plane, and an older keeper opens no window.
+    The registry still holds at most one, and the proxy admission still goes through the one
+    active state;
   - a create-lab gate that knows the registry;
   - locks finer than `manager.mu`.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before

@@ -314,6 +314,31 @@ func (p *proxyPlane) failure(deadline time.Time) error {
 	}
 }
 
+// preparedRevocationIntent is the release that ends prepared lease p.
+func preparedRevocationIntent(p *preparedEgressLease) (helperauth.Intent, error) {
+	if p == nil {
+		return helperauth.Intent{}, errLabUncertain
+	}
+
+	binding, err := prepareLeaseIntent(p.info.CandidateInfo, p.info.AuthorityID, p.info.ReservationID)
+	if err != nil {
+		return helperauth.Intent{}, err
+	}
+
+	return helperauth.NewRevokeEgressLeaseIntent(binding)
+}
+
+// matchesPreparedLease: the plane serves exactly lease, generation included.
+func (p *proxyPlane) matchesPreparedLease(lease *preparedEgressLease) bool {
+	if p == nil || lease == nil || p.profileID != lease.info.ProfileID || p.reservationID != lease.info.ReservationID {
+		return false
+	}
+
+	expected, err := preparedRevocationIntent(lease)
+
+	return err == nil && p.revocationIntent == expected
+}
+
 // lockPreemptingProxyStreams takes the lifecycle lock for a release. The streams' keeper holds the
 // lock through its chained traffic windows almost all the time, so an already authorized release
 // (its capability checked, not yet consumed) of the streams' own reservation cancels the plane

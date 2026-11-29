@@ -37,6 +37,27 @@ func (r *profileTunnelRegistry) requireLocked(lab LabInfo) (*profileTunnelState,
 	return state, nil
 }
 
+// singleStateLocked returns the one registered attempt, or nil with none, for the monitor and the
+// traffic gate until they walk the registry. The caller must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) singleStateLocked() (*profileTunnelState, error) {
+	state := r.active.Load()
+
+	if state == nil {
+		if r.canClaimLocked() != nil {
+			return nil, errLabUncertain
+		}
+
+		return nil, nil
+	}
+
+	if len(r.byProfile) != 1 || state.tunnelProfile == "" || state.namespace == "" ||
+		r.byProfile[state.tunnelProfile] != state {
+		return nil, errLabUncertain
+	}
+
+	return state, nil
+}
+
 // cleanupStateLocked returns lab's state for a cleanup: nil, nil for a lab with no tunnel, and an
 // error for inconsistent ownership. The caller must hold LabLifecycle.mu.
 func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelState, error) {

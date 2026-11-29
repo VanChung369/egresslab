@@ -30,11 +30,28 @@ func (b *overlayProbeBackend) ProbeConfiguredMultiForGenerationWithOverlay(ctx c
 	return b.fakeGenerationProbeBackend.ProbeConfiguredMultiForGeneration(ctx, namespace, generation)
 }
 
+// newPreparedTestPlane is a plane bound to p, as the keeper publishes one.
+func newPreparedTestPlane(t *testing.T, p *preparedEgressLease) *proxyPlane {
+	t.Helper()
+
+	intent, err := preparedRevocationIntent(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
+	plane.revocationIntent = intent
+	t.Cleanup(plane.cancel)
+
+	return plane
+}
+
 func TestEgressMonitorTrafficOverlay(t *testing.T) {
 	const proxyUID = 998
 
 	for _, mode := range []string{
-		"streaming", "no plane", "no stream", "cancelled plane", "other reservation", "no UID", "plain backend",
+		"streaming", "no plane", "no stream", "cancelled plane", "other reservation", "other generation", "other profile",
+		"no UID", "plain backend",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			f, backend, req := newPreparedLeaseFixture(t)
@@ -52,7 +69,7 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 			p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 			admittedOn := p.monitor.expiresAt
 
-			plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
+			plane := newPreparedTestPlane(t, p)
 			plane.uid = proxyUID
 			plane.streams[testProxyStream(t)] = struct{}{}
 
@@ -63,6 +80,10 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 				plane.cancel()
 			case "other reservation":
 				plane.reservationID = "reservation_ffffffffffffffffffffffffffffffff"
+			case "other generation":
+				plane.revocationIntent.TunnelGeneration = ipcGenerationB
+			case "other profile":
+				plane.profileID = tunnelTestProfile
 			case "no UID":
 				plane.uid = 0
 			}
@@ -112,8 +133,8 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 // With streams running, the check is due as soon as the keeper can open no more windows, not at the
 // routine interval: the overlay then follows the last window without a gap.
 func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
-	for _, streaming := range []bool{false, true} {
-		t.Run(map[bool]string{false: "no streams", true: "streams"}[streaming], func(t *testing.T) {
+	for _, mode := range []string{"no streams", "streams", "streams of another generation"} {
+		t.Run(mode, func(t *testing.T) {
 			f, backend, req := newPreparedLeaseFixture(t)
 
 			if _, err := runPrepareLease(f, req); err != nil {
@@ -135,12 +156,20 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 				t.Fatal("unexpected fixture health")
 			}
 
-			if streaming {
-				plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
+			if mode != "no streams" {
+				plane := newPreparedTestPlane(t, p)
 				plane.uid = 998
 				plane.streams[testProxyStream(t)] = struct{}{}
+
+				if mode == "streams of another generation" {
+					plane.revocationIntent.TunnelGeneration = ipcGenerationB
+				}
+
 				f.labs.tunnelStates.current().proxyPlane.Store(plane)
 			}
+
+			// Only streams of the monitored lease bring the check forward.
+			streaming := mode == "streams"
 
 			calls := backend.calls
 
@@ -175,7 +204,7 @@ func TestEgressMonitorNotDueAgainAfterSlowCheck(t *testing.T) {
 	p.monitor.expiresAt = now.Add(egressMonitorBudget + trafficWindowMinHealth - 2*time.Second)
 	p.monitor.checkedAt = now.Add(-time.Second)
 
-	plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
+	plane := newPreparedTestPlane(t, p)
 	plane.uid = 998
 	plane.streams[testProxyStream(t)] = struct{}{}
 	f.labs.tunnelStates.current().proxyPlane.Store(plane)
@@ -227,7 +256,7 @@ func TestEgressMonitorDriftClosesStreams(t *testing.T) {
 	p := f.labs.tunnelStates.current().preparedLease
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 
-	plane := newProxyPlane(context.Background(), p.info.ProfileID, p.info.ReservationID)
+	plane := newPreparedTestPlane(t, p)
 	plane.uid = 998
 	plane.streams[testProxyStream(t)] = struct{}{}
 	f.labs.tunnelStates.current().proxyPlane.Store(plane)

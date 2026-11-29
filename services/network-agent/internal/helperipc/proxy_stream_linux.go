@@ -176,12 +176,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, false, errLabAuthorization
 	}
 
-	binding, err := prepareLeaseIntent(p.info.CandidateInfo, p.info.AuthorityID, p.info.ReservationID)
-	if err != nil {
-		return nil, false, errLabUncertain
-	}
-
-	revocation, err := helperauth.NewRevokeEgressLeaseIntent(binding)
+	revocation, err := preparedRevocationIntent(p)
 	if err != nil {
 		return nil, false, errLabUncertain
 	}
@@ -219,7 +214,7 @@ func (l *LabLifecycle) runProxyPlane(state *profileTunnelState, plane *proxyPlan
 	}()
 
 	for plane.ctx.Err() == nil && !plane.retireIfIdle() {
-		err := l.WithPreparedTrafficWindow(plane.parent, plane.reservationID, k.uid, func(windowCtx context.Context) error {
+		err := l.withProfileTrafficWindow(plane.parent, state, plane, k.uid, func(windowCtx context.Context) error {
 			return l.holdProxyWindowLocked(windowCtx, plane, k)
 		})
 
