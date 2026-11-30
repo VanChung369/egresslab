@@ -41,3 +41,29 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
 
 - Expand VPN Tunnels, Network Topology, IP Intelligence, Traffic Monitor, Activity & Logs
 - Improve based on v1.1.1 design prototype and actual workflow testing
+
+## Open findings (logged 2026-11-30, not fixed)
+
+Found in tests and runs on macOS with Lima, recorded as they are. Each needs a decision before any change; the details are in `docs/DEV-LINUX-VM.md`.
+
+- **A slow client learns of a fault late.**
+  - The helper reads about 3 to 3.8 MB ahead of a 2 KB/s client.
+  - After a fault the client keeps receiving that pre-fault data, for 25.6 minutes in the one-hour soak, and its last 34 KB never arrive.
+  - The relay ends a client only when its reader reaches the stream's end, which comes after the buffered data.
+  - Options:
+    - close a faulted route's clients as soon as the recovery sees the fault;
+    - bound the bytes in flight per stream.
+  - See "One-hour soak on macOS with Lima" and "Release v0.3.0-alpha.4 on macOS and two Lima runtimes".
+- **OVH resets slow proxied readers.** It does not reset them directly. This is the same read-ahead, and bounding the bytes in flight per stream would address both. See "Slow readers reset by the destination".
+- **Bursts to one destination.**
+  - 24 connections at once to `speed.cloudflare.com` through the VPN lose 7 or 8 at the 3 s connect timeout.
+  - Spread over 6 hosts, or made directly, all 24 connect. It looks like a per-address limit at that destination.
+  - Options: a dial retry, or a per-host cap on concurrent dials.
+- **DNS errors.** The DNS cache shares one query among concurrent lookups, so one invalid DoH answer fails every waiter, and the error does not say which DoH `Status` came back. Option: log the `Status`.
+- **A cleanup that only timed out waiting for its namespace guard** answers `ErrManagedTunnelUncertain`, although it touched nothing (Step 40.2.6C, as specified). It cannot happen while the lifecycle mutex serializes everything. Decide in the step that relaxes that mutex.
+- **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
+- **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
+- **Not checked yet:**
+  - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
+  - a release during downloads with the alpha.4 binaries;
+  - two managed cleanups on a real kernel at the same moment.
