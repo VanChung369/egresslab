@@ -112,7 +112,7 @@ json.dump({"started": "$started", "ended": "$(date +%Y-%m-%dT%H:%M:%S%z)", "hour
 EOF
 
   rm -f "$out/endpoint-out.json" "$out/.reserved" "$out/.curlrc" "$out"/.holds.json "$out"/.labs.json "$out"/.release.* "$out"/.delete.err
-  limactl shell --workdir / "$instance" rm -rf "$root_dir" < /dev/null
+  case $root_dir in /tmp/tmp.*) limactl shell --workdir / "$instance" rm -rf "$root_dir" < /dev/null ;; esac
   event done
 }
 

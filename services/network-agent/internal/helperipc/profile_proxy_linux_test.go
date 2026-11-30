@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
@@ -411,5 +412,41 @@ func TestProxyReleaseBarrierHoldsBackItsOwnStreams(t *testing.T) {
 	if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), profileProxyRequest(t, f, binding),
 		1001); created || !errors.Is(err, errLabBusy) || state.proxyPlane.Load() != nil {
 		t.Fatalf("a plane started beside its waiting release: %v", err)
+	}
+}
+
+func TestProfileProxyJoinGuard(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
+	binding := profileProxyBinding(t, lease)
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	guard, ok := f.labs.profileOps.tryAcquire(f.lab.ProfileID)
+	if !ok {
+		t.Fatal("profile guard refused")
+	}
+	defer guard.release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	if got, err := f.labs.joinProxyPlane(ctx, profileProxyRequest(t, f, binding), k); got != nil || !errors.Is(err, errLabBusy) ||
+		state.proxyPlane.Load() != nil {
+		t.Fatalf("a plane started past the profile guard: %v", err)
+	}
+
+	plane := newPreparedTestPlane(t, state.preparedLease)
+	plane.uid = 1001
+	state.proxyPlane.Store(plane)
+
+	r := profileProxyRequest(t, f, binding)
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), r, k); err != nil || got != plane {
+		t.Fatalf("the guard blocked the fast path: %v", err)
+	}
+
+	if !plane.withdraw(r) {
+		t.Fatal("the request was not queued")
 	}
 }

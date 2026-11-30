@@ -141,6 +141,19 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 		return nil, err
 	}
 
+	// A new plane needs the profile's guard; joining a running one does not, since its keeper holds
+	// the guard through each window.
+	var releaseOperation func()
+
+	tryLock := func() bool {
+		release, acquired := l.tryLockProfileOperation(intent.ProfileID)
+		if acquired {
+			releaseOperation = release
+		}
+
+		return acquired
+	}
+
 	for {
 		if ctx.Err() != nil || r.ctx.Err() != nil {
 			return nil, errLabBusy
@@ -157,7 +170,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 
 			// A malformed copy: the locked path checks it against the map, and contains.
 			if state == nil {
-				if l.mu.TryLock() {
+				if tryLock() {
 					break
 				}
 
@@ -190,7 +203,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 			return nil, errLabBusy
 		}
 
-		if l.mu.TryLock() {
+		if tryLock() {
 			break
 		}
 
@@ -209,7 +222,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	}
 
 	state, plane, created, err := l.joinProxyPlaneLocked(ctx, r, k.uid)
-	l.mu.Unlock()
+	releaseOperation()
 
 	// Started after the unlock, so its first window does not find the lock taken.
 	if created {

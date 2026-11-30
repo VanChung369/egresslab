@@ -370,8 +370,8 @@ func (p *proxyPlane) matchesProxyIntent(intent helperauth.Intent) bool {
 // the plane with that binding; others only wait for a gap between their keeper's windows.
 func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, intent helperauth.Intent, authorized bool) func() {
 	if !authorized {
-		if l.mu.TryLock() {
-			return l.mu.Unlock
+		if release, acquired := l.tryLockProfileOperation(intent.ProfileID); acquired {
+			return release
 		}
 
 		return nil
@@ -397,11 +397,12 @@ func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, intent he
 			return nil
 		}
 
-		if l.mu.TryLock() {
+		// The guard is not kept through the wait: tryLockProfileOperation gives it back when l.mu is busy.
+		if release, ok := l.tryLockProfileOperation(intent.ProfileID); ok {
 			acquired = true
 
 			return func() {
-				l.mu.Unlock()
+				release()
 				endBarrier()
 			}
 		}

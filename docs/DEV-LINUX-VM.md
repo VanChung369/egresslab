@@ -2225,6 +2225,41 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Traffic windows, plane creation and releases under profile guards (Step 40.2.5, 2026-11-30)
+
+Every operation that changes one profile's tunnel state now takes its profile's guard, then `LabLifecycle.mu`. The global lock stays; shutdown, shared containment and the Linux backend still need it.
+- **Traffic window.**
+  - The keeper's window takes the guard of its plane's profile.
+  - The exported `WithPreparedTrafficWindow`, which names only a reservation, first resolves the attempt holding it under a `TryLock` of `l.mu` (`resolveTrafficWindowState`), releases it, and then takes the guards.
+  - After the locks, the window checks the shutdown again, validates the registry, and requires the profile's registered attempt to be exactly the one it resolved or holds. A replacement meanwhile is refused, never used.
+  - Health, the release barrier, the generation and the kernel gate are unchanged.
+- **Releases.** `lockPreemptingProxyStreams` takes the profile's guard and `l.mu`, for checked and unchecked capabilities alike. The guard is not kept through the 5 s wait: when `l.mu` is busy, `tryLockProfileOperation` gives the guard back. `revokeEgressLease` already used the returned unlock.
+- **Plane creation.** The locked path of `joinProxyPlane`, malformed snapshots included, takes the guard. Joining a running plane does not: its keeper holds the guard through each window.
+- **Locks after this step:**
+  - create, connect, verify, disconnect, delete, probes, candidate, lease preparation, release, monitor, traffic window and plane creation: the profile's guard, then `l.mu`;
+  - the proxy fast path: neither;
+  - shutdown, `ListLabs`, the policy read, shared containment and the exported window's reservation lookup: `l.mu` only.
+- **Tests** (`profile_traffic_lock_test.go`, and `TestProfileProxyJoinGuard` on Linux):
+  - the guide's five:
+    - a busy profile opens no window by either entry point, and another profile's guard does not hold one back;
+    - each window holds its own guard, not another's, and not the registry lock;
+    - a window fault releases the guard and the lock;
+    - a release waits for the guard, preempts its own plane, leaks no barrier, and keeps its capability;
+    - on Linux, a new plane does not start past the guard, while a running one still takes requests;
+  - added: a release whose capability does not check also waits for the guard.
+- **Mutations, 11:**
+  - caught (10):
+    - each window, release or plane path on `l.mu` alone, the unchecked release included;
+    - another key for either window's guard;
+    - no pointer recheck;
+    - no revalidation;
+    - the exported window's lookup without containment;
+    - the fast path behind the guard.
+  - not covered (1): removing the check of shutdown and context after the locks. Both locks are taken with `TryLock`, so no test can make `Close` begin between the first check and the locks without a hook. It stays as a defense.
+- **Runs:**
+  - macOS: `TestProfileTrafficLock` 100 runs under `-race`; `go test -race` for `helperipc`; the window, monitor, revocation, barrier, cross-profile and safety tests 10 runs under `-race`; `go test ./...`; `go vet` for Windows, Linux and macOS;
+  - Lima: `go vet`, `go test ./...`, `TestProfileTrafficLock` and `TestProfileProxyJoinGuard` 100 runs each under `-race`, the guide's Linux set (`TestProxyStream|TestProfileTraffic|TestProfileMonitor|TestProfileRevocation|TestProxyReleaseBarrier`) 5 runs under `-race`, and `-race` for `helperipc`.
+
 ### Monitor under profile guards (Step 40.2.4, 2026-11-30)
 
 The monitor no longer takes `LabLifecycle.mu` before it walks the registry.

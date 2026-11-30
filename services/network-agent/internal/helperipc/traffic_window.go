@@ -55,6 +55,48 @@ func (l *LabLifecycle) withProfileTrafficWindow(
 	return l.withPreparedTrafficWindow(ctx, state, plane, plane.reservationID, uid, run)
 }
 
+// resolveTrafficWindowState finds the attempt holding reservationID, for the exported entry point
+// that names only a reservation. It authorizes nothing: the window checks again under the locks.
+func (l *LabLifecycle) resolveTrafficWindowState(reservationID string) (*profileTunnelState, error) {
+	if !l.mu.TryLock() {
+		return nil, errLabBusy
+	}
+	defer l.mu.Unlock()
+
+	if l.safety.isClosed() {
+		return nil, errLabAuthorization
+	}
+
+	states, err := l.tunnelStates.validatedStatesLocked()
+	if err != nil {
+		l.labs.settle(true)
+		defer l.labs.settle(false)
+
+		return nil, l.containPreparedOwnershipLocked()
+	}
+
+	var selected *profileTunnelState
+
+	for _, state := range states {
+		if p := state.preparedLease; p == nil || p.info.ReservationID != reservationID {
+			continue
+		}
+
+		// A reservation that two attempts hold is refused.
+		if selected != nil {
+			return nil, errLabAuthorization
+		}
+
+		selected = state
+	}
+
+	if selected == nil {
+		return nil, errLabAuthorization
+	}
+
+	return selected, nil
+}
+
 func (l *LabLifecycle) withPreparedTrafficWindow(
 	ctx context.Context,
 	expectedState *profileTunnelState,
@@ -67,49 +109,47 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		return errLabInvalid
 	}
 
-	if !l.mu.TryLock() {
-		return errLabBusy
-	}
-	defer l.mu.Unlock()
-
-	l.labs.settle(true)
-	defer l.labs.settle(false)
-
 	if l.safety.isClosed() {
 		return errLabAuthorization
 	}
 
-	states, err := l.tunnelStates.validatedStatesLocked()
-	if err != nil {
+	var profileID string
+
+	if expectedState == nil {
+		selected, err := l.resolveTrafficWindowState(reservationID)
+		if err != nil {
+			return err
+		}
+
+		expectedState, profileID = selected, selected.tunnelProfile
+	} else {
+		if expectedPlane == nil {
+			return errLabInvalid
+		}
+
+		profileID = expectedPlane.profileID
+	}
+
+	release, acquired := l.tryLockProfileOperation(profileID)
+	if !acquired {
+		return errLabBusy
+	}
+	defer release()
+
+	l.labs.settle(true)
+	defer l.labs.settle(false)
+
+	if l.safety.isClosed() || ctx.Err() != nil {
+		return errLabAuthorization
+	}
+
+	if err := l.tunnelStates.validateLocked(); err != nil {
 		return l.containPreparedOwnershipLocked()
 	}
 
-	var state *profileTunnelState
-
-	if expectedState != nil {
-		// The keeper's own attempt, never another with the same profile.
-		registered, exists := l.tunnelStates.getLocked(expectedState.tunnelProfile)
-		if !exists || registered != expectedState {
-			return errLabAuthorization
-		}
-
-		state = registered
-	} else {
-		// The exported entry point names only a reservation; one that two attempts hold is refused.
-		for _, candidate := range states {
-			if p := candidate.preparedLease; p == nil || p.info.ReservationID != reservationID {
-				continue
-			}
-
-			if state != nil {
-				return errLabAuthorization
-			}
-
-			state = candidate
-		}
-	}
-
-	if state == nil {
+	// Only the attempt resolved or held before the locks; a replacement is refused, never used.
+	state, exists := l.tunnelStates.getLocked(profileID)
+	if !exists || state == nil || state != expectedState || state.tunnelProfile != profileID {
 		return errLabAuthorization
 	}
 
