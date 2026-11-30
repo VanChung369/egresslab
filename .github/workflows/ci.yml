@@ -53,6 +53,27 @@ jobs:
             GOOS="${target%/*}" GOARCH="${target#*/}" go vet ./...
           done
 
+  race:
+    name: Go race (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [services/controller, services/network-agent]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.mod
+
+      - name: go test -race
+        run: go test -race ./...
+
   cross-platform:
     name: Go (${{ matrix.module }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}

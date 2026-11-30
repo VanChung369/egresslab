@@ -742,7 +742,7 @@
         if (e.target === e.currentTarget) profileDialog = false;
       }}
     >
-      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
         <header>
           <div>
             <div class="eyebrow">NEW RESOURCE</div>
@@ -778,7 +778,7 @@
             >
           </footer>
         </form>
-      </section>
+      </div>
     </div>
   {/if}
 
@@ -790,7 +790,7 @@
         if (e.target === e.currentTarget) endpointDialog = false;
       }}
     >
-      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="endpoint-title">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="endpoint-title">
         <header>
           <div>
             <div class="eyebrow">NEW RESOURCE</div>
@@ -853,7 +853,7 @@
             >
           </footer>
         </form>
-      </section>
+      </div>
     </div>
   {/if}
 </div>

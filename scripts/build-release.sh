@@ -153,6 +153,7 @@ build_package() {
             go build \
                 -trimpath \
                 -buildvcs=true \
+                -ldflags "-X github.com/VanChung369/egresslab/services/controller/internal/control.Version=${VERSION#v}" \
                 -o "$dir/$cmd$ext" \
                 "./cmd/$cmd"
         )

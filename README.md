@@ -47,6 +47,21 @@ VPN Egress
 - macOS with Lima.
 - Native Linux builds are available but have not completed equivalent end-to-end validation.
 
+## Quickstart (macOS with Lima)
+
+The steps of a first route, each detailed in [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md). On Windows the runtime is a WSL2 distribution instead, and the lab commands take `-wsl-distro NAME`.
+
+1. **Install.** Verify the release archives and install the controller on the host and the runtime in an Ubuntu 24.04 Lima VM named `egresslab` ("Installing a release", "Install Linux Networking Tools").
+2. **Key.** On the host: `egresslab-controller-lab init-key`, then install the output of `egresslab-controller-lab public-key` as `/etc/egresslab/helper-auth.pub` in the VM ("Controller lab CLI").
+3. **Runtime setup, once, in the VM:** the `egresslab-probe` and `egresslab-proxy` system users ("Managed probe worker", "Kernel traffic gate test"), the ident.me pin ("Multi-source helper"), and `egresslab-helper vault-init` ("Managed WireGuard vault").
+4. **WireGuard config.** With the helper stopped: install the config as `/var/lib/egresslab/vault/import.conf` (mode 0600), then `sudo egresslab-helper vault-stage PROFILE_ID`.
+5. **Helper.** Start it with `-enable-lab-lifecycle -enable-vault -enable-tunnel -enable-multi-probe -enable-proxy` and the key, probe and proxy identities ("Multi-source helper").
+6. **Host, once:** `egresslab-controller-lab -approve trust-runtime` and `egresslab-controller-lab -approve init-reservations`.
+7. **Profile and endpoint.** Create them in the desktop app.
+8. **Route:** `-approve create-lab PROFILE_ID`, `-approve connect-tunnel PROFILE_ID NAMESPACE STAGE_ID`, `-approve probe-egress-multi PROFILE_ID NAMESPACE`, `-approve reserve-egress PROFILE_ID NAMESPACE`.
+9. **Serve:** `egresslab-controller-lab -approve -recover serve-endpoint ENDPOINT_ID` prints the listener and its credentials; point an application at `socks5h://USER:PASS@127.0.0.1:PORT`.
+10. **Stop:** end the listener, then `-approve release-egress RESERVATION_ID` and `-approve delete-lab PROFILE_ID NAMESPACE`.
+
 ## Getting started
 
 See [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md) for runtime provisioning, trusted controller setup, WireGuard staging, reservation management and proxy activation. To verify and install the release archives, start with its section "Installing a release".

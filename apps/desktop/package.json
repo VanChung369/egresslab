@@ -1,7 +1,7 @@
 {
   "name": "@egresslab/desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite dev --host 127.0.0.1 --port 5173 --strictPort",
@@ -13,7 +13,7 @@
     "format:check": "prettier --check .",
     "tauri": "tauri",
     "tauri:dev": "tauri dev --no-dev-server --config src-tauri/tauri.embedded-dev.conf.json",
-    "tauri:dev:hmr": "node scripts/check-dev-port.mjs && tauri dev"
+    "tauri:dev:hmr": "node scripts/check-dev-port.mjs && tauri dev --config src-tauri/tauri.hmr.conf.json"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.0",

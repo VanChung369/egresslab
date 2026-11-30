@@ -533,11 +533,6 @@ func parseReservationJournalRecords(data []byte, headerText string, authority *R
 	return state, nil
 }
 
-// readReservationJournal reads through the locked handle.
-func readReservationJournal(file *os.File) (reservationJournalState, error) {
-	return readReservationJournalRecords(file, reservationJournalMagic, nil)
-}
-
 func readReservationJournalRecords(file *os.File, headerText string, authority *ReservationAuthorityInfo) (
 	reservationJournalState, error) {
 	info, err := file.Stat()
@@ -615,10 +610,6 @@ func appendJournalFrame(file *os.File, state reservationJournalState, frame []by
 	}
 
 	return nil
-}
-
-func reserveDurableEgress(dataDir string, admission candidateAdmission) (EgressReservation, error) {
-	return reserveDurableEgressAt(dataDir, admission, time.Now)
 }
 
 // reserveDurableEgressAt runs one transaction under the journal's OS lock: load and validate every

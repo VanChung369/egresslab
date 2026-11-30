@@ -236,6 +236,11 @@ func TestServeEndpointRecoveryAnyAddress(t *testing.T) {
 
 	hold := waitForNewHold(t, e.harness, running.ReservationID)
 
+	// The hold is in the journal before its lease is prepared: wait until the route serves.
+	if code := connectReplaced(t, running); code != 1 {
+		t.Fatalf("CONNECT after the recovery answered %d", code)
+	}
+
 	if err := running.stop(); err != nil {
 		t.Fatal(err)
 	}

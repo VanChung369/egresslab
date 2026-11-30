@@ -6,10 +6,12 @@ on:
       version:
         description: Release version
         required: true
-        default: v0.3.0-alpha.1
+        default: v0.3.0-alpha.4
 
 permissions:
   contents: read
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -47,6 +49,14 @@ jobs:
         run: |
           cd "dist/$VERSION"
           sha256sum -c SHA256SUMS
+
+      # Signed provenance for every archive: gh attestation verify ARCHIVE -R OWNER/REPO.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/${{ inputs.version }}/*.tar.gz
+            dist/${{ inputs.version }}/*.zip
 
       - name: Upload release packages
         uses: actions/upload-artifact@v4

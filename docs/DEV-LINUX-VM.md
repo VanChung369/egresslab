@@ -69,7 +69,7 @@ The subshell starts from an empty folder and stops at the first failure with a n
 
 - macOS (Apple Silicon or Intel)
 - Homebrew
-- Go 1.23 or later
+- Go 1.26.11 or later (`go.mod` names the toolchain; an older Go downloads it)
 - Lima
 - Ubuntu 24.04 LTS
 
@@ -2225,6 +2225,66 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Open items and an external review (2026-11-30)
+
+**Release v0.3.0-alpha.4, built locally only.**
+- Built from a clean clone of `4f28e7a` with `GOTOOLCHAIN=go1.23.12` and `scripts/build-release.sh v0.3.0-alpha.4`.
+- `shasum -a 256 -c SHA256SUMS` passed for all 8 archives. The binaries embed Go 1.23.12, `vcs.revision=4f28e7a…` and `vcs.modified=false`; the helper is `3aaac8d2`.
+- It is a test build, not the release: only the "Release Build" workflow makes one.
+- Since Go 1.23 carries the vulnerabilities below, the official alpha.4 should come from a commit with the Go upgrade. This local build stays unpublished, so no two artifacts share the name.
+
+**Real-kernel test of two tunnels.**
+- `TestManagedTunnelRegistryRealKernel` (`EGRESSLAB_TEST_REAL_KERNEL=1`, as root) ran in a disposable Lima instance, `egresslab-kernel`. It was made from `egresslab`'s `lima.yaml` with only `wireguard-tools` and `nftables`: no key, pin, vault or helper, and never trusted.
+- It passed 6 runs of 6, in 0.44 s each. The run covered two real WireGuard tunnels with distinct marks, tables, links and generations; a colliding mark refused; a reconnect; a fault of A leaving B verifiable; and independent cleanup.
+- After the runs, no namespace, table or `wg` link was left, and `ip rule` was back to its 3 default rules. The instance was then deleted.
+
+**Bursts of new connections (the finding of 2026-11-30).** Measured from outside the lab namespace, on alpha.4:
+- 24 at once spread over 6 hosts: 24 of 24, four times, whether started mid-window or during a monitor check.
+- 24 at once to `speed.cloudflare.com` alone: 17 and then 16 of 24 mid-window, with dial failures (`DESTINATION_UNREACHABLE` at the worker's 3 s connect timeout); 24 of 24 once during a check.
+- The same 24 to `speed.cloudflare.com` directly from the host's own address, with the same 3 s connect limit: 24 of 24 twice, each connected within 70 ms.
+- So the tunnel takes 24 SYNs at once, and the losses depend on one destination and the VPN's address. That is most likely a per-address connection limit at that destination, not EgressLab. Nothing was changed.
+- Side finding: once, all 24 failed with `isolated DNS resolution failed: invalid DNS response`, because the DNS cache shares one query among concurrent lookups of a name. The parser cannot say which DoH `Status` came back. Direct queries to `dns.google` answered `Status 0` 30 times of 30.
+- **Never run a process inside a live lab namespace to measure it**, not even `ss`: a traffic window refuses to open (`ErrNetNSBusy`) while one runs, and that faults the lab.
+
+**Slow readers reset by the destination (the finding of 2026-11-30).** The same URLs at 5 KB/s, directly from the host and through the proxy:
+
+| Server | Direct | Through the proxy |
+|---|---|---|
+| Hetzner | closed by the server after 330 s, 1.7 MB (curl 18) | reset after 16 min 22 s, 8.3 MB read by the helper |
+| OVH | ran its full 40 min, 12.3 MB, no reset | reset after 13 min 57 s, 7.6 MB read by the helper |
+
+- Hetzner ends slow downloads itself.
+- OVH does not reset a steady slow reader, but did reset the proxied one. The helper reads several MB ahead of the client, and the destination then sees its window stay nearly closed for minutes.
+- Bounding the bytes in flight per stream would address it. That is a change of the relay's flow control, left as a decision.
+
+**Fixes from an external review.** Each claim was checked against the code first.
+- **Go 1.26.11.**
+  - `govulncheck` (v1.10.0) found 37 standard-library vulnerabilities with a call path in the controller and 35 in the network agent, with Go 1.23.12, the toolchain of CI and releases. Go 1.26.0 still had 28; Go 1.26.11 has none.
+  - Both `go.mod` files now say `go 1.26` and `toolchain go1.26.11`, so an older local Go downloads that toolchain.
+  - Both modules pass `go vet`, `go test` and `go test -race` with it.
+  - The macOS minimum stays 12.0, which Go 1.25 already needed.
+- **`TestServeEndpointRecoveryAnyAddress`.**
+  - The test stopped the endpoint as soon as the new hold was in the journal. The lease is prepared after that commit, so a stop could land in the preparation (`EGRESS_PREPARATION_UNCONFIRMED`).
+  - It now waits until a CONNECT goes through the replaced route, as `TestServeEndpointRecoversAFault` does.
+  - The failure was not reproduced on this Mac: 14 runs of the package under `-race`, 6 with `GOMAXPROCS=2`. The fixed test passed 10 runs under `-race`.
+- **CI** has a `race` job: `go test -race ./...` for both modules on Linux.
+- **Release provenance.** The release workflow attests every archive with `actions/attest-build-provenance` (`gh attestation verify ARCHIVE -R OWNER/REPO`). It needs `id-token` and `attestations` write permission. A private repository needs GitHub Enterprise Cloud for attestations.
+- **Version.**
+  - `control.Version` is a variable, set by `build-release.sh` with `-ldflags -X` to the release version, and `0.3.0-dev` otherwise. A build with the flag answered `0.3.0-alpha.4` in `/health` and in its start line.
+  - The desktop app is `0.3.0` in `package.json`, `tauri.conf.json` and `Cargo.toml` (and `Cargo.lock`). That is numeric, since Windows MSI packaging is believed to refuse a non-numeric pre-release (not checked here).
+- **CSP.** The production `connect-src` allows only `ipc:` and `http://ipc.localhost`. `yarn tauri:dev:hmr` merges `tauri.hmr.conf.json`, which adds the Vite dev server on 5173. This closes the dev-port item left from Step 37 for production builds.
+- **Dead code.**
+  - `staticcheck` found three unused functions in the controller, all thin wrappers: `readReservationJournal`, `reserveDurableEgress` and `parseDNSAnswer`. They are removed, and `staticcheck` is now clean on macOS, Linux and Windows.
+  - The network agent is clean for Linux, its target. On macOS, `staticcheck` reports the code that only Linux files use.
+- **Accessibility.** The two modals are `<div role="dialog">` instead of `<section>`, so svelte-check reports 0 errors and 0 warnings. Their style uses the `.modal` class only.
+- **Docs.** `ARCHITECTURE.md` describes the proxy data plane that exists since Steps 34 and 35. `NEXT_MILESTONES.md` marks the frontend checks done; the native bundle is still open. `README.md` has a short quickstart for macOS with Lima.
+- Not changed:
+  - the SvelteKit audit findings, which concern the server side, while the app is built with `adapter-static`;
+  - the file layout of the large packages, which the user chose to keep.
+- **Runs with Go 1.26.11:**
+  - macOS: `gofmt`, `go vet` (native, Windows, Linux), `go test` and `go test -race` for both modules; Prettier and svelte-check; the sidecar, `cargo fmt --check`, clippy with `-D warnings` and the 10 Rust tests.
+
+SOAK_PLACEHOLDER
 ### Traffic windows, plane creation and releases under profile guards (Step 40.2.5, 2026-11-30)
 
 Every operation that changes one profile's tunnel state now takes its profile's guard, then `LabLifecycle.mu`. The global lock stays; shutdown, shared containment and the Linux backend still need it.
@@ -2955,6 +3015,15 @@ The orchestrator:
   - the helper log counts: healthy checks, soft checks (and among them the pins confirmed after a cut handshake), clock steps, faults, authorization pauses and stream ends by reason;
 - writes `requests.csv`, `downloads.csv`, `clocksteps.log` and `events.log` as it goes;
 - at the end tears down: endpoint, hold, lab and helper, then writes `summary.json`.
+
+On macOS with Lima, `scripts/soak/macos-lima.sh` does the same and uses `wsl-root.sh` as its root side. The profile's config must already be staged in the instance's vault. Start it detached:
+
+```bash
+nohup scripts/soak/macos-lima.sh -c CONTROLLER_DIR -p PROFILE_ID -o RESULTS_DIR [-i egresslab] [-h HOURS] [-f FAULT_MINUTE] \
+  [-a ATTEMPTS] [-e ENDPOINT_ID | -P PORT] > /dev/null 2>&1 &
+```
+
+It keeps the Mac awake with `caffeinate`. It serves the given endpoint, or creates one on PORT (1090 by default) and deletes it at the end. It stops the helper only when no hold remains. Its samples keep the Windows column names, so that `summarize.py` reads both: `lab_ws_mb`, `lab_handles` and `lab_threads` are the `serve-endpoint` process's RSS, file descriptors and threads, and `wsl_processes` counts `limactl` processes.
 
 Addresses are compared, never written, and the SOCKS credentials are deleted at the end. A file named `stop` in the results folder ends a run early, with the same teardown. `scripts/soak/summarize.py RUN_DIR` prints the run's figures. Its helper log counts come from the last minute sample, so they miss up to a minute before the teardown. For the whole log, run `wsl-root.sh logcounts <helper log> 0` as root.
 

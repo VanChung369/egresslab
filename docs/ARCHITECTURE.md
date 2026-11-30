@@ -14,7 +14,7 @@ It uses the v1.1.1 Claude Design prototype as UX reference only; no HTML prototy
    - **Lab code, CLI only, run with `sudo`**: owned lab namespaces with ownership markers and crash recovery; a sealed nftables table with kernel readback and drift blocking; a per-tunnel VM-side underlay policy (fwmark plus an endpoint-only table); egress probing with sticky active-IP leases; and an encrypted, opt-in WireGuard config store.
 
    No HTTP handler can trigger lab code. The boundary required before that changes is in `docs/PRIVILEGED-HELPER.md`.
-4. **Proxy Data Plane (planned)** — SOCKS5/HTTP CONNECT listeners restricted to verified, isolated routes. Not present in v0.1.
+4. **Proxy Data Plane** — SOCKS5 and HTTP CONNECT listeners (`serve-endpoint`, since Steps 34 and 35), only for a verified route with a durable reservation. Each CONNECT is authorized by the helper and dialed inside the lab namespace; hostnames resolve through an isolated DNS-over-HTTPS resolver on the same route. See "Proxy" in `docs/PRIVILEGED-HELPER.md`.
 
 ### Invariants
 

@@ -340,17 +340,6 @@ func canonicalDNSName(name string) string {
 	return strings.ToLower(strings.TrimSuffix(name, "."))
 }
 
-// parseDNSAnswer takes the first public IPv4 address that accept allows (any, when nil) the answer
-// gives for name.
-func parseDNSAnswer(data []byte, name string, accept func(netip.Addr) bool) (netip.Addr, error) {
-	addresses, _, err := parseDNSAddresses(data, name)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-
-	return pickDNSAddress(addresses, accept)
-}
-
 // pickDNSAddress takes the first public IPv4 address that accept allows (any, when nil).
 func pickDNSAddress(addresses []netip.Addr, accept func(netip.Addr) bool) (netip.Addr, error) {
 	for _, ip := range addresses {

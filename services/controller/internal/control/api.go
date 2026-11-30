@@ -14,7 +14,8 @@ import (
 	"time"
 )
 
-const Version = "0.1.0"
+// Version is set by scripts/build-release.sh to the release version.
+var Version = "0.3.0-dev"
 
 type API struct {
 	Store   *Store

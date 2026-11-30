@@ -9,8 +9,8 @@
 - [x] Validation, port collision detection, profile in-use protection
 - [x] Fail-closed status and blocked activation
 - [x] Go unit/integration tests
-- [ ] Build/check desktop frontend on a network-connected development machine
-- [ ] Build/check native Tauri bundle with Rust installed
+- [x] Check the desktop frontend (CI: Prettier and svelte-check)
+- [ ] Build a native Tauri bundle. The Rust supervisor already builds and passes `cargo fmt`, clippy and its tests in CI.
 
 ## 0.2 — Linux agent foundation
 
