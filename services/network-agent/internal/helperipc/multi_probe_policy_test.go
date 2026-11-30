@@ -54,6 +54,11 @@ func TestReadMultiProbePolicy(t *testing.T) {
 			},
 			code: CodeStateUncertain,
 		},
+		"inconsistent registry": {
+			setup: func() { delete(f.labs.tunnelStates.byProfile, f.lab.ProfileID) },
+			undo:  func() { f.labs.tunnelStates.byProfile[f.lab.ProfileID] = f.labs.tunnelStates.publishedSingle() },
+			code:  CodeStateUncertain,
+		},
 		"policy unavailable": {setup: func() { backend.pinErr = errors.New("no policy") }, undo: func() { backend.pinErr = nil },
 			code: CodeRuntimeUnavailable},
 		"shutting down": {cancelled: true, code: CodeRuntimeUnavailable},

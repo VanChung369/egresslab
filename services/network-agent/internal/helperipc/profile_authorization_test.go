@@ -11,7 +11,7 @@ import (
 func TestProfileAwareProbeRefusesNamespaceMismatch(t *testing.T) {
 	f, backend, reserve := newVerifiedCandidateFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	if state == nil {
 		t.Fatal("missing tunnel state")
 	}
@@ -80,7 +80,7 @@ func TestProfileAwareRevocationRefusesWrongOwner(t *testing.T) {
 	lab.State = LabFaulted
 	f.labs.labs.set(lab.ProfileID, lab)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	state.namespace += "-wrong"
 
 	req := revokeRequest(t, f, preparation)
@@ -104,7 +104,7 @@ func TestProfileAwareRevocationRefusesWrongOwner(t *testing.T) {
 func TestProfileAwarePreparationRefusesNamespaceMismatch(t *testing.T) {
 	f, _, req := newPreparedLeaseFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	if state == nil {
 		t.Fatal("missing tunnel state")
 	}
@@ -130,7 +130,7 @@ func TestProfileAwarePreparationRefusesNamespaceMismatch(t *testing.T) {
 func TestProfileAwareGenerationReadRefusesWrongOwner(t *testing.T) {
 	f, backend, _ := newPreparedLeaseFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	if state == nil || state.candidateGeneration == "" {
 		t.Fatal("missing tunnel state or candidate generation")
 	}
@@ -149,7 +149,7 @@ func TestProfileAwareGenerationReadRefusesWrongOwner(t *testing.T) {
 
 func TestProfileAwareSingleSourceProbeRefusesNamespaceMismatch(t *testing.T) {
 	f, backend := newProbeFixture(t)
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	req := f.mint(probeIntent(f.lab))
 
 	state.namespace += "-wrong"
@@ -173,14 +173,14 @@ func TestProfileAwareCleanupRefusesWrongOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	state.tunnelProfile = tunnelTestProfile
 
 	f.labs.mu.Lock()
 	err := f.labs.clearTunnelLocked(context.Background(), f.lab)
 	f.labs.mu.Unlock()
 
-	if !errors.Is(err, errLabUncertain) || f.tunnels.cleanups != 0 || f.labs.tunnelStates.active.Load() != state {
+	if !errors.Is(err, errLabUncertain) || f.tunnels.cleanups != 0 || f.labs.tunnelStates.lookupPublished(f.lab.ProfileID) != state {
 		t.Fatalf("cleanup of a wrong owner: %v, %d cleanups", err, f.tunnels.cleanups)
 	}
 }

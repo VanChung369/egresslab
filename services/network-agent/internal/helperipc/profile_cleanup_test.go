@@ -17,7 +17,7 @@ func TestProfileCleanupMissingRegistryRefusesDelete(t *testing.T) {
 	}
 
 	r := &f.labs.tunnelStates
-	state := r.active.Load()
+	state := r.publishedSingle()
 	plane := newProxyPlane(context.Background(), lab.ProfileID, testLeaseReservation)
 	state.proxyPlane.Store(plane)
 	state.preparedLease = &preparedEgressLease{}
@@ -27,7 +27,7 @@ func TestProfileCleanupMissingRegistryRefusesDelete(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 
-	if f.backend.deleted != 0 || f.tunnels.cleanups != 0 || r.active.Load() != state || !f.labs.blockCreation {
+	if f.backend.deleted != 0 || f.tunnels.cleanups != 0 || r.publishedSingle() != state || !f.labs.blockCreation {
 		t.Fatal("inconsistent ownership reached a cleanup, or was not contained")
 	}
 
@@ -44,7 +44,7 @@ func TestProfileCleanupOtherLabPreservesState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	candidate := &localEgressCandidate{}
 	candidate.info.ProfileID = f.lab.ProfileID
 	state.localCandidate = candidate
@@ -53,7 +53,7 @@ func TestProfileCleanupOtherLabPreservesState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f.labs.tunnelStates.active.Load() != state || state.localCandidate != candidate || f.tunnels.cleanups != 0 ||
+	if f.labs.tunnelStates.publishedSingle() != state || state.localCandidate != candidate || f.tunnels.cleanups != 0 ||
 		f.labs.blockCreation {
 		t.Fatal("deleting another lab touched the tunnel")
 	}
@@ -66,7 +66,7 @@ func TestProfileCleanupClearsRetiredAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	if state.preparedLease == nil {
 		t.Fatal("missing prepared lease")
 	}
@@ -100,7 +100,7 @@ func TestProfileRevocationDoesNotCancelUnrelatedPlane(t *testing.T) {
 
 	plane := newProxyPlane(context.Background(), expected.ProfileID, expected.ReservationID)
 	plane.revocationIntent = expected
-	f.labs.tunnelStates.active.Load().proxyPlane.Store(plane)
+	f.labs.tunnelStates.publishedSingle().proxyPlane.Store(plane)
 	t.Cleanup(plane.cancel)
 
 	// The last one is the plane's own release, so it runs last.
@@ -148,7 +148,7 @@ func TestProfileRevocationWaitsForAGapBesideAnotherPlane(t *testing.T) {
 
 	plane := newProxyPlane(context.Background(), expected.ProfileID, expected.ReservationID)
 	plane.revocationIntent = expected
-	f.labs.tunnelStates.active.Load().proxyPlane.Store(plane)
+	f.labs.tunnelStates.publishedSingle().proxyPlane.Store(plane)
 	t.Cleanup(plane.cancel)
 
 	other := expected
@@ -202,7 +202,7 @@ func TestProfileCleanupRefusesInconsistentRegistries(t *testing.T) {
 
 		r := &f.labs.tunnelStates
 		delete(r.byProfile, lab.ProfileID)
-		r.active.Store(nil)
+		r.published.Store(nil)
 
 		if _, err := f.execute(existingLabRequest(OpDeleteLab, lab)); !errors.Is(err, errLabUncertain) ||
 			f.backend.deleted != 0 || !f.labs.blockCreation {
@@ -219,7 +219,7 @@ func TestProfileCleanupRefusesInconsistentRegistries(t *testing.T) {
 		}
 	})
 
-	t.Run("a registered state that is not active", func(t *testing.T) {
+	t.Run("a registered state that is not published", func(t *testing.T) {
 		f := newTunnelFixture(t)
 		other := f.createLab(t, tunnelTestProfile)
 
@@ -227,12 +227,24 @@ func TestProfileCleanupRefusesInconsistentRegistries(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		f.labs.tunnelStates.active.Store(nil)
+		state := f.labs.tunnelStates.byProfile[f.lab.ProfileID]
+		plane := newProxyPlane(context.Background(), f.lab.ProfileID, testLeaseReservation)
+		state.proxyPlane.Store(plane)
+		state.preparedLease = &preparedEgressLease{}
+		f.labs.tunnelStates.published.Store(nil)
 
 		// Even another lab, with no tunnel of its own, is not deleted beside that.
 		if _, err := f.execute(existingLabRequest(OpDeleteLab, other)); !errors.Is(err, errLabUncertain) ||
 			f.backend.deleted != 0 || !f.labs.blockCreation {
-			t.Fatalf("delete beside an inactive registered state: %v", err)
+			t.Fatalf("delete beside an unpublished registered state: %v", err)
+		}
+
+		if plane.ctx.Err() == nil || state.proxyPlane.Load() != nil || state.preparedLease != nil {
+			t.Fatal("containment left the unpublished state's streams or lease")
+		}
+
+		if f.tunnels.cleanups != 0 || f.labs.tunnelStates.byProfile[f.lab.ProfileID] != state {
+			t.Fatal("the unpublished attempt was cleaned up or forgotten")
 		}
 	})
 }
@@ -326,7 +338,7 @@ func TestProfileRevocationDropsTheBarrierForAnotherPlane(t *testing.T) {
 
 	plane := newProxyPlane(context.Background(), other.ProfileID, other.ReservationID)
 	plane.revocationIntent = other
-	f.labs.tunnelStates.active.Load().proxyPlane.Store(plane)
+	f.labs.tunnelStates.publishedSingle().proxyPlane.Store(plane)
 	t.Cleanup(plane.cancel)
 
 	waitFor("the barrier stayed beside another reservation's plane", func() bool { return f.labs.proxyHalt.Load() == 0 })

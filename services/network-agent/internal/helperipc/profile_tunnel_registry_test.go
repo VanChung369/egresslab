@@ -5,12 +5,21 @@ import (
 	"testing"
 )
 
+// current is for tests only, so that production cannot use it: the one published state, or idle.
+func (r *profileTunnelRegistry) current() *profileTunnelState {
+	if state := r.publishedSingle(); state != nil {
+		return state
+	}
+
+	return &r.idle
+}
+
 func TestProfileTunnelRegistryLifecycle(t *testing.T) {
 	f := newTunnelFixture(t)
 	other := f.createLab(t, tunnelTestProfile)
 	r := &f.labs.tunnelStates
 
-	if len(r.byProfile) != 0 || r.active.Load() != nil {
+	if len(r.byProfile) != 0 || r.published.Load() != nil {
 		t.Fatal("registry must start empty")
 	}
 
@@ -19,7 +28,7 @@ func TestProfileTunnelRegistryLifecycle(t *testing.T) {
 	}
 
 	stateA, ok := r.getLocked(f.lab.ProfileID)
-	if !ok || stateA.namespace != f.lab.Namespace || r.active.Load() != stateA {
+	if !ok || stateA.namespace != f.lab.Namespace || r.lookupPublished(f.lab.ProfileID) != stateA {
 		t.Fatal("A's attempt not registered")
 	}
 
@@ -32,7 +41,7 @@ func TestProfileTunnelRegistryLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(r.byProfile) != 0 || r.active.Load() != nil {
+	if len(r.byProfile) != 0 || r.published.Load() != nil {
 		t.Fatal("confirmed cleanup did not retire A")
 	}
 
@@ -41,8 +50,8 @@ func TestProfileTunnelRegistryLifecycle(t *testing.T) {
 	}
 
 	stateB, ok := r.getLocked(other.ProfileID)
-	if !ok || r.active.Load() != stateB || stateB.namespace != other.Namespace {
-		t.Fatal("B's attempt not registered or not active")
+	if !ok || r.lookupPublished(other.ProfileID) != stateB || r.lookupPublished(f.lab.ProfileID) != nil || stateB.namespace != other.Namespace {
+		t.Fatal("B's attempt not registered or not published alone")
 	}
 
 	if stateB == stateA || stateB.verifiedEvidence != nil || stateB.localCandidate != nil ||
@@ -60,7 +69,7 @@ func TestProfileTunnelRegistryStageRefusal(t *testing.T) {
 	}
 
 	r := &f.labs.tunnelStates
-	if lab, _ := f.labs.labs.get(f.lab.ProfileID); len(r.byProfile) != 0 || r.active.Load() != nil || lab.State != LabSealed {
+	if lab, _ := f.labs.labs.get(f.lab.ProfileID); len(r.byProfile) != 0 || r.published.Load() != nil || lab.State != LabSealed {
 		t.Fatal("a refused stage left an attempt behind")
 	}
 
@@ -80,14 +89,14 @@ func TestProfileTunnelRegistryKeepsFailedCleanup(t *testing.T) {
 	}
 
 	r := &f.labs.tunnelStates
-	state := r.active.Load()
+	state := r.publishedSingle()
 	f.tunnels.cleanupErr = errors.New("cleanup failed")
 
 	if _, err := f.execute(existingLabRequest(OpDisconnect, f.lab)); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("failed cleanup: %v", err)
 	}
 
-	if r.active.Load() != state || r.byProfile[f.lab.ProfileID] != state {
+	if r.lookupPublished(f.lab.ProfileID) != state || r.byProfile[f.lab.ProfileID] != state {
 		t.Fatal("an uncertain cleanup lost its state")
 	}
 
@@ -101,7 +110,7 @@ func TestProfileTunnelRegistryKeepsFailedCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(r.byProfile) != 0 || r.active.Load() != nil {
+	if len(r.byProfile) != 0 || r.published.Load() != nil {
 		t.Fatal("a confirmed retry did not retire the state")
 	}
 }

@@ -44,7 +44,7 @@ func TestProfileProxyPlaneRejectsForeignBinding(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 
 	binding := profileProxyBinding(t, lease)
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 
 	plane := newPreparedTestPlane(t, state.preparedLease)
 	plane.uid = 1001
@@ -117,11 +117,72 @@ func TestProfileProxyPlaneRejectsForeignBinding(t *testing.T) {
 	}
 }
 
+// From the published snapshot alone, with the lock held and the barrier up: another profile's tunnel
+// refuses at once, even with no plane, and a malformed snapshot is uncertain for any profile.
+func TestProfileProxySnapshotLookup(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	binding := profileProxyBinding(t, lease)
+	state := f.labs.tunnelStates.publishedSingle()
+	published := f.labs.tunnelStates.published.Load()
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	f.labs.mu.Lock()
+	defer f.labs.mu.Unlock()
+	defer f.labs.tunnelStates.published.Store(published)
+
+	f.labs.proxyHalt.Add(1)
+	defer f.labs.proxyHalt.Add(-1)
+
+	other := binding
+	other.ProfileID = tunnelTestProfile
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, other), k); !errors.Is(err, errLabAuthorization) || got != nil {
+		t.Fatalf("another profile's request: %v", err)
+	}
+
+	for name, snapshot := range map[string]*profileTunnelSnapshot{
+		"two tunnels": {byProfile: map[string]*profileTunnelState{
+			binding.ProfileID: state,
+			tunnelTestProfile: {tunnelProfile: tunnelTestProfile, namespace: "egresslab-lab-ffffffffffffffff"},
+		}},
+		"nil state":         {byProfile: map[string]*profileTunnelState{binding.ProfileID: nil}},
+		"empty":             {byProfile: map[string]*profileTunnelState{}},
+		"under another key": {byProfile: map[string]*profileTunnelState{tunnelTestProfile: state}},
+	} {
+		f.labs.tunnelStates.published.Store(snapshot)
+
+		for _, request := range []helperauth.Intent{binding, other} {
+			if got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, request), k); !errors.Is(err, errLabUncertain) || got != nil {
+				t.Errorf("%s, %s: %v", name, request.ProfileID, err)
+			}
+		}
+	}
+}
+
+// With the lock free, a malformed snapshot goes to the locked path, which contains it.
+func TestProfileProxyMalformedSnapshotContains(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.publishedSingle()
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	f.labs.tunnelStates.published.Store(&profileTunnelSnapshot{byProfile: map[string]*profileTunnelState{state.tunnelProfile: nil}})
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, profileProxyBinding(t, lease)), k); !errors.Is(err, errLabUncertain) || got != nil {
+		t.Fatalf("a malformed snapshot: %v", err)
+	}
+
+	if !f.labs.blockCreation || state.preparedLease != nil || state.proxyPlane.Load() != nil {
+		t.Fatal("a malformed snapshot was not contained")
+	}
+}
+
 func TestProfileProxyLockedAdmission(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 
 	binding := profileProxyBinding(t, lease)
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 
 	f.labs.mu.Lock()
 	defer f.labs.mu.Unlock()
@@ -179,7 +240,7 @@ func TestProfileProxyLockedAdmission(t *testing.T) {
 func TestProfileProxyAuthorizationRejectsStalePlane(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	p := state.preparedLease
 
 	oldPlane, currentPlane := newPreparedTestPlane(t, p), newPreparedTestPlane(t, p)

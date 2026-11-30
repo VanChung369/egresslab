@@ -11,7 +11,7 @@ import (
 func TestProfileTrafficWindowRejectsStaleState(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	p := state.preparedLease
 	stale := &profileTunnelState{tunnelProfile: state.tunnelProfile, namespace: state.namespace,
 		candidateGeneration: state.candidateGeneration}
@@ -30,7 +30,7 @@ func TestProfileTrafficWindowRejectsStaleState(t *testing.T) {
 		t.Fatalf("an older attempt reached the gate: %v", err)
 	}
 
-	if state.preparedLease != p || f.labs.tunnelStates.active.Load() != state {
+	if state.preparedLease != p || f.labs.tunnelStates.publishedSingle() != state {
 		t.Fatal("an older attempt changed the current one")
 	}
 }
@@ -38,7 +38,7 @@ func TestProfileTrafficWindowRejectsStaleState(t *testing.T) {
 func TestProfileTrafficWindowRejectsStalePlane(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	p := state.preparedLease
 
 	oldPlane, newPlane := newPreparedTestPlane(t, p), newPreparedTestPlane(t, p)
@@ -86,7 +86,7 @@ func TestProfileTrafficWindowRejectsStalePlane(t *testing.T) {
 func TestProfileTrafficWindowRejectsWrongGeneration(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	p := state.preparedLease
 
 	plane := newPreparedTestPlane(t, p)
@@ -113,7 +113,7 @@ func TestProfileMonitorContainsOwnershipMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	state.preparedLease.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
 
 	plane := newPreparedTestPlane(t, state.preparedLease)
@@ -143,7 +143,7 @@ func TestProfileMonitorContainsOwnershipMismatch(t *testing.T) {
 func TestProfileTrafficWindowContainsOwnershipMismatch(t *testing.T) {
 	f, windows, _, result := newTrafficWindowFixture(t)
 
-	state := f.labs.tunnelStates.active.Load()
+	state := f.labs.tunnelStates.publishedSingle()
 	state.namespace += "-wrong"
 
 	err := f.labs.WithPreparedTrafficWindow(context.Background(), result.ReservationID, 1001, func(context.Context) error {
@@ -168,7 +168,7 @@ func TestProfileMonitorRefusesALeaseMismatch(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			state := f.labs.tunnelStates.active.Load()
+			state := f.labs.tunnelStates.publishedSingle()
 			p := state.preparedLease
 			p.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
 

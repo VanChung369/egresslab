@@ -498,8 +498,13 @@ func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
 		state.invalidateAuthorizationLocked()
 	}
 
-	// Also an active state missing from the map.
-	l.tunnelStates.active.Load().invalidateAuthorizationLocked()
+	// Also a published state missing from the map.
+	if snapshot := l.tunnelStates.published.Load(); snapshot != nil {
+		for _, state := range snapshot.byProfile {
+			state.invalidateAuthorizationLocked()
+		}
+	}
+
 	l.tunnelStates.idle.invalidateAuthorizationLocked()
 }
 

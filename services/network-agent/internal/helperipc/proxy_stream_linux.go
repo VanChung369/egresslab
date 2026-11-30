@@ -136,9 +136,25 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 			return nil, errLabBusy
 		}
 
-		// Without the lock: the published plane's binding is immutable. Before the barrier, which a
-		// release of another reservation may raise for a moment.
-		if state := l.tunnelStates.active.Load(); state != nil {
+		// Without the lock, from one snapshot: the published plane's binding is immutable. Before the
+		// barrier, which a release of another reservation may raise for a moment.
+		if snapshot := l.tunnelStates.published.Load(); snapshot != nil {
+			state := snapshot.single()
+
+			// A malformed copy: the locked path checks it against the map, and contains.
+			if state == nil {
+				if l.mu.TryLock() {
+					break
+				}
+
+				return nil, errLabUncertain
+			}
+
+			// One tunnel at most, still: another profile's means this request's lease is gone.
+			if snapshot.byProfile[intent.ProfileID] != state {
+				return nil, errLabAuthorization
+			}
+
 			if plane := state.proxyPlane.Load(); plane != nil && plane.ctx.Err() == nil {
 				if !plane.matchesProxyIntent(intent) || plane.uid != k.uid {
 					return nil, errLabAuthorization

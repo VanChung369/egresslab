@@ -2225,6 +2225,53 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Published registry snapshot (Step 40.1.4A, 2026-11-29)
+
+- **The registry's lock-free side.**
+  - `active`, a pointer to the one state, became `published`: an immutable copy of the registry's map, made by `claimLocked` and `retireLocked` after each change. The copy holds the same state pointers; the states are never copied, and a published map is never changed.
+  - Under the lock, `singleStateLocked` first checks the copy against the map, pointer for pointer: an empty map is published as nil, never as an empty copy. `requireLocked`, `cleanupStateLocked`, `canClaimLocked` and `retireLocked` all go through it. Nothing republishes to hide a difference: it is `STATE_UNCERTAIN`, and where the caller contains, it contains.
+  - Containment covers the map's states, the published ones (a state missing from the map included), and the idle one.
+- **Lock-free readers.**
+  - The proxy fast path reads one snapshot. Another profile's tunnel refuses the request at once, even with no plane; before, it waited for the lock and gave `LAB_BUSY` while a keeper held it. The fast path still comes before the release barrier.
+  - A malformed snapshot (empty, several entries, a nil state, a state under another profile's key) is `STATE_UNCERTAIN` for any profile. With the lock free and the barrier down, the request takes the lock and the locked path contains the divergence, as a missing `active` pointer used to reach that containment. With the barrier up, the locked path answers `LAB_BUSY` before it checks.
+  - The release's preemption watches `publishedPlane()`, the plane of the one published state.
+- **No production use of `current()`.** It now lives in a test file, so production code cannot call it. The multi-probe policy read, its last caller, uses `singleStateLocked()`; an inconsistent registry now refuses it with `STATE_UNCERTAIN`, without containing, as it is only a read.
+- Still one tunnel at most: this changes how states are published and looked up, not admission.
+- **Codex: 4 risks, all with an inconsistent registry, and 4 test gaps.**
+  - Fixed:
+    - an empty copy beside an empty map passed the check, so a claim could overwrite it;
+    - a copy of `{A: nil}` gave `STATE_UNCERTAIN` to A's requests but an authorization refusal to B's;
+    - a malformed copy refused without ever reaching the containment.
+  - Left: with a malformed copy of several entries, the release's preemption sees no plane, so it may wait out its 5 s and give `LAB_BUSY`. It releases nothing wrongly, and the monitor's next check of the lease, or the next traffic window, contains the divergence (both call `singleStateLocked` and contain on its error). Preemption by profile belongs to the step that allows several tunnels.
+  - Test gaps fixed:
+    - the concurrent test could end before any reader saw a state, and never published a plane;
+    - the snapshot refusals ran with the barrier down;
+    - the rewritten registry tests checked `publishedSingle() == nil`, which an empty or malformed copy also passes; they now check for no publication, or the key and pointer;
+    - the containment subtest did not check that no cleanup ran.
+- **Tests:**
+  - `profile_tunnel_snapshot_test.go`:
+    - membership across claim, retirement and a new claim, with a snapshot already read left as it was, and the published map a copy of the registry's;
+    - divergence refused: in either direction, another state published under the profile, or an empty copy, which a refused claim leaves in place;
+    - only the lab's exact attempt accepted: an older attempt or one with a plane is not retired, a lab colliding in profile or namespace is neither required nor cleaned up, and a state naming another profile than its key is uncertain;
+    - readers without the lock while a writer claims, publishes and withdraws a plane, and retires, at least 1000 times and until a reader has seen a state.
+  - `TestProfileProxySnapshotLookup` (Linux): with the lock held and the barrier up, another profile's request is refused at once, and four malformed snapshots are uncertain for both profiles. `TestProfileProxyMalformedSnapshotContains`: with the lock free, a malformed snapshot is contained.
+  - The policy read with an inconsistent registry, and the containment of a registered state that was not published: its plane and lease cleared, no cleanup, the attempt kept.
+  - The older tests read `publishedSingle()` or `lookupPublished()` instead of `active`; the two that broke the registry on purpose now drop the publication. Two tests that change a state's profile now find it by key, since `publishedSingle()` no longer returns a state under another profile's key.
+  - In WSL: `go test ./...`, `go test -race ./internal/helperipc`, the snapshot tests 10 runs under `-race`, and the proxy, cleanup and stream tests 3 runs. On Windows: `go test ./...`, the snapshot and registry tests 20 runs, and `go vet ./...` for Linux, Windows and macOS. Windows has no race detector here.
+  - The concurrent test on 1 and 2 CPUs: 50 runs each on Windows and in WSL, and 10 each under `-race` in WSL, since it fails after 10 s if no reader sees a state.
+- **Mutations, 28 caught** (run in WSL, the full `helperipc` package each, `-race` for the first). 5 survived the first run, all in the rewritten locked lookups: a cleanup ignoring a profile or namespace collision, or taking its own state in another namespace; a retirement of an older attempt, or of one with a plane; a state under another profile's key. `TestProfileRegistryRefusesWrongState` was added for them. The 28:
+  - the 7 on the locked lookups: those 5, a cleanup forgetting a configured lab, and `requireLocked` ignoring the namespace;
+  - publishing the registry's map itself;
+  - a claim or a retirement that does not republish;
+  - the check skipped, or without the pointer comparison, the lost-publication case, the length comparison or the empty-copy case;
+  - a dirty idle state accepted;
+  - containment skipping the snapshot, or the map;
+  - in the fast path: another profile falling through, a malformed snapshot trusted, or refused without the containment;
+  - `single()` beside two entries, or under another key;
+  - preemption seeing no plane;
+  - the policy read ignoring the registry;
+  - and last step's fast-path mutations again: the reservation alone, the UID ignored, the barrier first.
+
 ### Linux tests and the race detector after the soak (2026-11-29)
 
 Run in WSL as a normal user, once the third soak run had ended and torn down, on the tree of Step 40.1.3D:

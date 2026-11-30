@@ -1045,8 +1045,10 @@ Known gaps:
     gate check the registered attempt's own lease and plane, and an older keeper opens no window.
     Since Step 40.1.3D a stream request must name the plane's whole binding and UID, the locked
     path admits it into the request's own state, and a keeper authorizes dials only for its own
-    state and plane. The registry still holds at most one, and the lock-free fast path and the
-    release's preemption still read the one active state;
+    state and plane. Since Step 40.1.4A the lock-free paths read an immutable copy of the
+    registry's map, published on each claim and retirement and checked against the map under the
+    lock; the fast path looks the request's profile up there. The registry still holds at most
+    one, and the release's preemption still watches the one published state's plane;
   - a create-lab gate that knows the registry;
   - locks finer than `manager.mu`.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before

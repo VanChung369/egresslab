@@ -397,13 +397,13 @@ func (l *LabLifecycle) lockPreemptingProxyStreams(ctx context.Context, intent he
 	defer tick.Stop()
 
 	for {
-		plane := l.tunnelStates.current().proxyPlane.Load()
+		plane := l.tunnelStates.publishedPlane()
 
 		// While halted, no new plane starts, and one that started just before is cancelled too.
 		if own(plane) && !halted {
 			halted = true
 			l.proxyHalt.Add(1)
-			plane = l.tunnelStates.current().proxyPlane.Load()
+			plane = l.tunnelStates.publishedPlane()
 		} else if !own(plane) && halted {
 			halted = false
 			l.proxyHalt.Add(-1)
