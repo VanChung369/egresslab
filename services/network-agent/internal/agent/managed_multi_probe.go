@@ -81,8 +81,8 @@ func (b *ManagedTunnelBackend) MultiProbePolicyPin() (netip.Addr, error) {
 		return netip.Addr{}, ErrManagedProbeUnavailable
 	}
 
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
+	b.sealed.manager.mu.RLock()
+	defer b.sealed.manager.mu.RUnlock()
 
 	config := b.multiProbe
 	if config == nil || config.run == nil {
@@ -97,8 +97,9 @@ func (b *ManagedTunnelBackend) MultiProbePolicyPin() (netip.Addr, error) {
 }
 
 // ProbeConfiguredMulti observes the tunnel's public IPv4 address from every mandatory source, one
-// after another, through the same configured tunnel and within one 80 s deadline. manager.mu is
-// held throughout, so no backend operation can change the tunnel between two observations. The
+// after another, through the same configured tunnel and within one 80 s deadline. The namespace's
+// window guard and manager.mu's read lock are held throughout, so no topology change and no traffic
+// window of this namespace comes between two observations; other namespaces probe meanwhile. The
 // caller must already have authorized the operation.
 //
 // Each source gets its own kernel-timed window, closed and verified before the next one opens; the
@@ -149,8 +150,11 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 	namespace, expectedGeneration string,
 	overlay *MonitorTrafficOverlay,
 ) (observation ManagedMultiProbeObservation, resultErr error) {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
+	release, err := b.sealed.manager.lockProbeNamespace(ctx, namespace)
+	if err != nil {
+		return ManagedMultiProbeObservation{}, err
+	}
+	defer release()
 
 	unanswered := false
 
@@ -211,13 +215,12 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		}
 
 		observation = ManagedMultiProbeObservation{}
-		t.faulted = true
+		t.faulted = true // under the namespace guard, before anyone else can take the namespace
 		resultErr = errors.Join(ErrManagedProbeFailed, resultErr)
 
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), managedTunnelCleanupTimeout)
-		defer cleanupCancel()
+		release()
 
-		if err := b.disconnectLocked(cleanupCtx, t); err != nil {
+		if err := b.cleanupFailedProbe(t); err != nil {
 			resultErr = errors.Join(resultErr, ErrManagedTunnelUncertain, err)
 		}
 	}()

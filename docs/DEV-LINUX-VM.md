@@ -63,7 +63,7 @@ The subshell starts from an empty folder and stops at the first failure with a n
 
 **Controllers.** Since Step 37 the HTTP controller and the desktop app's controller take a writer lock on their data directory. Stop a controller from an earlier release before starting a new one: the old one takes no lock.
 
-**Versions.** `RELEASE-INFO.txt` names the release version and commit. The version that `egresslab-controller` reports (0.1.0, in its startup log and health response) is its control API version, which a release does not change.
+**Versions.** `RELEASE-INFO.txt` names the release version and commit. Since v0.3.0-alpha.4, `egresslab-controller` reports the release version in its startup log and health response; a build without `build-release.sh` reports `0.3.0-dev`. Earlier releases reported 0.1.0, the control API version.
 
 ## Prerequisites
 
@@ -2225,6 +2225,80 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Release v0.3.0-alpha.4 on macOS and two Lima runtimes (2026-11-30)
+
+The official artifact of `f300ec1` (the review fixes, Go 1.26.11), built by GitHub Actions and downloaded by the user.
+
+Artifact:
+- `shasum -a 256 -c SHA256SUMS` passed for all 8 archives.
+- All 24 binaries embed Go 1.26.11, `vcs.revision=f300ec1…`, `vcs.modified=false`, `-trimpath` and `CGO_ENABLED=0`. The macOS arm64 binaries are ad-hoc signed by the linker.
+- The macOS controller answered `0.3.0-alpha.4` in `/health` and in its start line, the version that `build-release.sh` now sets.
+- Reproducible: a build on macOS from a clean clone of `f300ec1` (`GOTOOLCHAIN=go1.26.11`, BSD tar) gave 24 of 24 binaries byte-identical to the official ones. `RELEASE-INFO.txt`, `README.md`, `LICENSE` and the docs are identical too.
+- `govulncheck -mode=binary` found no vulnerability in the helper, the worker, the macOS `egresslab-controller-lab` and the Windows `egresslab-controller.exe`.
+- Not checked: the build provenance (`gh attestation verify`); `gh` is not installed here.
+
+Installation:
+- The arm64 runtime went into both instances with the subshell under "Installing a release", after `sha256sum -c --ignore-missing` (6 of 6 binaries match; helper `e2fdd7d9`). Both helpers were stopped and no hold was left.
+- The subshell's `rm -rf runtime-release` was left out in `egresslab`, in a fresh `mktemp -d` folder, where it has nothing to remove.
+- Route B's config was staged in `egresslab-b` through `/dev/shm`, and the copy was shredded. Route A's stage from the soak was still in place.
+- The macOS controller read the existing authority. Nothing was provisioned again.
+
+Real run, release binaries only: two 15-minute soaks at the same time (`scripts/soak/macos-lima.sh -h 0.25 -f 7`), route A (`egresslab`, endpoint `Route A SOCKS`) and route B (`egresslab-b`, `Route B SOCKS`). The script ran against `egresslab-b` for the first time. The Mac was left idle.
+- Both probed and held at the first attempt. B's first probe met a source without an answer (`EVIDENCE_UNAVAILABLE`, tunnel unchanged), and the script's retry succeeded.
+- Requests: 60 per route. A: 59 matched, median 6.3 s, p95 13.5 s, max 17.0 s. B: 59 matched, median 1.6 s, p95 9.1 s, max 9.5 s. No mismatch.
+- `wg0` down at 7 minutes on each:
+  - the next traffic window found the drift (`addresses`) and faulted the lab;
+  - one request per route failed at that moment (curl 97);
+  - each recovery replaced its route on the first attempt of 3, at the same address, and the next requests matched.
+- Monitor: 43 healthy checks on A and 39 on B. No monitor fault.
+- Resources: helper RSS 11.7 to 12.1 MB, at most 24 descriptors and 9 threads, on each route.
+- Teardown:
+  - each released its hold in under 1 s with `generation_retired: true` and deleted its lab;
+  - A's script left its helper running, since B still held its route at that moment (the script counts all holds). I stopped it once `list-reservations` was empty.
+  - `egresslab-lab-recover` found nothing on either instance; no helper or namespace was left.
+  - Journal: 104,120 to 110,808 bytes.
+- **The slow-client finding again** (see "One-hour soak on macOS with Lima").
+  - Each 2 KB/s download had received about 3.8 MB from its helper in its first 7 minutes: 3,767,720 bytes on A and 3,829,666 on B.
+  - Both kept running for the 8 minutes from the fault to the teardown, which ended them.
+- Afterwards both stages were revoked and both instances keep alpha.4. The pin, the epoch ledgers, and the Mac's key, authority and journal were not touched.
+- Not run:
+  - a release during downloads;
+  - the Windows and WSL archives;
+  - the provenance check.
+
+### Concurrent probes in the backend (Step 40.2.6B, 2026-11-30)
+
+The single-source and multi-source probes held the manager's write lock for the whole attempt, so one namespace's probe stopped every other namespace's probes and traffic windows. Now a probe holds what a traffic window holds: the manager's read lock and its namespace's window guard. The helper's lifecycle mutex still serializes probes above it, so nothing overlaps at runtime yet.
+- **Locks:**
+  - `lockProbeNamespace` tries `tryLockTrafficNamespace` every 20 ms until it gets the guard or its context ends. A probe waits; a traffic window still answers busy at once. A guard taken after the context ended is given back.
+  - A probe and a traffic window of one namespace exclude each other. Those of two namespaces overlap.
+  - `MultiProbePolicyPin` takes only the read lock.
+- **A failed probe.**
+  - It marks its tunnel faulted while it still holds the guard, so no later window or probe of that namespace uses it.
+  - It then gives back the guard and the read lock, and `cleanupFailedProbe` takes the write lock: a read lock is never upgraded.
+  - The cleanup removes exactly that attempt: the same tunnel, generation and fault. A tunnel already gone is fine. A replacement, or a tunnel not marked faulted, is left alone and reported as uncertain.
+  - A source without an answer still leaves the tunnel as it was.
+- **What a probe writes.** Traced: its own locals, the tunnel's `expectedIPv4` (the sticky address) and `faulted`, and the drift map through its lock.
+  - `expectedIPv4` and `faulted` are written under the namespace's guard with the read lock, or under the write lock.
+  - `linkRemoved` and the tunnel registry change only under the write lock.
+  - `CurrentTunnelGeneration` keeps the write lock, since it reads `faulted`.
+- **Callers.** On any probe error, a context that ended while waiting for the guard included, the lifecycle clears the tunnel and faults the lab, as before. Before this step the probe waited for the write lock with no deadline.
+- **Tests** (`managed_concurrent_probe_test.go`, `namespace_traffic_lock_test.go`):
+  - `TestManagedConcurrentProbes`: two multi-source probes with both probe windows open at the same moment, and a traffic window of A refused as busy meanwhile. Cases: both healthy, A failing, both failing. A failed tunnel is removed; the other keeps its new sticky address; no window stays open.
+  - `TestManagedProbeBesideTrafficWindow`: A's probe, multi-source and single-source, stays open while B's traffic window opens and closes. Each namespace has its own firewall model: a probe kernel for A, a gate kernel for B.
+  - `TestManagedProbeCleanupRejectsReplacement`: a tunnel already removed, no attempt, a healthy tunnel, and a replacement, healthy or faulted.
+  - `TestNamespaceProbeLockCancellation`: a busy guard until the deadline, an ended context with a free guard, another namespace meanwhile, and no guard leaked.
+- **Mutations, 16, all caught:**
+  - either probe keeping the write lock;
+  - either probe not marking the fault, not cleaning up, or dropping the cleanup's uncertainty;
+  - the cleanup without its identity check or its fault check, accepting no attempt, or calling a removed tunnel uncertain;
+  - the probe lock ignoring the guard, not waiting, ignoring cancellation while it waits, or keeping a guard taken with an ended context.
+  - The first round, of 17, left four alive. The context check before each try duplicated the one after it, and is removed. The tests gained no attempt and an ended context with a free guard.
+- **Runs:**
+  - macOS (Go 1.26.11): the new tests 100 runs under `-race`; the guide's regression set (`TestManagedMultiProbe|TestManagedEgressProbe|TestManagedSticky|TestManagedConcurrentTraffic`) 20 runs under `-race`; `go test -race ./...`; `go vet` for macOS, Linux and Windows; `git diff --check`. All on the final code.
+  - Linux, in `egresslab` (Go 1.26.11, which the toolchain line downloaded): `go vet ./...` and `go test -race ./...`; the new tests with the concurrent traffic tests 30 runs under `-race`; `TestManagedMultiProbe|TestManagedEgressProbe|TestManagedSticky|TestEgressMonitor|TestProxyStream|TestProfile` 5 runs under `-race`, in the agent and `helperipc`, the Linux-only proxy files included.
+- Not covered: no two probes have run on a real kernel, and the helper does not overlap them yet.
+
 ### Concurrent traffic windows in the backend (Step 40.2.6A, 2026-11-30)
 
 `ManagedTunnelBackend.WithTrafficWindow` held the manager's mutex from the first verification to the last, so two tunnels' windows could only take turns. Now two namespaces' windows can be open at once in the backend. The helper's lifecycle mutex still serializes them above it, so nothing overlaps at runtime yet.
@@ -2312,7 +2386,35 @@ Tests:
 - **Runs with Go 1.26.11:**
   - macOS: `gofmt`, `go vet` (native, Windows, Linux), `go test` and `go test -race` for both modules; Prettier and svelte-check; the sidecar, `cargo fmt --check`, clippy with `-D warnings` and the 10 Rust tests.
 
-SOAK_PLACEHOLDER
+**One-hour soak on macOS with Lima (`scripts/soak/macos-lima.sh`, 2026-11-30 14:19 to 15:20).**
+- Setup:
+  - runtime `egresslab`, with the local alpha.4 test build above (`4f28e7a`, Go 1.23.12, helper `3aaac8d2`);
+  - automatic recovery with 3 attempts, and `wg0` taken down after 30 minutes;
+  - one request at a time, rotating hosts, and one download from OVH at 2 KB/s.
+- Requests: 240. 238 matched the route's address, none mismatched, and 2 failed. Latency of the matched ones: median 2.6 s, p95 8.9 s, max 13.2 s.
+  - 14:49:59, right after the injected fault: `LAB_FAULTED` (curl 97). The window found the drift (`addresses`). The recovery replaced the route on its first attempt of 3, at the same address, and the next request matched.
+  - 15:20:30: a request that had hung for 46 s (curl 16), ended by the second fault below.
+- **A second fault, at the end, not injected.**
+  - From 15:19:56 the Cloudflare source gave no answer five times in a row (`HTTPS_NO_ANSWER`, tunnel unchanged, health not renewed), and no stream ended through the tunnel either.
+  - At 15:20:30 the health ran out, the last probe failed at its deadline, and the monitor faulted the lab. The recovery released the faulted hold. The teardown, 1 s later, stopped it (`stage-info` killed).
+  - The cause of the silence is unknown: the VPN's path, or load on the Mac. The race and mutation tests of Step 40.2.6B were running there (under `nice`). The same kind of load from 15:15 to 15:19 had cost no check.
+- Resources:
+  - helper RSS 10.8 MB at the start, 11.3 MB at the end, at most 11.5 MB; 7 to 25 descriptors; 8 or 9 threads;
+  - the lab's working set 6.3 to 15 MB;
+  - journal 100,770 to 104,120 bytes;
+  - 158 healthy checks.
+- Teardown: the lab was deleted and the helper stopped with no hold. No namespace, table, probe or proxy process, or socket was left.
+- **Finding: a slow client learns of a fault only after the buffered data.**
+  - The download had 6,848,512 bytes when it ended at 15:15:36 with curl 56, after 3,340 s.
+  - The helper had closed its stream at the injected fault, 14:49:59, after sending 6,882,707 bytes.
+  - So about 3.2 MB were buffered between the helper and curl at the fault. curl kept receiving them for another 25.6 minutes, and the last 34 KB never arrived.
+  - The next download is consistent with that: the helper sent 3.7 MB in its 4 min 52 s, to a client reading 2 KB/s.
+  - The relay ends a client "at once" only when its reader reaches the end of the stream, and that end comes after everything buffered before it.
+  - All of that data was read through the tunnel before the fault. This is the read-ahead of the OVH finding above.
+  - Options, left as a decision:
+    - the endpoint closes a faulted route's clients as soon as its recovery sees the fault;
+    - per-stream bytes in flight are bounded, which would also address the OVH resets.
+
 ### Traffic windows, plane creation and releases under profile guards (Step 40.2.5, 2026-11-30)
 
 Every operation that changes one profile's tunnel state now takes its profile's guard, then `LabLifecycle.mu`. The global lock stays; shutdown, shared containment and the Linux backend still need it.

@@ -1069,7 +1069,9 @@ Known gaps:
     40.2.4 the monitor checks each attempt under its profile's guard, then `LabLifecycle.mu`, and
     since Step 40.2.5 so do traffic windows, releases and plane creation. Since Step 40.2.6A the
     backend lets two namespaces' traffic windows overlap (the manager's read lock and one window per
-    namespace); topology changes still take its write lock.
+    namespace); topology changes still take its write lock. Since Step 40.2.6B probes hold the same
+    read lock and namespace guard, waiting for the guard until their deadline; a failed probe gives
+    both back, then removes exactly its own attempt under the write lock.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

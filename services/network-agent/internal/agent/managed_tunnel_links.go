@@ -37,10 +37,12 @@ type managedTunnel struct {
 	mark  uint32
 	table string
 
-	// One managed tunnel lifetime; a reconnect gets a new generation with no pin.
+	// One managed tunnel lifetime; a reconnect gets a new generation with no pin. Immutable.
 	generation string
 
 	// Set only by a complete multi-source verification of this generation. It is not a lease.
+	// expectedIPv4 and faulted: the namespace's window guard with manager.mu's read lock, or the
+	// write lock. linkRemoved, and membership in tunnels: the write lock only.
 	expectedIPv4 netip.Addr
 
 	peer    managedPeerPolicy

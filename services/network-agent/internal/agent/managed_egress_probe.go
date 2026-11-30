@@ -103,8 +103,11 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 	ctx context.Context,
 	namespace string,
 ) (observation ManagedProbeObservation, resultErr error) {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
+	release, err := b.sealed.manager.lockProbeNamespace(ctx, namespace)
+	if err != nil {
+		return ManagedProbeObservation{}, err
+	}
+	defer release()
 
 	// Never on a multi-source backend, even if a single-source runner were set by mistake: its
 	// evidence must not bypass the generation pin.
@@ -131,13 +134,12 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		}
 
 		observation = ManagedProbeObservation{}
-		t.faulted = true
+		t.faulted = true // under the namespace guard, before anyone else can take the namespace
 		resultErr = errors.Join(ErrManagedProbeFailed, resultErr)
 
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), managedTunnelCleanupTimeout)
-		defer cancel()
+		release()
 
-		if err := b.disconnectLocked(cleanupCtx, t); err != nil {
+		if err := b.cleanupFailedProbe(t); err != nil {
 			resultErr = errors.Join(resultErr, ErrManagedTunnelUncertain, err)
 		}
 	}()
@@ -154,7 +156,7 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 	var ip netip.Addr
 	var observedAt time.Time
 
-	err := b.sealed.firewall.withManagedProbeWindowLocked(ctx, namespace, func(probeCtx context.Context) error {
+	err = b.sealed.firewall.withManagedProbeWindowLocked(ctx, namespace, func(probeCtx context.Context) error {
 		body, err := b.vpn.probe(probeCtx, namespace, DefaultEgressProbeURL)
 		if err != nil {
 			return err

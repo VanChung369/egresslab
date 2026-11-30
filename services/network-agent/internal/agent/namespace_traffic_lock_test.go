@@ -1,6 +1,11 @@
 package agent
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
 
 func TestNamespaceTrafficLockIndependent(t *testing.T) {
 	var m NetNSLabManager
@@ -82,4 +87,43 @@ func TestNamespaceTrafficLockStaleRelease(t *testing.T) {
 	if _, ok := m.tryLockTrafficNamespace(registryNSA); ok {
 		t.Fatal("a stale release removed the replacement")
 	}
+}
+
+func TestNamespaceProbeLockCancellation(t *testing.T) {
+	var m NetNSLabManager
+
+	release, ok := m.tryLockTrafficNamespace(registryNSA)
+	if !ok {
+		t.Fatal("traffic guard refused")
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	if unlock, err := m.lockProbeNamespace(ctx, registryNSA); unlock != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("busy probe acquisition: %v", err)
+	}
+
+	cancelled, stop := context.WithCancel(context.Background())
+	stop()
+
+	if unlock, err := m.lockProbeNamespace(cancelled, registryNSB); unlock != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled probe acquisition: %v", err)
+	}
+
+	other, err := m.lockProbeNamespace(context.Background(), registryNSB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other()
+	release()
+
+	next, err := m.lockProbeNamespace(context.Background(), registryNSA)
+	if err != nil {
+		t.Fatal("a cancelled probe leaked the guard")
+	}
+
+	next()
 }
