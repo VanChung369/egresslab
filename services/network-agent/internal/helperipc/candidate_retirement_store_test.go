@@ -89,7 +89,6 @@ func TestRetirementStoreConcurrentCapacity(t *testing.T) {
 
 	base := retirementStoreCandidate(t)
 
-	// One slot left.
 	for i := 0; i < maxCandidateRetirements-1; i++ {
 		candidate := base
 		candidate.ReservationNonce = fmt.Sprintf("%032x", i+1)
@@ -146,7 +145,6 @@ func TestRetirementStoreRefusesStaleBinding(t *testing.T) {
 		t.Fatalf("a stale binding was accepted: %v", err)
 	}
 
-	// A current copy cannot move the binding to another reservation either.
 	if err := l.bindCandidateRetirement(l.candidateRetirementSnapshot(candidate.ReservationNonce), testLeaseAuthority,
 		isolationReservationB, ""); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("a binding moved to another reservation: %v", err)
@@ -162,7 +160,6 @@ func TestRetirementStoreRefusesStaleBinding(t *testing.T) {
 
 	lab := LabInfo{ProfileID: candidate.ProfileID, Namespace: candidate.Namespace}
 
-	// As after a confirmed cleanup.
 	l.mu.Lock()
 	l.markCandidateGenerationRetiredLocked(lab, candidate.TunnelGeneration)
 	l.mu.Unlock()
@@ -190,8 +187,6 @@ func TestRetirementStoreRefusesStaleBinding(t *testing.T) {
 	}
 }
 
-// A preparation checked against a copy taken before a revocation bound the same reservation is
-// refused: the binding changed, though it names the same reservation.
 func TestRetirementStoreRefusesPreparationAfterARevocationBound(t *testing.T) {
 	var l LabLifecycle
 

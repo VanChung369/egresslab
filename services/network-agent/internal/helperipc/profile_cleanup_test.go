@@ -21,7 +21,7 @@ func TestProfileCleanupMissingRegistryRefusesDelete(t *testing.T) {
 	plane := newProxyPlane(context.Background(), lab.ProfileID, testLeaseReservation)
 	state.proxyPlane.Store(plane)
 	state.preparedLease = &preparedEgressLease{}
-	delete(r.byProfile, lab.ProfileID)
+	r.dropForTest(lab.ProfileID)
 
 	if _, err := f.execute(existingLabRequest(OpDeleteLab, lab)); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("delete: %v", err)
@@ -183,7 +183,7 @@ func TestProfileVerifyMissingRegistryContains(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	delete(f.labs.tunnelStates.byProfile, lab.ProfileID)
+	f.labs.tunnelStates.dropForTest(lab.ProfileID)
 
 	if _, err := f.execute(existingLabRequest(OpVerifyLab, lab)); !errors.Is(err, errLabUncertain) ||
 		f.tunnels.verifies != 0 || f.tunnels.cleanups != 0 || !f.labs.blockCreation {
@@ -201,7 +201,7 @@ func TestProfileCleanupRefusesInconsistentRegistries(t *testing.T) {
 		}
 
 		r := &f.labs.tunnelStates
-		delete(r.byProfile, lab.ProfileID)
+		r.dropForTest(lab.ProfileID)
 		r.published.Store(nil)
 
 		if _, err := f.execute(existingLabRequest(OpDeleteLab, lab)); !errors.Is(err, errLabUncertain) ||
@@ -363,7 +363,7 @@ func TestProfileVerifyRefusesAnOrphanEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.labs.tunnelStates.byProfile[tunnelTestProfile] = &profileTunnelState{tunnelProfile: tunnelTestProfile}
+	f.labs.tunnelStates.setForTest(tunnelTestProfile, &profileTunnelState{tunnelProfile: tunnelTestProfile})
 
 	if _, err := f.execute(existingLabRequest(OpVerifyLab, lab)); !errors.Is(err, errLabUncertain) ||
 		f.tunnels.verifies != 0 || !f.labs.blockCreation {

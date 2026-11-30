@@ -5,6 +5,25 @@ import (
 	"testing"
 )
 
+// Without publishing.
+func (r *profileTunnelRegistry) setForTest(profileID string, state *profileTunnelState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.byProfile == nil {
+		r.byProfile = make(map[string]*profileTunnelState)
+	}
+
+	r.byProfile[profileID] = state
+}
+
+func (r *profileTunnelRegistry) dropForTest(profileID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.byProfile, profileID)
+}
+
 // current is for tests only, so that production cannot use it: the one published state, or a
 // detached empty one that is never registered. Tests must not write through it with no attempt.
 func (r *profileTunnelRegistry) current() *profileTunnelState {

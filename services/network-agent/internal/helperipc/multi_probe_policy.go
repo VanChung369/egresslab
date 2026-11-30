@@ -73,12 +73,13 @@ func (l *LabLifecycle) readMultiProbePolicy(
 		return MultiProbePolicyInfo{}, errLabUncertain
 	}
 
-	if err := l.tunnelStates.validateLocked(); err != nil {
+	states, err := l.tunnelStates.validatedStatesLocked()
+	if err != nil {
 		return MultiProbePolicyInfo{}, errLabUncertain
 	}
 
 	// A tunnel whose removal was not confirmed stays tracked on its faulted lab: recovery first.
-	for _, state := range l.tunnelStates.byProfile {
+	for _, state := range states {
 		if lab, ok := l.labs.get(state.tunnelProfile); !ok || lab.State == LabFaulted {
 			return MultiProbePolicyInfo{}, errLabUncertain
 		}

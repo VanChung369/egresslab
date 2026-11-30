@@ -2,11 +2,9 @@ package helperipc
 
 import "fmt"
 
-// The candidate retirement records are shared by every profile. retirementMu guards them, is never
-// held across a kernel or network operation, and is taken after LabLifecycle.mu, never before it.
-// Readers get copies; every change goes through the methods here.
+// retirementMu is taken after LabLifecycle.mu, never before it, and never held across kernel or
+// network work. Readers get copies; every change goes through this file.
 
-// retirementAdmissionLocked checks the nonce and the capacity. The caller holds retirementMu.
 func (l *LabLifecycle) retirementAdmissionLocked(nonce string) error {
 	if _, exists := l.candidateRetirements[nonce]; exists {
 		return errLabAuthorization
@@ -26,7 +24,7 @@ func (l *LabLifecycle) canRegisterCandidateRetirement(nonce string) error {
 	return l.retirementAdmissionLocked(nonce)
 }
 
-// registerCandidateRetirement checks the nonce and the capacity again, and inserts, in one step.
+// Checks again under the write lock, so two registrations cannot both take the last slot.
 func (l *LabLifecycle) registerCandidateRetirement(candidate CandidateInfo) error {
 	if !candidate.valid() {
 		return errLabUncertain
@@ -48,7 +46,6 @@ func (l *LabLifecycle) registerCandidateRetirement(candidate CandidateInfo) erro
 	return nil
 }
 
-// candidateRetirementSnapshot returns a copy, or nil; changing it changes nothing stored.
 func (l *LabLifecycle) candidateRetirementSnapshot(nonce string) *candidateRetirementRecord {
 	l.retirementMu.RLock()
 	defer l.retirementMu.RUnlock()
@@ -63,9 +60,8 @@ func (l *LabLifecycle) candidateRetirementSnapshot(nonce string) *candidateRetir
 	return &snapshot
 }
 
-// bindCandidateRetirement binds the record only if it still equals before, the copy its caller
-// checked; a changed record is refused, never overwritten. A non-empty preparationNonce is a lease
-// preparation, which needs an unretired record not prepared yet; an empty one is a revocation.
+// Compare-and-swap: refused if the record changed since before was taken. An empty preparationNonce
+// is a revocation.
 func (l *LabLifecycle) bindCandidateRetirement(
 	before *candidateRetirementRecord,
 	authorityID, reservationID, preparationNonce string,
@@ -95,7 +91,7 @@ func (l *LabLifecycle) bindCandidateRetirement(
 	return nil
 }
 
-// candidateRetirementConfirmed reads the stored record now, not a copy taken before a cleanup.
+// Reads the stored record, not a copy taken before the cleanup.
 func (l *LabLifecycle) candidateRetirementConfirmed(candidate CandidateInfo, authorityID, reservationID string) bool {
 	record := l.candidateRetirementSnapshot(candidate.ReservationNonce)
 
@@ -103,7 +99,7 @@ func (l *LabLifecycle) candidateRetirementConfirmed(candidate CandidateInfo, aut
 		record.reservationID == reservationID
 }
 
-// Only after a confirmed cleanup of lab's tunnel. The caller must hold l.mu, not retirementMu.
+// Only after a confirmed cleanup. The caller holds l.mu, not retirementMu.
 func (l *LabLifecycle) markCandidateGenerationRetiredLocked(lab LabInfo, generation string) {
 	if generation == "" {
 		return

@@ -54,13 +54,13 @@ func TestProfileAwareLookupNeedsTheRegistryEntry(t *testing.T) {
 	r := &f.labs.tunnelStates
 
 	state := r.byProfile[f.lab.ProfileID]
-	delete(r.byProfile, f.lab.ProfileID)
+	r.dropForTest(f.lab.ProfileID)
 
 	if _, err := runCandidateRequest(f, reserve); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("candidate without a registry entry: %v", err)
 	}
 
-	r.byProfile[f.lab.ProfileID] = state
+	r.setForTest(f.lab.ProfileID, state)
 
 	if _, err := runCandidateRequest(f, reserve); err != nil {
 		t.Fatalf("the refusal consumed the capability: %v", err)

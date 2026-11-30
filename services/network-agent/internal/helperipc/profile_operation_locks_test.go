@@ -188,8 +188,6 @@ func TestProfileOperationCandidatePreservesEvidence(t *testing.T) {
 	}
 }
 
-// Every converted entry point answers LAB_BUSY while its own profile's guard is held, reaches no
-// backend and keeps its capability; another profile's guard does not hold it back.
 func TestProfileOperationGuardsEveryEntryPoint(t *testing.T) {
 	ctx := context.Background()
 

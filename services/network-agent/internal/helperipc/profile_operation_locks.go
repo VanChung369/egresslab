@@ -2,20 +2,18 @@ package helperipc
 
 import "sync"
 
-// profileOperationLocks admits one operation per profile, whether or not the profile has a tunnel
-// attempt yet. mu guards only the map, and is never held across a network or kernel operation.
+// mu guards only the map and is never held across kernel or network work.
 type profileOperationLocks struct {
 	mu   sync.Mutex
 	held map[string]*profileOperationGuard
 }
 
-// profileOperationGuard is one acquisition; a released guard cannot release a later one.
+// A released guard cannot release a later acquisition of the same profile.
 type profileOperationGuard struct {
 	owner     *profileOperationLocks
 	profileID string
 }
 
-// tryAcquire never waits for another operation of the same profile.
 func (r *profileOperationLocks) tryAcquire(profileID string) (*profileOperationGuard, bool) {
 	if profileID == "" {
 		return nil, false
@@ -38,7 +36,6 @@ func (r *profileOperationLocks) tryAcquire(profileID string) (*profileOperationG
 	return guard, true
 }
 
-// release removes exactly this acquisition, and reports whether it was still held.
 func (g *profileOperationGuard) release() bool {
 	if g == nil || g.owner == nil {
 		return false

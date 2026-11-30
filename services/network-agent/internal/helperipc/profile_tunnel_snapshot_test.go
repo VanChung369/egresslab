@@ -32,11 +32,11 @@ func TestProfileSnapshotMembership(t *testing.T) {
 	}
 
 	// The published map is a copy: a later write to the registry's own map does not reach it.
-	r.byProfile[snapshotLabB.ProfileID] = &profileTunnelState{tunnelProfile: snapshotLabB.ProfileID}
+	r.setForTest(snapshotLabB.ProfileID, &profileTunnelState{tunnelProfile: snapshotLabB.ProfileID})
 	if len(old.byProfile) != 1 {
 		t.Fatal("the registry's map was published itself")
 	}
-	delete(r.byProfile, snapshotLabB.ProfileID)
+	r.dropForTest(snapshotLabB.ProfileID)
 
 	if _, err := r.claimLocked(snapshotLabB); !errors.Is(err, errTunnelSlotBusy) {
 		t.Fatalf("second claim: %v", err)
@@ -80,7 +80,7 @@ func TestProfileSnapshotDetectsDivergence(t *testing.T) {
 	}
 
 	// Only the registry's map loses the state.
-	delete(r.byProfile, snapshotLabA.ProfileID)
+	r.dropForTest(snapshotLabA.ProfileID)
 
 	if err := r.validateLocked(); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("missing ownership accepted: %v", err)
@@ -90,7 +90,7 @@ func TestProfileSnapshotDetectsDivergence(t *testing.T) {
 		t.Fatalf("claim beside an inconsistent publication: %v", err)
 	}
 
-	r.byProfile[snapshotLabA.ProfileID] = state
+	r.setForTest(snapshotLabA.ProfileID, state)
 
 	// Another state published under the same profile.
 	r.published.Store(&profileTunnelSnapshot{byProfile: map[string]*profileTunnelState{
@@ -113,7 +113,7 @@ func TestProfileSnapshotDetectsDivergence(t *testing.T) {
 	}
 
 	// An empty map is published as nil: a claim beside an empty copy is refused, and leaves it.
-	delete(r.byProfile, snapshotLabA.ProfileID)
+	r.dropForTest(snapshotLabA.ProfileID)
 	empty := &profileTunnelSnapshot{byProfile: map[string]*profileTunnelState{}}
 	r.published.Store(empty)
 

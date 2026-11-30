@@ -195,13 +195,14 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) ([]PreparedLea
 		return nil, nil
 	}
 
-	if err := l.tunnelStates.validateLocked(); err != nil {
+	states, err := l.tunnelStates.validatedStatesLocked()
+	if err != nil {
 		return nil, l.containPreparedOwnershipLocked()
 	}
 
 	var renewed []PreparedLeaseInfo
 
-	for _, state := range l.tunnelStates.byProfile {
+	for _, state := range states {
 		if ctx.Err() != nil {
 			break
 		}

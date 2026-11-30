@@ -2225,6 +2225,34 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Tunnel registry under its own lock (Step 40.2.2B, 2026-11-30)
+
+The registry's membership has its own lock now. The states' fields (evidence, candidate, lease, generation) still need `LabLifecycle.mu`, which still serializes every operation.
+- **`profileTunnelRegistry.mu`** (an `RWMutex`):
+  - the read lock covers lookups and validation, and the write lock claims, retirements and publication;
+  - the proxy fast path still reads the published copy without any lock;
+  - it is never held across a kernel or network operation, nor together with `retirementMu`.
+- **Two layers.** The `…RegistryLocked` methods (`validateRegistryLocked`, `requireRegistryLocked`, `canClaimRegistryLocked`) need the lock held. `validateLocked`, `requireLocked`, `canClaimLocked`, `getLocked` and `cleanupStateLocked` take it themselves, and so do `claimLocked` and `retireLocked` with the write lock. So a claim or retirement validates without taking the lock twice.
+- **Iteration.**
+  - `validatedStatesLocked` returns the registered attempts in a list of their own, after validation, so no caller walks the map. The monitor, the traffic window's reservation lookup and the multi-probe policy read use it. The registry lock is released before the monitor probes or a window opens.
+  - `knownStatesLocked` returns every attempt the map or the published copy names, even when they disagree. Only containment and shutdown use it (`invalidateAllAuthorizationLocked`), and the lock is released before any plane closes.
+- `git grep 'tunnelStates.byProfile'` finds nothing in production code. Tests that change the map on purpose go through `setForTest` and `dropForTest`, under the write lock; one that also publishes takes the lock itself.
+- **Tests** (`profile_registry_lock_test.go`):
+  - the guide's five: two claims racing without `LabLifecycle.mu`, one admitted; 8 readers while a writer claims and retires 1000 times; containment seeing both sides of a divergence; the returned list detached from the map; no registry lock inside a traffic window;
+  - added:
+    - the readers also call every locked lookup (`getLocked`, `requireLocked`, `cleanupStateLocked`, `canClaimLocked`, `knownStatesLocked`);
+    - no registry lock while the monitor probes.
+- **Mutations, 15, all caught:**
+  - the lock removed from the claim, the retirement, the list, `getLocked`, `requireLocked`, `cleanupStateLocked`, `canClaimLocked` or `knownStatesLocked`, and a read lock for the claim: each a data race under `-race`;
+  - the list without validation; `knownStatesLocked` without the map or the copy; containment over the validated list only;
+  - the registry lock held through the monitor's probes or through a window.
+  - `getLocked`, `requireLocked` and `cleanupStateLocked` without their lock survived the guide's tests; the readers' extra lookups catch them.
+- **Runs:**
+  - macOS: `TestProfileRegistryLock` 100 runs under `-race`; the guide's regression set (`TestCrossProfile|TestRetirementStore|TestProfileOperation|TestProfileSnapshot`) 20 runs under `-race`; `go test -race` for `helperipc`; `go test ./...`; `go vet` for Windows, Linux and macOS;
+  - Lima: `go vet`, `go test ./...`, the same two `-race` runs (with `TestProfileProxy` in the regression set), and `-race` for the whole module.
+- Comments were cut to the invariants: lock order, the locks never held across kernel or network work, the compare-and-swap, and containment-only use. This applies to the files of Steps 40.2.1 to 40.2.2B.
+- Codex could not review it: the configured model is refused for this account.
+
 ### Candidate retirement records under their own lock (Step 40.2.2A, 2026-11-30)
 
 The first of the shared states moved out from under `LabLifecycle.mu`: the candidate retirement records, on which a release's proof rests. `LabLifecycle.mu` still serializes every operation, so nothing changes at runtime; the new lock is what will keep the records consistent once it does not.

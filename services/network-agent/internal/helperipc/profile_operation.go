@@ -1,8 +1,6 @@
 package helperipc
 
-// tryLockProfileOperation takes the profile's operation guard, then the lifecycle mutex, without
-// waiting for either. Until shared state and the backend have their own locks, the order is always
-// the guard first; a function that holds l.mu never takes a guard. The release must run exactly once.
+// Lock order: the profile guard, then l.mu. Never take a guard while holding l.mu.
 func (l *LabLifecycle) tryLockProfileOperation(profileID string) (func(), bool) {
 	guard, ok := l.profileOps.tryAcquire(profileID)
 	if !ok {

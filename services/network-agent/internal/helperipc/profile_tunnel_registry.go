@@ -1,6 +1,9 @@
 package helperipc
 
-import "sync/atomic"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // A published snapshot's map is never changed; the states it points to keep their own locking rules.
 type profileTunnelSnapshot struct {
@@ -22,15 +25,17 @@ func (s *profileTunnelSnapshot) single() *profileTunnelState {
 	return nil
 }
 
-// profileTunnelRegistry holds one state per tunnel attempt, by profile; still at most one. byProfile
-// needs LabLifecycle.mu. published is a copy of it, for the proxy paths without that lock; a state
-// found there authorizes nothing by itself.
+// mu guards membership only; the states' fields still need LabLifecycle.mu. It is never held across
+// kernel or network work, nor with retirementMu. Methods without "Registry" in their name take it:
+// never call them while holding it. published is read without a lock by the proxy fast path.
 type profileTunnelRegistry struct {
+	mu sync.RWMutex
+
 	byProfile map[string]*profileTunnelState
 	published atomic.Pointer[profileTunnelSnapshot]
 }
 
-// publishLocked copies the map, not the states. The caller must hold LabLifecycle.mu.
+// publishLocked requires the write lock.
 func (r *profileTunnelRegistry) publishLocked() {
 	if len(r.byProfile) == 0 {
 		r.published.Store(nil)
@@ -67,14 +72,16 @@ func (r *profileTunnelRegistry) publishedPlane() *proxyPlane {
 	return nil
 }
 
-// The caller must hold LabLifecycle.mu.
 func (r *profileTunnelRegistry) getLocked(profileID string) (*profileTunnelState, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	state, ok := r.byProfile[profileID]
+
 	return state, ok
 }
 
-// validatePublishedLocked reports a published membership that differs from the map. Nothing
-// republishes to hide that. The caller must hold LabLifecycle.mu.
+// Nothing republishes to hide a difference.
 func (r *profileTunnelRegistry) validatePublishedLocked() error {
 	snapshot := r.published.Load()
 
@@ -100,9 +107,8 @@ func (r *profileTunnelRegistry) validatePublishedLocked() error {
 	return nil
 }
 
-// validateLocked checks the published copy and every registered attempt. While the lifecycle has
-// one tunnel slot, more than one attempt is inconsistent. The caller must hold LabLifecycle.mu.
-func (r *profileTunnelRegistry) validateLocked() error {
+// More than one attempt is inconsistent while the lifecycle has one tunnel slot.
+func (r *profileTunnelRegistry) validateRegistryLocked() error {
 	if err := r.validatePublishedLocked(); err != nil {
 		return err
 	}
@@ -120,9 +126,8 @@ func (r *profileTunnelRegistry) validateLocked() error {
 	return nil
 }
 
-// requireLocked returns the state of exactly lab's tunnel. The caller must hold LabLifecycle.mu.
-func (r *profileTunnelRegistry) requireLocked(lab LabInfo) (*profileTunnelState, error) {
-	if err := r.validateLocked(); err != nil {
+func (r *profileTunnelRegistry) requireRegistryLocked(lab LabInfo) (*profileTunnelState, error) {
+	if err := r.validateRegistryLocked(); err != nil {
 		return nil, err
 	}
 
@@ -134,10 +139,12 @@ func (r *profileTunnelRegistry) requireLocked(lab LabInfo) (*profileTunnelState,
 	return state, nil
 }
 
-// cleanupStateLocked returns lab's state for a cleanup: nil, nil for a lab with no tunnel, and an
-// error for inconsistent ownership. The caller must hold LabLifecycle.mu.
+// nil, nil: lab has no tunnel to clean up.
 func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelState, error) {
-	if err := r.validateLocked(); err != nil {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if err := r.validateRegistryLocked(); err != nil {
 		return nil, err
 	}
 
@@ -149,7 +156,6 @@ func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelS
 		return state, nil
 	}
 
-	// A configured lab has an attempt, and another profile's namespace is never cleaned up.
 	if lab.State == LabTunnelConfigured {
 		return nil, errLabUncertain
 	}
@@ -163,10 +169,8 @@ func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelS
 	return nil, nil
 }
 
-// canClaimLocked admits one attempt at a time while the lifecycle has one tunnel slot. The caller
-// must hold LabLifecycle.mu.
-func (r *profileTunnelRegistry) canClaimLocked() error {
-	if err := r.validateLocked(); err != nil {
+func (r *profileTunnelRegistry) canClaimRegistryLocked() error {
+	if err := r.validateRegistryLocked(); err != nil {
 		return err
 	}
 
@@ -177,10 +181,78 @@ func (r *profileTunnelRegistry) canClaimLocked() error {
 	return nil
 }
 
-// claimLocked registers and publishes a new, empty state for lab's attempt, before any kernel
-// change. The caller must hold LabLifecycle.mu.
+func (r *profileTunnelRegistry) validateLocked() error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.validateRegistryLocked()
+}
+
+func (r *profileTunnelRegistry) requireLocked(lab LabInfo) (*profileTunnelState, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.requireRegistryLocked(lab)
+}
+
+func (r *profileTunnelRegistry) canClaimLocked() error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.canClaimRegistryLocked()
+}
+
+func (r *profileTunnelRegistry) validatedStatesLocked() ([]*profileTunnelState, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if err := r.validateRegistryLocked(); err != nil {
+		return nil, err
+	}
+
+	states := make([]*profileTunnelState, 0, len(r.byProfile))
+	for _, state := range r.byProfile {
+		states = append(states, state)
+	}
+
+	return states, nil
+}
+
+// knownStatesLocked includes attempts the map and the copy disagree on. Only for containment and
+// shutdown, never for authorization or retirement proof.
+func (r *profileTunnelRegistry) knownStatesLocked() []*profileTunnelState {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	seen := make(map[*profileTunnelState]struct{})
+
+	for _, state := range r.byProfile {
+		if state != nil {
+			seen[state] = struct{}{}
+		}
+	}
+
+	if snapshot := r.published.Load(); snapshot != nil {
+		for _, state := range snapshot.byProfile {
+			if state != nil {
+				seen[state] = struct{}{}
+			}
+		}
+	}
+
+	states := make([]*profileTunnelState, 0, len(seen))
+	for state := range seen {
+		states = append(states, state)
+	}
+
+	return states
+}
+
 func (r *profileTunnelRegistry) claimLocked(lab LabInfo) (*profileTunnelState, error) {
-	if err := r.canClaimLocked(); err != nil {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if err := r.canClaimRegistryLocked(); err != nil {
 		return nil, err
 	}
 
@@ -200,11 +272,12 @@ func (r *profileTunnelRegistry) claimLocked(lab LabInfo) (*profileTunnelState, e
 	return state, nil
 }
 
-// retireLocked forgets state once its tunnel is confirmed gone, or was never created, and only
-// after its authorization was dropped. The candidate generation stays on the state for the
-// retirement proof. The caller must hold LabLifecycle.mu.
+// Only once the tunnel is gone and its authorization dropped; the generation stays for the proof.
 func (r *profileTunnelRegistry) retireLocked(lab LabInfo, state *profileTunnelState) error {
-	registered, err := r.requireLocked(lab)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	registered, err := r.requireRegistryLocked(lab)
 	if err != nil || state == nil || registered != state || state.proxyPlane.Load() != nil ||
 		state.verifiedEvidence != nil || state.localCandidate != nil || state.preparedLease != nil {
 		return errLabUncertain

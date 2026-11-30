@@ -714,11 +714,11 @@ func TestRetirementStateGuards(t *testing.T) {
 		}
 
 		r := &f.labs.tunnelStates
-		r.byProfile[f.lab.ProfileID] = &profileTunnelState{
+		r.setForTest(f.lab.ProfileID, &profileTunnelState{
 			tunnelProfile:       f.lab.ProfileID,
 			namespace:           f.lab.Namespace,
 			candidateGeneration: ipcGenerationA,
-		}
+		})
 
 		before := backend.connects
 		connect := f.connectRequest()
@@ -727,7 +727,7 @@ func TestRetirementStateGuards(t *testing.T) {
 			t.Fatalf("connect beside uncertain ownership: %v", err)
 		}
 
-		delete(r.byProfile, f.lab.ProfileID)
+		r.dropForTest(f.lab.ProfileID)
 
 		if _, err := f.execute(connect); err != nil {
 			t.Fatalf("the refusal consumed the capability: %v", err)

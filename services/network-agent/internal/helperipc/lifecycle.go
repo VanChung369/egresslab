@@ -141,8 +141,7 @@ type LabLifecycle struct {
 
 	tunnelStates profileTunnelRegistry
 
-	// Kept apart from the tunnel's expiring authorization, for this helper epoch, and shared by every
-	// profile: only candidate_retirement_store.go touches the map, under retirementMu.
+	// Shared by every profile; only candidate_retirement_store.go touches the map.
 	retirementMu         sync.RWMutex
 	candidateRetirements map[string]*candidateRetirementRecord // by candidate reservation nonce
 
@@ -496,18 +495,10 @@ func (l *LabLifecycle) Close() error {
 	return errors.Join(errs...)
 }
 
-// invalidateAllAuthorizationLocked is for shutdown and inconsistent shared ownership. The caller
-// must hold l.mu.
+// For shutdown and inconsistent ownership. The caller must hold l.mu.
 func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
-	for _, state := range l.tunnelStates.byProfile {
+	for _, state := range l.tunnelStates.knownStatesLocked() {
 		state.invalidateAuthorizationLocked()
-	}
-
-	// Also a published state missing from the map.
-	if snapshot := l.tunnelStates.published.Load(); snapshot != nil {
-		for _, state := range snapshot.byProfile {
-			state.invalidateAuthorizationLocked()
-		}
 	}
 }
 

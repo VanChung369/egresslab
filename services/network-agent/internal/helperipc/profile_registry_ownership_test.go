@@ -144,11 +144,13 @@ func TestProfileRegistryRefusesASecondAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	r.mu.Lock()
 	r.byProfile[snapshotLabB.ProfileID] = &profileTunnelState{
 		tunnelProfile: snapshotLabB.ProfileID,
 		namespace:     snapshotLabB.Namespace,
 	}
 	r.publishLocked()
+	r.mu.Unlock()
 	published := r.published.Load()
 
 	if err := r.validateLocked(); !errors.Is(err, errLabUncertain) {
