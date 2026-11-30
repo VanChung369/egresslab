@@ -101,10 +101,13 @@ func TestProfileProxyPlaneRejectsForeignBinding(t *testing.T) {
 		}
 	})
 
-	// The right binding still joins without the lock, even while a release of another reservation
-	// holds the barrier up for a moment.
-	f.labs.proxyHalt.Add(1)
-	defer f.labs.proxyHalt.Add(-1)
+	foreign, err := preparedRevocationIntent(state.preparedLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	foreign.ReservationID = isolationReservationB
+	defer f.labs.proxyReleases.begin(foreign)()
 
 	valid := profileProxyRequest(t, f, binding)
 
@@ -131,8 +134,12 @@ func TestProfileProxySnapshotLookup(t *testing.T) {
 	defer f.labs.mu.Unlock()
 	defer f.labs.tunnelStates.published.Store(published)
 
-	f.labs.proxyHalt.Add(1)
-	defer f.labs.proxyHalt.Add(-1)
+	own, err := preparedRevocationIntent(state.preparedLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer f.labs.proxyReleases.begin(own)()
 
 	other := binding
 	other.ProfileID = tunnelTestProfile
@@ -355,5 +362,54 @@ func TestLifecycleSafetyRefusesLockedProxyPaths(t *testing.T) {
 				t.Fatalf("an unsafe request was authorized to dial: %v", err)
 			}
 		})
+	}
+}
+
+func TestProxyReleaseBarrierHoldsBackItsOwnStreams(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
+	binding := profileProxyBinding(t, lease)
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	own, err := preparedRevocationIntent(state.preparedLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queued := profileProxyRequest(t, f, binding)
+
+	plane := newPreparedTestPlane(t, state.preparedLease)
+	plane.uid = 1001
+	state.proxyPlane.Store(plane)
+
+	if !plane.submit(queued) {
+		t.Fatal("the first request was not queued")
+	}
+
+	end := f.labs.proxyReleases.begin(own)
+	defer end()
+
+	f.labs.mu.Lock()
+	defer f.labs.mu.Unlock()
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, binding), k); got != nil ||
+		!errors.Is(err, errLabBusy) {
+		t.Fatalf("a live plane took a request beside its waiting release: %v", err)
+	}
+
+	if _, err := f.labs.authorizeProxyRequestLocked(state, plane, queued.req, k); !errors.Is(err, errLabBusy) {
+		t.Fatalf("a request queued before the release was authorized to dial: %v", err)
+	}
+
+	if !plane.withdraw(queued) || !plane.idle() {
+		t.Fatal("the queue changed")
+	}
+
+	state.proxyPlane.Store(nil)
+
+	if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), profileProxyRequest(t, f, binding),
+		1001); created || !errors.Is(err, errLabBusy) || state.proxyPlane.Load() != nil {
+		t.Fatalf("a plane started beside its waiting release: %v", err)
 	}
 }

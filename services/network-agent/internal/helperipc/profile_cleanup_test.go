@@ -121,11 +121,16 @@ func TestProfileRevocationDoesNotCancelUnrelatedPlane(t *testing.T) {
 			defer cancel()
 
 			f.labs.mu.Lock()
-			locked := f.labs.lockPreemptingProxyStreams(ctx, requested, true)
+			unlock := f.labs.lockPreemptingProxyStreams(ctx, requested, true)
 			f.labs.mu.Unlock()
 
-			if locked || f.labs.proxyHalt.Load() != 0 {
-				t.Fatal("lock taken past the keeper, or the barrier leaked")
+			if unlock != nil {
+				unlock()
+				t.Fatal("lock taken past the keeper")
+			}
+
+			if f.labs.proxyReleases.waiting(requested) {
+				t.Fatal("the barrier leaked")
 			}
 
 			if canceled := plane.ctx.Err() != nil; canceled != (mode == "its own") {
@@ -154,24 +159,25 @@ func TestProfileRevocationWaitsForAGapBesideAnotherPlane(t *testing.T) {
 	other := expected
 	other.ReservationID = "reservation_ffffffffffffffffffffffffffffffff"
 
-	var halted atomic.Int32
+	var halted atomic.Bool
 
 	f.labs.mu.Lock()
 	time.AfterFunc(100*time.Millisecond, func() { // the keeper's window ends
-		halted.Store(f.labs.proxyHalt.Load())
+		halted.Store(f.labs.proxyReleases.waiting(expected))
 		f.labs.mu.Unlock()
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if !f.labs.lockPreemptingProxyStreams(ctx, other, true) {
+	unlock := f.labs.lockPreemptingProxyStreams(ctx, other, true)
+	if unlock == nil {
 		t.Fatal("the gap was missed")
 	}
-	f.labs.mu.Unlock()
+	unlock()
 
-	if plane.ctx.Err() != nil || halted.Load() != 0 {
-		t.Fatal("another reservation's release cancelled the plane or kept new streams out")
+	if plane.ctx.Err() != nil || halted.Load() || f.labs.proxyReleases.waiting(other) {
+		t.Fatal("another reservation's release cancelled the plane, kept its streams out, or leaked")
 	}
 }
 
@@ -305,9 +311,7 @@ func TestRevokeOlderCandidateBesideAPreparedLease(t *testing.T) {
 	}
 }
 
-// A release that found no plane holds new streams back; once another reservation's plane is
-// published meanwhile, it lets go of that barrier.
-func TestProfileRevocationDropsTheBarrierForAnotherPlane(t *testing.T) {
+func TestProfileRevocationBarrierIgnoresAnotherPlane(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 
 	if _, err := runPrepareLease(f, preparation); err != nil {
@@ -319,7 +323,7 @@ func TestProfileRevocationDropsTheBarrierForAnotherPlane(t *testing.T) {
 	other.ReservationID = "reservation_ffffffffffffffffffffffffffffffff"
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan bool, 1)
+	done := make(chan func(), 1)
 
 	f.labs.mu.Lock()
 	go func() { done <- f.labs.lockPreemptingProxyStreams(ctx, expected, true) }()
@@ -334,23 +338,28 @@ func TestProfileRevocationDropsTheBarrierForAnotherPlane(t *testing.T) {
 		}
 	}
 
-	waitFor("no barrier without a plane", func() bool { return f.labs.proxyHalt.Load() == 1 })
+	waitFor("no barrier without a plane", func() bool { return f.labs.proxyReleases.waiting(expected) })
 
 	plane := newProxyPlane(context.Background(), other.ProfileID, other.ReservationID)
 	plane.revocationIntent = other
 	f.labs.tunnelStates.publishedSingle().proxyPlane.Store(plane)
 	t.Cleanup(plane.cancel)
 
-	waitFor("the barrier stayed beside another reservation's plane", func() bool { return f.labs.proxyHalt.Load() == 0 })
+	time.Sleep(60 * time.Millisecond)
+
+	if !f.labs.proxyReleases.waiting(expected) || f.labs.proxyReleases.waiting(other) {
+		t.Fatal("incorrect barrier scope")
+	}
 
 	cancel()
-	if <-done {
+	if unlock := <-done; unlock != nil {
+		unlock()
 		t.Fatal("lock taken past the holder")
 	}
 	f.labs.mu.Unlock()
 
-	if plane.ctx.Err() != nil || f.labs.proxyHalt.Load() != 0 {
-		t.Fatal("another reservation's plane cancelled, or the barrier leaked")
+	if plane.ctx.Err() != nil || f.labs.proxyReleases.waiting(expected) || f.labs.proxyReleases.waiting(other) {
+		t.Fatal("another reservation's plane cancelled, or a barrier leaked")
 	}
 }
 

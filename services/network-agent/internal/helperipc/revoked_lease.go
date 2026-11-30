@@ -185,7 +185,12 @@ func (l *LabLifecycle) revokeEgressLease(
 
 	// An authorized release preempts the running proxy streams; they close before the generation
 	// retires. The capability is only checked here; it is consumed below.
-	if !l.lockPreemptingProxyStreams(ctx, *req.Intent, v.Check(*req.Capability, *req.Intent) == nil) {
+	unlockRelease := l.lockPreemptingProxyStreams(ctx, *req.Intent, v.Check(*req.Capability, *req.Intent) == nil)
+	if unlockRelease == nil {
+		if l.safety.isClosed() {
+			return RevokedLeaseInfo{}, errLabUnavailable
+		}
+
 		return RevokedLeaseInfo{}, errLabBusy
 	}
 
@@ -200,7 +205,7 @@ func (l *LabLifecycle) revokeEgressLease(
 	}
 
 	defer func() {
-		l.mu.Unlock()
+		unlockRelease()
 
 		if labFault != nil {
 			go logf("egress lease revocation: generation retired, lab %s faulted: %v", faultedNamespace, labFault)

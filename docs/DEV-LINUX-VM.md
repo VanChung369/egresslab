@@ -2225,6 +2225,57 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Release barriers per reservation (Step 40.2.3, 2026-11-30)
+
+`proxyHalt`, a helper-wide counter of releases waiting to preempt the streams, became `proxyReleaseBarriers`, keyed by the exact release binding. That binding is the revocation intent: profile, namespace, generation, authority and reservation. A release of one reservation no longer holds back another one's streams, keeper or monitor, not even another generation of the same profile. `LabLifecycle.mu` still serializes operations, and the 32-stream limit stays helper-wide.
+- **The barrier:**
+  - `begin` counts, so several releases of one reservation may wait at once, and returns an end that does nothing when called again;
+  - `submit` queues a request only while no barrier stands for the plane's binding, under the barrier's read lock, so no request enters a queue after a barrier began.
+- **`lockPreemptingProxyStreams`** now returns its unlock, or nil.
+  - An unchecked capability only tries the lock, and raises no barrier.
+  - A checked release raises its barrier until the unlock. While it waits, it cancels only a plane published for its own profile and namespace with exactly its binding, and it stops when the helper closes.
+  - `revokeEgressLease` answers `RUNTIME_UNAVAILABLE` if the helper closed while it waited, and `LAB_BUSY` otherwise.
+  - Preemption is not retirement proof.
+- **Where the barrier is checked:**
+  - the proxy fast path, through `submit` and with the request's own binding before it competes for the lock;
+  - the locked join, which checks before reusing or creating a plane, and submits through the barrier;
+  - the authorization before each dial, for a request queued before the barrier began;
+  - the traffic window, which answers `LAB_BUSY` without faulting;
+  - the monitor, which yields only to its own reservation's release and renews nothing meanwhile.
+  - The global checks in `monitorPreparedOnce` are gone.
+- `publishedPlane()` is removed. `git grep` finds no `proxyHalt` and no `publishedPlane()`.
+- **Updated tests:**
+  - the revocation tests use the returned unlock and check the barrier of each binding;
+  - `TestProfileRevocationDropsTheBarrierForAnotherPlane` became `TestProfileRevocationBarrierIgnoresAnotherPlane`: the barrier stays on its own binding when another reservation's plane appears, and both are gone after the release gives up;
+  - the proxy tests raise a barrier for another reservation, or for their own;
+  - the monitor yields to its own release and not to another reservation's.
+- **New tests** (`proxy_release_barrier_test.go`):
+  - the guide's six: the binding's five fields; the count; 32 goroutines beside an anchor; queue admission; the traffic window for its own and another generation; an unchecked release;
+  - added:
+    - a release waiting when the helper closes answers `RUNTIME_UNAVAILABLE` within a second, without cleanup or barrier left;
+    - on Linux, with its own release waiting, a live plane takes no request through the fast path, a request queued before is not authorized to dial, and the locked join starts no plane.
+- **Mutations, 19, all caught or shown equivalent:**
+  - caught on macOS:
+    - a barrier by profile only; an end that is not idempotent, or keeps a zero count; a submit ignoring the barrier;
+    - a checked release without a barrier, cancelling any plane of its profile, keeping its barrier on failure or after the unlock, or ignoring shutdown;
+    - an unchecked release raising a barrier;
+    - a closed helper answered `LAB_BUSY`;
+    - the window ignoring the barrier, or faulting on it;
+    - the monitor not yielding, or yielding to any release;
+  - caught on Linux: the fast path's plain submit, or without its barrier check; the dial authorization without its check;
+  - equivalent: the locked join without its barrier check, since its submit refuses through the barrier anyway; removing both is caught.
+  - Two mutants did not compile at first and were rerun in a form that builds.
+- **Runs:**
+  - macOS: `TestProxyReleaseBarrier` 100 runs under `-race`; `go test -race` for `helperipc`; the revocation, monitor, profile, cross-profile and safety tests 10 runs under `-race`; `go test ./...`; `go vet` for Windows, Linux and macOS;
+  - Lima:
+    - `go vet` and `go test ./...`;
+    - `TestProxyReleaseBarrier` 100 runs under `-race`;
+    - the guide's Linux set (`TestProxyStreamClosedByRelease|TestProxyStreamRefusedWhileReleaseWaits|TestProfileRevocation|TestEgressMonitorYields`) 20 runs under `-race`;
+    - the profile proxy, stream and safety tests 5 runs under `-race`;
+    - `-race` for the whole module;
+    - the added tests 50 runs under `-race`.
+- Codex could not review it: the configured model is refused for this account.
+
 ### Shared shutdown and containment (Step 40.2.2C, 2026-11-30)
 
 The helper-wide safety state left `LabLifecycle.mu`. `blockCreation`, `contained` and `closed` became `lifecycleSafety`, with a read-write lock of its own.

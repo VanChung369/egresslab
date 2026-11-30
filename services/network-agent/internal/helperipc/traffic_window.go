@@ -132,6 +132,16 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		return l.faultMonitoredTunnelLocked(lab, errLabUncertain)
 	}
 
+	revocation, err := preparedRevocationIntent(p)
+	if err != nil {
+		return l.faultMonitoredTunnelLocked(lab, errLabUncertain)
+	}
+
+	// Its own release is waiting: no new window, and no fault.
+	if l.proxyReleases.waiting(revocation) {
+		return errLabBusy
+	}
+
 	now := time.Now()
 
 	if !p.monitor.fresh(now) {

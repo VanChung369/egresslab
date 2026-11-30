@@ -161,17 +161,10 @@ func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) erro
 	return fmt.Errorf("%w: egress monitor: %v", errLabFaulted, cause)
 }
 
-// monitorPreparedOnce checks the prepared generation once, if due. A busy lifecycle skips the check
-// and renews nothing, and so does a release waiting for the lock: a check started now would keep it
-// for seconds. The log is queued off the lock.
+// monitorPreparedOnce checks the prepared generations once, if due. A busy lifecycle skips the check
+// and renews nothing. The log is queued off the lock.
 func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
-	if l == nil || ctx.Err() != nil || l.proxyHalt.Load() > 0 || !l.mu.TryLock() {
-		return nil
-	}
-
-	// Again under the lock: a release may have started waiting since the first look.
-	if l.proxyHalt.Load() > 0 {
-		l.mu.Unlock()
+	if l == nil || ctx.Err() != nil || !l.mu.TryLock() {
 		return nil
 	}
 
@@ -260,6 +253,16 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	if l.safety.creationBlocked() || lab.State != LabTunnelConfigured || l.generationProbes == nil || l.multiProbes == nil ||
 		!p.info.valid() {
 		return fail(errLabUncertain)
+	}
+
+	revocation, err := preparedRevocationIntent(p)
+	if err != nil {
+		return fail(errLabUncertain)
+	}
+
+	// Yields to its own reservation's waiting release, renewing nothing.
+	if l.proxyReleases.waiting(revocation) {
+		return nil, nil
 	}
 
 	now := time.Now()

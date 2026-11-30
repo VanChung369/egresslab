@@ -46,7 +46,7 @@ func TestProfileSnapshotMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if r.published.Load() != nil || r.lookupPublished(snapshotLabA.ProfileID) != nil || r.publishedPlane() != nil {
+	if r.published.Load() != nil || r.lookupPublished(snapshotLabA.ProfileID) != nil || r.publishedSingle() != nil {
 		t.Fatal("the retired state is still published")
 	}
 

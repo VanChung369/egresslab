@@ -216,7 +216,6 @@ func TestEgressMonitorNotDueAgainAfterSlowCheck(t *testing.T) {
 	}
 }
 
-// A release waiting for the lock is not kept waiting by a check that starts meanwhile.
 func TestEgressMonitorYieldsToWaitingRelease(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
 
@@ -228,13 +227,32 @@ func TestEgressMonitorYieldsToWaitingRelease(t *testing.T) {
 	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
 	calls := backend.calls
 
-	f.labs.proxyHalt.Add(1)
-	err := f.labs.monitorPreparedOnce(context.Background())
-	f.labs.proxyHalt.Add(-1)
-
-	if err != nil || backend.calls != calls {
-		t.Fatalf("check started while a release waited: %v", err)
+	intent, err := preparedRevocationIntent(p)
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	health := p.monitor
+	end := f.labs.proxyReleases.begin(intent)
+	err = f.labs.monitorPreparedOnce(context.Background())
+	end()
+
+	if err != nil || backend.calls != calls || p.monitor != health {
+		t.Fatalf("check started while its release waited: %v", err)
+	}
+
+	other := intent
+	other.ReservationID = isolationReservationB
+	endOther := f.labs.proxyReleases.begin(other)
+	err = f.labs.monitorPreparedOnce(context.Background())
+	endOther()
+
+	if err != nil || backend.calls != calls+1 {
+		t.Fatalf("another reservation's release held the check back: %v", err)
+	}
+
+	p.monitor.checkedAt = p.monitor.checkedAt.Add(-egressMonitorInterval)
+	calls = backend.calls
 
 	if err := f.labs.monitorPreparedOnce(context.Background()); err != nil || backend.calls != calls+1 {
 		t.Fatalf("check not resumed after the release: %v", err)

@@ -63,15 +63,6 @@ func (r *profileTunnelRegistry) publishedSingle() *profileTunnelState {
 	return r.published.Load().single()
 }
 
-// publishedPlane is the plane a release's preemption watches, without the lock.
-func (r *profileTunnelRegistry) publishedPlane() *proxyPlane {
-	if state := r.publishedSingle(); state != nil {
-		return state.proxyPlane.Load()
-	}
-
-	return nil
-}
-
 func (r *profileTunnelRegistry) getLocked(profileID string) (*profileTunnelState, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

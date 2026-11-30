@@ -1051,7 +1051,7 @@ Known gaps:
     for an empty registry; the locked lookups take the lab's profile entry, the monitor goes over
     every registered attempt, the keeper's window takes its own attempt by pointer, and a
     retirement requires the attempt's authorization dropped. The registry still holds at most
-    one, and the release's preemption still watches the one published state's plane;
+    one; since Step 40.2.3 the release's preemption looks only for its own binding's plane;
   - a create-lab gate that knows the registry;
   - locks finer than `manager.mu` and `LabLifecycle.mu`. Since Step 40.2.1 the lifecycle's
     operations (create, connect, verify, disconnect, delete, probes, candidate, lease preparation)
@@ -1064,7 +1064,8 @@ Known gaps:
     attempts' fields still need `LabLifecycle.mu`. Since Step 40.2.2C shutdown, the creation block
     and containment live in a safety state of their own, one-way for the helper's lifetime;
     `Close` marks the helper closed before it waits for the lifecycle lock, and the proxy fast
-    path checks it.
+    path checks it. Since Step 40.2.3 a release holds back only its own reservation binding: its
+    plane, queue, dials, traffic windows and monitor check, not another reservation's.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

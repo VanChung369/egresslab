@@ -96,6 +96,11 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, pl
 		return netip.AddrPort{}, errLabAuthorization
 	}
 
+	// Queued before its release began waiting.
+	if l.proxyReleases.waiting(plane.revocationIntent) {
+		return netip.AddrPort{}, errLabBusy
+	}
+
 	lab, err := l.preparedOwnerLocked(state, p)
 	if err != nil || lab.State != LabTunnelConfigured || state.candidateGenerationContradicted || !p.info.valid() {
 		return netip.AddrPort{}, errLabUncertain
@@ -131,6 +136,11 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	intent := *r.req.Intent
 	deadline := time.Now().Add(proxyPreemptWait)
 
+	releaseBinding, err := proxyRequestReleaseBinding(intent)
+	if err != nil {
+		return nil, err
+	}
+
 	for {
 		if ctx.Err() != nil || r.ctx.Err() != nil {
 			return nil, errLabBusy
@@ -141,8 +151,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 			return nil, errLabAuthorization
 		}
 
-		// Without the lock, from one snapshot: the published plane's binding is immutable. Before the
-		// barrier, which a release of another reservation may raise for a moment.
+		// Without the lock, from one snapshot: the published plane's binding is immutable.
 		if snapshot := l.tunnelStates.published.Load(); snapshot != nil {
 			state := snapshot.single()
 
@@ -165,14 +174,19 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 					return nil, errLabAuthorization
 				}
 
-				if plane.submit(r) {
+				submitted, err := l.proxyReleases.submit(plane, r)
+				if err != nil {
+					return nil, err
+				}
+
+				if submitted {
 					return plane, nil
 				}
 			}
 		}
 
-		// A release is waiting for the lock: no new plane may take it first.
-		if l.proxyHalt.Load() > 0 {
+		// This reservation's release is waiting for the lock: no new plane may take it first.
+		if l.proxyReleases.waiting(releaseBinding) {
 			return nil, errLabBusy
 		}
 
@@ -213,7 +227,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, nil, false, errLabInvalid
 	}
 
-	if l.proxyHalt.Load() > 0 || ctx.Err() != nil || r.ctx.Err() != nil {
+	if ctx.Err() != nil || r.ctx.Err() != nil {
 		return nil, nil, false, errLabBusy
 	}
 
@@ -255,13 +269,22 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, nil, false, errLabAuthorization
 	}
 
+	if l.proxyReleases.waiting(revocation) {
+		return nil, nil, false, errLabBusy
+	}
+
 	if plane := state.proxyPlane.Load(); plane != nil {
 		// A plane in this state always serves its lease.
 		if !plane.matchesPreparedLease(p) || plane.uid != uid {
 			return nil, nil, false, errLabUncertain
 		}
 
-		if plane.submit(r) {
+		submitted, err := l.proxyReleases.submit(plane, r)
+		if err != nil {
+			return nil, nil, false, err
+		}
+
+		if submitted {
 			return state, plane, false, nil
 		}
 
@@ -273,7 +296,13 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 	plane.uid = uid
 	plane.revocationIntent = revocation
 
-	if !plane.submit(r) {
+	submitted, err := l.proxyReleases.submit(plane, r)
+	if err != nil {
+		plane.close(err)
+		return nil, nil, false, err
+	}
+
+	if !submitted {
 		plane.close(errLabBusy)
 		return nil, nil, false, errLabBusy
 	}

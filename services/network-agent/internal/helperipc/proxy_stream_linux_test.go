@@ -640,7 +640,7 @@ func TestProxyStreamRefusedWhileReleaseWaits(t *testing.T) {
 	p.f.labs.mu.Lock()
 
 	release := revokeRequest(t, p.f, p.prep)
-	locked := make(chan bool, 1)
+	locked := make(chan func(), 1)
 	go func() { locked <- p.f.labs.lockPreemptingProxyStreams(context.Background(), *release.Intent, true) }()
 
 	select {
@@ -657,11 +657,12 @@ func TestProxyStreamRefusedWhileReleaseWaits(t *testing.T) {
 
 	p.f.labs.mu.Unlock()
 
-	if !<-locked {
+	unlock := <-locked
+	if unlock == nil {
 		t.Fatal("the release did not get the lock")
 	}
 
-	p.f.labs.mu.Unlock()
+	unlock()
 }
 
 // A plane that ended starts no dial, even before its cancellation reached the dial's context.
