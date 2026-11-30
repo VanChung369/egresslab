@@ -36,11 +36,18 @@ type labNameGenerator func() (string, error)
 type netNSExists func(name string) (bool, error)
 
 type NetNSLabManager struct {
-	// Write: topology changes. Read: traffic windows, which only read the topology.
+	// Write: topology changes. Read: traffic windows, probes and a tunnel's own cleanup, each with its
+	// namespace's guard in windows.
 	mu sync.RWMutex
 
 	windowMu sync.Mutex
 	windows  map[string]struct{} // namespaces with a traffic window open
+
+	// Under the read lock: membership of managed tunnels and underlay records, which a cleanup
+	// holding only its namespace's guard may retire. Root nftables readbacks and deletions, never
+	// held across a probe or a traffic callback. Neither nests with the other.
+	managedRecordsMu sync.RWMutex
+	rootPolicyMu     sync.Mutex
 
 	run      netNSCommand
 	makeName labNameGenerator

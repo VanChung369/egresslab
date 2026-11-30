@@ -115,7 +115,7 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		return ManagedProbeObservation{}, ErrManagedProbeUnavailable
 	}
 
-	t := b.tunnels[namespace]
+	t := b.trackedTunnel(namespace)
 	if t == nil {
 		return ManagedProbeObservation{}, ErrNoManagedTunnel
 	}
@@ -134,10 +134,8 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		}
 
 		observation = ManagedProbeObservation{}
-		t.faulted = true // under the namespace guard, before anyone else can take the namespace
+		t.faulted = true
 		resultErr = errors.Join(ErrManagedProbeFailed, resultErr)
-
-		release()
 
 		if err := b.cleanupFailedProbe(t); err != nil {
 			resultErr = errors.Join(resultErr, ErrManagedTunnelUncertain, err)

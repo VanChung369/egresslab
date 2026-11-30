@@ -54,7 +54,7 @@ func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string
 // only consensus from the current attempt on its namespace's tracked tunnel, and activates nothing.
 // The caller must hold manager.mu, or its read lock with the namespace's window guard.
 func (b *ManagedTunnelBackend) acceptStickyConsensusLocked(t *managedTunnel, consensus managedProbeConsensus) error {
-	if t == nil || b.tunnels[t.namespace] != t || t.generation == "" || t.faulted || t.linkRemoved {
+	if t == nil || b.trackedTunnel(t.namespace) != t || t.generation == "" || t.faulted || t.linkRemoved {
 		return ErrManagedTunnelUncertain
 	}
 

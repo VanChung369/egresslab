@@ -261,7 +261,7 @@ func (b *ManagedTunnelBackend) WithTrafficWindow(
 		return err
 	}
 
-	t := b.tunnels[namespace]
+	t := b.trackedTunnel(namespace)
 
 	if t == nil || t.generation != generation || t.faulted || t.linkRemoved ||
 		!expectedIP.IsValid() || t.expectedIPv4 != expectedIP {

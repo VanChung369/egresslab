@@ -353,7 +353,10 @@ func (l *VPNEgressLab) verifyUnderlayLocked(ctx context.Context, name string) er
 		return err
 	}
 
-	tunnel := l.underlay[name]
+	tunnel, exists := l.trackedUnderlay(name)
+	if !exists {
+		return ErrManagedTunnelUncertain
+	}
 
 	output, err := l.runWG(ctx, name, nil, "show", labWGInterface, "fwmark")
 	if err != nil {
@@ -371,10 +374,14 @@ func (l *VPNEgressLab) verifyUnderlayLocked(ctx context.Context, name string) er
 // verifyUnderlayTableLocked reads back the root table recorded for name's tunnel, without the
 // tunnel's own fwmark. The caller must hold manager.mu.
 func (l *VPNEgressLab) verifyUnderlayTableLocked(ctx context.Context, name string) error {
-	tunnel, ok := l.underlay[name]
+	tunnel, ok := l.trackedUnderlay(name)
 	if !ok {
 		return fmt.Errorf("namespace %s has no underlay policy", name)
 	}
+
+	// Not during another namespace's deletion of its root table.
+	l.manager.rootPolicyMu.Lock()
+	defer l.manager.rootPolicyMu.Unlock()
 
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()

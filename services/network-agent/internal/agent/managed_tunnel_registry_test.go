@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,6 +29,9 @@ const (
 type registryFixture struct {
 	b       *ManagedTunnelBackend
 	kernels map[string]*managedTestKernel
+
+	kernelMu sync.Mutex // the root link inventory reads every kernel model
+	onIP     func(args []string)
 
 	names      []string
 	connecting string
@@ -252,6 +256,13 @@ func (f *registryFixture) tableKernel(table string) *managedTestKernel {
 }
 
 func (f *registryFixture) runIP(ctx context.Context, args ...string) ([]byte, error) {
+	f.kernelMu.Lock()
+	defer f.kernelMu.Unlock()
+
+	if f.onIP != nil {
+		f.onIP(args)
+	}
+
 	if len(args) >= 2 && args[0] == "-n" {
 		k := f.kernels[args[1]]
 		if k == nil {

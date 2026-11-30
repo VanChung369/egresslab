@@ -41,8 +41,9 @@ type managedTunnel struct {
 	generation string
 
 	// Set only by a complete multi-source verification of this generation. It is not a lease.
-	// expectedIPv4 and faulted: the namespace's window guard with manager.mu's read lock, or the
-	// write lock. linkRemoved, and membership in tunnels: the write lock only.
+	// expectedIPv4, faulted and linkRemoved: the namespace's window guard with manager.mu's read
+	// lock, or the write lock. Membership in tunnels and vpn.underlay: the write lock, or the read
+	// lock with the namespace's guard and managedRecordsMu.
 	expectedIPv4 netip.Addr
 
 	peer    managedPeerPolicy

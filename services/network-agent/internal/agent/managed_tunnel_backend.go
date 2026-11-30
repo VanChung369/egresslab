@@ -13,6 +13,8 @@ var (
 	ErrManagedTunnelUncertain = errors.New("managed tunnel state uncertain; recovery required")
 	ErrNoManagedTunnel        = errors.New("no managed tunnel for this namespace")
 	ErrTunnelMarkUnavailable  = errors.New("no tunnel fwmark free of the tracked tunnels")
+
+	errManagedRootCleanup = errors.New("managed tunnel link in the root namespace needs exclusive cleanup")
 )
 
 const (
@@ -394,32 +396,34 @@ func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace s
 // Disconnect removes the tunnel link, confirms it is gone, then removes its underlay table. On
 // failure the tunnel stays tracked and faulted, and Disconnect can be retried.
 func (b *ManagedTunnelBackend) Disconnect(ctx context.Context, namespace string) error {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
-
-	t := b.tunnels[namespace]
-	if t == nil {
-		return ErrNoManagedTunnel
-	}
-
-	t.faulted = true
-
-	return b.disconnectLocked(ctx, t)
+	return b.removeManagedTunnel(ctx, namespace, false)
 }
 
-// disconnectLocked releases the underlay table only after this call (or an earlier one) deleted
-// the link and a fresh inventory no longer finds it. A link that vanished on its own is not proof
-// of a clean removal, so the table is kept for the operator. The caller must hold manager.mu.
+// disconnectLocked is for a connect's rollback and a tunnel link left in the root namespace. The
+// caller must hold manager.mu.
 func (b *ManagedTunnelBackend) disconnectLocked(ctx context.Context, t *managedTunnel) error {
+	return b.disconnectManagedLocked(ctx, t, true)
+}
+
+// disconnectManagedLocked releases the underlay table only after this call (or an earlier one)
+// deleted the link and a fresh inventory no longer finds it. A link that vanished on its own is not
+// proof of a clean removal, so the table is kept for the operator. A failure keeps both records and
+// the mark. The caller holds manager.mu, or its read lock with t's namespace guard; a link in the
+// root namespace needs the write lock (allowRoot).
+func (b *ManagedTunnelBackend) disconnectManagedLocked(ctx context.Context, t *managedTunnel, allowRoot bool) error {
 	l := b.vpn
+
+	if t == nil || b.trackedTunnel(t.namespace) != t || !t.faulted {
+		return ErrManagedTunnelUncertain
+	}
 
 	if _, owned := b.sealed.manager.owned[t.namespace]; !owned {
 		return fmt.Errorf("%w: namespace no longer owned", ErrManagedTunnelUncertain)
 	}
 
 	// Missing after a failed install: the nft command may still have created the table.
-	underlay, exists := l.underlay[t.namespace]
-	if !exists {
+	underlay, exists := l.trackedUnderlay(t.namespace)
+	if !exists || underlay.table != t.table || underlay.mark != t.mark {
 		return fmt.Errorf("%w: underlay policy not confirmed", ErrManagedTunnelUncertain)
 	}
 
@@ -431,6 +435,10 @@ func (b *ManagedTunnelBackend) disconnectLocked(ctx context.Context, t *managedT
 	if !t.linkRemoved {
 		if location == nil {
 			return fmt.Errorf("%w: tunnel link not found", ErrManagedTunnelUncertain)
+		}
+
+		if location.namespace == "" && !allowRoot {
+			return errManagedRootCleanup
 		}
 
 		args := []string{"link", "del", "dev", location.name}
@@ -457,17 +465,24 @@ func (b *ManagedTunnelBackend) disconnectLocked(ctx context.Context, t *managedT
 		return fmt.Errorf("%w: removed tunnel link reappeared", ErrManagedTunnelUncertain)
 	}
 
+	if err := b.removeUnderlayTable(ctx, underlay.table); err != nil {
+		return err
+	}
+
+	return b.retireManagedRecords(t, underlay)
+}
+
+func (b *ManagedTunnelBackend) removeUnderlayTable(ctx context.Context, table string) error {
+	l := b.vpn
+
+	l.manager.rootPolicyMu.Lock()
+	defer l.manager.rootPolicyMu.Unlock()
+
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
-	if err := l.rootNFT.run(commandCtx, fmt.Sprintf("delete table inet %s\n", underlay.table), false); err != nil {
-		return fmt.Errorf("remove underlay policy %s: %w", underlay.table, err)
-	}
-
-	delete(l.underlay, t.namespace)
-
-	if b.tunnels[t.namespace] == t {
-		delete(b.tunnels, t.namespace)
+	if err := l.rootNFT.run(commandCtx, fmt.Sprintf("delete table inet %s\n", table), false); err != nil {
+		return fmt.Errorf("remove underlay policy %s: %w", table, err)
 	}
 
 	return nil
@@ -478,19 +493,5 @@ func (b *ManagedTunnelBackend) disconnectLocked(ctx context.Context, t *managedT
 // whatever other namespaces hold; it does not prove the namespace clean, which stays the sealed
 // lab backend's job. A failure keeps the tunnel tracked.
 func (b *ManagedTunnelBackend) CleanupStage(ctx context.Context, namespace string) error {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
-
-	if _, owned := b.sealed.manager.owned[namespace]; !owned {
-		return fmt.Errorf("%w: namespace not owned", ErrManagedTunnelUncertain)
-	}
-
-	t := b.tunnels[namespace]
-	if t == nil {
-		return nil
-	}
-
-	t.faulted = true
-
-	return b.disconnectLocked(ctx, t)
+	return b.removeManagedTunnel(ctx, namespace, true)
 }

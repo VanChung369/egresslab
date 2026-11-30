@@ -139,6 +139,10 @@ func underlayTablePattern(name string) bool {
 
 // Scan classifies every lab namespace, marker and underlay table without changing anything.
 func (r *LabRecovery) Scan(ctx context.Context) ([]LabRecoveryItem, error) {
+	// The inventory never overlaps a managed cleanup removing a link or an underlay table.
+	r.manager.mu.Lock()
+	defer r.manager.mu.Unlock()
+
 	namespaces, err := r.env.listNamespaces()
 	if err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
@@ -153,9 +157,6 @@ func (r *LabRecovery) Scan(ctx context.Context) ([]LabRecoveryItem, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	r.manager.mu.Lock()
-	defer r.manager.mu.Unlock()
 
 	var items []LabRecoveryItem
 	present := map[string]bool{}

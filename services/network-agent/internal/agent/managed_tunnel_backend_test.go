@@ -21,6 +21,7 @@ type managedTestKernel struct {
 	fwmark    string // set by "wg set wg0 fwmark"; empty reads back as 0xabcd
 
 	failAdd      bool
+	failMove     bool
 	failRename   bool
 	failDelete   bool
 	failUnderlay bool
@@ -233,6 +234,10 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 		k.alias = args[5]
 
 	case len(args) == 5 && args[0] == "link" && args[1] == "set" && args[3] == "netns":
+		if k.failMove {
+			return nil, errors.New("move failed")
+		}
+
 		k.namespace = args[4]
 
 	case len(args) == 5 && args[0] == "link" && args[1] == "set" && args[3] == "name":

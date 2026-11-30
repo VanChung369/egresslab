@@ -313,7 +313,17 @@ func TestManagedProbeCleanupRejectsReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.b.cleanupFailedProbe(old); err != nil {
+	cleanup := func(attempt *managedTunnel) error {
+		release, ok := f.b.sealed.manager.tryLockTrafficNamespace(registryNSA)
+		if !ok {
+			t.Fatal("namespace guard refused")
+		}
+		defer release()
+
+		return f.b.cleanupFailedProbe(attempt)
+	}
+
+	if err := cleanup(old); err != nil {
 		t.Fatalf("cleanup of a tunnel already removed: %v", err)
 	}
 
@@ -326,18 +336,18 @@ func TestManagedProbeCleanupRejectsReplacement(t *testing.T) {
 		t.Fatal("invalid replacement fixture")
 	}
 
-	if err := f.b.cleanupFailedProbe(nil); !errors.Is(err, ErrManagedTunnelUncertain) {
+	if err := cleanup(nil); !errors.Is(err, ErrManagedTunnelUncertain) {
 		t.Fatalf("cleanup without an attempt was accepted: %v", err)
 	}
 
-	if err := f.b.cleanupFailedProbe(current); !errors.Is(err, ErrManagedTunnelUncertain) {
+	if err := cleanup(current); !errors.Is(err, ErrManagedTunnelUncertain) {
 		t.Fatalf("cleanup of a healthy tunnel was accepted: %v", err)
 	}
 
 	for _, faulted := range []bool{false, true} {
 		current.faulted = faulted
 
-		if err := f.b.cleanupFailedProbe(old); !errors.Is(err, ErrManagedTunnelUncertain) {
+		if err := cleanup(old); !errors.Is(err, ErrManagedTunnelUncertain) {
 			t.Fatalf("a stale cleanup was accepted (replacement faulted: %v): %v", faulted, err)
 		}
 

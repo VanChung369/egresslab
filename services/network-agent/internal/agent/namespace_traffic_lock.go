@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// tryLockTrafficNamespace keeps the topology stable and owns namespace's traffic window, without
-// waiting: a topology writer, holding or waiting for the lock, goes first. The release runs once.
+// tryLockTrafficNamespace takes the read lock and namespace's guard, without waiting: a topology
+// writer, holding or waiting for the lock, goes first. The holder may remove its own namespace's
+// tunnel, never another's. The release runs once.
 func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), bool) {
 	if !m.mu.TryRLock() {
 		return nil, false
@@ -42,7 +43,7 @@ func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), boo
 	}, true
 }
 
-// lockProbeNamespace waits for namespace's window guard, which probes and traffic windows share,
+// lockProbeNamespace waits for namespace's guard, which traffic windows, probes and cleanups share,
 // until ctx ends.
 func (m *NetNSLabManager) lockProbeNamespace(ctx context.Context, namespace string) (func(), error) {
 	tick := time.NewTicker(20 * time.Millisecond)

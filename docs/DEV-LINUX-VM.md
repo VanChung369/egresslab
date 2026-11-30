@@ -2225,6 +2225,82 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Independent backend cleanup (Step 40.2.6C, 2026-11-30)
+
+After Step 40.2.6B a failed probe gave back its guard and then waited for the write lock, so it waited for every other namespace's probe and traffic window; `Disconnect` and `CleanupStage` took the write lock too. Now a tunnel's ordinary cleanup runs under its namespace's guard and the read lock. Only a link found in the root namespace still takes the write lock. The helper's lifecycle mutex still serializes cleanups above it.
+- **Two new locks in `NetNSLabManager`.** Neither nests with the other; both are taken after the namespace guard.
+  - `managedRecordsMu` covers membership in `tunnels` and `vpn.underlay` for code under the read lock:
+    - `trackedTunnel` and `trackedUnderlay` read through it;
+    - `retireManagedRecords` deletes both records in one critical section. It does so only for the tracked attempt with its own underlay record, faulted, and with its link confirmed removed.
+    - Under the write lock the maps are still used directly.
+  - `rootPolicyMu` covers root nftables readbacks (`verifyUnderlayTableLocked`) and underlay table deletions. It is never held across a probe or a traffic callback. The install keeps the write lock.
+- **Cleanup** (`removeManagedTunnel`, behind `Disconnect` and `CleanupStage`):
+  - It waits for the namespace's guard within the 40 s cleanup timeout. A guard still busy after that is reported as uncertain.
+  - It marks the tunnel faulted, then calls `disconnectManagedLocked`. That checks that the tunnel is tracked and faulted, that the namespace is owned, and that the underlay record matches the tunnel's table and mark. It then removes and confirms the link, deletes the table under `rootPolicyMu`, and retires both records.
+  - The order is unchanged: the link is confirmed gone before the table is deleted, and a failure keeps both records and the mark for a retry.
+  - A link in the root namespace is left by a connect that failed between creating and moving the link, and whose rollback failed too. For it, the guard is given back and the tunnel stays faulted. `cleanupRootAttempt` then polls `TryLock` until the context ends and removes exactly that attempt.
+  - A connect's rollback keeps the write lock and `disconnectLocked`.
+- **A failed probe** keeps its guard from its start to the end of its cleanup, so no gap remains between the fault and the cleanup. A link found in the root namespace is left for `CleanupStage` and reported as uncertain.
+- **Recovery** takes the write lock before it lists namespaces, markers and tables, so its inventory never overlaps a managed cleanup.
+- **Lookups under the read lock** use `trackedTunnel` (the traffic window, both probes and the sticky consensus) and `trackedUnderlay` (the underlay verification).
+- **Tests** (`managed_independent_cleanup_test.go`):
+  - The guide's `TestManagedCleanupBesideTraffic`: A's `Disconnect`, `CleanupStage`, failed multi-source or single-source probe, and failed table removal (then retried) each finish within 3 s while B's traffic window stays open. B's gate stays open and B stays healthy. A hook checks that A's link is deleted with A's guard held.
+  - `TestManagedRootLinkCleanup`:
+    - B's link is stuck in the root namespace after a failed move whose rollback failed;
+    - `CleanupStage` waits for A's open window, and a window on B is refused meanwhile;
+    - once A's window closes, the link and table are removed;
+    - a stale root cleanup leaves a replacement alone, faulted or not.
+  - `TestManagedProbeLeavesRootLinkToCleanup`: a link moved to the root namespace during a probe. The failed probe reports it uncertain without removing it, and `CleanupStage` then removes it.
+  - `TestManagedDisconnectRefusesOtherAttempts`:
+    - a stale attempt whose link name, alias, table and mark equal its replacement's, with its removal confirmed or not;
+    - a tunnel not marked faulted;
+    - an underlay record that differs.
+  - `TestManagedRecordsBesideCleanup`: three readers of B's records and root table run alongside A's cleanup with no other synchronization. Without either lock this fails under `-race`.
+  - `TestRetireManagedRecordsRefuses` and `TestRecoveryScanWaitsForManagedCleanup`.
+  - Changed:
+    - the fake kernel's `runIP` takes `kernelMu`, since the root inventory reads every kernel model, and can call a test hook;
+    - `managedTestKernel` gained `failMove`;
+    - `TestManagedProbeCleanupRejectsReplacement` holds the guard around each call.
+- **Mutations, 34: 28 caught, 1 equivalent, 5 left to a grep.**
+  - Cleanup:
+    - the cleanup taking the write lock;
+    - not marking the fault;
+    - an untracked tunnel always or never an error;
+    - `CleanupStage` without its ownership check.
+  - Root links:
+    - no root fallback, or the fallback keeping the guard;
+    - the root cleanup without its ownership check, or calling a removed tunnel uncertain;
+    - a root link removed under the read lock;
+    - a failed probe removing one.
+  - Disconnect: without its tracked, fault or underlay-record check.
+  - Locks (as data races):
+    - a table removal or readback without `rootPolicyMu`;
+    - either record read, or the retirement, without `managedRecordsMu`.
+  - Retirement: without its record, link or fault check, or keeping either record.
+  - Probes: a failed multi-source or single-source probe releasing its guard before its cleanup; the cleanup ignoring ownership.
+  - Recovery: listing before the lock.
+  - Equivalent: `verifyUnderlayLocked` accepting a missing record. `verifyUnderlayTableLocked`, called just before under the same guard, already refuses one.
+  - Not caught: a direct map read put back at one of the five call sites (the traffic window, both probes, the sticky consensus, the underlay verification). The fake kernel's mutex orders goroutines between commands, so the race detector cannot see those reads. A grep of the final code finds every remaining direct read of `tunnels` or `underlay` under the write lock, or inside the record helpers.
+  - The first round (25, one of them invalid) left 6 alive, and the tests added above came from them. `TestManagedRecordsBesideCleanup` reads without the fake's mutex.
+  - The final count comes from one run on the final code.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's regression set with the probe and sticky tests, 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new and concurrent tests 30 runs under `-race`;
+    - `TestManagedTunnel|TestManagedMultiProbe|TestManagedEgressProbe|TestManagedSticky|TestEgressMonitor|TestProxyStream|TestProfile|TestLabRecovery|TestTunnel` 5 runs under `-race`, in the agent and `helperipc`, the Linux-only files included.
+  - **Real kernel.**
+    - It ran in a new disposable instance, `egresslab-kernel`, made from `egresslab`'s `lima.yaml` with `wireguard-tools` added: no key, pin, vault or helper.
+    - `TestManagedTunnelRegistryRealKernel` (a linux/arm64 test binary built on macOS) passed 6 of 6, in 0.45 s each. Its `Disconnect` and `CleanupStage` now take the guard path.
+    - Afterwards no namespace, `egresslab` table or `wg` link was left, with 3 `ip` rules, and the instance was deleted.
+- Not covered: two cleanups on a real kernel at the same moment.
+- Left as a decision for the step that relaxes the lifecycle mutex: a cleanup that only timed out waiting for its guard has touched nothing, yet answers `ErrManagedTunnelUncertain`, as the guide specifies. It cannot happen while the lifecycle mutex serializes everything.
+
 ### Release v0.3.0-alpha.4 on macOS and two Lima runtimes (2026-11-30)
 
 The official artifact of `f300ec1` (the review fixes, Go 1.26.11), built by GitHub Actions and downloaded by the user.
