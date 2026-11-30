@@ -79,12 +79,36 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		return errLabAuthorization
 	}
 
-	state, err := l.tunnelStates.singleStateLocked()
-	if err != nil {
+	if err := l.tunnelStates.validateLocked(); err != nil {
 		return l.containPreparedOwnershipLocked()
 	}
 
-	if state == nil || expectedState != nil && state != expectedState {
+	var state *profileTunnelState
+
+	if expectedState != nil {
+		// The keeper's own attempt, never another with the same profile.
+		registered, exists := l.tunnelStates.getLocked(expectedState.tunnelProfile)
+		if !exists || registered != expectedState {
+			return errLabAuthorization
+		}
+
+		state = registered
+	} else {
+		// The exported entry point names only a reservation; one that two attempts hold is refused.
+		for _, candidate := range l.tunnelStates.byProfile {
+			if p := candidate.preparedLease; p == nil || p.info.ReservationID != reservationID {
+				continue
+			}
+
+			if state != nil {
+				return errLabAuthorization
+			}
+
+			state = candidate
+		}
+	}
+
+	if state == nil {
 		return errLabAuthorization
 	}
 

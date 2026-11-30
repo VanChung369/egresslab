@@ -504,8 +504,6 @@ func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
 			state.invalidateAuthorizationLocked()
 		}
 	}
-
-	l.tunnelStates.idle.invalidateAuthorizationLocked()
 }
 
 // failTunnelOwnershipLocked contains inconsistent shared ownership: no namespace is cleaned up, and

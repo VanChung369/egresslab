@@ -1047,7 +1047,10 @@ Known gaps:
     path admits it into the request's own state, and a keeper authorizes dials only for its own
     state and plane. Since Step 40.1.4A the lock-free paths read an immutable copy of the
     registry's map, published on each claim and retirement and checked against the map under the
-    lock; the fast path looks the request's profile up there. The registry still holds at most
+    lock; the fast path looks the request's profile up there. Since Step 40.1.4B no state stands
+    for an empty registry; the locked lookups take the lab's profile entry, the monitor goes over
+    every registered attempt, the keeper's window takes its own attempt by pointer, and a
+    retirement requires the attempt's authorization dropped. The registry still holds at most
     one, and the release's preemption still watches the one published state's plane;
   - a create-lab gate that knows the registry;
   - locks finer than `manager.mu`.

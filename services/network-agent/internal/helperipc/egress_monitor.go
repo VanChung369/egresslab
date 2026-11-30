@@ -180,30 +180,47 @@ func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
 	l.labs.settle(false)
 	l.mu.Unlock()
 
-	if renewed != nil {
+	for _, info := range renewed {
 		logDetached("Egress monitor healthy: reservation=%s generation=%s ipv4=%s",
-			renewed.ReservationID, renewed.TunnelGeneration, renewed.IPv4)
+			info.ReservationID, info.TunnelGeneration, info.IPv4)
 	}
 
 	return err
 }
 
-// monitorPreparedLocked checks the registered attempt's prepared lease. The caller holds l.mu.
-func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) (*PreparedLeaseInfo, error) {
+// monitorPreparedLocked checks each registered attempt's prepared lease, one after the other; there
+// is still one at most. The first failure ends the pass. The caller holds l.mu.
+func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) ([]PreparedLeaseInfo, error) {
 	if l.closed || ctx.Err() != nil {
 		return nil, nil
 	}
 
-	state, err := l.tunnelStates.singleStateLocked()
-	if err != nil {
+	if err := l.tunnelStates.validateLocked(); err != nil {
 		return nil, l.containPreparedOwnershipLocked()
 	}
 
-	if state == nil || state.preparedLease == nil {
-		return nil, nil
+	var renewed []PreparedLeaseInfo
+
+	for _, state := range l.tunnelStates.byProfile {
+		if ctx.Err() != nil {
+			break
+		}
+
+		if state.preparedLease == nil {
+			continue
+		}
+
+		info, err := l.monitorProfilePreparedLocked(ctx, state)
+		if err != nil {
+			return renewed, err
+		}
+
+		if info != nil {
+			renewed = append(renewed, *info)
+		}
 	}
 
-	return l.monitorProfilePreparedLocked(ctx, state)
+	return renewed, nil
 }
 
 // monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu.
@@ -212,13 +229,16 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		return nil, nil
 	}
 
-	registered, err := l.tunnelStates.singleStateLocked()
-	if err != nil {
+	if err := l.tunnelStates.validateLocked(); err != nil {
 		return nil, l.containPreparedOwnershipLocked()
 	}
 
-	// A late check leaves a newer attempt alone.
-	if state == nil || registered != state {
+	if state == nil {
+		return nil, nil
+	}
+
+	// A late check leaves a newer attempt alone, even one with the same profile and namespace.
+	if registered, exists := l.tunnelStates.getLocked(state.tunnelProfile); !exists || registered != state {
 		return nil, nil
 	}
 

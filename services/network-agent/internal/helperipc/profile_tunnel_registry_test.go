@@ -5,13 +5,14 @@ import (
 	"testing"
 )
 
-// current is for tests only, so that production cannot use it: the one published state, or idle.
+// current is for tests only, so that production cannot use it: the one published state, or a
+// detached empty one that is never registered. Tests must not write through it with no attempt.
 func (r *profileTunnelRegistry) current() *profileTunnelState {
 	if state := r.publishedSingle(); state != nil {
 		return state
 	}
 
-	return &r.idle
+	return &profileTunnelState{}
 }
 
 func TestProfileTunnelRegistryLifecycle(t *testing.T) {

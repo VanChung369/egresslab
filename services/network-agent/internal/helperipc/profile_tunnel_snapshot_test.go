@@ -82,7 +82,7 @@ func TestProfileSnapshotDetectsDivergence(t *testing.T) {
 	// Only the registry's map loses the state.
 	delete(r.byProfile, snapshotLabA.ProfileID)
 
-	if _, err := r.singleStateLocked(); !errors.Is(err, errLabUncertain) {
+	if err := r.validateLocked(); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("missing ownership accepted: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestProfileRegistryRefusesWrongState(t *testing.T) {
 	// A state naming another profile than its key.
 	state.tunnelProfile, state.namespace = snapshotLabB.ProfileID, snapshotLabB.Namespace
 
-	if _, err := r.singleStateLocked(); !errors.Is(err, errLabUncertain) {
+	if err := r.validateLocked(); !errors.Is(err, errLabUncertain) {
 		t.Fatalf("a state under another key accepted: %v", err)
 	}
 

@@ -706,22 +706,28 @@ func TestRetirementStateGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("connect over a tracked generation", func(t *testing.T) {
+	t.Run("connect beside unpublished ownership", func(t *testing.T) {
 		f, backend := newGenerationProbeFixture(t)
 
 		if _, err := f.execute(labRequest(OpDisconnect, f.lab)); err != nil {
 			t.Fatal(err)
 		}
 
-		f.labs.tunnelStates.current().candidateGeneration = ipcGenerationA
+		r := &f.labs.tunnelStates
+		r.byProfile[f.lab.ProfileID] = &profileTunnelState{
+			tunnelProfile:       f.lab.ProfileID,
+			namespace:           f.lab.Namespace,
+			candidateGeneration: ipcGenerationA,
+		}
+
 		before := backend.connects
 		connect := f.connectRequest()
 
 		if _, err := f.execute(connect); labCode(err) != CodeStateUncertain || backend.connects != before {
-			t.Fatalf("connect over a candidate-bearing generation: %v", err)
+			t.Fatalf("connect beside uncertain ownership: %v", err)
 		}
 
-		f.labs.tunnelStates.current().candidateGeneration = ""
+		delete(r.byProfile, f.lab.ProfileID)
 
 		if _, err := f.execute(connect); err != nil {
 			t.Fatalf("the refusal consumed the capability: %v", err)

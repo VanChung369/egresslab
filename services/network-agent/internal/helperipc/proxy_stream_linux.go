@@ -218,13 +218,12 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 
 	intent := *r.req.Intent
 
-	active, err := l.tunnelStates.singleStateLocked()
-	if err != nil {
+	if err := l.tunnelStates.validateLocked(); err != nil {
 		return nil, nil, false, l.containPreparedOwnershipLocked()
 	}
 
 	state, exists := l.tunnelStates.getLocked(intent.ProfileID)
-	if !exists || state == nil || state != active {
+	if !exists || state == nil {
 		return nil, nil, false, errLabAuthorization
 	}
 
