@@ -14,6 +14,9 @@ const trafficWindowMinHealth = 14 * time.Second
 // ErrTrafficWindowTooLate: the backend found too little health left before it opened anything.
 var ErrTrafficWindowTooLate = errors.New("too little monitoring health left for a traffic window")
 
+// ErrTrafficWindowBusy: the backend's namespace or topology was busy; nothing was opened.
+var ErrTrafficWindowBusy = errors.New("backend traffic window is busy")
+
 type trafficWindowBackend interface {
 	WithTrafficWindow(
 		ctx context.Context,
@@ -214,7 +217,7 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 	err = backend.WithTrafficWindow(ctx, lab.Namespace, p.info.TunnelGeneration, p.info.IPv4, uid, healthUntil, run)
 
 	// Refused before anything was opened: the monitor goes first, the tunnel stays.
-	if errors.Is(err, ErrTrafficWindowTooLate) {
+	if errors.Is(err, ErrTrafficWindowTooLate) || errors.Is(err, ErrTrafficWindowBusy) {
 		return errLabBusy
 	}
 

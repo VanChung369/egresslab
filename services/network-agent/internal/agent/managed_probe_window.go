@@ -174,7 +174,7 @@ func (f *LabFirewall) withMonitoredProbeWindowLocked(
 		defer cancel()
 
 		if err := f.closeProbeWindowForLocked(cleanupCtx, namespace, destination, overlayUID); err != nil {
-			f.drifted[namespace] = true
+			f.markDrifted(namespace)
 			resultErr = errors.Join(resultErr, ErrProbeCleanup, err)
 		}
 	}()

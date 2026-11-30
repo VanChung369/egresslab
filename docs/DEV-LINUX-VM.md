@@ -2225,6 +2225,34 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Concurrent traffic windows in the backend (Step 40.2.6A, 2026-11-30)
+
+`ManagedTunnelBackend.WithTrafficWindow` held the manager's mutex from the first verification to the last, so two tunnels' windows could only take turns. Now two namespaces' windows can be open at once in the backend. The helper's lifecycle mutex still serializes them above it, so nothing overlaps at runtime yet.
+- **Locks:**
+  - `NetNSLabManager.mu` is an `RWMutex`. Topology changes (create, connect, disconnect, recovery) keep the write lock.
+  - A window takes the read lock with `TryRLock`, so a topology writer that holds or waits for the lock goes first. A window also takes its namespace in `windows` (under `windowMu`), so one namespace never has two windows. The release is idempotent.
+  - `ErrTrafficGateBusy`: nothing was checked or written, and the tunnel is not at fault. The helper maps it to `helperipc.ErrTrafficWindowBusy`, which the lifecycle answers with `LAB_BUSY`, as it does for a window refused as too late. A process found in the namespace (`ErrNetNSBusy`) still faults, as before.
+- **What a window writes.** The whole window path was traced: the verification, the sealed-policy and firewall readbacks, the IPv6 check, the underlay, the peer and network checks, the gate, and the idle check.
+  - Its only write to shared state is the drift map. Its other writes are to local variables.
+  - The drift map now has its own `driftMu`, used only through `markDrifted`, `isDrifted` and `clearDrift` (`firewall_drift_state.go`); Go maps take no concurrent writers.
+  - The other maps (`owned`, `underlay`, `tunnels`, `sealed`, `baseline`, `applied`) are only read in a window and written under the write lock.
+- **Tests:**
+  - the guide's four:
+    - two namespaces' locks at once, a second lock on one refused, and a topology writer waiting for both;
+    - a held writer refusing a window without leaking it;
+    - a stale release leaving the replacement alone;
+    - `TestManagedConcurrentTrafficWindows`: two windows with both gates open at the same moment, a second window on A refused as busy, the write lock unavailable meanwhile, and after both close, one gate each, no drift and both tunnels healthy;
+  - added:
+    - `TestManagedConcurrentTrafficWindowsDrift`: both closes fail at the same time, and both namespaces are marked drifted. Without the drift lock, this fails under `-race`.
+    - "backend busy" in the lifecycle's refusal table: `LAB_BUSY`, with the lease, the lab and the health untouched.
+- **Mutations, 8, all caught:**
+  - the window taking the write lock, or the old blocking lock;
+  - no exclusivity per namespace; a release that is not idempotent, or keeps its namespace;
+  - the drift write without its lock (a data race);
+  - busy reported as uncertain, or not mapped to `LAB_BUSY`.
+  - The helper's mapping of busy (`runtime_linux.go`) has no test, like its mapping of too late.
+- **Runs (macOS, Go 1.26.11):** the lock and concurrent tests 100 runs under `-race`; the guide's regression set (`TestManagedTunnel|TestManagedTrafficGate|TestManagedMultiProbe|TestSealed`) 10 runs under `-race`; `go test -race ./...`; `go vet` for Windows, Linux and macOS. These backend tests use fake kernels, and they run on macOS too.
+
 ### Open items and an external review (2026-11-30)
 
 **Release v0.3.0-alpha.4, built locally only.**

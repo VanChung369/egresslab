@@ -224,6 +224,10 @@ func (b tunnelBackend) WithTrafficWindow(
 		return fmt.Errorf("%w: %w", helperipc.ErrTrafficWindowTooLate, err)
 	}
 
+	if errors.Is(err, agent.ErrTrafficGateBusy) {
+		return fmt.Errorf("%w: %w", helperipc.ErrTrafficWindowBusy, err)
+	}
+
 	return err
 }
 

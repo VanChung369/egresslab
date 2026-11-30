@@ -3,6 +3,7 @@ package helperipc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -109,7 +110,7 @@ func TestPreparedTrafficWindowRefusals(t *testing.T) {
 
 	for _, mode := range []string{
 		"wrong reservation", "root UID", "busy lifecycle", "monitor due", "renewal too close", "renewal due soon",
-		"backend too late",
+		"backend too late", "backend busy",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			f, windows, _, result := newTrafficWindowFixture(t)
@@ -140,11 +141,14 @@ func TestPreparedTrafficWindowRefusals(t *testing.T) {
 			case "backend too late":
 				windows.err = ErrTrafficWindowTooLate
 				want = errLabBusy
+			case "backend busy":
+				windows.err = fmt.Errorf("%w: namespace busy", ErrTrafficWindowBusy)
+				want = errLabBusy
 			}
 
 			err := f.labs.WithPreparedTrafficWindow(context.Background(), id, uid, run)
 			opened := 0
-			if mode == "backend too late" {
+			if mode == "backend too late" || mode == "backend busy" {
 				opened = 1
 			}
 

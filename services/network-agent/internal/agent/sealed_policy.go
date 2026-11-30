@@ -80,7 +80,7 @@ func (f *LabFirewall) requireSealedPolicyLocked(ctx context.Context, name string
 	}
 
 	if err != nil {
-		f.drifted[name] = true
+		f.markDrifted(name)
 
 		if errors.Is(err, ErrFirewallDrift) {
 			return err

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 const labNFTTable = "egresslab_lab"
@@ -27,7 +28,9 @@ type LabFirewall struct {
 	sealed   map[string]bool
 	applied  map[string][]string
 	baseline map[string]string
-	drifted  map[string]bool
+	drifted  map[string]bool // only through firewall_drift_state.go: windows of two labs write at once
+
+	driftMu sync.RWMutex
 }
 
 var sealLabRules = fmt.Sprintf(`create table inet %[1]s

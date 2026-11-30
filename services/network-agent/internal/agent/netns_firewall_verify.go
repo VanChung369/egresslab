@@ -202,12 +202,12 @@ func (f *LabFirewall) recordLocked(ctx context.Context, name, script string) err
 
 	fingerprint, err := f.readbackLocked(ctx, name)
 	if err != nil {
-		f.drifted[name] = true
+		f.markDrifted(name)
 		return fmt.Errorf("%w: %w", ErrFirewallDrift, err)
 	}
 
 	f.baseline[name] = fingerprint
-	delete(f.drifted, name)
+	f.clearDrift(name)
 
 	return nil
 }
@@ -215,7 +215,7 @@ func (f *LabFirewall) recordLocked(ctx context.Context, name, script string) err
 // verifyLocked re-reads the kernel ruleset and compares it with the baseline captured after the
 // last change made by this session. Any difference marks the namespace drifted.
 func (f *LabFirewall) verifyLocked(ctx context.Context, name string) error {
-	if f.drifted[name] {
+	if f.isDrifted(name) {
 		return fmt.Errorf("%w in %s; call Reconcile before opening traffic", ErrFirewallDrift, name)
 	}
 
@@ -225,12 +225,12 @@ func (f *LabFirewall) verifyLocked(ctx context.Context, name string) error {
 
 	fingerprint, err := f.readbackLocked(ctx, name)
 	if err != nil {
-		f.drifted[name] = true
+		f.markDrifted(name)
 		return fmt.Errorf("%w in %s: %w", ErrFirewallDrift, name, err)
 	}
 
 	if fingerprint != f.baseline[name] {
-		f.drifted[name] = true
+		f.markDrifted(name)
 		return fmt.Errorf("%w in %s: rules were changed outside this session", ErrFirewallDrift, name)
 	}
 
@@ -295,18 +295,18 @@ func (f *LabFirewall) Reconcile(ctx context.Context, name string) error {
 	}
 
 	if f.list == nil {
-		delete(f.drifted, name)
+		f.clearDrift(name)
 		return nil
 	}
 
 	fingerprint, err := f.readbackLocked(ctx, name)
 	if err != nil {
-		f.drifted[name] = true
+		f.markDrifted(name)
 		return fmt.Errorf("%w after reconcile: %w", ErrFirewallDrift, err)
 	}
 
 	f.baseline[name] = fingerprint
-	delete(f.drifted, name)
+	f.clearDrift(name)
 
 	return nil
 }

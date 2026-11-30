@@ -176,5 +176,5 @@ func (b *SealedLabBackend) forgetFirewallLocked(name string) {
 	delete(b.firewall.sealed, name)
 	delete(b.firewall.applied, name)
 	delete(b.firewall.baseline, name)
-	delete(b.firewall.drifted, name)
+	b.firewall.clearDrift(name)
 }

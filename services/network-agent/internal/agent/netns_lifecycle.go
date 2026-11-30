@@ -36,7 +36,12 @@ type labNameGenerator func() (string, error)
 type netNSExists func(name string) (bool, error)
 
 type NetNSLabManager struct {
-	mu       sync.Mutex
+	// Write: topology changes. Read: traffic windows, which only read the topology.
+	mu sync.RWMutex
+
+	windowMu sync.Mutex
+	windows  map[string]struct{} // namespaces with a traffic window open
+
 	run      netNSCommand
 	makeName labNameGenerator
 	exists   netNSExists

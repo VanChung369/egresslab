@@ -28,6 +28,10 @@ var (
 
 	// ErrTrafficGateTooLate: too little health is left to open the gate. Nothing was written.
 	ErrTrafficGateTooLate = errors.New("too little monitoring health left to open the traffic gate")
+
+	// ErrTrafficGateBusy: the namespace has a window open, or the topology is changing. Nothing was
+	// checked or written, and the tunnel is not at fault.
+	ErrTrafficGateBusy = errors.New("managed traffic namespace or topology is busy")
 )
 
 // managedTrafficRules opens the data-plane gate as one nft transaction: a one-element set holding
@@ -154,8 +158,8 @@ func (f *LabFirewall) closeTrafficGateLocked(ctx context.Context, namespace stri
 // withTrafficGateLocked opens the gate for uid only while healthUntil leaves the whole kernel
 // timeout and the close budget, runs run within the element's lifetime, and always closes the gate
 // with its own context. The gate is never recorded as a session script or baseline, so a Reconcile cannot
-// bring it back; an unconfirmed close marks the namespace drifted. The caller must hold manager.mu;
-// run must not take it.
+// bring it back; an unconfirmed close marks the namespace drifted. The caller must hold manager.mu,
+// or its read lock with the namespace's window; run must not take it.
 func (f *LabFirewall) withTrafficGateLocked(
 	ctx context.Context,
 	namespace string,
@@ -191,7 +195,7 @@ func (f *LabFirewall) withTrafficGateLocked(
 		defer cancel()
 
 		if err := f.closeTrafficGateLocked(cleanupCtx, namespace, uid); err != nil {
-			f.drifted[namespace] = true
+			f.markDrifted(namespace)
 			resultErr = errors.Join(resultErr, ErrTrafficGate, err)
 		}
 	}()
@@ -241,8 +245,21 @@ func (b *ManagedTunnelBackend) WithTrafficWindow(
 	healthUntil time.Time,
 	run func(context.Context) error,
 ) error {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
+	if !labNamePattern.MatchString(namespace) {
+		return ErrManagedTunnelUncertain
+	}
+
+	// Windows of different namespaces overlap; everything below reads the topology and writes only
+	// the drift state, which has its own lock.
+	release, acquired := b.sealed.manager.tryLockTrafficNamespace(namespace)
+	if !acquired {
+		return ErrTrafficGateBusy
+	}
+	defer release()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	t := b.tunnels[namespace]
 

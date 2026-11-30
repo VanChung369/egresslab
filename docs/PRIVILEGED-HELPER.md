@@ -1067,7 +1067,9 @@ Known gaps:
     path checks it. Since Step 40.2.3 a release holds back only its own reservation binding: its
     plane, queue, dials, traffic windows and monitor check, not another reservation's. Since Step
     40.2.4 the monitor checks each attempt under its profile's guard, then `LabLifecycle.mu`, and
-    since Step 40.2.5 so do traffic windows, releases and plane creation.
+    since Step 40.2.5 so do traffic windows, releases and plane creation. Since Step 40.2.6A the
+    backend lets two namespaces' traffic windows overlap (the manager's read lock and one window per
+    namespace); topology changes still take its write lock.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
