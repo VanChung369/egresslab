@@ -1056,7 +1056,10 @@ Known gaps:
   - locks finer than `manager.mu` and `LabLifecycle.mu`. Since Step 40.2.1 the lifecycle's
     operations (create, connect, verify, disconnect, delete, probes, candidate, lease preparation)
     first take a guard for their profile, without waiting, then `LabLifecycle.mu`, which still
-    serializes everything.
+    serializes everything. Since Step 40.2.2A the candidate retirement records, shared by every
+    profile, have their own lock, taken after `LabLifecycle.mu` and never across a kernel
+    operation; readers get copies, and a binding is refused if the record changed since it was
+    checked.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

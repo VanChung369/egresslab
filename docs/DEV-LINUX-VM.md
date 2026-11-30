@@ -2225,6 +2225,34 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Candidate retirement records under their own lock (Step 40.2.2A, 2026-11-30)
+
+The first of the shared states moved out from under `LabLifecycle.mu`: the candidate retirement records, on which a release's proof rests. `LabLifecycle.mu` still serializes every operation, so nothing changes at runtime; the new lock is what will keep the records consistent once it does not.
+- **`retirementMu`** (an `RWMutex`) guards `candidateRetirements`.
+  - Only `candidate_retirement_store.go` touches the map; `git grep` finds no other production access.
+  - It is never held across a kernel or network operation. It is taken after `LabLifecycle.mu`, never before it, and the store's methods never take `LabLifecycle.mu`.
+- **The store:**
+  - `registerCandidateRetirement` checks the nonce and the capacity again and inserts, in one step under the write lock; `canRegisterCandidateRetirement` is the read-only check that comes before the capability is consumed.
+  - `candidateRetirementSnapshot` returns a copy, so a reader cannot change a stored record.
+  - `bindCandidateRetirement` works like a compare-and-swap. It binds only if the stored record still equals the copy its caller checked, and refuses a changed one rather than overwrite it. It also refuses a binding to another reservation. For a lease preparation it also needs an unretired record not prepared yet, and records the preparation nonce.
+  - `candidateRetirementConfirmed` reads the stored record now: retired, for this candidate, bound to this authority and reservation.
+  - `markCandidateGenerationRetiredLocked` moved here and takes the write lock. It is still called only after a confirmed cleanup.
+- **Callers:**
+  - The candidate reservation checks through `canRegisterCandidateRetirement` and records through `registerCandidateRetirement`.
+  - The lease preparation checks a copy. After the capability is consumed, it drops the candidate first and then binds; a refused bind returns `STATE_UNCERTAIN`, with the candidate already gone for good.
+  - The revocation checks a copy and binds after the capability is consumed. Its cleanup runs with `retirementMu` free, since the cleanup marks the generation retired, and the receipt rests on `candidateRetirementConfirmed`, not on the copy taken before the cleanup.
+- **Tests** (`candidate_retirement_store_test.go`):
+  - the guide's four: a copy cannot change the record; 32 goroutines registering one nonce, one accepted; 32 goroutines for the last free slot, one accepted and the rest `LAB_LIMIT`; a stale copy refused, and a proof that names neither another reservation nor lets a retired candidate be prepared;
+  - added: a current copy cannot move the binding to another reservation; confirmation is false before the cleanup and for another candidate; a preparation checked before a revocation bound the same reservation is refused and records nothing, and a candidate is not prepared twice.
+- **Mutations, 19, all caught:**
+  - in the store: a shared copy; registration without the admission, the nonce check or the capacity; a bind without the comparison, the binding check, the retirement check or the single preparation, or not recording the nonce; a confirmation without the retirement, the reservation or the candidate; marking any generation or any lab;
+  - in the callers: the revocation deciding on its copy, or not binding; the preparation not binding; the candidate check skipping the store, or nothing recorded.
+  - The binding check survived the guide's tests: the callers check the binding first, and the comparison keeps it unchanged. The added test pins it in the store itself.
+- **Runs:**
+  - macOS: `TestRetirementStore` 100 runs under `-race`, `go test -race` for `helperipc`, `go test ./...`, and `go vet` for Windows, Linux and macOS;
+  - Lima: `go vet`, `go test ./...`, `TestRetirementStore` 100 runs under `-race`, the profile lock, cross-profile, revocation and candidate tests 20 runs under `-race`, and `-race` for the whole module.
+- Codex could not review it: the configured model is refused for this account.
+
 ### Profile operation locks (Step 40.2.1, 2026-11-30)
 
 The first step towards locks per profile. The lifecycle mutex stays, so the current invariants hold; nothing runs concurrently yet.

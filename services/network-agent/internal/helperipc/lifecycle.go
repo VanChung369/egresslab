@@ -141,7 +141,9 @@ type LabLifecycle struct {
 
 	tunnelStates profileTunnelRegistry
 
-	// Kept apart from the tunnel's expiring authorization, for this helper epoch.
+	// Kept apart from the tunnel's expiring authorization, for this helper epoch, and shared by every
+	// profile: only candidate_retirement_store.go touches the map, under retirementMu.
+	retirementMu         sync.RWMutex
 	candidateRetirements map[string]*candidateRetirementRecord // by candidate reservation nonce
 
 	logf func(format string, args ...any) // nil: log.Printf

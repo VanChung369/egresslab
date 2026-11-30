@@ -161,7 +161,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabAuthorization
 	}
 
-	record := l.candidateRetirements[candidate.info.ReservationNonce]
+	record := l.candidateRetirementSnapshot(candidate.info.ReservationNonce)
 	if record == nil || record.retired || record.candidate != candidate.info ||
 		!record.bindingMatches(requested.AuthorityID, requested.ReservationID) {
 		return PreparedLeaseInfo{}, errLabUncertain
@@ -203,13 +203,15 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
 	}
 
-	// Bound on acceptance, so a failed verification or a lost receipt still names the reservation.
-	record.bind(expected.AuthorityID, expected.ReservationID)
-	record.preparationNonce = nonce
-
 	// The consumption point: from here, no failure or timeout restores the candidate.
 	state.localCandidate = nil
 	state.verifiedEvidence = nil
+
+	// Bound on acceptance, so a failed verification or a lost receipt still names the reservation;
+	// refused if the record changed since it was checked.
+	if err := l.bindCandidateRetirement(record, expected.AuthorityID, expected.ReservationID, nonce); err != nil {
+		return PreparedLeaseInfo{}, err
+	}
 
 	verifyCtx, cancel := context.WithDeadline(ctx, candidate.evidence.expiresAt)
 	defer cancel()

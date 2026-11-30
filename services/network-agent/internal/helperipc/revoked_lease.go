@@ -31,15 +31,7 @@ func (l *LabLifecycle) canTrackCandidateLocked(state *profileTunnelState, genera
 		return errLabUncertain
 	}
 
-	if _, exists := l.candidateRetirements[nonce]; exists {
-		return errLabAuthorization
-	}
-
-	if len(l.candidateRetirements) >= maxCandidateRetirements {
-		return fmt.Errorf("%w: candidate retirement records", errLabLimit)
-	}
-
-	return nil
+	return l.canRegisterCandidateRetirement(nonce)
 }
 
 // The caller must hold l.mu.
@@ -62,11 +54,11 @@ func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
 		return err
 	}
 
-	if l.candidateRetirements == nil {
-		l.candidateRetirements = make(map[string]*candidateRetirementRecord)
+	// The insert checks the nonce and the capacity again, under the store's own lock.
+	if err := l.registerCandidateRetirement(candidate); err != nil {
+		return err
 	}
 
-	l.candidateRetirements[candidate.ReservationNonce] = &candidateRetirementRecord{candidate: candidate}
 	state.candidateGeneration = candidate.TunnelGeneration
 
 	return nil
@@ -110,17 +102,6 @@ func (l *LabLifecycle) currentGenerationLocked(lab LabInfo) (string, error) {
 	}
 
 	return current, err
-}
-
-// The caller must hold l.mu.
-func (l *LabLifecycle) markCandidateGenerationRetiredLocked(lab LabInfo, generation string) {
-	for _, record := range l.candidateRetirements {
-		c := record.candidate
-
-		if c.ProfileID == lab.ProfileID && c.Namespace == lab.Namespace && c.TunnelGeneration == generation {
-			record.retired = true
-		}
-	}
 }
 
 // RevokedLeaseInfo confirms the retirement of exactly one candidate-bearing managed tunnel
@@ -229,8 +210,9 @@ func (l *LabLifecycle) revokeEgressLease(
 
 	requested := *req.Intent
 
-	// A helper restart loses the records; a missing one never implies retirement.
-	record := l.candidateRetirements[requested.ReservationNonce]
+	// A helper restart loses the records; a missing one never implies retirement. A copy: the
+	// cleanup below may retire the stored one.
+	record := l.candidateRetirementSnapshot(requested.ReservationNonce)
 	if record == nil {
 		return RevokedLeaseInfo{}, errLabAuthorization
 	}
@@ -308,13 +290,20 @@ func (l *LabLifecycle) revokeEgressLease(
 		return RevokedLeaseInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
 	}
 
-	record.bind(expected.AuthorityID, expected.ReservationID)
+	if err := l.bindCandidateRetirement(record, expected.AuthorityID, expected.ReservationID, ""); err != nil {
+		return RevokedLeaseInfo{}, err
+	}
+
+	confirmed := func() bool {
+		return l.candidateRetirementConfirmed(candidate, expected.AuthorityID, expected.ReservationID)
+	}
 
 	// The receipt rests on the confirmed retirement alone: a sealed lab failing its check afterwards,
 	// or the operation running out of time there, leaves the lab faulted but does not withhold it.
+	// retirementMu is free here: the cleanup takes it to mark the generation retired.
 	if !record.retired {
 		if _, err := l.disconnectTunnelLocked(ctx, lab); err != nil {
-			if !record.retired {
+			if !confirmed() {
 				return RevokedLeaseInfo{}, fmt.Errorf("%w: revoke managed generation: %w", errLabUncertain, err)
 			}
 
@@ -322,7 +311,7 @@ func (l *LabLifecycle) revokeEgressLease(
 		}
 	}
 
-	if !record.retired {
+	if !confirmed() {
 		return RevokedLeaseInfo{}, errLabUncertain
 	}
 
