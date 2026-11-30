@@ -123,11 +123,11 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	}
 	defer releaseOperation()
 
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return CandidateInfo{}, errLabUnavailable
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return CandidateInfo{}, errLabUncertain
 	}
 

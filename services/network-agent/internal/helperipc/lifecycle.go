@@ -130,9 +130,7 @@ type LabLifecycle struct {
 	backend LabBackend
 	labs    labRegistry
 
-	blockCreation bool            // kernel state uncertain; cleared only by a helper restart
-	contained     map[string]bool // profiles whose tunnel ownership was inconsistent; never cleaned up
-	closed        bool
+	safety lifecycleSafety
 
 	tunnels          TunnelBackend                // nil unless the managed tunnel is enabled
 	probes           ProbeTunnelBackend           // nil unless the single-source probe is enabled
@@ -241,13 +239,22 @@ func (r *labRegistry) snapshot(onlySettled bool) ([]LabInfo, error) {
 }
 
 func (l *LabLifecycle) snapshot() ([]LabInfo, error) {
-	if l == nil {
+	if l == nil || l.safety.isClosed() {
 		return nil, errLabUnavailable
 	}
 
 	if l.mu.TryLock() {
 		defer l.mu.Unlock()
+
+		if l.safety.isClosed() {
+			return nil, errLabUnavailable
+		}
+
 		return l.labs.snapshot(false)
+	}
+
+	if l.safety.isClosed() {
+		return nil, errLabUnavailable
 	}
 
 	return l.labs.snapshot(true)
@@ -304,7 +311,7 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	}
 	defer releaseOperation()
 
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return LabInfo{}, errLabUnavailable
 	}
 
@@ -365,7 +372,7 @@ func (l *LabLifecycle) createLocked(
 		return LabInfo{}, errLabAuthorization
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return LabInfo{}, errLabUncertain
 	}
 
@@ -392,12 +399,12 @@ func (l *LabLifecycle) createLocked(
 
 	name, err := l.backend.Create(ctx)
 	if err != nil {
-		l.blockCreation = true
+		l.safety.blockNewCreation()
 		return LabInfo{}, fmt.Errorf("%w: create namespace: %w", errLabUncertain, err)
 	}
 
 	if !helperauth.ValidLabNamespace(name) {
-		l.blockCreation = true
+		l.safety.blockNewCreation()
 		return LabInfo{}, fmt.Errorf("%w: backend returned an invalid namespace", errLabUncertain)
 	}
 
@@ -416,7 +423,7 @@ func (l *LabLifecycle) createLocked(
 			return LabInfo{}, fmt.Errorf("seal namespace %s (rolled back): %w", name, err)
 		}
 
-		l.blockCreation = true
+		l.safety.blockNewCreation()
 
 		return LabInfo{}, errors.Join(fmt.Errorf("%w: seal namespace %s: %w", errLabUncertain, name, err), cleanupErr)
 	}
@@ -473,10 +480,12 @@ func (l *LabLifecycle) Close() error {
 		return nil
 	}
 
+	// Before waiting for the lock: from here, nothing new is authorized.
+	l.safety.beginShutdown()
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.closed = true
 	l.labs.close()
 	l.invalidateAllAuthorizationLocked()
 
@@ -505,15 +514,9 @@ func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
 // failTunnelOwnershipLocked contains inconsistent shared ownership: no namespace is cleaned up, and
 // nothing is created until a restart. The caller must hold l.mu.
 func (l *LabLifecycle) failTunnelOwnershipLocked(lab LabInfo) error {
-	l.blockCreation = true
-	l.invalidateAllAuthorizationLocked()
-
 	// Sticky: a retry would find the lab faulted and take it for one without a tunnel.
-	if l.contained == nil {
-		l.contained = make(map[string]bool)
-	}
-
-	l.contained[lab.ProfileID] = true
+	l.safety.containProfiles(lab.ProfileID)
+	l.invalidateAllAuthorizationLocked()
 
 	lab.State = LabFaulted
 	l.labs.set(lab.ProfileID, lab)

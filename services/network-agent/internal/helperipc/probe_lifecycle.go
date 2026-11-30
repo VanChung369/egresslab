@@ -128,11 +128,11 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 	}
 	defer releaseOperation()
 
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return ProbeInfo{}, errLabUnavailable
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return ProbeInfo{}, errLabUncertain
 	}
 

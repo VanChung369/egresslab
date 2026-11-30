@@ -229,7 +229,7 @@ func TestLabLifecycleRollsBackSealFailure(t *testing.T) {
 		t.Fatal("seal failure accepted")
 	}
 
-	if backend.deleted != 1 || labs.labs.count() != 0 || labs.blockCreation {
+	if backend.deleted != 1 || labs.labs.count() != 0 || labs.safety.creationBlocked() {
 		t.Fatal("creation was not rolled back")
 	}
 }
@@ -244,7 +244,7 @@ func TestLabLifecycleRetainsFailedRollback(t *testing.T) {
 	}
 
 	lab := labs.labs.peek(lifecycleProfile)
-	if lab.State != LabFaulted || !labs.blockCreation {
+	if lab.State != LabFaulted || !labs.safety.creationBlocked() {
 		t.Fatal("failed resource was forgotten")
 	}
 

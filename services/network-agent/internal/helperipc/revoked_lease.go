@@ -179,6 +179,10 @@ func (l *LabLifecycle) revokeEgressLease(
 		return RevokedLeaseInfo{}, errLabAuthorization
 	}
 
+	if l.safety.isClosed() {
+		return RevokedLeaseInfo{}, errLabUnavailable
+	}
+
 	// An authorized release preempts the running proxy streams; they close before the generation
 	// retires. The capability is only checked here; it is consumed below.
 	if !l.lockPreemptingProxyStreams(ctx, *req.Intent, v.Check(*req.Capability, *req.Intent) == nil) {
@@ -204,7 +208,7 @@ func (l *LabLifecycle) revokeEgressLease(
 	}()
 
 	// blockCreation does not apply: this removes resources, for exactly their owner.
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return RevokedLeaseInfo{}, errLabUnavailable
 	}
 

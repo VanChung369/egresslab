@@ -27,7 +27,7 @@ func TestProfileCleanupMissingRegistryRefusesDelete(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 
-	if f.backend.deleted != 0 || f.tunnels.cleanups != 0 || r.publishedSingle() != state || !f.labs.blockCreation {
+	if f.backend.deleted != 0 || f.tunnels.cleanups != 0 || r.publishedSingle() != state || !f.labs.safety.creationBlocked() {
 		t.Fatal("inconsistent ownership reached a cleanup, or was not contained")
 	}
 
@@ -54,7 +54,7 @@ func TestProfileCleanupOtherLabPreservesState(t *testing.T) {
 	}
 
 	if f.labs.tunnelStates.publishedSingle() != state || state.localCandidate != candidate || f.tunnels.cleanups != 0 ||
-		f.labs.blockCreation {
+		f.labs.safety.creationBlocked() {
 		t.Fatal("deleting another lab touched the tunnel")
 	}
 }
@@ -186,7 +186,7 @@ func TestProfileVerifyMissingRegistryContains(t *testing.T) {
 	f.labs.tunnelStates.dropForTest(lab.ProfileID)
 
 	if _, err := f.execute(existingLabRequest(OpVerifyLab, lab)); !errors.Is(err, errLabUncertain) ||
-		f.tunnels.verifies != 0 || f.tunnels.cleanups != 0 || !f.labs.blockCreation {
+		f.tunnels.verifies != 0 || f.tunnels.cleanups != 0 || !f.labs.safety.creationBlocked() {
 		t.Fatalf("verify without a registry entry: %v", err)
 	}
 }
@@ -205,7 +205,7 @@ func TestProfileCleanupRefusesInconsistentRegistries(t *testing.T) {
 		r.published.Store(nil)
 
 		if _, err := f.execute(existingLabRequest(OpDeleteLab, lab)); !errors.Is(err, errLabUncertain) ||
-			f.backend.deleted != 0 || !f.labs.blockCreation {
+			f.backend.deleted != 0 || !f.labs.safety.creationBlocked() {
 			t.Fatalf("delete of a configured lab without state: %v", err)
 		}
 
@@ -235,7 +235,7 @@ func TestProfileCleanupRefusesInconsistentRegistries(t *testing.T) {
 
 		// Even another lab, with no tunnel of its own, is not deleted beside that.
 		if _, err := f.execute(existingLabRequest(OpDeleteLab, other)); !errors.Is(err, errLabUncertain) ||
-			f.backend.deleted != 0 || !f.labs.blockCreation {
+			f.backend.deleted != 0 || !f.labs.safety.creationBlocked() {
 			t.Fatalf("delete beside an unpublished registered state: %v", err)
 		}
 
@@ -366,7 +366,7 @@ func TestProfileVerifyRefusesAnOrphanEntry(t *testing.T) {
 	f.labs.tunnelStates.setForTest(tunnelTestProfile, &profileTunnelState{tunnelProfile: tunnelTestProfile})
 
 	if _, err := f.execute(existingLabRequest(OpVerifyLab, lab)); !errors.Is(err, errLabUncertain) ||
-		f.tunnels.verifies != 0 || !f.labs.blockCreation {
+		f.tunnels.verifies != 0 || !f.labs.safety.creationBlocked() {
 		t.Fatalf("verify beside an orphan entry: %v", err)
 	}
 }

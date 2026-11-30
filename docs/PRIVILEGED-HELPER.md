@@ -1061,7 +1061,10 @@ Known gaps:
     operation; readers get copies, and a binding is refused if the record changed since it was
     checked. Since Step 40.2.2B the tunnel registry's membership has its own read-write lock,
     never held across a kernel operation; callers get a list of their own instead of the map. The
-    attempts' fields still need `LabLifecycle.mu`.
+    attempts' fields still need `LabLifecycle.mu`. Since Step 40.2.2C shutdown, the creation block
+    and containment live in a safety state of their own, one-way for the helper's lifetime;
+    `Close` marks the helper closed before it waits for the lifecycle lock, and the proxy fast
+    path checks it.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

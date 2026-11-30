@@ -127,7 +127,7 @@ func TestProfileMonitorContainsOwnershipMismatch(t *testing.T) {
 		t.Fatalf("the monitor acted on inconsistent ownership: %v", err)
 	}
 
-	if !f.labs.blockCreation || !f.labs.contained[f.lab.ProfileID] || state.preparedLease != nil || plane.ctx.Err() == nil {
+	if !f.labs.safety.creationBlocked() || !f.labs.safety.isContained(f.lab.ProfileID) || state.preparedLease != nil || plane.ctx.Err() == nil {
 		t.Fatal("inconsistent ownership not contained")
 	}
 
@@ -152,7 +152,7 @@ func TestProfileTrafficWindowContainsOwnershipMismatch(t *testing.T) {
 	})
 
 	if !errors.Is(err, errLabUncertain) || windows.opened != 0 || windows.cleanups != 0 ||
-		!f.labs.contained[f.lab.ProfileID] || state.preparedLease != nil {
+		!f.labs.safety.isContained(f.lab.ProfileID) || state.preparedLease != nil {
 		t.Fatalf("the gate on inconsistent ownership: %v", err)
 	}
 }
@@ -189,7 +189,7 @@ func TestProfileMonitorRefusesALeaseMismatch(t *testing.T) {
 				t.Fatalf("the monitor on a mismatched lease: %v", err)
 			}
 
-			if !f.labs.blockCreation || len(f.labs.contained) != 0 || state.preparedLease != nil || plane.ctx.Err() == nil {
+			if !f.labs.safety.creationBlocked() || f.labs.safety.containedCountForTest() != 0 || state.preparedLease != nil || plane.ctx.Err() == nil {
 				t.Fatal("a mismatched lease kept its authorization, or the lab was contained")
 			}
 

@@ -395,7 +395,7 @@ func TestRevokeSecondCandidateOfGeneration(t *testing.T) {
 // blockCreation stops new resources, not the removal of a tunnel by its owner.
 func TestRevokeWhileCreationBlocked(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
-	f.labs.blockCreation = true
+	f.labs.safety.blockNewCreation()
 
 	if result, err := runRevokeLease(f, revokeRequest(t, f, preparation)); err != nil || !result.GenerationRetired {
 		t.Fatalf("revocation refused while creation is blocked: %v", err)

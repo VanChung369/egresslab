@@ -75,7 +75,7 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 	l.labs.settle(true)
 	defer l.labs.settle(false)
 
-	if l.closed {
+	if l.safety.isClosed() {
 		return errLabAuthorization
 	}
 
@@ -128,7 +128,7 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		return errLabAuthorization
 	}
 
-	if l.blockCreation || lab.State != LabTunnelConfigured || !p.info.valid() {
+	if l.safety.creationBlocked() || lab.State != LabTunnelConfigured || !p.info.valid() {
 		return l.faultMonitoredTunnelLocked(lab, errLabUncertain)
 	}
 

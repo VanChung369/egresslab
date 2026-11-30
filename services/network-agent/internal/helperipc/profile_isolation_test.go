@@ -230,7 +230,7 @@ func TestCrossProfileIsolationLifecycle(t *testing.T) {
 	}
 
 	if backend.calls != calls || backend.cleanups != cleanups || backend.verifies != verifies || backend.opened != 0 ||
-		f.labs.blockCreation {
+		f.labs.safety.creationBlocked() {
 		t.Fatal("A's late operations reached B's tunnel")
 	}
 

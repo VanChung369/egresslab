@@ -2225,6 +2225,52 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Shared shutdown and containment (Step 40.2.2C, 2026-11-30)
+
+The helper-wide safety state left `LabLifecycle.mu`. `blockCreation`, `contained` and `closed` became `lifecycleSafety`, with a read-write lock of its own.
+- **The three states:**
+  - closed: no new operation;
+  - creation blocked: no new resource or authorization, while a valid cleanup or release still runs;
+  - profile contained: its ownership cannot be proven, so its namespace is never cleaned up.
+- **Lifetime.** Every transition is one-way for the helper's lifetime, and production has no reset. Containing profiles also blocks creation, even with no profile named. The lock is never held across other work.
+- **Shutdown.** `Close` marks the helper closed before it waits for `LabLifecycle.mu`, so new authorization stops while an accepted operation finishes. Then it invalidates every authorization and cleans up what it owns, as before. `snapshot` (`ListLabs`) answers `RUNTIME_UNAVAILABLE` once the helper is closed, on both its locked and busy paths. The lab registry's own `closed` stays as it was.
+- **Proxy.**
+  - The fast path takes no lifecycle lock, so it now checks `allowsAuthorization` (neither closed nor blocked) in each round, and refuses before the queue.
+  - The locked join and the authorization before each dial keep their checks.
+  - A request that passed just before shutdown can still enter a queue, so this is not yet a full shutdown barrier for several profiles.
+- **Revocation.** A closed helper refuses it before the preemption, so no stream is cancelled for a release that cannot run; the check after the lock stays. A creation block never refuses a release.
+- **Unchanged:** the order of checks and every error code. A lease mismatch only blocks creation and keeps the attempt's cleanup open. Inconsistent ownership contains every lab's profile.
+- The old fields have no direct access left in production code. The tests go through setters that exist only in test files.
+- **Tests** (`lifecycle_safety_test.go`, and two in `profile_proxy_linux_test.go`):
+  - the guide's eight:
+    - the transitions and the containment scope;
+    - 32 goroutines containing and closing;
+    - shutdown published while an operation holds the lock: no authorization, `ListLabs` unavailable, no cleanup until the operation ends, then everything deleted and new operations refused;
+    - containment keeping its attempt and refusing the delete, with no retirement proof;
+    - a release allowed while creation is blocked;
+    - the policy read refused once closed;
+    - the proxy fast path refusing a closed or blocked helper before the queue;
+  - added:
+    - shutdown alone not blocking creation, and containment of no profile still blocking it;
+    - a closed helper refusing a release before the preemption, with the plane left running while another operation holds the lock;
+    - the locked join and the dial authorization refusing a closed or blocked helper (Linux).
+- **Mutations, 15, all caught or shown equivalent:**
+  - caught on macOS:
+    - `Close` closing after the lock;
+    - containment without the block or without its profiles;
+    - authorization ignoring the block or the shutdown;
+    - the prepared-ownership containment naming no profile;
+    - an ownership failure that only blocks;
+    - a lease mismatch that contains;
+    - the revocation without its early check, or refusing while creation is blocked;
+    - a cleanup ignoring containment;
+  - caught on Linux: the fast path, the locked join and the dial authorization without their checks. The last two survived the guide's tests; the added Linux test catches them.
+  - Equivalent: removing the first `closed` check of `snapshot`. The busy path checks again; removing both checks is caught.
+- **Runs:**
+  - macOS: `TestLifecycleSafety` 100 runs under `-race`; `go test -race` for `helperipc`; the guide's regression set (`TestProfile|TestCrossProfile|TestRetirementStore|TestLabLifecycle`) 20 runs under `-race`; `go test ./...`; `go vet` for Windows, Linux and macOS;
+  - Lima: `go vet`, `go test ./...`, `TestLifecycleSafety` 100 runs under `-race`, the regression set 20 runs under `-race`, `-race` for `helperipc` and for the whole module.
+- Codex could not review it: the configured model is refused for this account.
+
 ### Tunnel registry under its own lock (Step 40.2.2B, 2026-11-30)
 
 The registry's membership has its own lock now. The states' fields (evidence, candidate, lease, generation) still need `LabLifecycle.mu`, which still serializes every operation.

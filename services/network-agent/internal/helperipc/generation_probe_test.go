@@ -505,10 +505,10 @@ func TestReadMultiProbeTargetRefusals(t *testing.T) {
 		code        string
 	}{
 		"busy": {setup: func() { f.labs.mu.Lock() }, undo: func() { f.labs.mu.Unlock() }, code: CodeLabBusy},
-		"closed": {setup: func() { f.labs.closed = true }, undo: func() { f.labs.closed = false },
+		"closed": {setup: func() { f.labs.safety.setClosedForTest(true) }, undo: func() { f.labs.safety.setClosedForTest(false) },
 			code: CodeRuntimeUnavailable},
 		"cancelled": {cancelled: true, code: CodeRuntimeUnavailable},
-		"kernel uncertain": {setup: func() { f.labs.blockCreation = true }, undo: func() { f.labs.blockCreation = false },
+		"kernel uncertain": {setup: func() { f.labs.safety.blockNewCreation() }, undo: func() { f.labs.safety.setBlockedForTest(false) },
 			code: CodeStateUncertain},
 		"sealed lab":  {setup: setState(LabSealed), undo: setState(LabTunnelConfigured), code: CodeInvalidRequest},
 		"faulted lab": {setup: setState(LabFaulted), undo: setState(LabTunnelConfigured), code: CodeLabFaulted},

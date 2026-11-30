@@ -252,11 +252,11 @@ func (l *LabLifecycle) executeMultiProbe(
 	}
 	defer releaseOperation()
 
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return MultiProbeInfo{}, errLabUnavailable
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return MultiProbeInfo{}, errLabUncertain
 	}
 

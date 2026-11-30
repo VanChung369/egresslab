@@ -86,7 +86,7 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, pl
 		return netip.AddrPort{}, errLabAuthorization
 	}
 
-	if l.closed || l.blockCreation || state.proxyPlane.Load() != plane || plane.ctx.Err() != nil ||
+	if !l.safety.allowsAuthorization() || state.proxyPlane.Load() != plane || plane.ctx.Err() != nil ||
 		plane.uid != k.uid || !plane.matchesProxyIntent(*req.Intent) {
 		return netip.AddrPort{}, errLabAuthorization
 	}
@@ -134,6 +134,11 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	for {
 		if ctx.Err() != nil || r.ctx.Err() != nil {
 			return nil, errLabBusy
+		}
+
+		// The fast path takes no lifecycle lock.
+		if !l.safety.allowsAuthorization() {
+			return nil, errLabAuthorization
 		}
 
 		// Without the lock, from one snapshot: the published plane's binding is immutable. Before the
@@ -212,7 +217,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		return nil, nil, false, errLabBusy
 	}
 
-	if l.closed || l.blockCreation {
+	if !l.safety.allowsAuthorization() {
 		return nil, nil, false, errLabAuthorization
 	}
 

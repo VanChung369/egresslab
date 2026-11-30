@@ -81,7 +81,7 @@ func TestProfileMonitorRejectsRetiredAttempt(t *testing.T) {
 	f.labs.mu.Unlock()
 
 	if err != nil || renewed != nil || backend.calls != calls || backend.cleanups != 0 || p.monitor != before ||
-		f.labs.blockCreation {
+		f.labs.safety.creationBlocked() {
 		t.Fatalf("an older attempt's check touched the registered one: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func TestProfileMonitorContainsDivergenceWithoutLease(t *testing.T) {
 	}})
 
 	if err := f.labs.monitorPreparedOnce(context.Background()); !errors.Is(err, errLabUncertain) ||
-		!f.labs.blockCreation || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
+		!f.labs.safety.creationBlocked() || f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
 		t.Fatalf("a diverged registry was not contained: %v", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestProfileTrafficWindowContainsDivergence(t *testing.T) {
 			err = f.labs.WithPreparedTrafficWindow(context.Background(), result.ReservationID, 1001, run)
 		}
 
-		if !errors.Is(err, errLabUncertain) || called || windows.opened != 0 || !f.labs.blockCreation ||
+		if !errors.Is(err, errLabUncertain) || called || windows.opened != 0 || !f.labs.safety.creationBlocked() ||
 			state.preparedLease != nil || state.proxyPlane.Load() != nil {
 			t.Fatalf("keeper %v: a diverged registry opened a window: %v", keeper, err)
 		}
@@ -243,7 +243,7 @@ func TestProfileTrafficWindowContainsDivergenceWithoutLease(t *testing.T) {
 		return nil
 	})
 
-	if !errors.Is(err, errLabUncertain) || called || windows.opened != 0 || !f.labs.blockCreation {
+	if !errors.Is(err, errLabUncertain) || called || windows.opened != 0 || !f.labs.safety.creationBlocked() {
 		t.Fatalf("a diverged registry was only refused: %v", err)
 	}
 }

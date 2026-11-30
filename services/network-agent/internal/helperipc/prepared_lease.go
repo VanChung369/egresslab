@@ -114,11 +114,11 @@ func (l *LabLifecycle) prepareEgressLease(
 	}
 	defer releaseOperation()
 
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return PreparedLeaseInfo{}, errLabUnavailable
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 

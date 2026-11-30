@@ -191,7 +191,7 @@ func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
 // monitorPreparedLocked checks each registered attempt's prepared lease, one after the other; there
 // is still one at most. The first failure ends the pass. The caller holds l.mu.
 func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) ([]PreparedLeaseInfo, error) {
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return nil, nil
 	}
 
@@ -226,7 +226,7 @@ func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) ([]PreparedLea
 
 // monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu.
 func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *profileTunnelState) (*PreparedLeaseInfo, error) {
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return nil, nil
 	}
 
@@ -257,7 +257,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		return nil, l.faultMonitoredTunnelLocked(lab, err)
 	}
 
-	if l.blockCreation || lab.State != LabTunnelConfigured || l.generationProbes == nil || l.multiProbes == nil ||
+	if l.safety.creationBlocked() || lab.State != LabTunnelConfigured || l.generationProbes == nil || l.multiProbes == nil ||
 		!p.info.valid() {
 		return fail(errLabUncertain)
 	}

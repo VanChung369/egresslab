@@ -173,7 +173,7 @@ func TestProfileProxyMalformedSnapshotContains(t *testing.T) {
 		t.Fatalf("a malformed snapshot: %v", err)
 	}
 
-	if !f.labs.blockCreation || state.preparedLease != nil || state.proxyPlane.Load() != nil {
+	if !f.labs.safety.creationBlocked() || state.preparedLease != nil || state.proxyPlane.Load() != nil {
 		t.Fatal("a malformed snapshot was not contained")
 	}
 }
@@ -279,7 +279,81 @@ func TestProfileProxyDivergenceWithoutLeaseContains(t *testing.T) {
 	_, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), req, 1001)
 	f.labs.mu.Unlock()
 
-	if !errors.Is(err, errLabUncertain) || created || !f.labs.blockCreation || state.proxyPlane.Load() != nil {
+	if !errors.Is(err, errLabUncertain) || created || !f.labs.safety.creationBlocked() || state.proxyPlane.Load() != nil {
 		t.Fatalf("a diverged registry was only refused: %v", err)
+	}
+}
+
+func TestLifecycleSafetyRefusesProxyFastPath(t *testing.T) {
+	for _, mode := range []string{"closed", "blocked"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, _, lease := newTrafficWindowFixture(t)
+
+			state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
+			plane := newPreparedTestPlane(t, state.preparedLease)
+			plane.uid = 1001
+			state.proxyPlane.Store(plane)
+			t.Cleanup(func() { plane.close(errLabAuthorization) })
+
+			k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+			r := profileProxyRequest(t, f, profileProxyBinding(t, lease))
+
+			switch mode {
+			case "closed":
+				f.labs.safety.beginShutdown()
+			case "blocked":
+				f.labs.safety.blockNewCreation()
+			}
+
+			// Held, so that only the lock-free path can answer.
+			f.labs.mu.Lock()
+			got, err := f.labs.joinProxyPlane(context.Background(), r, k)
+			f.labs.mu.Unlock()
+
+			if got != nil || !errors.Is(err, errLabAuthorization) {
+				t.Fatalf("unsafe admission: %v", err)
+			}
+
+			if !plane.idle() {
+				t.Fatal("an unsafe request entered the queue")
+			}
+		})
+	}
+}
+
+func TestLifecycleSafetyRefusesLockedProxyPaths(t *testing.T) {
+	for _, mode := range []string{"closed", "blocked"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, _, lease := newTrafficWindowFixture(t)
+
+			state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
+			binding := profileProxyBinding(t, lease)
+			k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+			join, dial := profileProxyRequest(t, f, binding), profileProxyRequest(t, f, binding)
+
+			plane := newPreparedTestPlane(t, state.preparedLease)
+			plane.uid = 1001
+
+			switch mode {
+			case "closed":
+				f.labs.safety.beginShutdown()
+			case "blocked":
+				f.labs.safety.blockNewCreation()
+			}
+
+			f.labs.mu.Lock()
+			defer f.labs.mu.Unlock()
+
+			if _, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), join, 1001); !errors.Is(err,
+				errLabAuthorization) || created || state.proxyPlane.Load() != nil {
+				t.Fatalf("an unsafe request created a plane: %v", err)
+			}
+
+			state.proxyPlane.Store(plane)
+
+			if _, err := f.labs.authorizeProxyRequestLocked(state, plane, dial.req, k); !errors.Is(err, errLabAuthorization) {
+				t.Fatalf("an unsafe request was authorized to dial: %v", err)
+			}
+		})
 	}
 }

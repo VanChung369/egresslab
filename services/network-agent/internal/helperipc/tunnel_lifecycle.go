@@ -48,7 +48,7 @@ func (l *LabLifecycle) connectTunnelLocked(
 		return LabInfo{}, errLabAuthorization
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return LabInfo{}, errLabUncertain
 	}
 
@@ -104,7 +104,7 @@ func (l *LabLifecycle) connectTunnelLocked(
 // cleanupStateLocked is the registry's, except that a contained lab stays inconsistent. The caller
 // must hold l.mu.
 func (l *LabLifecycle) cleanupStateLocked(lab LabInfo) (*profileTunnelState, error) {
-	if l.contained[lab.ProfileID] {
+	if l.safety.isContained(lab.ProfileID) {
 		return nil, errLabUncertain
 	}
 

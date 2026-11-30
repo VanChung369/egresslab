@@ -65,11 +65,11 @@ func (l *LabLifecycle) readMultiProbePolicy(
 	}
 	defer l.mu.Unlock()
 
-	if l.closed || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil {
 		return MultiProbePolicyInfo{}, errLabUnavailable
 	}
 
-	if l.blockCreation {
+	if l.safety.creationBlocked() {
 		return MultiProbePolicyInfo{}, errLabUncertain
 	}
 

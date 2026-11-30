@@ -36,7 +36,7 @@ func (l *LabLifecycle) preparedOwnerLocked(state *profileTunnelState, p *prepare
 // kept for recovery. The caller must hold l.mu.
 func (l *LabLifecycle) refusePreparedOwnerLocked(state *profileTunnelState, err error) error {
 	if errors.Is(err, errPreparedLeaseMismatch) {
-		l.blockCreation = true
+		l.safety.blockNewCreation()
 		state.invalidateAuthorizationLocked()
 
 		return errLabUncertain
@@ -48,15 +48,17 @@ func (l *LabLifecycle) refusePreparedOwnerLocked(state *profileTunnelState, err 
 // containPreparedOwnershipLocked: the registry no longer tells which lab owns the kernel resources,
 // so every lab is kept for recovery, and nothing is retired. The caller must hold l.mu.
 func (l *LabLifecycle) containPreparedOwnershipLocked() error {
-	l.blockCreation = true
-	l.invalidateAllAuthorizationLocked()
+	labs := l.labs.list()
 
-	if l.contained == nil {
-		l.contained = make(map[string]bool)
+	profiles := make([]string, 0, len(labs))
+	for _, lab := range labs {
+		profiles = append(profiles, lab.ProfileID)
 	}
 
-	for _, lab := range l.labs.list() {
-		l.contained[lab.ProfileID] = true
+	l.safety.containProfiles(profiles...)
+	l.invalidateAllAuthorizationLocked()
+
+	for _, lab := range labs {
 		lab.State = LabFaulted
 		l.labs.set(lab.ProfileID, lab)
 	}
