@@ -161,60 +161,74 @@ func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) erro
 	return fmt.Errorf("%w: egress monitor: %v", errLabFaulted, cause)
 }
 
-// monitorPreparedOnce checks the prepared generations once, if due. A busy lifecycle skips the check
-// and renews nothing. The log is queued off the lock.
+// monitorPreparedOnce checks each registered attempt once, if due, under its profile's guard. A
+// busy profile is skipped and renews nothing. The log is queued off the locks.
 func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
-	if l == nil || ctx.Err() != nil || !l.mu.TryLock() {
+	if l == nil || ctx.Err() != nil || l.safety.isClosed() {
 		return nil
 	}
 
-	l.labs.settle(true)
-	renewed, err := l.monitorPreparedLocked(ctx)
-	l.labs.settle(false)
-	l.mu.Unlock()
-
-	for _, info := range renewed {
-		logDetached("Egress monitor healthy: reservation=%s generation=%s ipv4=%s",
-			info.ReservationID, info.TunnelGeneration, info.IPv4)
-	}
-
-	return err
-}
-
-// monitorPreparedLocked checks each registered attempt's prepared lease, one after the other; there
-// is still one at most. The first failure ends the pass. The caller holds l.mu.
-func (l *LabLifecycle) monitorPreparedLocked(ctx context.Context) ([]PreparedLeaseInfo, error) {
-	if l.safety.isClosed() || ctx.Err() != nil {
-		return nil, nil
-	}
-
+	// Membership only: lease fields need the attempt's locks.
 	states, err := l.tunnelStates.validatedStatesLocked()
 	if err != nil {
-		return nil, l.containPreparedOwnershipLocked()
+		return l.containMonitorRegistryDivergence(ctx)
 	}
 
-	var renewed []PreparedLeaseInfo
-
 	for _, state := range states {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || l.safety.isClosed() {
 			break
 		}
 
-		if state.preparedLease == nil {
-			continue
-		}
-
-		info, err := l.monitorProfilePreparedLocked(ctx, state)
+		renewed, err := l.monitorProfilePreparedOnce(ctx, state)
 		if err != nil {
-			return renewed, err
+			return err
 		}
 
-		if info != nil {
-			renewed = append(renewed, *info)
+		if renewed != nil {
+			logDetached("Egress monitor healthy: reservation=%s generation=%s ipv4=%s",
+				renewed.ReservationID, renewed.TunnelGeneration, renewed.IPv4)
 		}
 	}
 
-	return renewed, nil
+	return nil
+}
+
+func (l *LabLifecycle) monitorProfilePreparedOnce(ctx context.Context, state *profileTunnelState) (*PreparedLeaseInfo, error) {
+	if l == nil || state == nil || ctx.Err() != nil || l.safety.isClosed() {
+		return nil, nil
+	}
+
+	release, acquired := l.tryLockProfileOperation(state.tunnelProfile)
+	if !acquired {
+		return nil, nil
+	}
+	defer release()
+
+	l.labs.settle(true)
+	defer l.labs.settle(false)
+
+	return l.monitorProfilePreparedLocked(ctx, state)
+}
+
+// A divergence is shared, not one profile's: confirmed under l.mu before anything is contained.
+func (l *LabLifecycle) containMonitorRegistryDivergence(ctx context.Context) error {
+	if ctx.Err() != nil || l.safety.isClosed() || !l.mu.TryLock() {
+		return nil
+	}
+	defer l.mu.Unlock()
+
+	if ctx.Err() != nil || l.safety.isClosed() {
+		return nil
+	}
+
+	if err := l.tunnelStates.validateLocked(); err != nil {
+		l.labs.settle(true)
+		defer l.labs.settle(false)
+
+		return l.containPreparedOwnershipLocked()
+	}
+
+	return nil
 }
 
 // monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu.

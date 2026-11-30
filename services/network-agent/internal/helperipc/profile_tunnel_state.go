@@ -2,11 +2,14 @@ package helperipc
 
 import "sync/atomic"
 
-// profileTunnelState is one tunnel attempt's state, guarded by LabLifecycle.mu except proxyPlane.
-// Each attempt gets a new one; it is never reused or copied.
+// profileTunnelState is one tunnel attempt's state. Each attempt gets a new one; it is never reused
+// or copied.
 type profileTunnelState struct {
-	tunnelProfile string // owner of the one tunnel or unfinished attempt
+	// Immutable after registration: read without LabLifecycle.mu.
+	tunnelProfile string
 	namespace     string
+
+	// The rest is guarded by LabLifecycle.mu, except proxyPlane.
 
 	verifiedEvidence *verifiedMultiProbeEvidence // the last checked V2 attempt, if still valid
 	localCandidate   *localEgressCandidate       // the evidence one reservation consumed; not a lease

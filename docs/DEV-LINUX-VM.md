@@ -2225,6 +2225,33 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Monitor under profile guards (Step 40.2.4, 2026-11-30)
+
+The monitor no longer takes `LabLifecycle.mu` before it walks the registry.
+- **The new order:**
+  1. it reads the membership with the registry's read lock, and releases it;
+  2. for each attempt, it takes that profile's operation guard;
+  3. it takes `LabLifecycle.mu`;
+  4. it runs the unchanged `monitorProfilePreparedLocked`: registry and pointer checks, the lease binding, the release barrier, generation and address, health, fault and cleanup.
+  - The probe still runs under `LabLifecycle.mu`, and the healthy line is logged off every lock.
+- **Busy profiles.** A profile whose guard or lifecycle lock is busy is skipped and renews nothing. Another profile's guard does not hold the check back.
+- **Divergence.** A diverged registry is shared, not one profile's. The monitor takes `LabLifecycle.mu` without waiting, validates again, and contains only if the divergence is still there. With the lock busy, it leaves the divergence for the next tick.
+- `monitorPreparedLocked` is gone. `tunnelProfile` and `namespace` are immutable after registration, so the monitor reads them without `LabLifecycle.mu`; production code sets them only in `claimLocked`.
+- **Tests** (`profile_monitor_lock_test.go`):
+  - the guide's five:
+    - a busy profile is not checked, and another profile's guard does not stop the check;
+    - during the probe the monitor holds its own guard, not another profile's, and not the registry lock;
+    - a stale attempt changes nothing;
+    - a busy lifecycle lock leaks no guard. The health was made due here, so that a bypass would show.
+    - a fault releases the guard and the lock;
+  - added: the divergence path. A consistent registry is not contained. A diverged one is left alone while the lifecycle lock is held, and contained once it is free.
+- **Mutations, 9:**
+  - caught (8): the lifecycle lock without the guard; a guard never released; another profile's guard; no `settle` for `ListLabs`; the divergence contained without a recheck, waited for, or ignored; the registry held through the pass;
+  - equivalent: walking `knownStatesLocked` instead of the validated list. The per-attempt check validates the registry again and contains.
+- **Runs:**
+  - macOS: `TestProfileMonitorLock` 100 runs under `-race`; `go test -race` for `helperipc`; the guide's regression set (`TestEgressMonitor|TestProfileMonitor|TestCrossProfile|TestProxyReleaseBarrier`) 20 runs under `-race`; `go test ./...`; `go vet` for Windows, Linux and macOS;
+  - Lima: `go vet`, `go test ./...`, `TestProfileMonitorLock` 100 runs and the regression set 20 runs under `-race`, the proxy and stream tests 3 runs under `-race`, and `-race` for the whole module.
+
 ### Release barriers per reservation (Step 40.2.3, 2026-11-30)
 
 `proxyHalt`, a helper-wide counter of releases waiting to preempt the streams, became `proxyReleaseBarriers`, keyed by the exact release binding. That binding is the revocation intent: profile, namespace, generation, authority and reservation. A release of one reservation no longer holds back another one's streams, keeper or monitor, not even another generation of the same profile. `LabLifecycle.mu` still serializes operations, and the 32-stream limit stays helper-wide.

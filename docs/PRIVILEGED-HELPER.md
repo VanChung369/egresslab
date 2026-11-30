@@ -1065,7 +1065,8 @@ Known gaps:
     and containment live in a safety state of their own, one-way for the helper's lifetime;
     `Close` marks the helper closed before it waits for the lifecycle lock, and the proxy fast
     path checks it. Since Step 40.2.3 a release holds back only its own reservation binding: its
-    plane, queue, dials, traffic windows and monitor check, not another reservation's.
+    plane, queue, dials, traffic windows and monitor check, not another reservation's. Since Step
+    40.2.4 the monitor checks each attempt under its profile's guard, then `LabLifecycle.mu`.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
