@@ -1053,7 +1053,10 @@ Known gaps:
     retirement requires the attempt's authorization dropped. The registry still holds at most
     one, and the release's preemption still watches the one published state's plane;
   - a create-lab gate that knows the registry;
-  - locks finer than `manager.mu`.
+  - locks finer than `manager.mu` and `LabLifecycle.mu`. Since Step 40.2.1 the lifecycle's
+    operations (create, connect, verify, disconnect, delete, probes, candidate, lease preparation)
+    first take a guard for their profile, without waiting, then `LabLifecycle.mu`, which still
+    serializes everything.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

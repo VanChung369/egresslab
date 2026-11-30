@@ -117,10 +117,11 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabAuthorization
 	}
 
-	if !l.mu.TryLock() {
+	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	if !acquired {
 		return CandidateInfo{}, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer releaseOperation()
 
 	if l.closed || ctx.Err() != nil {
 		return CandidateInfo{}, errLabUnavailable

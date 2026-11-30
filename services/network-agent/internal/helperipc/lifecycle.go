@@ -125,6 +125,8 @@ type LabInfo struct {
 type LabLifecycle struct {
 	mu sync.Mutex
 
+	profileOps profileOperationLocks // taken before mu, never while holding it
+
 	backend LabBackend
 	labs    labRegistry
 
@@ -295,10 +297,11 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	}
 
 	// Refuse rather than queue: a queued capability may expire.
-	if !l.mu.TryLock() {
+	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	if !acquired {
 		return LabInfo{}, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer releaseOperation()
 
 	if l.closed || ctx.Err() != nil {
 		return LabInfo{}, errLabUnavailable

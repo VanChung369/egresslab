@@ -108,10 +108,11 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabAuthorization
 	}
 
-	if !l.mu.TryLock() {
+	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	if !acquired {
 		return PreparedLeaseInfo{}, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer releaseOperation()
 
 	if l.closed || ctx.Err() != nil {
 		return PreparedLeaseInfo{}, errLabUnavailable

@@ -2225,6 +2225,72 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Profile operation locks (Step 40.2.1, 2026-11-30)
+
+The first step towards locks per profile. The lifecycle mutex stays, so the current invariants hold; nothing runs concurrently yet.
+- **`profileOperationLocks`** (`profile_operation_locks.go`): one guard per profile, whether or not the profile has a tunnel attempt yet.
+  - `tryAcquire` never waits: a second operation of the same profile is refused.
+  - Each acquisition is its own token. `release` removes only that token, so a released guard cannot release a later one, and no entry is kept once an operation ends.
+  - Its mutex guards only the map, and is never held across a network or kernel operation.
+- **`tryLockProfileOperation`** (`profile_operation.go`): the profile's guard, then `LabLifecycle.mu`, both without waiting. If the mutex is busy, the guard is released at once. The release unlocks the mutex, then the guard. A function that holds `l.mu` never takes a guard.
+- **Converted:** `execute` (create, connect, verify, disconnect, delete), `reserveEgressCandidate`, `prepareEgressLease`, `readMultiProbeTarget`, `executeMultiProbe` and `executeProbe`. Each validated its intent, the profile ID included, before the lock, so no guard is taken for an empty profile. A refusal still comes before the capability is consumed.
+- **Not converted:**
+  - the revocation, which has its own preemption;
+  - the monitor and the traffic window, which the keeper holds through its windows;
+  - proxy admission, which has a fast path without the lifecycle lock;
+  - `Close`, `snapshot` and the multi-probe policy read.
+  Their only lock is still `l.mu`, which every guard holder also takes, so they are still serialized with every operation.
+- **Tests** (`profile_operation_locks_test.go`):
+  - the guide's six: independent profiles, an empty profile refused, a stale guard, 8 goroutines on one profile, a busy lifecycle mutex leaking no guard (and no mutex), and a busy profile refusing a connect and a candidate without consuming either capability or touching the evidence;
+  - added: `TestProfileOperationGuardsEveryEntryPoint`. With the profile's guard held, the lease preparation, the multi-source probe, the target read and the single-source probe each answer `LAB_BUSY` and reach no backend. With another profile's guard still held, each then succeeds with the same capability.
+- **Mutations, 13, all caught:**
+  - the map check, the empty profile, the token comparison, a release that keeps the entry;
+  - a busy mutex keeping the guard; the mutex skipped; a release that keeps the guard;
+  - each of the six entry points back on the mutex alone. Without the added test, four of these would have survived.
+- **Runs:**
+  - macOS: the step's tests 100 runs, and with `TestCrossProfile` 100 under `-race`; `go test ./...`; `go vet` for Windows, Linux and macOS;
+  - Lima, with the toolchain below: `go vet`, `go test ./...`, the guide's `-race` run (100 runs), `go test -race` for `helperipc`, and `-race` for the whole module.
+- Codex could not review it: the configured model is refused for this account.
+
+### The race detector in Lima, and `b5a5d91` on two runtimes (2026-11-30)
+
+**Toolchain.** `egresslab` has a Go toolchain and a C compiler now, so the network agent's tests run there from source, under `-race`:
+- `gcc` and `libc6-dev` from Ubuntu (gcc 13.3);
+- Go 1.25.1 for linux/arm64, checked against the SHA-256 that go.dev publishes, unpacked into `~/.local/sdk/go` for the normal user. Nothing is on the system `PATH`, and the helper does not use it.
+- Copy a tree in (`git archive` of a commit, or a tar of the working tree) and run:
+
+```bash
+PATH=$HOME/.local/sdk/go/bin:$PATH CGO_ENABLED=1 go test -race ./...
+```
+
+`egresslab-b` has neither.
+
+At `b5a5d91` (Steps 40.1.4B and 40.1.5), all passed:
+- `go vet` and `go test ./...`, and `go test -race ./...` for the whole module;
+- `TestCrossProfile` 100 runs, the registry, snapshot, monitor, window and proxy tests of Steps 40.1.4A and B 10 runs, and the guide's subset (`TestProfile|TestProxyStream|TestEgressMonitor`) 3 runs, all under `-race`;
+- `TestProfileSnapshotConcurrentReaders` on 1 and 2 CPUs, 10 runs each, under `-race`.
+
+**Real run** with the runtime and controller built from `b5a5d91` (helper `ce6f35cb`). The helper code is that of `2c40519`, Step 40.1.4B, and had not run on a real helper before.
+- Setup:
+  - both instances got the runtime in place of alpha.3, and the pin answered 5 of 5 on each;
+  - each route probed and reserved at the first attempt, with different addresses;
+  - both SOCKS5 endpoints were served with `-recover -recover-attempts 3`.
+- Name requests matched on both routes, every 15 s on B.
+- 16 downloads at once on A: all 16 connected, with no dial failure. Hetzner answered 14 of them with HTTP 429, its own limit, so this shows admission, not throughput. A name request during the burst matched.
+- Both routes faulted at once (`wg0` down at 10:13:26):
+  - each helper's traffic window faulted its lab within a second (`network configuration drifted: addresses`);
+  - both routes were replaced at the same address by 10:13:42, using 1 of 3 attempts each;
+  - `runtimes.json` kept both bindings with their new namespaces.
+- Helper logs:
+  - A: 11 healthy checks; B: 18;
+  - none without an answer, no clock step, no authorization pause, and no dial failure;
+  - the only faults were the injected ones.
+- Teardown:
+  - both holds released with `generation_retired: true`, and the labs deleted;
+  - the helpers stopped, alpha.3 reinstalled in both instances, and the stages revoked;
+  - nothing was left in either instance;
+  - the journal went from 89055 to 95745 bytes.
+
 ### Cross-profile isolation (Step 40.1.5, 2026-11-30)
 
 Tests only; no production code changed. They run the whole lifecycle while the tunnel passes from profile A to profile B, before the locking changes. `profile_isolation_test.go`:
@@ -2296,7 +2362,7 @@ Tests:
 - Runs:
   - macOS: `go test ./...`, `go test -race` for `helperipc` and `agent`, the step's tests 20 runs in a row, and `go vet` for Windows, Linux and macOS;
   - Lima (`egresslab`, as a normal user): all 240 `helperipc` tests, the guide's subset (`TestProfile|TestProxyStream|TestEgressMonitor`) 3 runs, and the step's tests 20 runs;
-  - the race detector needs cgo, which the instance lacks, so `-race` ran on macOS only, without the Linux-only proxy files.
+  - the race detector needed cgo, which the instance lacked, so `-race` ran on macOS only, without the Linux-only proxy files. It ran on Linux later the same day; see "The race detector in Lima, and `b5a5d91` on two runtimes".
 - Codex could not review it: on 2026-11-30 the configured model was refused for this account.
 - The user committed it as `2c40519`. The two tests for an attempt with no lease came afterwards and are not in that commit.
 

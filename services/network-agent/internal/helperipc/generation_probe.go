@@ -107,10 +107,11 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		return MultiProbeTargetInfo{}, errLabUnavailable
 	}
 
-	if !l.mu.TryLock() {
+	releaseOperation, acquired := l.tryLockProfileOperation(intent.ProfileID)
+	if !acquired {
 		return MultiProbeTargetInfo{}, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer releaseOperation()
 
 	if l.closed || ctx.Err() != nil {
 		return MultiProbeTargetInfo{}, errLabUnavailable

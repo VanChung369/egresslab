@@ -122,10 +122,11 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 		return ProbeInfo{}, errLabUnavailable
 	}
 
-	if !l.mu.TryLock() {
+	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	if !acquired {
 		return ProbeInfo{}, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer releaseOperation()
 
 	if l.closed || ctx.Err() != nil {
 		return ProbeInfo{}, errLabUnavailable
