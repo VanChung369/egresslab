@@ -221,3 +221,27 @@ func TestProfileTrafficWindowContainsDivergence(t *testing.T) {
 		}
 	}
 }
+
+// A keeper whose attempt has no lease left still has a diverged copy contained, not just refused.
+func TestProfileTrafficWindowContainsDivergenceWithoutLease(t *testing.T) {
+	f, windows, _, _ := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.publishedSingle()
+	plane := newPreparedTestPlane(t, state.preparedLease)
+	plane.uid = 1001
+	state.preparedLease = nil
+
+	f.labs.tunnelStates.published.Store(&profileTunnelSnapshot{byProfile: map[string]*profileTunnelState{
+		f.lab.ProfileID: {tunnelProfile: f.lab.ProfileID, namespace: f.lab.Namespace},
+	}})
+
+	called := false
+	err := f.labs.withProfileTrafficWindow(context.Background(), state, plane, 1001, func(context.Context) error {
+		called = true
+		return nil
+	})
+
+	if !errors.Is(err, errLabUncertain) || called || windows.opened != 0 || !f.labs.blockCreation {
+		t.Fatalf("a diverged registry was only refused: %v", err)
+	}
+}

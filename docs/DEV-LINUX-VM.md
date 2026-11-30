@@ -2225,6 +2225,143 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Cross-profile isolation (Step 40.1.5, 2026-11-30)
+
+Tests only; no production code changed. They run the whole lifecycle while the tunnel passes from profile A to profile B, before the locking changes. `profile_isolation_test.go`:
+- `TestCrossProfileIsolationLifecycle`, on one helper:
+  - With A's lease and plane up, B's connect is refused because the slot is held, and nothing of A changes.
+  - A failed cleanup of A keeps A registered and published, drops its plane and lease, and proves no retirement. B is still refused, with the same capability.
+  - The confirmed cleanup retires A's generation and unpublishes A. B's capability, refused twice, then connects.
+  - B's probe, candidate and lease form a new attempt, on generation B.
+  - A's late probe, reservation and preparation, minted again, are refused. A's old keeper opens no window, and A's old monitor check does nothing.
+  - A's late revocation answers `generation_retired` for A's generation. Deleting A's lab leaves B's tunnel, lease, health and plane alone, and B's retirement record open.
+  - B's keeper then opens one window, for B's namespace and generation; a fake records both. B's monitor renews.
+- `TestCrossProfileConcurrentAdmission`: two profiles connect at once.
+  - One is admitted, and one tunnel reaches the backend.
+  - After the winner disconnects, the loser's capability connects.
+  - Over 300 runs each, the loser always got `LAB_BUSY` from the lifecycle's lock, never the slot refusal: the winner holds the lock through its connect.
+  - Without `-race`, B won 300 of 300 (299 on one CPU). Under `-race`, A won 145 and B 155. So mainly `-race` covers both orders.
+- Runs:
+  - macOS: both tests 100 runs, and 100 under `-race`; `go test -race` for `helperipc`; `go test ./...` and `go vet ./...`;
+  - Lima: both tests 100 runs, and the whole `helperipc` package.
+- Mutations, each run against these two tests:
+  - 5 caught: no claim limit; the capability consumed before the slot check; a failed cleanup retiring the attempt, proving its retirement, or keeping its authorization.
+  - Not caught, by design (each checked): the pointer comparisons of the keeper's window and of the monitor. A's profile is gone from the registry, so its lookup alone refuses it. `TestProfileTrafficWindowRejectsStaleState` and `TestProfileMonitorRejectsRetiredAttempt` cover an older attempt of the same profile.
+- All eight acceptance criteria hold. The race detector ran on macOS only, without the Linux-only proxy files.
+
+### No idle state, lookups by profile (Step 40.1.4B, 2026-11-30)
+
+The last step before locks per profile. It removes what still assumed one tunnel, except the limit itself.
+- **No idle state.** The registry no longer keeps a state for "no tunnel". An empty registry holds no state, and `invalidateAllAuthorizationLocked` goes over the map and the published copy only.
+  - `singleStateLocked` and `idleCleanLocked` are gone.
+  - `validateLocked` checks the published copy against the map, then each registered attempt: a profile key, a state under that key, and a namespace.
+  - It also refuses more than one attempt. The limit of one tunnel stays, and `canClaimLocked` still refuses a second claim with `LAB_BUSY`.
+- **Lookups by profile.**
+  - `requireLocked` takes the lab's own profile entry and requires the lab's namespace.
+  - `cleanupStateLocked` returns the profile's attempt in its own namespace. With no attempt, a configured lab is uncertain, and a namespace that another profile's attempt holds is never cleaned up.
+- **Retirement.** `retireLocked` refuses an attempt that still has evidence, a candidate, a lease or a plane. The cleanup drops them first, as before. The candidate generation stays on the state for the retirement proof.
+- **Monitor.** One pass goes over every registered attempt with a lease, one after the other, and logs one healthy line each. The first failure ends the pass.
+  - The registry is validated before the loop, so a diverged copy is contained even when no attempt has a lease.
+  - A check holding an older attempt finds the profile's entry by key and compares pointers, so an attempt with the same profile and namespace is left alone.
+- **Traffic window.**
+  - The keeper's window takes its own attempt by profile and pointer.
+  - The exported `WithPreparedTrafficWindow`, which names only a reservation, finds the attempt holding it and refuses a reservation that two attempts hold.
+- **Proxy admission** checks the registry, then takes the request's profile entry; it no longer compares it with the one active state.
+- **Multi-probe policy read.** It goes over every registered attempt: a faulted or unknown lab refuses it, as before.
+- Unchanged: `publishedSingle()` and `publishedPlane()`, which the release's preemption watches, wait for the locks per profile.
+
+Tests:
+- `profile_registry_ownership_test.go`:
+  - a retirement with evidence, a candidate or a lease is refused and changes nothing; once they are dropped it succeeds and keeps the candidate generation;
+  - a monitor check holding an older attempt of the same profile and namespace probes nothing and renews nothing, and the registered attempt is then checked;
+  - a disconnect leaves an empty registry and an attempt without authorization;
+  - a second registered attempt, even published, is uncertain for every lookup and is not retired;
+  - a monitor pass with a diverged copy and no lease contains;
+  - both window entry points contain a diverged copy before opening anything, and so do the window and proxy admission (Linux) for an attempt with no lease left.
+- `TestRetirementStateGuards`: the subtest that wrote a generation into the idle state now registers an attempt without publishing it; the connect is uncertain, and the capability stays unused.
+- The test helper `current()` returns a detached empty state when nothing is published.
+- `git grep` finds no `singleStateLocked`, `idleCleanLocked` or `tunnelStates.idle`.
+- 17 mutations, all caught in the end:
+  - each of the three authorization checks of a retirement;
+  - the monitor's pointer comparison and its validation, and the keeper window's pointer comparison;
+  - `requireLocked` ignoring the namespace;
+  - the cleanup ignoring another profile's namespace, a configured lab, or its own attempt in another namespace;
+  - the limit of one, the member checks, the published copy check and the claim limit;
+  - the policy read ignoring a faulted lab;
+  - the validation removed from the traffic window or from proxy admission.
+- How the coverage grew:
+  - The limit and the monitor's validation survived the guide's three tests; the next three tests were added for them.
+  - The validation in the window and in proxy admission survived too. `preparedOwnerLocked` validates the registry again and contains a divergence, except for an attempt with no lease left, which was only refused. `TestProfileTrafficWindowContainsDivergenceWithoutLease` and, on Linux, `TestProfileProxyDivergenceWithoutLeaseContains` pin the containment there.
+  - Three mutants did not compile at first (an unused variable). They were rerun in a form that builds, and each failed a test.
+- Runs:
+  - macOS: `go test ./...`, `go test -race` for `helperipc` and `agent`, the step's tests 20 runs in a row, and `go vet` for Windows, Linux and macOS;
+  - Lima (`egresslab`, as a normal user): all 240 `helperipc` tests, the guide's subset (`TestProfile|TestProxyStream|TestEgressMonitor`) 3 runs, and the step's tests 20 runs;
+  - the race detector needs cgo, which the instance lacks, so `-race` ran on macOS only, without the Linux-only proxy files.
+- Codex could not review it: on 2026-11-30 the configured model was refused for this account.
+- The user committed it as `2c40519`. The two tests for an attempt with no lease came afterwards and are not in that commit.
+
+### Tests on macOS and two Lima runtimes at `f677ce6` (2026-11-30)
+
+Everything from the clock-step change to the published registry snapshot ran on macOS and Lima here, on `f677ce6` (Apple Silicon, Go 1.25.1). Until then it had run on Windows and WSL only.
+
+Automated tests:
+- macOS, both modules: gofmt, `go vet` (native, and for Windows, Linux and macOS on amd64 and arm64), `go test ./...` and `go test -race ./...` pass.
+- The lock code, which had only compiled on macOS, ran through `flock`:
+  - in `internal/control`, the runtime state, profile and credentials lock tests (8 tests) passed 20 runs in a row under `-race`;
+  - in the lab CLI, the binding and recovery lock tests (8 tests) passed 10 runs in a row under `-race`.
+- `TestHTTPConnectWithCurl` ran with the system curl.
+- Lima (`egresslab`, as a normal user): every network agent package's Linux test binary passes:
+  - `agent` (307 tests) and `helperipc` (230 tests, 434 with subtests), whose profile, snapshot, registry, proxy stream, traffic window and clock-step tests also passed 3 runs in a row;
+  - the helper, `helperctl`, the probe worker, `helperauth` and `labcli`;
+  - `TestManagedTunnelRegistryRealKernel` skips without its opt-in.
+- Desktop, unchanged since 2026-11-27: Prettier, svelte-check (0 errors, the 2 existing a11y warnings), the sidecar, `cargo fmt --check`, clippy with `-D warnings`, and the 10 Rust tests pass.
+
+Real run:
+- Setup:
+  - both instances got the runtime built from `f677ce6` in place of alpha.3 (helper `d49cb6e6`);
+  - the macOS controller from `f677ce6` used the real data folder;
+  - the pin answered 5 of 5 from each instance, and both guest clocks were within 0.14 s of the host's.
+- Runtime A:
+  - probed and reserved at the first attempt;
+  - `serve-endpoint -recover -recover-attempts 3` served the SOCKS5 endpoint;
+  - a temporary `http-connect` endpoint for the same profile, created through the API, was served without `-recover` and deleted afterwards.
+- Name requests: through `socks5h` and through HTTP CONNECT, every request to api4.ipify.org and ifconfig.me left from the reserved address. Wrong or missing proxy credentials got 407.
+- **Bursts.** 24 downloads at once (20 KB/s for 90 s) from speed.cloudflare.com, twice:
+  - 18 and then 16 ran at full rate;
+  - 6 and then 8 failed with `DESTINATION_UNREACHABLE`, each time all in the same second, 3 s after the traffic window that followed a monitor check had opened. 3 s is the dial worker's connect timeout.
+  - The controller logged each one as `RUNTIME_UNAVAILABLE: helper refused the proxy stream`.
+  - On 2026-11-27, before the DNS cache, 2 of 24 had failed, at their DoH lookups. Now the 24 CONNECT dials share one lookup and all start together when the window opens. Some of them do not connect within 3 s. Whether that comes from packets lost in the tunnel or from starting 24 workers at once on 2 vCPUs was not established.
+  - A name request during the burst matched.
+- **Recovery on A.**
+  - `wg0` was taken down at 09:18:13, and the monitor faulted the lab at 09:18:17.
+  - 3 requests were refused meanwhile.
+  - The route was replaced at the same address, using 1 attempt of 3, and requests matched again from 09:18:32.
+  - The three 5 KB/s downloads ended at the fault (`streams closed`). By then the helper had sent about 4.6 MB down each stream, against about 1.4 MB read, and curl went on reading the buffered data afterwards.
+- The HTTP CONNECT endpoint without `-recover` answered 403 after that fault (`reservation is not held`), as documented. Its log has `proxy client: isolated DNS resolution failed: destination not allowed`, then `reservation is not held`.
+- Runtime B reserved too, with a different address, and both routes matched.
+- **Both routes faulted at once.**
+  - `wg0` was taken down on A and B at 09:26:23.
+  - B's traffic window faulted B at 09:26:24 (`network configuration drifted: addresses`); A's monitor faulted A at 09:26:28.
+  - B was replaced at 09:26:33 and A at 09:26:41, both at the same address. A had then used 2 of its 3 attempts for the process.
+  - `runtimes.json` kept both bindings, each with its new namespace. This is the case the runtime state lock was made for, and it is the first time it has run on macOS.
+- **Long downloads.** Three 5 KB/s downloads ran from 09:30 with no fault, two on A and one on B. Cloudflare answered 429 by then and was left out.
+  - Each one ended on the destination's side. The helper logged `download: connection reset` after 12 min for OVH (7.0 MB), after 14 min 45 s for Hetzner on A (8.1 MB), and after 16 min 35 s for Hetzner on B (8.5 MB).
+  - By then curl had read about half of that. It read the buffered rest for several more minutes, then got the reset (curl 56).
+  - So the closes left unexplained on 2026-11-27 (1008 to 2162 s) were most likely the same. The helper and the path behind it buffer several MB ahead of a slow reader, and the destination probably gives up on a connection whose window stays nearly closed. The helper ended none of them.
+- Monitor: A had 116 healthy checks and B had 84. None went without an answer, and there was no clock step and no authorization pause. The only faults were the injected ones. Name requests every 30 s during the long downloads: 39 of 39 matched on both routes.
+- Teardown:
+  - both listeners stopped on SIGINT;
+  - both holds released in 0.3 s with `generation_retired: true`, and both labs deleted;
+  - the temporary endpoint deleted, with its credentials nonce;
+  - the helpers stopped, alpha.3 reinstalled in both instances (6 of 6 binaries match), and the stages revoked;
+  - `egresslab-lab-recover` found nothing, and no namespace, table, `wg` link or `/dev/shm` folder was left;
+  - the journal went from 80689 to 89055 bytes; `state.json` and `runtimes.json` are back to their earlier content.
+  - The controller of `f677ce6` left its lock files and `endpoint-credentials/` in the data folder. The latter holds the nonces of the two SOCKS5 endpoints. An alpha.3 controller ignores both.
+- Not run:
+  - `TestManagedTunnelRegistryRealKernel`: it needs a disposable VM without a helper, and neither instance is one;
+  - a soak run;
+  - the desktop window checks.
+
 ### Published registry snapshot (Step 40.1.4A, 2026-11-29)
 
 - **The registry's lock-free side.**
@@ -2277,7 +2414,7 @@ Tests:
 Run in WSL as a normal user, once the third soak run had ended and torn down, on the tree of Step 40.1.3D:
 - network-agent: `go test ./...` and `go test -race ./...` pass. That includes the Linux-only tests that had only compiled since the tunnel registry (Step 39.1), among them the release tests `TestProxyStreamRefusedWhileReleaseWaits` and `TestProxyStreamClosedByRelease`.
 - controller: `go test ./...` passes. `-race` found a race in a test, `TestServeEndpointRecoveryHoldsTheBinding`. A fake runtime's hook ran `unbind-profile` through the harness from the supervisor's goroutine, while the test goroutine used the same harness; both wrote its output buffer. The hook now uses `runAside`, with its own output and runtime lookup, and the package passes `-race` 3 runs in a row.
-- So the lock tests of the binding and credentials locks (`TestLockProfileBinding`, `TestLockProfileRecovery`, `TestEndpointCredentialsConcurrentFirstLoads`, the binding race tests) now ran on Linux, through `flock`. On macOS that code has still only compiled.
+- So the lock tests of the binding and credentials locks (`TestLockProfileBinding`, `TestLockProfileRecovery`, `TestEndpointCredentialsConcurrentFirstLoads`, the binding race tests) now ran on Linux, through `flock`. On macOS that code had still only compiled; it ran there on 2026-11-30 (see "Tests on macOS and two Lima runtimes at `f677ce6`").
 - Not run: the opt-in real-kernel test of two tunnels (`EGRESSLAB_TEST_REAL_KERNEL=1`, as root).
 
 ### Profile-aware proxy admission (Step 40.1.3D, 2026-11-29)

@@ -262,3 +262,24 @@ func TestProfileProxyAuthorizationRejectsStalePlane(t *testing.T) {
 		t.Fatalf("the current plane refused: %v", err)
 	}
 }
+
+// A request for an attempt with no lease left still has a diverged copy contained, not just refused.
+func TestProfileProxyDivergenceWithoutLeaseContains(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.publishedSingle()
+	req := profileProxyRequest(t, f, profileProxyBinding(t, lease))
+	state.preparedLease = nil
+
+	f.labs.tunnelStates.published.Store(&profileTunnelSnapshot{byProfile: map[string]*profileTunnelState{
+		f.lab.ProfileID: {tunnelProfile: f.lab.ProfileID, namespace: f.lab.Namespace},
+	}})
+
+	f.labs.mu.Lock()
+	_, _, created, err := f.labs.joinProxyPlaneLocked(context.Background(), req, 1001)
+	f.labs.mu.Unlock()
+
+	if !errors.Is(err, errLabUncertain) || created || !f.labs.blockCreation || state.proxyPlane.Load() != nil {
+		t.Fatalf("a diverged registry was only refused: %v", err)
+	}
+}
