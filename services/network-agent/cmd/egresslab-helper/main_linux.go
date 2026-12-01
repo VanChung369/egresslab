@@ -264,13 +264,15 @@ func run(
 				return fmt.Errorf("initialize managed tunnel: %w", err)
 			}
 
+			managedLabs := managedLabBackend{labBackend: backend, managed: tunnels}
+
 			switch {
 			case enableMultiProbe:
-				labs = helperipc.NewGenerationProbeLifecycle(backend, tunnelBackend{tunnels})
+				labs = helperipc.NewGenerationProbeLifecycle(managedLabs, tunnelBackend{tunnels})
 			case enableProbe:
-				labs = helperipc.NewProbeLifecycle(backend, tunnelBackend{tunnels})
+				labs = helperipc.NewProbeLifecycle(managedLabs, tunnelBackend{tunnels})
 			default:
-				labs = helperipc.NewTunnelLifecycle(backend, tunnelBackend{tunnels})
+				labs = helperipc.NewTunnelLifecycle(managedLabs, tunnelBackend{tunnels})
 			}
 		}
 	}

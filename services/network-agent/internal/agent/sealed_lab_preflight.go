@@ -68,24 +68,44 @@ func (b *SealedLabBackend) Preflight(ctx context.Context) error {
 }
 
 // preflight is Preflight, except that attributed, if set, may claim a scanned resource as known
-// to the caller instead of a leftover. It runs under manager.mu.
+// to the caller instead of a leftover. The scan and the check share one hold of manager.mu.
 func (b *SealedLabBackend) preflight(ctx context.Context, attributed func(LabRecoveryItem) bool) error {
-	if err := b.kernelCheck(); err != nil {
-		return err
-	}
-
-	if b.recovery == nil {
-		return fmt.Errorf("%w: recovery scanner unavailable", ErrRecoveryRequired)
-	}
-
-	items, err := b.recovery.Scan(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: scan: %w", ErrRecoveryRequired, err)
-	}
-
 	b.manager.mu.Lock()
 	defer b.manager.mu.Unlock()
 
+	items, err := b.scanPreflightLocked(ctx)
+	if err != nil {
+		return err
+	}
+
+	return b.checkPreflightItemsLocked(items, attributed)
+}
+
+// The caller holds manager.mu exclusively.
+func (b *SealedLabBackend) scanPreflightLocked(ctx context.Context) ([]LabRecoveryItem, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if err := b.kernelCheck(); err != nil {
+		return nil, err
+	}
+
+	if b.recovery == nil || b.recovery.manager != b.manager {
+		return nil, fmt.Errorf("%w: recovery scanner unavailable", ErrRecoveryRequired)
+	}
+
+	items, err := b.recovery.scanLocked(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: scan: %w", ErrRecoveryRequired, err)
+	}
+
+	return items, nil
+}
+
+// checkPreflightItemsLocked refuses any scanned resource that is neither an owned namespace nor
+// attributed. The caller holds manager.mu.
+func (b *SealedLabBackend) checkPreflightItemsLocked(items []LabRecoveryItem, attributed func(LabRecoveryItem) bool) error {
 	var leftovers []string
 
 	for _, item := range items {

@@ -74,40 +74,21 @@ func (b *ManagedTunnelBackend) ConnectStage(ctx context.Context, profileID, name
 		return errors.New("invalid lab namespace")
 	}
 
+	// One hold of manager.mu from the recovery scan to the connect: no cleanup comes between.
 	return b.vault.useVPNStage(profileID, stageID, func(cfg *ImportedWireGuardConfig) error {
-		if err := b.Preflight(ctx); err != nil {
+		b.sealed.manager.mu.Lock()
+		defer b.sealed.manager.mu.Unlock()
+
+		if err := b.preflightLocked(ctx); err != nil {
 			return err
 		}
 
-		return b.connectConfig(ctx, namespace, cfg)
-	})
-}
-
-// Preflight is the sealed lab backend's recovery gate, except that the underlay table of a tunnel
-// this backend tracks is not a leftover: its install was confirmed, it is the one recorded for
-// that tunnel's namespace and mark, and the namespace is still owned and present. Any other table
-// blocks, including one whose tracked tunnel never confirmed its install. The caller must not hold
-// manager.mu.
-func (b *ManagedTunnelBackend) Preflight(ctx context.Context) error {
-	return b.sealed.preflight(ctx, b.ownsUnderlayLocked)
-}
-
-// The caller must hold manager.mu.
-func (b *ManagedTunnelBackend) ownsUnderlayLocked(item LabRecoveryItem) bool {
-	if item.Kind != "underlay_table" || item.State != LabStateKeptTable {
-		return false
-	}
-
-	for namespace, t := range b.tunnels {
-		installed, confirmed := b.vpn.underlay[namespace]
-		_, owned := b.sealed.manager.owned[namespace]
-
-		if owned && confirmed && t.table == item.Name && installed.table == t.table && installed.mark == t.mark {
-			return true
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
 
-	return false
+		return b.connectConfigLocked(ctx, namespace, cfg)
+	})
 }
 
 // allocateLinkLocked draws a random link name whose fwmark no tracked tunnel uses, faulted ones
@@ -144,7 +125,16 @@ func (b *ManagedTunnelBackend) markTrackedLocked(mark uint32) bool {
 	return false
 }
 
+// connectConfig is connectConfigLocked for the low-level tests, without the preflight.
 func (b *ManagedTunnelBackend) connectConfig(ctx context.Context, namespace string, cfg *ImportedWireGuardConfig) error {
+	b.sealed.manager.mu.Lock()
+	defer b.sealed.manager.mu.Unlock()
+
+	return b.connectConfigLocked(ctx, namespace, cfg)
+}
+
+// The caller holds manager.mu exclusively.
+func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespace string, cfg *ImportedWireGuardConfig) error {
 	plan, err := planManagedVPNTunnel(cfg)
 	if err != nil {
 		return err
@@ -155,9 +145,6 @@ func (b *ManagedTunnelBackend) connectConfig(ctx context.Context, namespace stri
 	if err != nil {
 		return err
 	}
-
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
 
 	if existing := b.tunnels[namespace]; existing != nil {
 		if existing.faulted {

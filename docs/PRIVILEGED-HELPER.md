@@ -1094,7 +1094,10 @@ Known gaps:
     published: ListLabs answers busy while a probe runs. Since Step 40.3A the tunnel registry, the
     proxy fast path and the trusted traffic window work for up to 8 tunnels: one attempt per
     profile, a namespace each, requests routed by their own profile or reservation. The admission
-    limit stays one (maxSlots zero), and no lab is created while a tunnel exists.
+    limit stays one (maxSlots zero), and no lab is created while a tunnel exists. Since Step 40.3B
+    the managed preflight (CreateLab with the managed tunnel enabled, and every ConnectStage)
+    verifies the whole managed inventory against the kernel under one hold of the manager's lock,
+    and admits nothing new beside an unverified attempt; it never changes a healthy tunnel.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

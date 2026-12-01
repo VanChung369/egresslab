@@ -143,6 +143,12 @@ func (r *LabRecovery) Scan(ctx context.Context) ([]LabRecoveryItem, error) {
 	r.manager.mu.Lock()
 	defer r.manager.mu.Unlock()
 
+	return r.scanLocked(ctx)
+}
+
+// scanLocked is Scan for a caller holding manager.mu exclusively, so that the inventory and what
+// it checks against it see the same topology.
+func (r *LabRecovery) scanLocked(ctx context.Context) ([]LabRecoveryItem, error) {
 	namespaces, err := r.env.listNamespaces()
 	if err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)

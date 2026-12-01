@@ -559,9 +559,10 @@ func TestManagedTunnelRegistryUniqueMarks(t *testing.T) {
 			t.Fatal("tunnel A forgotten after its link went but its table stayed")
 		}
 
-		// The table stays known, and its mark taken.
-		if err := f.b.Preflight(ctx); err != nil {
-			t.Fatalf("A's remaining table blocked: %v", err)
+		// An unfinished cleanup admits nothing new through the preflight; below, the low-level
+		// connect shows the mark stays taken.
+		if err := f.b.Preflight(ctx); !errors.Is(err, ErrRecoveryRequired) {
+			t.Fatalf("an unfinished cleanup passed the preflight: %v", err)
 		}
 
 		if err := f.connect(t, registryNSB, registryLinkA, registryLinkB); err != nil {
@@ -587,8 +588,8 @@ func TestManagedTunnelRegistryUniqueMarks(t *testing.T) {
 	})
 }
 
-// The preflight scanned before the connect took the lock; the connect checks the other tunnels'
-// tables again under it.
+// Beside the preflight, the connect checks the other tunnels' tables again just before its first kernel
+// change.
 func TestManagedTunnelRegistryRechecksOtherTables(t *testing.T) {
 	t.Run("an unconfirmed install", func(t *testing.T) {
 		f := newRegistryFixture(t)
@@ -626,8 +627,9 @@ func TestManagedTunnelRegistryRechecksOtherTables(t *testing.T) {
 
 		f.listings[tableA] = changed
 
-		if err := f.b.Preflight(context.Background()); err != nil {
-			t.Fatalf("the scan sees names only: %v", err)
+		// The preflight reads A's table back, not only its name.
+		if err := f.b.Preflight(context.Background()); !errors.Is(err, ErrRecoveryRequired) {
+			t.Fatalf("a changed table passed the preflight: %v", err)
 		}
 
 		// Changed only once B's connect is past the endpoint lookup: at the peer key derivation.

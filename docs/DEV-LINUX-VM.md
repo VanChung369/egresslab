@@ -2225,6 +2225,75 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-tunnel create and connect preflight (Step 40.3B, 2026-12-01)
+
+The managed preflight recognized an existing tunnel's underlay table mostly by its name and the records in memory. The recovery scan and the ownership check also took the manager's lock twice. The preflight now verifies the whole managed inventory against the kernel, under one hold of the lock. The policy is conservative: no new lab or tunnel while any earlier attempt's resources are unverified. A refusal never faults, disconnects or cleans up a healthy tunnel.
+
+| Existing resources | Admission |
+|---|---|
+| tunnel A, owned, kernel state verified | allowed |
+| A's underlay table changed | refused |
+| A's namespace gone | refused |
+| a WireGuard link left in the root namespace | refused |
+| an underlay table with no owner | refused |
+| a faulted tunnel, or a cleanup not finished | refused |
+
+- **One lock hold.**
+  - `LabRecovery.Scan` takes the lock and calls `scanLocked`, which holds the old body unchanged.
+  - `SealedLabBackend.preflight` holds the lock through `scanPreflightLocked` (context, kernel check, scanner bound to the same manager, scan) and `checkPreflightItemsLocked` (the old leftover check).
+  - The plain sealed `Preflight` still attributes nothing to a managed tunnel.
+- **Managed preflight** (`managed_tunnel_preflight.go`): the sealed scan and check, with `ownsUnderlayLocked` as the first attribution, then `verifyManagedInventoryLocked`:
+  - no namespace or table appears twice in the scan;
+  - every owned namespace is present, and one without a tunnel is loopback-only;
+  - the tunnel and underlay records match one to one;
+  - each tunnel is unfaulted, its link not removed, its namespace owned and present, its table present;
+  - its table name, mark (unique, from the link name), generation (unique) and alias are as derived, and the underlay record matches;
+  - its kernel configuration verifies, with the existing check;
+  - no managed link is left in the root namespace.
+  - It opens no traffic, probes nothing and cleans nothing. A drifted firewall found there is marked as drifted, as by any verification.
+- **Connect.** `ConnectStage` holds the lock from the managed preflight through the connect (`connectConfigLocked`), so no cleanup comes between the scan and the first kernel change. The last re-read of the other tunnels' tables before that change stays. `connectConfig` is kept for the low-level tests, without the preflight.
+- **Helper.**
+  - With the managed tunnel enabled, the lifecycle's lab backend is `managedLabBackend`, so `CreateLab` runs the managed preflight. The create-lab gate (no lab while a tunnel exists) and the admission limit are unchanged.
+  - In production the managed preflight therefore still runs with no tunnel. It adds two checks over the sealed one: every owned sealed lab must be loopback-only, and no managed link may be in the root namespace.
+  - The wiring in `main_linux.go` has no test of its own.
+- **Tests** (`managed_tunnel_preflight_test.go`):
+  - The guide's:
+    - `TestManagedPreflightRejectsUncertainInventory`: a missing namespace, table or policy; a foreign table; a duplicate table; a wrong fwmark; a faulted tunnel; a root link. Nothing is changed in the kernel or the records.
+    - `TestManagedPreflightBesideHealthyTunnels`.
+  - Added:
+    - three more refusals: a device in a sealed lab, a shared generation, a stray managed link in the root namespace;
+    - `TestManagedPreflightRequiresItsOwnScanner`;
+    - `TestManagedConnectStageChecksInventory`: through the public `ConnectStage`, B's connect beside a faulted A changes nothing in B's kernel, and beside a healthy A succeeds.
+  - Changed, as intended:
+    - `TestManagedTunnelRegistryRechecksOtherTables/a changed table`: the preflight now refuses the changed table;
+    - `TestManagedTunnelRegistryUniqueMarks/held after a failed table removal`: an unfinished cleanup is refused by the preflight. The mark reservation, the rollback and the last re-read before the connect's first change are still tested through the low-level connect.
+  - The real-kernel test runs the managed preflight before each lab is created, and creates B only after A is connected and verified.
+- **Mutations, 19: 11 caught, 8 left.**
+  - Caught:
+    - a scanner of another manager;
+    - owned namespaces not skipped, or attribution ignored;
+    - no managed inventory check;
+    - a duplicate table, devices in a sealed lab, a faulted tunnel, or a shared generation accepted;
+    - the kernel not read back;
+    - root links ignored;
+    - the connect without the preflight.
+  - Left, each caught earlier by another layer:
+    - a missing owned namespace (its marker is a leftover);
+    - records that disagree, an unowned tunnel, a tunnel whose table is not in the scan, an unchecked table identity or mark, an underlay record that differs: the attribution refuses the table, or the kernel read-back fails;
+    - an unchecked alias, since the link is located by its alias.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new and changed tests 100 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the preflight, connect and registry tests 30 runs under `-race`.
+  - **Real kernel**, in a new disposable `egresslab-kernel` instance (from `egresslab`'s `lima.yaml`, with `wireguard-tools`):
+    - `TestManagedTunnelRegistryRealKernel` passed 6 of 6, in 0.56 s each. B was created and connected while A had its WireGuard link and underlay policy, and the preflight accepted A from the real kernel.
+    - Nothing was left afterwards (no namespace, `egresslab` table or `wg` link; 3 `ip` rules), and the instance was deleted.
+
 ### Multi-profile registry and request routing (Step 40.3A, 2026-12-01)
 
 Three parts of the helper still assumed one tunnel: the registry's validation (one attempt at most), the proxy fast path (`snapshot.single()`), and the trusted traffic window (the one tunnel in the registry). They now work for up to 8 tunnels. The production admission stays at one (`maxSlots` zero) until the sealed backend's preflight and the isolation checks are ready.

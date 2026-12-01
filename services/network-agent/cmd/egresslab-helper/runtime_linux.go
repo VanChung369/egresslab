@@ -72,6 +72,17 @@ func (b labBackend) Delete(ctx context.Context, name string) error {
 	return classifyLabError(b.SealedLabBackend.Delete(ctx, name))
 }
 
+// managedLabBackend is labBackend whose creation gate is the managed one: a new lab only beside
+// tunnels that verify, with nothing unverified left.
+type managedLabBackend struct {
+	labBackend
+	managed *agent.ManagedTunnelBackend
+}
+
+func (b managedLabBackend) Preflight(ctx context.Context) error {
+	return classifyLabError(b.managed.Preflight(ctx))
+}
+
 func classifyLabError(err error) error {
 	var sentinel error
 

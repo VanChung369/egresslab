@@ -74,6 +74,10 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 	create := func(profile, endpoint string, key byte) fixture {
 		t.Helper()
 
+		if err := backend.Preflight(ctx); err != nil {
+			t.Fatalf("managed creation preflight: %v", err)
+		}
+
 		// Reuse the same inner address to prove that namespace-local network
 		// configuration can overlap. The outer endpoint and keys are distinct.
 		config := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.2.0.2/32\nMTU = 1280\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n", demoKey(key), demoKey(key+1), endpoint)
@@ -116,11 +120,6 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 		return fixture{profile: profile, namespace: namespace, stage: stage.StageID}
 	}
 
-	// Creating both sealed labs first is deliberate: IPC and the plain
-	// create-lab preflight still allow only one active tunnel.
-	a := create(vaultProfileA, "198.51.100.7", 11)
-	b := create(vaultProfileB, "203.0.113.7", 21)
-
 	connect := func(f fixture) {
 		t.Helper()
 		if err := backend.ConnectStage(ctx, f.profile, f.namespace, f.stage); err != nil {
@@ -134,8 +133,14 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 		}
 	}
 
+	a := create(vaultProfileA, "198.51.100.7", 11)
 	connect(a)
+	verify(a)
+
+	// B is created while A already has its WireGuard link and underlay policy.
+	b := create(vaultProfileB, "203.0.113.7", 21)
 	connect(b)
+
 	verify(a)
 	verify(b)
 
