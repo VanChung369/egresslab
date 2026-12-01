@@ -840,7 +840,9 @@ sealed topology, and `DeleteLab` removes the tunnel before the namespace. In hel
   an acceptable address, or a route lookup for the derived MTU that fails or gives under 576 (step
   7 below). Both come before any kernel change, and the agent marks them so
   (`ErrManagedUnderlayUnavailable`); the helper maps only that mark. The capability is consumed, so
-  sign again; the controller's recovery treats it as a failed attempt, not a terminal one.
+  sign again; the controller's recovery treats it as a failed attempt, not a terminal one. An older
+  `egresslab-helperctl` or controller reads the code as `INTERNAL`, which the connect step turns
+  into the terminal `STATE_UNCERTAIN`: update the helper, helperctl and controller together.
 - Any other failed connect leaves the lab `faulted` and the slot held, even after a clean
   rollback (`STATE_UNCERTAIN`). That includes a stage with `vpn_lab_compatible=false` (an IPv6
   endpoint or a reserved domain, for example), so check `stage-info` before signing. `Disconnect`

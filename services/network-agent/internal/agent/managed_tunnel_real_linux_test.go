@@ -20,8 +20,9 @@ import (
 //	sudo env EGRESSLAB_TEST_REAL_KERNEL=1 /tmp/egresslab-agent.test -test.run '^TestManagedTunnelRegistryRealKernel$' -test.v
 //
 // The two configs have synthetic keys, TEST-NET endpoints, and no keepalive.
-// Both labs stay sealed: no probe, lease, proxy stream, or application traffic
-// is authorized. This test proves kernel configuration and retirement, not
+// No probe, lease or proxy stream runs. The concurrent part opens real traffic
+// gates for two unused UIDs, with no process in either namespace, so nothing
+// can pass. This test proves kernel configuration, gates and retirement, not
 // a WireGuard handshake or distinct public egress addresses.
 func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 	if os.Getenv("EGRESSLAB_TEST_REAL_KERNEL") != "1" {
@@ -231,6 +232,16 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 	if tables != 1 {
 		t.Fatalf("want only B's underlay table, got %d", tables)
 	}
+
+	// A is sealed again, while B is still configured.
+	connect(a)
+	testRealConcurrentWindows(t, ctx, backend, a.namespace, b.namespace)
+
+	// A was retired while B's gate was open.
+	verify(b)
+
+	connect(a)
+	testRealConcurrentCleanup(t, ctx, backend, a.namespace, b.namespace)
 
 	t.Log("two real kernel tunnels verified; collision, reconnect, fault isolation and independent cleanup passed")
 }

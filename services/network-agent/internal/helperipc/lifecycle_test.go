@@ -562,6 +562,8 @@ func TestLabCodes(t *testing.T) {
 		CodeKernelIncompatible:  wrap(ErrLabKernelIncompatible),
 		CodeFirewallDrift:       fmt.Errorf("%w: %w", errLabFaulted, ErrLabFirewallDrift),
 		CodeLabFaulted:          fmt.Errorf("%w: %w", errLabFaulted, ErrLabTopology),
+		CodeStageNotFound:       wrap(ErrStageNotFound),
+		CodeUnderlayUnavailable: wrap(ErrUnderlayUnavailable),
 		// A failed rollback joins the seal error with an uncertain state.
 		CodeStateUncertain: errors.Join(fmt.Errorf("%w: seal: %w", errLabUncertain, ErrLabFirewallDrift), errors.New("busy")),
 		CodeInternal:       errors.New("seal namespace (rolled back): nft failed"),

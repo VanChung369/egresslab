@@ -428,8 +428,6 @@ func TestServeEndpointRecoveryConfirmsTheRelease(t *testing.T) {
 	}
 }
 
-// An uncertain outcome during an attempt stops the endpoint at once, whatever attempts are left, and
-// leaves the lab for an operator.
 // An unavailable underlay changed nothing on the helper: the attempt drops its lab, and the next one
 // goes ahead.
 func TestServeEndpointRecoveryRetriesAnUnavailableUnderlay(t *testing.T) {
@@ -463,6 +461,8 @@ func TestServeEndpointRecoveryRetriesAnUnavailableUnderlay(t *testing.T) {
 	}
 }
 
+// An uncertain outcome during an attempt stops the endpoint at once, whatever attempts are left, and
+// leaves the lab for an operator.
 func TestServeEndpointRecoveryStopsWhenUncertain(t *testing.T) {
 	var created int
 

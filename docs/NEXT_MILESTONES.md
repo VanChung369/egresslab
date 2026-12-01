@@ -75,7 +75,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Concurrent monitor checks (Step 42, as specified):**
   - **Exclusive operations meet more busy moments.** Create, connect, disconnect and delete took `LabLifecycle.mu` with `TryLock`, and answered `LAB_BUSY` while any profile's check probed. Decided in Step 44B: with several tunnel slots, they now wait a bounded time and new shared operations are held off, with teardown before build. See "Topology admission" below.
   - **Shutdown faults every check in flight.** The helper's shutdown cancels the monitor; a probe that the cancellation ends faults its tunnel and cleans it up before `labs.Close()`, now possibly several at once. Unchanged from the sequential monitor, where it hit one tunnel.
-  - **Two cleanups at once.** Two profiles' monitor faults now clean up at the same moment: tested only with fakes. This joins the item below on a real kernel.
+  - **Two cleanups at once.** Two profiles' monitor faults now clean up at the same moment. The backend's two cleanups at once ran on a real kernel in Step 45A (WSL2), but not through the monitor.
 - **Multi-proxy plane (Step 43, as specified):**
   - **A global block faults every tunnel with a live window.** `blockNewAuthorizationLocked` itself drops no lease and proves no retirement (Step 40.3C). But the windows it cancels return an error, and `withPreparedTrafficWindow` faults their tunnels. Each is cleaned up and, the cleanup confirmed, its generation retired at once. Seen with two planes in `TestMultiProxyGlobalBlock`: both labs faulted, both leases dropped, both records retired, each after one confirmed cleanup. The monitor would fault them at its next check anyway, under the block. Decide whether a window cancelled by the block should end without a fault.
   - **Stream admission now blocks the helper on a lease mismatch.** This is one more source of the block in the item "Proxy admission while creation is blocked" above.
@@ -113,4 +113,3 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Not checked yet:**
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
   - a release during downloads with the alpha.4 binaries;
-  - two managed cleanups on a real kernel at the same moment.

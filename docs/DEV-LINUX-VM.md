@@ -2226,6 +2226,66 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Real-kernel concurrent isolation (Step 45A, 2026-12-02)
+
+`TestManagedTunnelRegistryRealKernel` now ends with two more parts (`managed_concurrent_real_linux_test.go`), on the same two synthetic tunnels. There is no VPN provider, no Internet and no application traffic.
+
+- **`testRealConcurrentWindows`:**
+  - Synthetic sticky addresses are set on both tunnels.
+  - A wrong generation and a wrong address are refused first (`ErrManagedTunnelUncertain`); no gate opens and A still verifies.
+  - Then both real nftables gates open at once, each through `WithTrafficWindow` with its own UID. Each window reads its namespace's ruleset: its own UID's gate verifies, and the other UID's does not.
+  - With both open:
+    - a second window for A answers `ErrTrafficGateBusy`;
+    - the manager's write lock cannot be taken.
+  - A's window ends, and A is cleaned up while B's gate stays open. B's gate verifies again just before it closes.
+  - At the end: A is untracked and sealed, B is the same tunnel with the same generation, and it verifies.
+- **`testRealConcurrentCleanup`:**
+  - A and B are cleaned up at the same time.
+  - A wrapper on `manager.run` holds each real `ip -n <lab> link del dev wg0` until both have arrived. Every command still runs on the kernel.
+  - Afterwards both are untracked and sealed, and no underlay table is left.
+- **Where it ran:** a new WSL distribution, `egresslab-kernel` (Ubuntu 22.04, root only, with `nftables` 1.0.2 and `wireguard-tools`). It has no vault, key, profile or helper.
+  - **It isolates less than it seems.** `readlink /proc/self/ns/net` gives the same `net:[4026531840]` in `egresslab-kernel` and `Ubuntu-22.04`, and the kernel is the same. WSL2 distributions share one kernel and one root network namespace; only mounts, PIDs and UTS differ.
+  - So the test's underlay tables and WireGuard links are visible from `Ubuntu-22.04` too. Its helper was stopped (after the soak below) and its precheck was clean before and after.
+  - The test binary was built with `-race` in `Ubuntu-22.04` as `awwh9` (`go test -race -c`), then copied to `/root` in `egresslab-kernel`.
+- **Results:** 1, then 10, then 50 runs, all passed, each run in 3.2–3.5 s.
+
+  | Measure (50 runs) | min | median | max |
+  |---|---|---|---|
+  | both gates open | 96 ms | 112 ms | 140 ms |
+  | A's cleanup beside B's window | 162 ms | 189 ms | 223 ms |
+  | B's window, open to close | 500 ms | 566 ms | 635 ms |
+  | concurrent retirement after both link deletes arrived | 229 ms | 287 ms | 340 ms |
+
+  A gate lives 10 s, and a window's work must end 1 s before that, so B's window keeps more than 8 s of margin.
+- **Kernel inventory:** before the runs and after all 61 runs, in both distributions:
+  - `ip netns list`: none in either;
+  - `nft list tables`: none;
+  - `ip -details link show type wireguard`: none;
+  - no helper process.
+- **Acceptance (10 items), each checked by an assertion of the test:**
+  - two WireGuard tunnels in one Linux VM (one WSL2 kernel);
+  - a distinct fwmark, underlay table and generation;
+  - two gates open at once;
+  - a wrong generation or address opens nothing;
+  - no second window in one namespace;
+  - A's cleanup finishes while B's gate is open;
+  - B's gate and configuration unchanged;
+  - both cleanups reach the link deletion;
+  - both namespaces sealed again;
+  - no kernel resource left.
+- **Review** (a separate agent; Codex's configured model is not available to the account):
+  - No bug found.
+  - **Kept as specified:** three assertions follow from earlier ones:
+    - the other UID's gate refused;
+    - both namespaces seen;
+    - B's generation unchanged.
+  - **A known gap:** a real `ip link del` cancelled after the kernel removed the link leaves the tunnel tracked with its link "not found". The test's own cleanup then stops, leaving the namespace and the underlay table for `egresslab-lab-recover`. The cancel could come from a 5 s cleanup context, or a `t.Fatal` during a cleanup. It did not happen in 61 runs.
+  - Fixed: the outer test's header no longer says that no traffic is authorized.
+- **Not done:**
+  - No mutation testing against the real kernel. A broken cleanup run as root could leave tables, and those may not be force-deleted.
+  - Not run on Lima.
+  - The distribution `egresslab-kernel` is still installed.
+
 ### Untouched connect refusals: `UNDERLAY_UNAVAILABLE` (2026-12-01)
 
 The tunnel MTU fix (`e1933a3`) left one regression open. A connect whose route lookup failed answered `STATE_UNCERTAIN` and faulted the lab, and the controller's recovery stopped there for good. A failed endpoint resolution was handled the same way. Both come before any kernel change.
@@ -2239,9 +2299,14 @@ The tunnel MTU fix (`e1933a3`) left one regression open. A connect whose route l
   - It answers the new code `UNDERLAY_UNAVAILABLE`. A failed retirement still answers `STATE_UNCERTAIN`.
   - The capability is consumed, as it is for a stale stage.
 - **Controller:** `labruntime` knows the code, so it is no longer read as `INTERNAL`. `recoveryTerminal` leaves it out, so the recovery drops the attempt's lab, waits its backoff and makes the next attempt.
-- **Mixed versions:**
-  - an older controller reads the code as `INTERNAL`, which is not terminal either;
-  - an older helper still answers `STATE_UNCERTAIN`.
+- **Mixed versions:** the fix needs the helper, `egresslab-helperctl` and the controller updated together.
+  - An older controller reads the unknown code as `INTERNAL`. Its connect step (`tunnel.go`) turns `INTERNAL` into `STATE_UNCERTAIN`, which is terminal, so it stops as before; the lab is in fact sealed.
+  - An older `egresslab-helperctl` beside a new helper does the same: it prints `INTERNAL`.
+  - An older helper still answers `STATE_UNCERTAIN`.
+- **Labels:**
+  - Lasting conditions are also labelled "try again": an underlay MTU under 656, or a DNS answer in a refused range. The recovery then spends its attempts on them, each with a new lab that it deletes.
+  - The operation's 80 s ending during the lookup reads as `UNDERLAY_UNAVAILABLE` too.
+  - Both are still true refusals before any change.
 - **Tests:**
   - Agent: a failed lookup and a failed MTU derivation carry the mark. A link-add failure after the lookup does not (`TestManagedTunnelLaterFailureIsNotUnderlay`).
   - Helper:
@@ -2251,7 +2316,15 @@ The tunnel MTU fix (`e1933a3`) left one regression open. A connect whose route l
   - Controller:
     - `TestServeEndpointRecoveryRetriesAnUnavailableUnderlay`: the first attempt's connect is refused; its lab is deleted and the second attempt reserves;
     - `TestDecodeFailure` keeps the code.
-- **Mutations:** U1–U10, listed below with their results.
+- **Mutations: 10 of 10 caught.**
+  - Agent: the resolution or the MTU error left unmarked; a link-add failure after the lookup marked.
+  - Adapter (Linux): the mark not mapped; a plain resolution error mapped.
+  - Helper: the lifecycle branch gone; `labCode` without the code; the client's `knownCodes` without it (`TestTunnelIPCCodes`).
+  - Controller: `helperCodes` without it; the code made terminal.
+- **Runs:**
+  - Windows: `go test ./...` for both modules, and `go vet` for Windows, Linux and macOS.
+  - WSL: `-race ./...` for both modules.
+  - No real run: the binaries installed in WSL do not contain this change.
 
 ### Topology admission and teardown priority (Step 44B, 2026-12-01)
 
@@ -2435,6 +2508,7 @@ The first real run on WSL2 since the modules moved to `go 1.26` (`f300ec1`). The
   |---|---|---|---|
   | `run-20261201-1924-99a1868-nomlkem` | HEAD, worker with `tlsmlkem=0` | 106 of 116 matched, 0 mismatched, 10 curl 97 (one at the fault, nine DNS) | about 5 s, attempt 1 of 3, same address |
   | `run-20261201-2003-mtufix` | HEAD with the first fixed helper, unmodified worker and controller | 115 of 116 matched, the one failure at the fault; no DNS failure | about 15 s, attempt 1 of 3, same address |
+  | `run-20261201-2334-mtufix-8874ad82` | HEAD with the final fixed helper `8874ad82` | 115 of 116 matched, the one failure (curl 97) 6 s after the fault | about 20 s, attempt 1 of 3, same address |
 
   - In the second run:
     - the latency median was 2.9 s and p95 7.0 s, against 3.1 s and 8.9 s;
@@ -2445,6 +2519,12 @@ The first real run on WSL2 since the modules moved to `go 1.26` (`f300ec1`). The
   - Nothing was left over.
   - The download cut by the fault kept draining for about 6 minutes, then ended with curl 56: the slow-client finding again.
   - The final helper (`8874ad82`, with the review changes) verified at the first probe without a hold.
+  - Its own soak (`run-20261201-2334-mtufix-8874ad82`, 2026-12-01 23:34 to 00:04):
+    - **Clock:** the WSL clock stepped +1.0 to +1.1 s every 33 s throughout, 54 steps. The checks still held: 81 healthy, 4 soft (a source without an answer), 4 clock refusals, and only the injected `monitor_fault`.
+    - **Latency:** median 2.9 s, p95 9.9 s.
+    - **Recovery:** in one attempt. The faulted hold was released, and the new hold got the same address.
+    - **Teardown:** the hold was released with its generation retired. The journal grew from 31,974 to 35,326 bytes; `state.json` and the authority were unchanged. No hold, namespace, table or process was left, and the precheck was clean.
+    - **Soak script:** the new `: CODE:` regex was not exercised. The probe answered at the first try, so no coded error was logged.
 - **Soak script** (`windows-wsl.ps1`):
   - The error code came from `-match '([A-Z_]{6,})'`, which ignores case. Every failure read "controller", so the probe's retry on `EVIDENCE_UNAVAILABLE` never ran.
   - It now takes `: CODE:` with `-cmatch`. An uncoded error such as `RTNETLINK answers` is logged as `error`.
