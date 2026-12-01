@@ -169,36 +169,25 @@ func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) erro
 	return fmt.Errorf("%w: egress monitor: %v", errLabFaulted, cause)
 }
 
-// monitorPreparedOnce checks each registered attempt once, if due, under its profile's guard. A
-// busy profile is skipped and renews nothing. The log is queued off the locks.
+// monitorPreparedOnce runs one dispatch and waits for its checks; tests use it, the helper's monitor
+// does not. A busy profile is skipped and renews nothing; one profile's fault stops no other check.
 func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
-	if l == nil || ctx.Err() != nil || l.safety.isClosed() {
-		return nil
-	}
+	var (
+		scheduler egressMonitorScheduler
+		mu        sync.Mutex
+		faults    error
+	)
 
-	// Membership only: lease fields need the attempt's locks.
-	states, err := l.tunnelStates.validatedStatesLocked()
-	if err != nil {
-		return l.containMonitorRegistryDivergence(ctx)
-	}
+	err := scheduler.dispatch(ctx, l, func(_ string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
 
-	for _, state := range states {
-		if ctx.Err() != nil || l.safety.isClosed() {
-			break
-		}
+		faults = errors.Join(faults, err)
+	})
 
-		renewed, err := l.monitorProfilePreparedOnce(ctx, state)
-		if err != nil {
-			return err
-		}
+	scheduler.wait()
 
-		if renewed != nil {
-			logDetached("Egress monitor healthy: reservation=%s generation=%s ipv4=%s",
-				renewed.ReservationID, renewed.TunnelGeneration, renewed.IPv4)
-		}
-	}
-
-	return nil
+	return errors.Join(err, faults)
 }
 
 func (l *LabLifecycle) monitorProfilePreparedOnce(ctx context.Context, state *profileTunnelState) (*PreparedLeaseInfo, error) {
@@ -353,7 +342,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	finishedAt := time.Now()
 
 	if err != nil && errors.Is(err, ErrProbeSourceUnavailable) && probeErr == nil {
-		return nil, l.monitorUnansweredLocked(state, p, lab, expected.TunnelGeneration, deadline, err)
+		return nil, l.monitorUnansweredLocked(ctx, state, p, lab, expected.TunnelGeneration, deadline, err)
 	}
 
 	if err != nil {
@@ -395,7 +384,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	}
 
 	if !stable {
-		return nil, l.monitorUnansweredLocked(state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
+		return nil, l.monitorUnansweredLocked(ctx, state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
 	}
 
 	current, err := l.currentGenerationLocked(lab)
@@ -410,7 +399,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	checkedAt := time.Now()
 
 	if !l.attemptClockStable(startedAt, checkedAt) || !l.attemptClockStable(finishedAt, checkedAt) {
-		return nil, l.monitorUnansweredLocked(state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
+		return nil, l.monitorUnansweredLocked(ctx, state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
 	}
 
 	age := checkedAt.Sub(observation.ObservedAt)
@@ -424,8 +413,14 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		expiresAt = observedDeadline
 	}
 
+	// A check whose context ended renews nothing, even after a valid probe.
 	err = l.safety.commitAuthorization(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		p.monitor = egressMonitorHealth{observedAt: observation.ObservedAt, checkedAt: checkedAt, expiresAt: expiresAt}
+
 		return nil
 	})
 	if err != nil {
@@ -441,8 +436,8 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 // the backend verified the tunnel unchanged. Nothing is renewed: the health keeps its expiry, which
 // still cuts the tunnel if no check succeeds before it, and the check runs again after
 // egressMonitorRecheck. The caller holds l.mu, exclusive or shared with the profile's guard.
-func (l *LabLifecycle) monitorUnansweredLocked(state *profileTunnelState, p *preparedEgressLease, lab LabInfo,
-	generation string, deadline time.Time, cause error) error {
+func (l *LabLifecycle) monitorUnansweredLocked(ctx context.Context, state *profileTunnelState, p *preparedEgressLease,
+	lab LabInfo, generation string, deadline time.Time, cause error) error {
 	current, err := l.currentGenerationLocked(lab)
 	if err != nil {
 		return l.faultMonitoredTunnelLocked(lab, err)
@@ -459,7 +454,12 @@ func (l *LabLifecycle) monitorUnansweredLocked(state *profileTunnelState, p *pre
 	}
 
 	if err := l.safety.commitAuthorization(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		p.monitor.recheckAt = now.Add(egressMonitorRecheck)
+
 		return nil
 	}); err != nil {
 		return err
@@ -476,13 +476,41 @@ func (l *LabLifecycle) RunEgressMonitor(ctx context.Context) {
 	ticker := time.NewTicker(egressMonitorTick)
 	defer ticker.Stop()
 
+	l.runEgressMonitor(ctx, ticker.C)
+}
+
+// runEgressMonitor dispatches on every tick and returns only after every check it started ended.
+func (l *LabLifecycle) runEgressMonitor(ctx context.Context, ticks <-chan time.Time) {
+	if l == nil {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+
+	var scheduler egressMonitorScheduler
+
+	defer func() {
+		cancel()
+		scheduler.wait()
+	}()
+
+	report := func(profileID string, err error) {
+		if err != nil {
+			logDetached("Egress monitor fault: profile=%s: %v", profileID, err)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 
-		case <-ticker.C:
-			if err := l.monitorPreparedOnce(ctx); err != nil {
+		case _, ok := <-ticks:
+			if !ok || ctx.Err() != nil || l.safety.isClosed() {
+				return
+			}
+
+			if err := scheduler.dispatch(ctx, l, report); err != nil {
 				logDetached("Egress monitor fault: %v", err)
 			}
 		}

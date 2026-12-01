@@ -2225,6 +2225,68 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Concurrent egress monitoring (Step 42, 2026-12-01)
+
+Before this step, the monitor checked the profiles one after another and stopped at the first error. A probe may take 30 s and the health lasts 60 s, so one slow tunnel could leave another's health to expire. Now each profile's check runs on its own goroutine.
+
+- **`egressMonitorScheduler`** (`egress_monitor_scheduler.go`):
+  - `dispatch` starts a check for every registered attempt not already being checked, and never waits for a running one. A registry divergence is contained as before.
+  - `start` refuses:
+    - a profile that already has a check;
+    - a check beyond the tunnel slot limit;
+    - any check once the context has ended.
+  - A check runs `monitorProfilePreparedOnce` unchanged: under its profile's guard, it skips a busy profile and leaves a newer attempt alone.
+  - The check leaves the active set before it reports. `wait` returns once every started check has ended.
+  - The scheduler's mutex is a leaf: never held across a probe or together with `LabLifecycle.mu`. Nothing queues: a profile still being checked is skipped until a later tick.
+- **`RunEgressMonitor`** now calls `runEgressMonitor(ctx, ticks)`, which takes the tick channel, so tests drive it by hand.
+  - It dispatches on every tick, and logs each profile's fault with its profile ID.
+  - On a cancelled context, a closed tick channel or a closed helper, it cancels its checks and returns only after every one has ended.
+  - `main_linux.go` is unchanged: it cancels the monitor and waits for it before `labs.Close()`.
+- **`monitorPreparedOnce`** keeps the synchronous form for the tests: one dispatch, then the wait, every error joined. The helper's monitor does not use it.
+- **No renewal once the context ended.**
+  - The renewal's commit and the recheck's commit both refuse a context that has ended, inside `commitAuthorization`.
+  - `monitorUnansweredLocked` takes the context; all three of its callers pass it.
+  - The sticky IP, generation, deadline and fault cleanup checks are unchanged.
+- **Tests** (`concurrent_monitor_test.go`). `blockingMonitorBackend` holds the probes of chosen namespaces until released. It can ignore a cancellation, and it reports the generation reads that follow a probe.
+  - The guide's:
+    - `TestConcurrentMonitorIndependentTicks`: B renews three times while A's first check is still in its probe. A then faults, alone: its record is retired, B's is not.
+    - `TestConcurrentMonitorFaultIsolation`: A's fault does not stop B's renewal. The test adds a case where both fail at once, and both are cleaned up.
+  - Added, by acceptance criterion:
+    - `TestConcurrentMonitorBusyProfile`: B's guard held, A renews and B is skipped untouched; once released, B is checked at the next dispatch.
+    - `TestConcurrentMonitorStaleWorker`: a check for an earlier attempt of A probes nothing and changes nothing.
+    - `TestConcurrentMonitorContainment`: containment begins while A is in its probe. B is then skipped, A's returning probe renews nothing, the finalization runs after A's worker lets go, and later dispatches probe nothing.
+    - `TestConcurrentMonitorShutdownWaits`, with manual ticks, for a cancelled context and for closed ticks. A's probe ignores the cancellation; `runEgressMonitor` is still running 100 ms later, and returns only after A's check ended. A cancelled probe faults its tunnel, as before, and that cleanup is done by the time it returns.
+    - `TestConcurrentMonitorCapacity`: with both slots' checks held, neither a third check nor a second dispatch starts anything.
+    - `TestConcurrentMonitorNoRenewalAfterCancel`: the context ends during the generation read after a clean probe. Neither the renewal nor the recheck is committed, and nothing is faulted.
+  - Existing tests are unchanged. Two profiles now share the existing per-profile guards and fakes under `-race`.
+- **Mutations, 13: 12 caught, 1 left.**
+  - Caught:
+    - no per-profile dedupe;
+    - no capacity cap;
+    - a synchronous check;
+    - a check that never leaves the active set;
+    - the run loop not waiting, or not cancelling;
+    - closed ticks ignored;
+    - `monitorPreparedOnce` not waiting, or dropping a fault;
+    - a divergence not contained;
+    - either commit ignoring an ended context.
+  - Left, equivalent: `start` ignoring an ended context. The check it starts returns at once, before taking the guard, since `monitorProfilePreparedOnce` checks the context first.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - `TestConcurrentMonitor` 100 runs under `-race`;
+    - the guide's set (`TestEgressMonitor|TestProfileMonitor|TestSharedMonitor|TestMultiProfile|TestLifecycleContainment`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - `TestConcurrentMonitor` 50 runs under `-race`;
+    - the guide's set with `TestProxyStream`, 10 runs under `-race`.
+- **Logged, not fixed** (`docs/NEXT_MILESTONES.md`):
+  - exclusive operations meet more busy moments once checks overlap;
+  - a shutdown faults every check in flight;
+  - two monitor cleanups at once, tested with fakes only.
+
 ### Multi-lease management (Step 41, 2026-12-01)
 
 The controller's reservation authority already held many profiles across many runtimes. This step adds the ownership rules for several leases in one runtime and one helper epoch, and tests them against the durable authority.
@@ -2286,6 +2348,11 @@ The controller's reservation authority already held many profiles across many ru
     - `go test -race ./...`;
     - `go vet` for macOS, Linux and Windows;
     - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - `TestMultiLease` 50 runs under `-race`;
+    - the guide's set 5 runs under `-race`.
+  - The Mac's real authority journal (110,808 bytes of holds and releases since Step 31D.3e) replays without error under the new check: `list-reservations` from this build, read only, shows no holds.
 
 ### Multi-tunnel admission and safety (Step 40.3C, 2026-12-01)
 

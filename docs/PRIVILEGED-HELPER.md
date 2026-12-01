@@ -1101,7 +1101,10 @@ Known gaps:
     Step 40.3C a lab is created while a tunnel slot is free; an unretired prepared lease holds its
     egress IPv4 and its reservation (a revocation is never refused for that); a helper-wide block
     also cancels every traffic window and closes every plane, without dropping leases or proving
-    retirements.
+    retirements. Since Step 42 the monitor runs each profile's check on a goroutine of its own: at
+    most one per profile and at most the tunnel slot limit at once, so a slow probe never delays
+    another profile's check. The scheduler's mutex is a leaf, never held across a probe or together
+    with `LabLifecycle.mu`, and the monitor returns only after every check it started has ended.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
@@ -2175,7 +2178,9 @@ lease's exact tunnel generation:
   nothing, and health that expired meanwhile faults the tunnel at the next check. While a monitor
   probe runs (a few seconds in every check), other lifecycle operations answer `LAB_BUSY`, release
   and disconnect included; the controller does not retry, so the operator approves the command
-  again. Teardown has no priority over a running probe.
+  again. Teardown has no priority over a running probe. Since Step 42 the checks of different
+  profiles run at the same time, each under its own profile's guard, and one profile's fault stops
+  no other check; the exclusive operations answer `LAB_BUSY` while any of them probes.
 - Its log lines go through a bounded queue: a stalled log sink drops lines rather than stop the
   monitor or the helper's shutdown, which stops the monitor before closing the labs and the vault.
 - A failed probe worker now names a fixed reason in the helper's error (`HTTPS_REQUEST_FAILED`,
