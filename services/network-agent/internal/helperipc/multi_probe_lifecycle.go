@@ -246,7 +246,7 @@ func (l *LabLifecycle) executeMultiProbe(
 		return MultiProbeInfo{}, errLabUnavailable
 	}
 
-	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	releaseOperation, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, profileOperationProbe)
 	if !acquired {
 		return MultiProbeInfo{}, errLabBusy
 	}
@@ -322,22 +322,36 @@ func (l *LabLifecycle) executeMultiProbe(
 		return MultiProbeInfo{}, errLabAuthorization
 	}
 
-	// The nonce is consumed only after the ownership, tunnel state and local policy checks.
-	if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
-		return MultiProbeInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
-	}
+	var acceptedAt time.Time
 
-	// Monotonic, for the evidence deadline.
-	acceptedAt := time.Now()
-
-	// An accepted attempt drops the previous evidence and candidate, even if it then fails.
-	state.verifiedEvidence = nil
-	state.localCandidate = nil
-
-	// Ownership is kept, as faulted, while the attempt runs.
+	// Ownership is kept, as faulted, while the attempt runs; that state is never published.
 	faulted := lab
 	faulted.State = LabFaulted
-	l.labs.set(lab.ProfileID, faulted)
+
+	// The nonce is consumed only after the ownership, tunnel state and local policy checks.
+	if err := l.safety.commitAuthorization(func() error {
+		if ctx.Err() != nil {
+			return errLabUnavailable
+		}
+
+		if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
+			return fmt.Errorf("%w: %w", errLabAuthorization, err)
+		}
+
+		// Monotonic, for the evidence deadline.
+		acceptedAt = time.Now()
+
+		// An accepted attempt drops the previous evidence and candidate, even if it then fails.
+		state.verifiedEvidence = nil
+		state.localCandidate = nil
+
+		l.labs.beginProbe(lab)
+
+		return nil
+	}); err != nil {
+		return MultiProbeInfo{}, err
+	}
+	defer l.labs.endProbe(lab.ProfileID)
 
 	var observation MultiProbeObservation
 
@@ -351,6 +365,11 @@ func (l *LabLifecycle) executeMultiProbe(
 			expected.TunnelGeneration)
 	} else {
 		observation, err = l.multiProbes.ProbeConfiguredMulti(ctx, lab.Namespace)
+	}
+
+	// A shutdown, block or containment during the attempt: nothing is published or cleaned up.
+	if safetyErr := l.safety.authorizationError(); safetyErr != nil {
+		return MultiProbeInfo{}, safetyErr
 	}
 
 	unanswered := errors.Is(err, ErrProbeSourceUnavailable)
@@ -398,7 +417,17 @@ func (l *LabLifecycle) executeMultiProbe(
 	// A source gave no answer, or the clock stepped, and the backend verified the tunnel unchanged: the
 	// lab is restored and can be probed again with a new capability.
 	if unanswered && ctx.Err() == nil && l.unansweredProbeIntactLocked(lab, expected.TunnelGeneration) {
-		l.labs.set(lab.ProfileID, lab)
+		if restoreErr := l.safety.commitAuthorization(func() error {
+			if ctx.Err() != nil {
+				return errLabUnavailable
+			}
+
+			l.labs.set(lab.ProfileID, lab)
+
+			return nil
+		}); restoreErr != nil {
+			return MultiProbeInfo{}, restoreErr
+		}
 
 		return MultiProbeInfo{}, fmt.Errorf("%w: %v", errEvidenceUnavailable, err)
 	}
@@ -417,8 +446,18 @@ func (l *LabLifecycle) executeMultiProbe(
 	}
 
 	// Every source was verified and the backend resealed the firewall.
-	l.labs.set(lab.ProfileID, lab)
-	state.verifiedEvidence = verified
+	if err := l.safety.commitAuthorization(func() error {
+		if ctx.Err() != nil {
+			return errLabUnavailable
+		}
+
+		l.labs.set(lab.ProfileID, lab)
+		state.verifiedEvidence = verified
+
+		return nil
+	}); err != nil {
+		return MultiProbeInfo{}, err
+	}
 
 	return info, nil
 }

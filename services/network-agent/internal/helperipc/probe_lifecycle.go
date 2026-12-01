@@ -122,7 +122,7 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 		return ProbeInfo{}, errLabUnavailable
 	}
 
-	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	releaseOperation, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, profileOperationProbe)
 	if !acquired {
 		return ProbeInfo{}, errLabBusy
 	}
@@ -159,17 +159,34 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 		return ProbeInfo{}, errLabAuthorization
 	}
 
-	// The nonce is consumed only after the operation, ownership and tunnel state checks.
-	if err := v.VerifyAndConsume(*req.Capability, intent); err != nil {
-		return ProbeInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
-	}
-
-	// Ownership is kept, as faulted, while the probe runs.
+	// Ownership is kept, as faulted, while the probe runs; that state is never published.
 	faulted := lab
 	faulted.State = LabFaulted
-	l.labs.set(lab.ProfileID, faulted)
+
+	// The nonce is consumed only after the operation, ownership and tunnel state checks.
+	if err := l.safety.commitAuthorization(func() error {
+		if ctx.Err() != nil {
+			return errLabUnavailable
+		}
+
+		if err := v.VerifyAndConsume(*req.Capability, intent); err != nil {
+			return fmt.Errorf("%w: %w", errLabAuthorization, err)
+		}
+
+		l.labs.beginProbe(lab)
+
+		return nil
+	}); err != nil {
+		return ProbeInfo{}, err
+	}
+	defer l.labs.endProbe(lab.ProfileID)
 
 	observation, err := l.probes.ProbeConfigured(ctx, lab.Namespace)
+
+	// A shutdown, block or containment during the probe: nothing is published or cleaned up.
+	if safetyErr := l.safety.authorizationError(); safetyErr != nil {
+		return ProbeInfo{}, safetyErr
+	}
 
 	info := ProbeInfo{ProfileID: lab.ProfileID, Namespace: lab.Namespace, ProbeObservation: observation}
 
@@ -196,7 +213,17 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 	}
 
 	// The backend closed its window and verified the tunnel again.
-	l.labs.set(lab.ProfileID, lab)
+	if err := l.safety.commitAuthorization(func() error {
+		if ctx.Err() != nil {
+			return errLabUnavailable
+		}
+
+		l.labs.set(lab.ProfileID, lab)
+
+		return nil
+	}); err != nil {
+		return ProbeInfo{}, err
+	}
 
 	return info, nil
 }

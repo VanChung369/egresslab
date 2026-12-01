@@ -8,9 +8,10 @@ const (
 	profileOperationVerify
 	profileOperationDataPlane // traffic windows and plane creation
 	profileOperationLease     // monitor, candidate, preparation and release
+	profileOperationProbe     // single-source and multi-source probes
 )
 
-// Operations stay exclusive until their containment and admission paths are migrated.
+// The exclusive mode: create, connect, disconnect and delete. Every other operation is shared.
 func (l *LabLifecycle) tryLockProfileOperation(profileID string) (func(), bool) {
 	return l.tryLockProfileOperationMode(profileID, profileOperationExclusive)
 }
@@ -32,7 +33,8 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 	}
 
 	switch mode {
-	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane, profileOperationLease:
+	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane, profileOperationLease,
+		profileOperationProbe:
 		if !l.mu.TryRLock() {
 			guard.release()
 			return nil, false
@@ -48,25 +50,12 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 			return nil, false
 		}
 
-		shared := mode != profileOperationVerify
+		return func() {
+			l.mu.RUnlock()
+			guard.release()
 
-		if mode == profileOperationVerify {
-			// A configured tunnel's verification can fault, clean up and contain: exclusive.
-			lab, exists := l.labs.get(profileID)
-			shared = !exists || lab.State != LabTunnelConfigured
-		}
-
-		if shared {
-			return func() {
-				l.mu.RUnlock()
-				guard.release()
-
-				l.tryFinalizeOwnershipContainment()
-			}, true
-		}
-
-		// A read lock is never upgraded: only the guard is kept across.
-		l.mu.RUnlock()
+			l.tryFinalizeOwnershipContainment()
+		}, true
 
 	case profileOperationExclusive:
 

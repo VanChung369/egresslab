@@ -192,9 +192,9 @@ func TestProfileCoordinationMetadataBesideVerify(t *testing.T) {
 		t.Fatalf("policy blocked by a verification: %v", err)
 	}
 
-	// A configured tunnel's verification may contain, so it stays exclusive.
-	if _, err := f.labs.execute(ctx, existingLabRequest(OpVerifyLab, f.lab), f.verifier); !errors.Is(err, errLabBusy) {
-		t.Fatalf("a configured verification bypassed the coordinator: %v", err)
+	lab, err := f.labs.execute(ctx, existingLabRequest(OpVerifyLab, f.lab), f.verifier)
+	if err != nil || lab.State != LabTunnelConfigured {
+		t.Fatalf("configured verification refused: %v", err)
 	}
 
 	close(finish)

@@ -16,10 +16,15 @@ type fakeProbeTunnelBackend struct {
 	probeCalls int
 	probeErr   error
 	invalidIP  bool
+	during     func() // runs inside each probe
 }
 
 func (f *fakeProbeTunnelBackend) ProbeConfigured(context.Context, string) (ProbeObservation, error) {
 	f.probeCalls++
+
+	if f.during != nil {
+		f.during()
+	}
 
 	now := time.Now().UTC()
 	ip := netip.MustParseAddr("8.8.4.4")

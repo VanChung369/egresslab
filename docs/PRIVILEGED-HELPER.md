@@ -1088,8 +1088,10 @@ Known gaps:
     context, which a shutdown or containment cancels; shared callers only request containment. Since
     Step 40.2.7C.2 the monitor, candidate reservation, lease preparation and release are shared too:
     each consumes its capability and publishes its candidate, lease or renewal under safety.mu's
-    read lock, so nothing is authorized once ownership is lost. Create, connect, disconnect, delete,
-    a configured tunnel's verification and the probes stay exclusive.
+    read lock, so nothing is authorized once ownership is lost. Since Step 40.2.7C.3 the probes and
+    every verification are shared too; only create, connect, disconnect, delete, shutdown and the
+    containment's finalization take the lock exclusively. A probe's transient faulted lab is never
+    published: ListLabs answers busy while a probe runs.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

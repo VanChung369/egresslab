@@ -2225,6 +2225,77 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Shared probes and configured verification (Step 40.2.7C.3, 2026-12-01)
+
+The last ordinary operations leave the exclusive lifecycle lock. Every operation now takes the shared lock with its profile's guard, except create, connect, disconnect and delete through `execute`, and the global ones (`Close`, the containment's finalization).
+
+| Operation | Lock |
+|---|---|
+| metadata (probe policy, probe target) | shared |
+| verify (sealed or configured), both probes, candidate, preparation, release, monitor, traffic window, plane creation | shared + the profile's guard |
+| create, connect, disconnect, delete | exclusive + the profile's guard |
+| shutdown, containment finalization | exclusive |
+
+- **Lock modes.** `tryLockProfileOperationMode` no longer looks at the lab to choose: every mode except the exclusive one is shared. A configured tunnel's verification is shared too, since containment from a shared holder is now phase one only. `tryLockProfileOperation` has no production caller left; the tests still use it.
+- **A probe's transient state.** A probe marks its lab faulted while it runs, and restores it only on success, or on a source without an answer with the tunnel confirmed intact. Under the shared lock, the controller could see that transient state and start a recovery. So:
+  - `labRegistry.beginProbe` marks the profile as probing and its lab faulted in one critical section;
+  - `endProbe` (deferred) clears the mark on every return;
+  - while any probe runs, `snapshot` answers busy, so `ListLabs` and the policy read never see it.
+  - The IPC protocol is unchanged.
+- **Both probes:**
+  - The capability is consumed, the previous evidence dropped (multi-source) and the probe begun, all in one commit under `safety.mu`.
+  - After the backend's probe, a shutdown, block or containment ends the operation: nothing is published or cleaned up, and the lab stays faulted.
+  - The restore after a source without an answer, and the final publication of the lab and the evidence, are commits.
+  - Clock validation, the sticky address, the evidence's lifetime and the generation binding are unchanged.
+- **Verification** (`verificationError`):
+  - A shutdown, lost ownership or a contained profile stops a verification before and after the backend's check, so a containment met during the check neither faults nor cleans up.
+  - A creation block alone does not stop it: a verification is diagnostic, not an authorization, and a sealed lab must stay verifiable after a confirmed release.
+- **Policy read.** It reads the labs through `snapshotWithSafety`, so a running probe or a pending containment answers busy rather than uncertain. A final safety check follows. It stays metadata, never an authorization.
+- **Acceptance criteria of the guide**, each with its test (`shared_probe_operations_test.go`):
+
+| Criterion | Test |
+|---|---|
+| single-source probe beside a foreign reader | `TestSharedSingleSourceProbeBesideReader` |
+| multi-source V1 and V2 beside a foreign reader | `TestSharedMultiProbeV1BesideReader`, `TestSharedGenerationProbeBesideReader` |
+| a real failure cleans up and faults the right profile only | `TestSharedProbeOutcomes/failure` (the other lab stays sealed) |
+| no answer: lab restored, no evidence | `TestSharedProbeOutcomes/no answer` |
+| containment in the unanswered generation read: no restore | `TestSharedProbeOutcomes/containment in the unanswered read` |
+| containment before consumption: capability not consumed | `TestSharedProbeOutcomes/containment before consume` |
+| shutdown during a probe: nothing published | `TestSharedProbeOutcomes/shutdown`, `TestSharedSingleSourceProbeInterrupted` |
+| verification meets a containment: no new cleanup | `TestSharedVerifyRefusesContainment` (configured and sealed, with the finalization held off) |
+| the probe transition is cleared on every return | `requireNoProbe` in each probe test |
+| exclusive create, connect and delete exclude shared operations | a create during the probe in `TestSharedGenerationProbeBesideReader`; delete, disconnect, connect and create beside verifications in `TestProfileCoordinationTwoSealedVerifications` |
+
+  - Also: `TestSharedProbeRefusesLateContainment` and `TestSharedConfiguredVerifyBesideReader` (the guide's), and `TestSharedVerifyIgnoresBlock`.
+  - `TestProfileCoordinationMetadataBesideVerify` now expects the configured verification to pass beside a reader.
+  - The single-source fake got a hook that runs inside the probe.
+- **Mutations, 21: 15 caught, 6 left.**
+  - Caught:
+    - either probe or the verification exclusive;
+    - the probe not marked, its lab not faulted, either probe not ending its mark, the snapshot ignoring probes;
+    - the multi-source consumption, or the unanswered restore, outside a commit;
+    - the verification ignoring lost ownership, stopped by a block, or with no check after the backend (configured or sealed);
+    - the policy reading the labs one by one.
+  - Left:
+    - each probe's check after the backend, and its final commit, which cover each other: no step between them can begin a containment (two pairs);
+    - the single-source consumption outside a commit, which only a race could reach;
+    - the policy's final safety check, since its first check covers a block and a containment implies one.
+  - The first round left 9 alive. Three of them led to holding the finalization off in `TestSharedVerifyRefusesContainment`.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestSignedProbe|TestSignedMultiProbe|TestGenerationProbe|TestProfileCoordination|TestSharedLease|TestLifecycleContainment`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...`, and `go test -race ./...` (agent, helperauth and labcli; helperipc below);
+    - the new tests 50 runs under `-race`.
+    - The first full run failed twice, in `TestEgressMonitorFaults/cleanup failed` and `TestGenerationProbeClockStepped`, and a later run once in `TestLifecycleContainmentRefusesRetirementCommit`. Each time the error was `helper clock behind the latest time seen`.
+    - **Cause: the instance's wall clock.** It steps back by about 0.1 s every 30 s or so (measured: three backward steps in 90 s; `systemd-resolved` logs about 25 clock changes per 15 minutes). The verifier records the latest second it has seen and pauses authorization, by design, while the clock reads an earlier one. So a step back across a second boundary refuses any capability verified at that moment.
+    - **Not this step.** The two failing tests passed 40 runs each on this step's code and on `b8f670f`. Then the whole helperipc package passed 4 rounds of 3 runs each, interleaved between this step's code and `b8f670f`, with no failure on either.
+    - These tests use the real clock; injecting one into their verifier would make them independent of the instance. Logged in `docs/NEXT_MILESTONES.md`.
+
 ### Review of Step 40.2.7C.1 (`92de7ee`), by a separate agent (2026-12-01)
 
 A second agent reviewed the commit independently. I then checked each point in the code. Nothing was changed: the findings are logged in `docs/NEXT_MILESTONES.md`.

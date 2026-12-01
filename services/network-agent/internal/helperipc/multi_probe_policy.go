@@ -79,14 +79,35 @@ func (l *LabLifecycle) readMultiProbePolicy(
 		return MultiProbePolicyInfo{}, errLabUncertain
 	}
 
+	// A probe's transient state, or a pending containment, answers busy rather than uncertain.
+	labs, err := l.snapshotWithSafety(false)
+	if err != nil {
+		return MultiProbePolicyInfo{}, err
+	}
+
+	byProfile := make(map[string]LabInfo, len(labs))
+	for _, lab := range labs {
+		byProfile[lab.ProfileID] = lab
+	}
+
 	// A tunnel whose removal was not confirmed stays tracked on its faulted lab: recovery first.
 	for _, state := range states {
-		if lab, ok := l.labs.get(state.tunnelProfile); !ok || lab.State == LabFaulted {
+		if lab, exists := byProfile[state.tunnelProfile]; !exists || lab.State == LabFaulted {
 			return MultiProbePolicyInfo{}, errLabUncertain
 		}
 	}
 
-	return l.multiProbePolicyLocked(v, runtimeID)
+	result, err := l.multiProbePolicyLocked(v, runtimeID)
+	if err != nil {
+		return MultiProbePolicyInfo{}, err
+	}
+
+	// Metadata only: it authorizes no tunnel.
+	if err := l.safety.authorizationError(); err != nil {
+		return MultiProbePolicyInfo{}, err
+	}
+
+	return result, nil
 }
 
 // multiProbePolicyLocked reports the one operation this lifecycle enables: V2 in a generation

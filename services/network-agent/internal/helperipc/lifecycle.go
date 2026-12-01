@@ -164,6 +164,7 @@ type labRegistry struct {
 	labs    map[string]LabInfo
 	closed  bool
 	settled bool
+	probing map[string]struct{} // profiles whose lab shows faulted only while a probe runs
 }
 
 func (r *labRegistry) get(profileID string) (LabInfo, bool) {
@@ -232,6 +233,11 @@ func (r *labRegistry) snapshot(onlySettled bool) ([]LabInfo, error) {
 
 	if r.closed {
 		return nil, errLabUnavailable
+	}
+
+	// A probe's transient state is never published.
+	if len(r.probing) != 0 {
+		return nil, errLabBusy
 	}
 
 	if onlySettled && !r.settled {
@@ -476,7 +482,17 @@ func (l *LabLifecycle) verifyLocked(ctx context.Context, lab LabInfo) (LabInfo, 
 		return LabInfo{}, errLabFaulted
 	}
 
-	if err := l.backend.Verify(ctx, lab.Namespace); err != nil {
+	if err := l.safety.verificationError(lab.ProfileID); err != nil {
+		return LabInfo{}, err
+	}
+
+	err := l.backend.Verify(ctx, lab.Namespace)
+
+	if safetyErr := l.safety.verificationError(lab.ProfileID); safetyErr != nil {
+		return LabInfo{}, safetyErr
+	}
+
+	if err != nil {
 		lab.State = LabFaulted
 		l.labs.set(lab.ProfileID, lab)
 

@@ -206,12 +206,22 @@ func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) 
 // verifyTunnelLocked faults the lab on any failed check and removes the tunnel right away, with a
 // fresh bounded context. The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) verifyTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
+	if err := l.safety.verificationError(lab.ProfileID); err != nil {
+		return LabInfo{}, err
+	}
+
 	state, err := l.tunnelStates.requireLocked(lab)
 	if err != nil || l.tunnels == nil {
 		return LabInfo{}, l.failTunnelOwnershipLocked(lab)
 	}
 
 	err = l.tunnels.VerifyConfigured(ctx, lab.Namespace)
+
+	// A containment during the check: no fault, and no new cleanup, from here.
+	if safetyErr := l.safety.verificationError(lab.ProfileID); safetyErr != nil {
+		return LabInfo{}, safetyErr
+	}
+
 	if err == nil {
 		return lab, nil
 	}
