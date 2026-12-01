@@ -2225,6 +2225,62 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-proxy plane (Step 43, 2026-12-01)
+
+The proxy plane already belonged to one profile. This step runs two planes at once through the real IPC server, and closes two gaps: a dial that returns late, and an owner the registry no longer confirms at admission. The limit stays 32 streams per helper, not per profile.
+
+- **Late dial** (`dialProxyStream`):
+  - It is refused before the dial if the dial deadline has already passed.
+  - After the dial, a result is refused with `LAB_BUSY` once the window, the request or the plane has ended, or when a socket comes back after the dial deadline. A socket refused this way is closed, and no stream is registered.
+  - A dialer returning neither a socket nor an error answers `RUNTIME_UNAVAILABLE`.
+  - One change from the guide: a dial that failed only by its own deadline still answers `RUNTIME_UNAVAILABLE`, as before. Taken literally, the guide would turn it into `LAB_BUSY`. The controller drops an address from its DNS cache only on `RUNTIME_UNAVAILABLE` (`ForgetUnreachable`), so a destination that never answers would have stayed cached.
+  - What does change: a dial cancelled by a release, a fault or a block, or abandoned by its client, now answers `LAB_BUSY`. Before, it answered `RUNTIME_UNAVAILABLE`, and the controller forgot an address that was reachable.
+- **Owner refusal at admission** (`authorizeProxyRequestLocked`): an error from `preparedOwnerLocked` now goes through `refusePreparedOwnerLocked`, as in a window.
+  - A registry divergence requests containment.
+  - A lease mismatch blocks the helper and drops that profile's authorization.
+  - The other refusals (lab state, contradicted generation, invalid lease) are still `STATE_UNCERTAIN` alone.
+- **Fixture** (`multi_proxy_linux_test.go`), `newMultiProxyFixture`:
+  - two admitted profiles behind a real `ServeWith` server;
+  - one echo server per profile, and a dialer that refuses any other namespace or destination pair;
+  - fake windows of 12 s, so that with the production budgets (6 s dial budget, 2 s reserve) the keeper admits through its whole 6 s hold. With the guide's 8 s, it admitted only in the first 2 s of each hold;
+  - the health of both leases set as just renewed. No monitor runs, and a window opens only in the first 16 s of a 60 s health: more than 14 s must be left before its renewal point, 30 s before it expires.
+- **Tests, by acceptance criterion:**
+  - Two planes over IPC; several streams of one profile on one plane; no wrong namespace (the dialer refuses it): `TestMultiProxyIndependentPlanes`. Four streams, two per profile.
+  - Releasing A closes every stream of A, leaving B alone: the same test. A is released through the server; A's sockets are closed, not timed out. B's echo, its plane pointer and its context are unchanged. Only A's record is retired.
+  - A's monitor fault leaves B's plane: `TestMultiProxyMonitorFault`. The check takes A's guard between two of A's windows, as the monitor does. A's plane and sockets are closed and A's record retired. B echoes on, with its plane and an unretired record.
+  - A global block closes every plane: `TestMultiProxyGlobalBlock`. Both planes and every socket end, no new stream is admitted, and ownership is not lost. A generation is retired only by a confirmed cleanup; see the finding below.
+  - The 32 streams, admitted and waiting together, are one limit for the helper, and a freed slot serves another profile: `TestMultiProxyGlobalStreamLimit`.
+    - 16 streams per profile fill the 32 slots, and the 33rd answers `LAB_BUSY`.
+    - Once one of A's streams closes, B takes its slot with the very capability that was refused, which shows it was not consumed.
+  - A late dial is refused and closed: `TestProxyDialRefusesLateSocket`. It checks the window, the request, the plane and the dial deadline, each with a socket and with a failure, plus a dialer with no result and a deadline already passed.
+  - A registry divergence at admission is contained:
+    - `TestMultiProxyRegistryDivergence`: at the start of a new window of A, A's lab is recorded with another namespace than its tunnel, and A's next stream is answered `STATE_UNCERTAIN`.
+      - A first version replaced A's entry in the tunnel map instead. It failed about once in 30 runs: B's keeper could reopen a window within those milliseconds, and the window check contained first. Only A's lab disagrees now.
+      - On the old admission code it fails 5 runs out of 5, with "the divergence was not contained". At once, ownership is lost and both planes are closed. Every socket ends; once the keepers let go, the containment is finalized, both leases are dropped, and nothing is cleaned up or retired.
+    - `TestProxyAdmissionRefusesOwner` calls the admission as the keeper does, for a divergence of the tunnel map and for a lease mismatch. The mismatch drops A's lease and keeps B's, and retires nothing.
+- **Mutations, 10: all caught.** Run in `egresslab`, since the code is Linux-only.
+  - The owner refusal not escalated: caught by both admission tests, including the IPC divergence test.
+  - In the late-dial check:
+    - no check at all;
+    - the window, the request or the plane left out;
+    - a socket after its deadline admitted;
+    - a failed dial at its deadline made busy, also caught by the existing `TestProxyStreamRefusals/dial_hangs`;
+    - a late socket left open.
+  - An empty dial accepted.
+  - No check before the dial.
+- **Runs:**
+  - Linux, in `egresslab`, as a normal user (UID 501), so the IPC tests run (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests (`TestMultiProxy|TestProxyDialRefusesLateSocket|TestProxyAdmissionRefusesOwner`) 30 runs under `-race`;
+    - `TestProxyStream|TestProfileProxy|TestConcurrentMonitor|TestMultiProfile` 10 runs under `-race`.
+  - macOS:
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+- **Logged, not fixed** (`docs/NEXT_MILESTONES.md`):
+  - a global block faults every tunnel that has a live window, and retires its generation once the cleanup is confirmed;
+  - stream admission is one more source of the helper-wide block on a lease mismatch.
+
 ### Concurrent egress monitoring (Step 42, 2026-12-01)
 
 Before this step, the monitor checked the profiles one after another and stopped at the first error. A probe may take 30 s and the health lasts 60 s, so one slow tunnel could leave another's health to expire. Now each profile's check runs on its own goroutine.

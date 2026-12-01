@@ -1105,6 +1105,8 @@ Known gaps:
     most one per profile and at most the tunnel slot limit at once, so a slow probe never delays
     another profile's check. The scheduler's mutex is a leaf, never held across a probe or together
     with `LabLifecycle.mu`, and the monitor returns only after every check it started has ended.
+    Since Step 43 a stream admission answers an owner the registry no longer confirms the way a window
+    does: a divergence requests containment, a lease mismatch blocks the helper.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
@@ -2258,7 +2260,11 @@ runs in the foreground until interrupted and changes no global readiness.
   namespace's routes and firewall and its creator's UID, so the gate's `meta skuid` still matches,
   and no process stays in the namespace, which the monitor's probe requires. A failed dial is a
   SOCKS error with a coded reason in the helper log; it never faults the tunnel, and the helper never
-  dials by itself.
+  dials by itself. Since Step 43 a dial whose window, request or plane ended while it ran is refused
+  with `LAB_BUSY`, which says nothing about the destination, and a socket returned after the dial
+  deadline is closed and refused the same way; a dial that failed only by its own deadline is still
+  the destination's `RUNTIME_UNAVAILABLE`. Before, a dial cancelled by a release or a fault was
+  reported as `RUNTIME_UNAVAILABLE`, and the controller dropped that address from its DNS cache.
 - **Traffic windows.** Since Step 35 the streams of the prepared reservation share one keeper. It
   chains windows (6 s each, 250 ms apart) while any stream or request remains, giving way to a due
   monitor check; the gate closes only while the monitor probes. A request's capability is consumed

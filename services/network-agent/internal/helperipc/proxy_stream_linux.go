@@ -101,8 +101,13 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, pl
 		return netip.AddrPort{}, errLabBusy
 	}
 
+	// A registry that no longer names the owner is contained, not just refused.
 	lab, err := l.preparedOwnerLocked(state, p)
-	if err != nil || lab.State != LabTunnelConfigured || state.candidateGenerationContradicted || !p.info.valid() {
+	if err != nil {
+		return netip.AddrPort{}, l.refusePreparedOwnerLocked(state, err)
+	}
+
+	if lab.State != LabTunnelConfigured || state.candidateGenerationContradicted || !p.info.valid() {
 		return netip.AddrPort{}, errLabUncertain
 	}
 
@@ -446,15 +451,35 @@ func dialProxyStream(windowCtx context.Context, dialUntil time.Time, plane *prox
 	defer stopPlane()
 
 	// AfterFunc cancels an already ended context only later, in its own goroutine.
-	if r.ctx.Err() != nil || plane.ctx.Err() != nil {
+	if dialCtx.Err() != nil || r.ctx.Err() != nil || plane.ctx.Err() != nil {
 		return proxyAdmission{err: errLabBusy}
 	}
 
 	target, err := dial(dialCtx, r.req.Intent.Namespace, destination)
 
+	// A late dial publishes no stream once its window, request or plane has ended, or a socket once its
+	// dial deadline passed: busy, which says nothing about the destination. A dial that failed only
+	// by its own deadline is still the destination's answer.
+	if windowCtx.Err() != nil || r.ctx.Err() != nil || plane.ctx.Err() != nil || (err == nil && dialCtx.Err() != nil) {
+		if target != nil {
+			_ = target.Close()
+		}
+
+		return proxyAdmission{err: errLabBusy}
+	}
+
+	if err == nil && target == nil {
+		err = errors.New("the dialer returned no connection")
+	}
+
 	// A refused destination is the client's answer, not a fault of the tunnel.
 	if err != nil {
+		if target != nil {
+			_ = target.Close()
+		}
+
 		logDetached("proxy stream: %v", err)
+
 		return proxyAdmission{err: errLabUnavailable}
 	}
 

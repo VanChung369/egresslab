@@ -801,3 +801,102 @@ func TestProxyStreamEndsOnGlobalBlock(t *testing.T) {
 		t.Fatalf("the keeper outlived its cancelled window by %v", waited)
 	}
 }
+
+// A socket or failure that comes back after the window, the request or the plane ended is refused as
+// busy, and the socket is closed; a dial that only ran out of its own deadline is the destination's.
+func TestProxyDialRefusesLateSocket(t *testing.T) {
+	echo := newProxyEcho(t)
+
+	for _, tt := range []struct {
+		name   string
+		end    string // what ends during the dial: "window", "request", "plane" or "deadline"; "before" the dial
+		socket bool
+		want   error
+	}{
+		{name: "window ended, socket", end: "window", socket: true, want: errLabBusy},
+		{name: "window ended, failure", end: "window", want: errLabBusy},
+		{name: "request ended, failure", end: "request", want: errLabBusy},
+		{name: "plane ended, failure", end: "plane", want: errLabBusy},
+		{name: "plane ended, socket", end: "plane", socket: true, want: errLabBusy},
+		{name: "deadline passed, socket", end: "deadline", socket: true, want: errLabBusy},
+		{name: "deadline passed, failure", end: "deadline", want: errLabUnavailable},
+		{name: "no connection, no error", want: errLabUnavailable},
+		{name: "deadline passed before the dial", end: "before", want: errLabBusy},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plane := newProxyPlane(context.Background(), "profile", "reservation")
+			defer plane.cancel()
+
+			windowCtx, endWindow := context.WithCancel(context.Background())
+			defer endWindow()
+
+			requestCtx, endRequest := context.WithCancel(context.Background())
+			defer endRequest()
+
+			var target *net.TCPConn
+
+			dial := func(ctx context.Context, _ string, _ netip.AddrPort) (*net.TCPConn, error) {
+				switch tt.end {
+				case "before":
+					t.Error("dialed after the dial deadline")
+				case "window":
+					endWindow()
+				case "request":
+					endRequest()
+				case "plane":
+					plane.cancel()
+				case "deadline":
+					<-ctx.Done()
+				}
+
+				if !tt.socket {
+					if tt.end == "" {
+						return nil, nil
+					}
+
+					return nil, errors.New("synthetic dial failure")
+				}
+
+				conn, err := net.Dial("tcp4", echo.addr)
+				if err != nil {
+					return nil, err
+				}
+
+				target = conn.(*net.TCPConn)
+
+				return target, nil
+			}
+
+			r := &proxyRequest{ctx: requestCtx, req: Request{Intent: &helperauth.Intent{}},
+				result: make(chan proxyAdmission, 1)}
+
+			dialUntil := time.Now().Add(time.Second)
+			switch tt.end {
+			case "deadline":
+				dialUntil = time.Now().Add(50 * time.Millisecond)
+			case "before":
+				dialUntil = time.Now().Add(-time.Millisecond)
+			}
+
+			result := dialProxyStream(windowCtx, dialUntil, plane, r, testProxyDestination, dial)
+
+			if result.stream != nil || !errors.Is(result.err, tt.want) {
+				t.Fatalf("late dial result: %+v", result)
+			}
+
+			if !plane.idle() {
+				t.Fatal("late stream registered")
+			}
+
+			if tt.socket {
+				if target == nil {
+					t.Fatal("the test produced no socket")
+				}
+
+				if _, err := target.Write([]byte("late")); err == nil {
+					t.Fatal("late socket was not closed")
+				}
+			}
+		})
+	}
+}
