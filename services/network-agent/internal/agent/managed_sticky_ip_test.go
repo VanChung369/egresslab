@@ -473,6 +473,14 @@ func TestCurrentTunnelGenerationRefusals(t *testing.T) {
 		*b.tunnels[vpnTestNS] = saved
 	}
 
+	delete(b.sealed.manager.owned, vpnTestNS)
+
+	if _, err := b.CurrentTunnelGeneration(vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) {
+		t.Errorf("tunnel of an unowned namespace: %v", err)
+	}
+
+	b.sealed.manager.owned[vpnTestNS] = struct{}{}
+
 	if generation, err := b.CurrentTunnelGeneration(vpnTestNS); err != nil || generation != b.tunnels[vpnTestNS].generation {
 		t.Fatalf("healthy tunnel: %v", err)
 	}

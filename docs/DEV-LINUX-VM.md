@@ -2225,6 +2225,53 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Independent backend verification (Step 40.2.6D, 2026-12-01)
+
+Three methods took the manager's write lock although they change no topology, so profile A could wait on `CurrentTunnelGeneration` just before its traffic window while profile B probed. They now hold their namespace's guard with the read lock, like probes, windows and cleanups. The helper's lifecycle mutex still serializes them above.
+
+| Method | Before | Now |
+|---|---|---|
+| `ManagedTunnelBackend.CurrentTunnelGeneration` | write lock | guard + read lock, waiting with no deadline as before |
+| `ManagedTunnelBackend.VerifyConfigured` | write lock | guard + read lock, until `ctx` ends |
+| `SealedLabBackend.Verify` | write lock | guard + read lock, until `ctx` ends |
+
+- **`CurrentTunnelGeneration`:**
+  - It keeps its synchronous API and answers no new busy error. A retirement accepts a failed generation read of a faulted tunnel, so a busy error could be mistaken for a tunnel that is gone.
+  - It now reads `faulted` under the guard, where probes and cleanups write it, instead of under the write lock.
+- **`VerifyConfigured`:** a failed kernel check still faults the tunnel. A context that ends while waiting for the guard checks nothing and faults nothing.
+- **`SealedLabBackend.Verify`:** only reads: the link list, the sealed policy (drift goes through its own lock) and the IPv6 switches.
+- **Remaining write locks** (`git grep`):
+  - helper paths that change topology or act globally:
+    - the managed connect;
+    - create, seal (its `requireOnlyLoopback` included) and delete;
+    - the recovery scan, preflight, orphan namespace deletion and stale marker removal;
+  - paths of the standalone lab tools (`egresslab-vpn-lab`, `-wireguard-lab`, `-veth-lab`, `-firewall-lab`), which the helper does not use. Their firewall `Verify` and `VerifyUnderlay` only read, but still take the write lock.
+- **Tests** (`managed_independent_verify_test.go`):
+  - `TestManagedVerificationBesideTraffic`: A's generation read, `VerifyConfigured`, and `Verify` (after A's cleanup) each finish within 3 s while B's traffic window stays open. B's gate stays open, B stays healthy, and so does A where it keeps its tunnel.
+  - `TestManagedVerificationOwnGuard`: with A's guard held, `VerifyConfigured` and the sealed `Verify` end at their deadline, without faulting A. Once the guard is free, verification passes.
+  - `TestManagedVerificationFaultIsolation`: a wrong fwmark on A faults A only and gives back A's guard. B stays healthy, and A's cleanup succeeds.
+  - `TestManagedGenerationWaitsForOwnGuard`: the generation read waits for A's guard, then reports a fault set meanwhile as uncertain.
+  - Added: `TestCurrentTunnelGenerationRefusals` gained an unowned namespace.
+- **Mutations, 12, all caught.**
+  - Generation read: the write lock; the read lock without the guard; a busy error instead of waiting; no ownership or fault check.
+  - `VerifyConfigured`: the write lock; no guard; faulting on a guard wait; the guard kept; a failed check not faulting.
+  - Sealed `Verify`: the write lock; no guard.
+  - The ownership check of the generation read survived the first round, a gap older than this step; the unowned case above came from it.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestManagedConcurrent|TestManagedCleanup|TestCurrentTunnelGeneration|TestManagedSticky|TestSealed`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests with the generation, cleanup and concurrent ones, 30 runs under `-race`;
+    - `TestManagedTunnel|TestManagedSticky|TestSealed|TestEgressMonitor|TestProxyStream|TestProfile|TestTunnel|TestVerify` 5 runs under `-race`, in the agent and `helperipc`.
+- Not covered:
+  - no real-kernel run: these methods run the same checks as before, only under another lock;
+  - helperipc faults a lab on any error from `Verify` or `VerifyConfigured`, including a context that ended while waiting for the guard. That cannot happen while the profile guard serializes a profile's operations. It is in the open findings.
+
 ### Independent backend cleanup (Step 40.2.6C, 2026-11-30)
 
 After Step 40.2.6B a failed probe gave back its guard and then waited for the write lock, so it waited for every other namespace's probe and traffic window; `Disconnect` and `CleanupStage` took the write lock too. Now a tunnel's ordinary cleanup runs under its namespace's guard and the read lock. Only a link found in the root namespace still takes the write lock. The helper's lifecycle mutex still serializes cleanups above it.

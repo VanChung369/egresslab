@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -27,17 +28,20 @@ func newManagedTunnelGeneration() (string, error) {
 }
 
 // CurrentTunnelGeneration names the tracked, healthy tunnel of a multi-source backend in namespace.
-// It is metadata, not proof of egress.
-// It keeps the write lock: it reads faulted, which a probe writes under its namespace guard only.
+// It is metadata, not proof of egress. It waits, without a deadline as before, for namespace's guard
+// only: another namespace's operations never hold it back, and it answers no new busy error.
 func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string, error) {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
+	release, err := b.sealed.manager.lockProbeNamespace(context.Background(), namespace)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 
 	if b.multiProbe == nil || b.multiProbe.run == nil {
 		return "", ErrManagedProbeUnavailable
 	}
 
-	t := b.tunnels[namespace]
+	t := b.trackedTunnel(namespace)
 	if t == nil {
 		return "", ErrNoManagedTunnel
 	}

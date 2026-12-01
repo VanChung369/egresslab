@@ -1073,7 +1073,10 @@ Known gaps:
     read lock and namespace guard, waiting for the guard until their deadline. Since Step 40.2.6C a
     tunnel's cleanup (`Disconnect`, `CleanupStage`, a failed probe) holds them too, and only a link
     left in the root namespace waits for the write lock; tunnel and underlay records have their own
-    lock, and so do root nftables readbacks and table deletions.
+    lock, and so do root nftables readbacks and table deletions. Since Step 40.2.6D verification
+    (`VerifyConfigured`, the sealed `Verify`) and the generation read hold them as well; only
+    topology changes and global operations (connect, create, seal, delete, recovery, preflight)
+    take the write lock.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

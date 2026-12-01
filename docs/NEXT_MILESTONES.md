@@ -61,6 +61,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - Options: a dial retry, or a per-host cap on concurrent dials.
 - **DNS errors.** The DNS cache shares one query among concurrent lookups, so one invalid DoH answer fails every waiter, and the error does not say which DoH `Status` came back. Option: log the `Status`.
 - **A cleanup that only timed out waiting for its namespace guard** answers `ErrManagedTunnelUncertain`, although it touched nothing (Step 40.2.6C, as specified). It cannot happen while the lifecycle mutex serializes everything. Decide in the step that relaxes that mutex.
+- **A verification that only timed out waiting for its namespace guard** (Step 40.2.6D) checks nothing and faults nothing in the backend. But helperipc faults the lab on any error from `Verify` or `VerifyConfigured`, and clears a tunnel. This cannot happen while the profile guard serializes a profile's operations. Decide along with the cleanup case above.
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**

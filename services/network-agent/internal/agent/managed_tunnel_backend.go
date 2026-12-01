@@ -28,9 +28,10 @@ const (
 // ManagedTunnelBackend configures and verifies WireGuard tunnels from the managed vault in owned
 // sealed labs, at most one per lab namespace. It shares the sealed lab's namespace manager and
 // firewall. The lab firewall stays sealed, except during an explicitly authorized diagnostic probe
-// window when a managed probe runner is configured. All of its state is guarded by manager.mu, so
-// operations on different tunnels still run one at a time. No egress observation activates a lease
-// or a proxy.
+// window when a managed probe runner is configured. Operations on one tunnel (verification,
+// generation read, probe, traffic window, cleanup) hold its namespace's guard with manager.mu's read
+// lock, so different tunnels' operations overlap; a connect and other topology changes take the
+// write lock. No egress observation activates a lease or a proxy.
 type ManagedTunnelBackend struct {
 	sealed *SealedLabBackend
 	vault  *WireGuardConfigVault
@@ -371,12 +372,16 @@ func (b *ManagedTunnelBackend) verifyConfiguredLocked(ctx context.Context, t *ma
 
 // VerifyConfigured re-checks the link, the lab firewall, the underlay policy, the WireGuard peer
 // state and the IPv4 addresses, MTU, rules, routes and route lookup against what was staged. It
-// proves neither a handshake nor the egress address. A failure faults the tunnel until Disconnect.
+// proves neither a handshake nor the egress address. A failed check faults the tunnel until
+// Disconnect; waiting for the namespace's guard until ctx ends checks nothing and faults nothing.
 func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace string) error {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
+	release, err := b.sealed.manager.lockProbeNamespace(ctx, namespace)
+	if err != nil {
+		return err
+	}
+	defer release()
 
-	t := b.tunnels[namespace]
+	t := b.trackedTunnel(namespace)
 	if t == nil {
 		return ErrNoManagedTunnel
 	}
