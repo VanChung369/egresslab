@@ -5,9 +5,10 @@ import "errors"
 // errPreparedLeaseMismatch: the registry is consistent, but its lease is not that attempt's.
 var errPreparedLeaseMismatch = errors.New("prepared lease does not match its tunnel attempt")
 
-// preparedOwnerLocked returns the lab of state's prepared lease p, if p is that registered attempt's
-// lease on its own candidate generation. errLabUncertain means the registry itself is inconsistent;
-// errPreparedLeaseMismatch only the lease. The caller must hold l.mu.
+// preparedOwnerLocked returns the lab of state's prepared lease p, if p is that registered
+// attempt's lease on its own candidate generation. errLabUncertain means the registry itself is
+// inconsistent; errPreparedLeaseMismatch only the lease. The caller holds l.mu, exclusive or shared
+// with the profile's guard.
 func (l *LabLifecycle) preparedOwnerLocked(state *profileTunnelState, p *preparedEgressLease) (LabInfo, error) {
 	if state == nil || p == nil || state.preparedLease != p {
 		return LabInfo{}, errLabUncertain

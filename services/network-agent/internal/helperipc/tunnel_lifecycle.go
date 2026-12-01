@@ -32,7 +32,7 @@ func NewTunnelLifecycle(backend LabBackend, tunnels TunnelBackend) *LabLifecycle
 // errTunnelSlotBusy is LAB_BUSY that does not clear on its own: Disconnect or DeleteLab frees it.
 var errTunnelSlotBusy = fmt.Errorf("%w: the managed tunnel slot is held", errLabBusy)
 
-// The caller must hold l.mu.
+// The caller holds the exclusive l.mu.
 func (l *LabLifecycle) connectTunnelLocked(
 	ctx context.Context,
 	lab LabInfo,
@@ -101,8 +101,8 @@ func (l *LabLifecycle) connectTunnelLocked(
 	return lab, nil
 }
 
-// cleanupStateLocked is the registry's, except that a contained lab stays inconsistent. The caller
-// must hold l.mu.
+// cleanupStateLocked is the registry's, except that a contained lab stays inconsistent. The caller holds
+// l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) cleanupStateLocked(lab LabInfo) (*profileTunnelState, error) {
 	if l.safety.isContained(lab.ProfileID) {
 		return nil, errLabUncertain
@@ -112,8 +112,9 @@ func (l *LabLifecycle) cleanupStateLocked(lab LabInfo) (*profileTunnelState, err
 }
 
 // clearTunnelLocked releases the tunnel slot if lab holds it. A failed cleanup faults the lab and
-// keeps the slot. Only a confirmed cleanup retires the slot's candidate-bearing generation, and
-// not when the backend names another generation. The caller must hold l.mu.
+// keeps the slot. Only a confirmed cleanup retires the slot's candidate-bearing generation, and not
+// when the backend names another generation. The caller holds l.mu, exclusive or shared with the
+// profile's guard.
 func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error {
 	state, err := l.cleanupStateLocked(lab)
 	if err != nil {
@@ -171,8 +172,9 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 	return nil
 }
 
-// disconnectTunnelLocked keeps the namespace. A configured lab goes back to sealed (and is
-// verified as such); a faulted one stays faulted for DeleteLab. The caller must hold l.mu.
+// disconnectTunnelLocked keeps the namespace. A configured lab goes back to sealed (and is verified
+// as such); a faulted one stays faulted for DeleteLab. The caller holds l.mu, exclusive or shared
+// with the profile's guard.
 func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
 	state, err := l.cleanupStateLocked(lab)
 	if err != nil {
@@ -202,7 +204,7 @@ func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) 
 }
 
 // verifyTunnelLocked faults the lab on any failed check and removes the tunnel right away, with a
-// fresh bounded context. The caller must hold l.mu.
+// fresh bounded context. The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) verifyTunnelLocked(ctx context.Context, lab LabInfo) (LabInfo, error) {
 	state, err := l.tunnelStates.requireLocked(lab)
 	if err != nil || l.tunnels == nil {

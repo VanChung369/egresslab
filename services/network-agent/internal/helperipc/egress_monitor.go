@@ -93,7 +93,7 @@ type monitorOverlayBackend interface {
 
 // monitorOverlayLocked is offered only for running streams of the monitored reservation, on the
 // health they were admitted on, with the UID the keeper got from the helper's configuration. The
-// caller holds l.mu.
+// caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) monitorOverlayLocked(state *profileTunnelState, p *preparedEgressLease, now time.Time) (MonitorTrafficOverlay, bool) {
 	if state == nil || state.preparedLease != p {
 		return MonitorTrafficOverlay{}, false
@@ -112,9 +112,9 @@ func (l *LabLifecycle) monitorOverlayLocked(state *profileTunnelState, p *prepar
 // monitorDueLocked: while proxy streams of the reservation run, the check is due as soon as no
 // traffic window may open any more (trafficWindowMinHealth before renewBy), so that the overlay
 // follows the last window instead of leaving the streams without a gate until the routine interval;
-// a pause of several seconds sets TCP's retransmission back off further. The caller holds l.mu.
-// A check that itself ended past that point leaves no window to follow, and goes by the routine
-// schedule.
+// a pause of several seconds sets TCP's retransmission back off further. The caller holds l.mu,
+// exclusive or shared with the profile's guard. A check that itself ended past that point leaves no
+// window to follow, and goes by the routine schedule.
 func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEgressLease, now time.Time) bool {
 	// After a check without an answer, the next one is due at its recheck, streams or not.
 	if !p.monitor.recheckAt.IsZero() {
@@ -133,7 +133,7 @@ func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEg
 }
 
 // probeMonitoredGenerationLocked runs the monitor's probe, with the overlay when there is one and the
-// backend supports it. The caller holds l.mu.
+// backend supports it. The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state *profileTunnelState,
 	p *preparedEgressLease, namespace, generation string) (MultiProbeObservation, error) {
 	if overlay, ok := l.monitorOverlayLocked(state, p, time.Now()); ok {
@@ -145,8 +145,9 @@ func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state
 	return l.generationProbes.ProbeConfiguredMultiForGeneration(ctx, namespace, generation)
 }
 
-// faultMonitoredTunnelLocked faults the lab and removes its tunnel. Only a confirmed cleanup retires
-// the generation; the durable hold stays with the controller. The caller must hold l.mu.
+// faultMonitoredTunnelLocked faults the lab and removes its tunnel. Only a confirmed cleanup
+// retires the generation; the durable hold stays with the controller. The caller holds l.mu,
+// exclusive or shared with the profile's guard.
 func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) error {
 	if l.safety.hasLostOwnership() {
 		return errors.Join(errLabUncertain, cause)
@@ -202,47 +203,48 @@ func (l *LabLifecycle) monitorProfilePreparedOnce(ctx context.Context, state *pr
 		return nil, nil
 	}
 
-	release, acquired := l.tryLockProfileOperation(state.tunnelProfile)
+	// Shared: each profile's check holds its own guard, beside other profiles' operations.
+	release, acquired := l.tryLockProfileOperationMode(state.tunnelProfile, profileOperationLease)
 	if !acquired {
 		return nil, nil
 	}
 	defer release()
 
-	l.labs.settle(true)
-	defer l.labs.settle(false)
-
 	return l.monitorProfilePreparedLocked(ctx, state)
 }
 
-// A divergence is shared, not one profile's: confirmed under l.mu before anything is contained.
+// A divergence is shared, not one profile's: confirmed under l.mu's read lock, then phase one of the
+// containment; the last holder of l.mu finalizes it.
 func (l *LabLifecycle) containMonitorRegistryDivergence(ctx context.Context) error {
-	if ctx.Err() != nil || l.safety.isClosed() || !l.mu.TryLock() {
+	if ctx.Err() != nil || l.safety.isClosed() || !l.mu.TryRLock() {
 		return nil
 	}
-	defer l.unlockExclusiveCoordinator()
+	defer l.unlockSharedCoordinator()
 
 	if ctx.Err() != nil || l.safety.isClosed() {
 		return nil
 	}
 
 	if err := l.tunnelStates.validateLocked(); err != nil {
-		l.labs.settle(true)
-		defer l.labs.settle(false)
-
-		return l.containPreparedOwnershipLocked()
+		return l.requestOwnershipContainmentLocked()
 	}
 
 	return nil
 }
 
-// monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu.
+// monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu, exclusive or
+// shared with the profile's guard. Under quarantine it renews and schedules nothing.
 func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *profileTunnelState) (*PreparedLeaseInfo, error) {
 	if l.safety.isClosed() || ctx.Err() != nil {
 		return nil, nil
 	}
 
+	if l.safety.hasLostOwnership() {
+		return nil, errLabUncertain
+	}
+
 	if err := l.tunnelStates.validateLocked(); err != nil {
-		return nil, l.containPreparedOwnershipLocked()
+		return nil, l.requestOwnershipContainmentLocked()
 	}
 
 	if state == nil {
@@ -330,9 +332,20 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	}
 
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)
+
+	if err := l.safety.authorizationError(); err != nil {
+		cancel()
+		return nil, err
+	}
+
 	observation, err := l.probeMonitoredGenerationLocked(probeCtx, state, p, lab.Namespace, expected.TunnelGeneration)
 	probeErr := probeCtx.Err()
 	cancel()
+
+	// A containment or block during the probe: nothing renewed, nothing faulted here.
+	if safetyErr := l.safety.authorizationError(); safetyErr != nil {
+		return nil, errors.Join(safetyErr, err)
+	}
 
 	finishedAt := time.Now()
 
@@ -408,7 +421,13 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		expiresAt = observedDeadline
 	}
 
-	p.monitor = egressMonitorHealth{observedAt: observation.ObservedAt, checkedAt: checkedAt, expiresAt: expiresAt}
+	err = l.safety.commitAuthorization(func() error {
+		p.monitor = egressMonitorHealth{observedAt: observation.ObservedAt, checkedAt: checkedAt, expiresAt: expiresAt}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 
 	renewed := p.info
 
@@ -416,9 +435,9 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 }
 
 // monitorUnansweredLocked: a source gave no answer, or the wall clock stepped during the check, and
-// the backend verified the tunnel unchanged.
-// Nothing is renewed: the health keeps its expiry, which still cuts the tunnel if no check succeeds
-// before it, and the check runs again after egressMonitorRecheck. The caller holds l.mu.
+// the backend verified the tunnel unchanged. Nothing is renewed: the health keeps its expiry, which
+// still cuts the tunnel if no check succeeds before it, and the check runs again after
+// egressMonitorRecheck. The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) monitorUnansweredLocked(state *profileTunnelState, p *preparedEgressLease, lab LabInfo,
 	generation string, deadline time.Time, cause error) error {
 	current, err := l.currentGenerationLocked(lab)
@@ -436,7 +455,12 @@ func (l *LabLifecycle) monitorUnansweredLocked(state *profileTunnelState, p *pre
 		return l.faultMonitoredTunnelLocked(lab, errors.Join(cause, errors.New("monitor health expired")))
 	}
 
-	p.monitor.recheckAt = now.Add(egressMonitorRecheck)
+	if err := l.safety.commitAuthorization(func() error {
+		p.monitor.recheckAt = now.Add(egressMonitorRecheck)
+		return nil
+	}); err != nil {
+		return err
+	}
 
 	logDetached("Egress monitor: %v; health not renewed, %s left", cause, p.monitor.expiresAt.Sub(now).Round(time.Second))
 

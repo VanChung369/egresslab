@@ -7,6 +7,7 @@ const (
 	profileOperationMetadata
 	profileOperationVerify
 	profileOperationDataPlane // traffic windows and plane creation
+	profileOperationLease     // monitor, candidate, preparation and release
 )
 
 // Operations stay exclusive until their containment and admission paths are migrated.
@@ -31,7 +32,7 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 	}
 
 	switch mode {
-	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane:
+	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane, profileOperationLease:
 		if !l.mu.TryRLock() {
 			guard.release()
 			return nil, false

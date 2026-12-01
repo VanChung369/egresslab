@@ -108,7 +108,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabAuthorization
 	}
 
-	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	releaseOperation, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, profileOperationLease)
 	if !acquired {
 		return PreparedLeaseInfo{}, errLabBusy
 	}
@@ -199,8 +199,14 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errEvidenceUnavailable
 	}
 
-	if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
-		return PreparedLeaseInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
+	if err := l.safety.commitAuthorization(func() error {
+		if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
+			return fmt.Errorf("%w: %w", errLabAuthorization, err)
+		}
+
+		return nil
+	}); err != nil {
+		return PreparedLeaseInfo{}, err
 	}
 
 	// The consumption point: from here, no failure or timeout restores the candidate.
@@ -223,6 +229,11 @@ func (l *LabLifecycle) prepareEgressLease(
 
 	// The full kernel check, the sealed firewall included.
 	if _, err := l.verifyTunnelLocked(verifyCtx, lab); err != nil {
+		return PreparedLeaseInfo{}, err
+	}
+
+	// The binding above stays, for recovery; nothing is published.
+	if err := l.safety.authorizationError(); err != nil {
 		return PreparedLeaseInfo{}, err
 	}
 
@@ -253,18 +264,26 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
-	if !candidate.fresh(time.Now()) || verifyCtx.Err() != nil {
-		return PreparedLeaseInfo{}, errEvidenceUnavailable
-	}
+	// The evidence's deadline is not extended here.
+	err = l.safety.commitAuthorization(func() error {
+		if !candidate.fresh(time.Now()) || verifyCtx.Err() != nil {
+			return errEvidenceUnavailable
+		}
 
-	state.preparedLease = &preparedEgressLease{
-		info:     result,
-		evidence: candidate.evidence,
-		monitor: egressMonitorHealth{
-			observedAt: candidate.evidence.observedAt,
-			checkedAt:  candidate.evidence.recordedAt,
-			expiresAt:  candidate.evidence.expiresAt,
-		},
+		state.preparedLease = &preparedEgressLease{
+			info:     result,
+			evidence: candidate.evidence,
+			monitor: egressMonitorHealth{
+				observedAt: candidate.evidence.observedAt,
+				checkedAt:  candidate.evidence.recordedAt,
+				expiresAt:  candidate.evidence.expiresAt,
+			},
+		}
+
+		return nil
+	})
+	if err != nil {
+		return PreparedLeaseInfo{}, err
 	}
 
 	return result, nil

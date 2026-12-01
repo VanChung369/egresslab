@@ -23,7 +23,7 @@ type candidateRetirementRecord struct {
 }
 
 // canTrackCandidateLocked refuses rather than evicts: an old record may still back a durable hold.
-// The caller must hold l.mu.
+// The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) canTrackCandidateLocked(state *profileTunnelState, generation, nonce string) error {
 	// A generation that can never be proven retired gets no new authorization.
 	if state == nil || state.candidateGenerationContradicted ||
@@ -34,7 +34,7 @@ func (l *LabLifecycle) canTrackCandidateLocked(state *profileTunnelState, genera
 	return l.canRegisterCandidateRetirement(nonce)
 }
 
-// The caller must hold l.mu.
+// The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
 	if !candidate.valid() {
 		return errLabUncertain
@@ -300,12 +300,27 @@ func (l *LabLifecycle) revokeEgressLease(
 		return RevokedLeaseInfo{}, errLabUnavailable
 	}
 
-	// Signed even when the generation is already retired.
-	if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
-		return RevokedLeaseInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
-	}
+	// Signed even when the generation is already retired. Not commitAuthorization: a block must not
+	// stop a valid release, only a quarantine stops a new retirement. A confirmed receipt stays.
+	err = func() error {
+		l.safety.mu.RLock()
+		defer l.safety.mu.RUnlock()
 
-	if err := l.bindCandidateRetirement(record, expected.AuthorityID, expected.ReservationID, ""); err != nil {
+		if l.safety.closed {
+			return errLabUnavailable
+		}
+
+		if !record.retired && (l.safety.ownershipLost || l.safety.contained[candidate.ProfileID]) {
+			return errLabUncertain
+		}
+
+		if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
+			return fmt.Errorf("%w: %w", errLabAuthorization, err)
+		}
+
+		return l.bindCandidateRetirement(record, expected.AuthorityID, expected.ReservationID, "")
+	}()
+	if err != nil {
 		return RevokedLeaseInfo{}, err
 	}
 

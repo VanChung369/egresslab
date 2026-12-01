@@ -234,10 +234,13 @@ type containingGenerationBackend struct {
 	*fakeGenerationProbeBackend
 
 	contain func()
+	skip    int // generation reads before the one that contains
 }
 
 func (b *containingGenerationBackend) CurrentTunnelGeneration(namespace string) (string, error) {
-	if b.contain != nil {
+	if b.skip > 0 {
+		b.skip--
+	} else if b.contain != nil {
 		b.contain()
 		b.contain = nil
 	}

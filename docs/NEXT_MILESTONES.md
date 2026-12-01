@@ -63,6 +63,14 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **A cleanup that only timed out waiting for its namespace guard** answers `ErrManagedTunnelUncertain`, although it touched nothing (Step 40.2.6C, as specified). It cannot happen while the profile guard serializes a profile's operations (since Step 40.2.7A the lifecycle lock lets different profiles overlap, still not one profile's). Decide when that changes.
 - **A verification that only timed out waiting for its namespace guard** (Step 40.2.6D) checks nothing and faults nothing in the backend. But helperipc faults the lab on any error from `Verify` or `VerifyConfigured`, and clears a tunnel. This cannot happen while the profile guard serializes a profile's operations. Decide along with the cleanup case above.
 - **Proxy admission while creation is blocked** (Step 40.2.7B, as specified). A request on an existing plane is now refused while creation is blocked, for example after another profile's lease mismatch; before, it was admitted on that plane, and only new planes were refused. Releases are unaffected. Decide whether one profile's mismatch should stop the other profiles' new streams.
+- **From the review of Step 40.2.7C.1** (details in `docs/DEV-LINUX-VM.md`, "Review of Step 40.2.7C.1"):
+  - **Policy read during a fault cleanup.** `MultiProbePolicy` answers `STATE_UNCERTAIN` rather than `LAB_BUSY` while a shared operation's fault cleanup runs: a window, and since Step 40.2.7C.2 also the monitor, a candidate or a preparation. Options:
+    - mark the cleanup as in progress;
+    - read a tunnel on a faulted lab as busy while its profile's guard is held.
+  - **Shutdown code of a window.** A window ended by shutdown reaches the client as `AUTHORIZATION_DENIED`. Option: return `errLabUnavailable` alone after a shutdown.
+  - **A theoretical cleanup gap.** A kernel cleanup can begin under a containment requested just after its last check. The proof is still refused, and with one tunnel slot this cannot happen. Revisit with several tunnels.
+  - **Two test gaps:** the late-containment check exercised through a shared window's fault cleanup, and what follows a block inside a window.
+  - **The window's lookup by reservation** takes a profile's guard for a wrong reservation. It needs the reservation index planned for several tunnels.
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**

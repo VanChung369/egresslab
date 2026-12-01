@@ -25,9 +25,10 @@ func (s *profileTunnelSnapshot) single() *profileTunnelState {
 	return nil
 }
 
-// mu guards membership only; the states' fields still need LabLifecycle.mu. It is never held across
-// kernel or network work, nor with retirementMu. Methods without "Registry" in their name take it:
-// never call them while holding it. published is read without a lock by the proxy fast path.
+// mu guards membership only; the states' fields need the lifecycle coordinator (see
+// profileTunnelState). It is never held across kernel or network work, nor with retirementMu.
+// Methods without "Registry" in their name take it: never call them while holding it. published is
+// read without a lock by the proxy fast path.
 type profileTunnelRegistry struct {
 	mu sync.RWMutex
 

@@ -1085,8 +1085,11 @@ Known gaps:
     the lock runs. Lost ownership quarantines the whole helper until a restart: no operation, no
     shutdown cleanup, no new retirement proof. Since Step 40.2.7C.1 traffic windows and plane
     creation are shared too (a data-plane mode, with the profile's guard); each window registers its
-    context, which a shutdown or containment cancels; shared callers only request containment. The
-    monitor and lease changes stay exclusive.
+    context, which a shutdown or containment cancels; shared callers only request containment. Since
+    Step 40.2.7C.2 the monitor, candidate reservation, lease preparation and release are shared too:
+    each consumes its capability and publishes its candidate, lease or renewal under safety.mu's
+    read lock, so nothing is authorized once ownership is lost. Create, connect, disconnect, delete,
+    a configured tunnel's verification and the probes stay exclusive.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

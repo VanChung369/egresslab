@@ -2225,6 +2225,97 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review of Step 40.2.7C.1 (`92de7ee`), by a separate agent (2026-12-01)
+
+A second agent reviewed the commit independently. I then checked each point in the code. Nothing was changed: the findings are logged in `docs/NEXT_MILESTONES.md`.
+- No data race, deadlock or containment hole was found that can happen in production. The race tests passed again on a clean export.
+- Lock order, as the agent checked it:
+  - the guard, then `l.mu`, then `safety.mu`, then the labs, the registry, the retirement store and the release barriers, then the plane;
+  - no recursive read lock;
+  - contexts are cancelled and planes closed outside `safety.mu`;
+  - finalization runs only under the exclusive lock.
+- Two small regressions, each confirmed by the agent with a scratch test against `db53937` and `92de7ee`, and by me in the code:
+  - **Policy read during a window's fault cleanup.** `MultiProbePolicy` answers `STATE_UNCERTAIN` instead of `LAB_BUSY` while a shared window's fault cleanup runs (up to 40 s of `CleanupStage`): it finds a registered tunnel on a faulted lab. Before, the exclusive window made it busy. Since Step 40.2.7C.2 the monitor, candidate and preparation fault paths are shared too, so the same applies there.
+  - **Shutdown during a window.** The wire code is `AUTHORIZATION_DENIED`, not unavailable. `labCode` ranks the refused run's `errLabAuthorization` above `errLabUnavailable`. The test checks only `errors.Is`.
+- **A theoretical gap.** Between `clearTunnelLocked`'s last containment check and `CleanupStage`, another shared holder could begin a containment, and a kernel cleanup would then run under quarantine. The retirement commit still refuses the proof. With one tunnel slot, no production holder can request containment at that moment. Closing it fully would mean holding `safety.mu` across kernel work.
+- **Test gaps:**
+  - `TestCleanupStopsAtContainment` exercises the check through an exclusive delete, while the case it exists for is a shared window's fault cleanup;
+  - the "blocked" case of `TestSharedTrafficWindowInterrupted` does not check the fault and cleanup that follow.
+- **The window's lookup by reservation** matches membership only, as the guide specifies. A wrong reservation takes that profile's guard and read lock before it is refused, so a concurrent operation of that profile may get `LAB_BUSY`. Only the exported `WithPreparedTrafficWindow` uses it, which has no production caller.
+
+### Shared monitor and lease operations (Step 40.2.7C.2, 2026-12-01)
+
+The monitor, candidate reservation, lease preparation and release now take the shared lock with their profile's guard (a new lease mode), beside other profiles' operations. Create, connect, delete, a configured tunnel's verification and the two probes stay exclusive. None of these operations may publish a candidate, a prepared lease or a monitor renewal once the helper's ownership is lost.
+
+| Operation | Before | Now |
+|---|---|---|
+| traffic window, plane creation | shared | shared |
+| monitor | exclusive | shared + guard |
+| candidate, preparation, release | exclusive | shared + guard |
+| create, connect, delete, configured verify, probes | exclusive | exclusive |
+
+- **Commits under `safety.mu`** (`authorization_commit.go`):
+  - `commitAuthorization` runs a commit under `safety.mu`'s read lock, only while neither shutdown, a block nor lost ownership applies. A containment, which takes the write lock, never crosses it. A backend check that succeeded is not enough.
+  - The commit does only bounded memory work. It never calls a backend, never takes `l.mu`, and never reads `safety` again (a nested read lock could wait behind a pending writer).
+  - The safety lock comes first, then the lab registry, the tunnel registry and the retirement store.
+- **Candidate:**
+  - The capability is consumed inside a commit.
+  - After the kernel check, a containment or a block ends the operation.
+  - The retirement record and the candidate are published together in the last commit. `registerCandidateRetirement` still checks the capacity under `retirementMu`, which is all the guard there is now that the coordinator is shared.
+- **Preparation:** the same. The binding made when the capability is consumed stays, even when the preparation then fails, so that recovery finds the reservation. The evidence's deadline is not extended.
+- **Monitor:**
+  - Each profile's check is shared with its guard; `ListLabs` no longer needs the settled mark during a check.
+  - It does nothing with ownership lost, and does not probe once a containment or block began.
+  - A safety change during the probe ends it, renewing and faulting nothing.
+  - The renewal, and the rescheduling of an unanswered check, are commits.
+  - Its registry divergence check takes the read lock and requests phase one only.
+- **Release:**
+  - `lockPreemptingProxyStreams` takes the lease mode, so another profile's operation no longer holds a release back. Its own barrier, the cancellation of its own plane, the timeout and the capability check are unchanged.
+  - The revocation consumes its capability and binds the record under `safety.mu`'s read lock. Shutdown refuses it. Lost ownership or a contained profile refuses a new retirement, before the capability is consumed, but not a receipt already confirmed. A block does not stop a valid release.
+- **Lock contract.** A state's mutable fields are guarded by the exclusive coordinator, or by the shared one with the owning profile's guard; `proxyPlane` by atomic publication and its own synchronization. The `…Locked` helpers say "exclusive or shared with the profile's guard"; `connectTunnelLocked` stays exclusive.
+- **Remaining exclusive acquisitions** (`tryLockProfileOperation`): the two probes (`executeMultiProbe` and the single-source probe), besides create, connect, disconnect and delete through `execute`. `containPreparedOwnershipLocked` has no production caller left; the tests still use it.
+- **Tests** (`shared_lease_operations_test.go`):
+  - The guide's:
+    - `TestSharedLeaseOperationsBesideReader`: candidate, preparation, monitor and release beside another profile's reader;
+    - `TestSharedLeaseCommitRefusesContainment`: a containment before the kernel check publishes no candidate, and leaves a preparation's binding for recovery;
+    - `TestSharedMonitorRefusesLateRenewal`;
+    - the revocation regression it asks for, `TestSharedRevocationRefusesLateContainment`: a containment during the generation read refuses the release before its capability is consumed.
+  - Added:
+    - `TestSharedLeaseConsumptionRefusesContainment`: the candidate's and the preparation's capability is not consumed, and no binding is made;
+    - `TestSharedCandidateRefusesBlock`;
+    - `TestSharedMonitorDivergenceBesideReader`;
+    - `TestSharedMonitorStopsBeforeProbe`;
+    - `TestSharedMonitorUnansweredRefusesContainment`;
+    - `TestSharedLeaseRefusesLateCommit`: a containment after the last check, just before the commit, for the candidate, the preparation and the monitor;
+    - `TestSharedForgedReleaseBesideReader`.
+  - `containingGenerationBackend` can skip generation reads.
+- **Mutations, 23: 17 caught, 6 left.**
+  - Caught:
+    - the lease mode exclusive;
+    - the commit ignoring safety, or ignoring a block;
+    - consuming the candidate's or preparation's capability, or publishing the candidate, the lease or the renewal, outside a commit;
+    - the monitor exclusive, probing under containment, or rescheduling outside a commit;
+    - the divergence check exclusive, or finalizing under readers;
+    - the release ignoring lost ownership, or refusing confirmed receipts;
+    - both release lock paths exclusive.
+  - Left:
+    - the commit ignoring lost ownership, since a containment sets the block too;
+    - the checks right after the kernel check and after the probe, since the final commit refuses as well;
+    - the monitor's first check of lost ownership, since the block check after it faults nothing under quarantine;
+    - the revocation's shutdown check, since the operation already checked it on entry (a race only).
+  - The first round left 10 alive. Four of them led to the late-commit and forged-release tests.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestCandidate|TestPreparedLease|TestRevok|TestProfileMonitor|TestEgressMonitor|TestRetirementStore|TestLifecycleContainment`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 50 runs under `-race`;
+    - the guide's set with the proxy, plane and shared window tests, 10 runs under `-race`.
+
 ### Shared traffic windows and proxy admission (Step 40.2.7C.1, 2026-12-01)
 
 **The controller's CI failure first.** CI failed on `db53937` at `TestServeEndpointRecoversAFault` (`incorrect recovery`): the recovery had succeeded, but with two `RevokeEgressLeaseV1` calls where the test required one.
@@ -2241,7 +2332,7 @@ Tests:
   - Inside the backend's window, the caller's function runs only while authorization still holds.
 - **After the backend returns** (its gate closed, or tried to):
   - with ownership lost, the window answers uncertain and starts no tunnel cleanup;
-  - after a shutdown, it answers unavailable and faults nothing;
+  - after a shutdown, it faults nothing. Its error wraps `errLabUnavailable`, but the code the client receives is `AUTHORIZATION_DENIED`, because the refused run's authorization error ranks first in `labCode` (see the review below);
   - too late or busy is still busy;
   - any other failure still faults and cleans up the tunnel.
   - The kernel timeout, the gate's closing and the generation check are unchanged.

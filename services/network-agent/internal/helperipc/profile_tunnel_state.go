@@ -9,7 +9,8 @@ type profileTunnelState struct {
 	tunnelProfile string
 	namespace     string
 
-	// The rest is guarded by LabLifecycle.mu, except proxyPlane.
+	// The rest is guarded by the exclusive lifecycle coordinator, or by the shared one with the owning
+	// profile's guard. proxyPlane uses atomic publication and its own synchronization.
 
 	verifiedEvidence *verifiedMultiProbeEvidence // the last checked V2 attempt, if still valid
 	localCandidate   *localEgressCandidate       // the evidence one reservation consumed; not a lease
@@ -26,7 +27,8 @@ type profileTunnelState struct {
 }
 
 // invalidateAuthorizationLocked drops this attempt's streams, evidence, candidate and lease. It
-// retires no generation and keeps the candidate generation. The caller must hold LabLifecycle.mu.
+// retires no generation and keeps the candidate generation. The caller holds LabLifecycle.mu,
+// exclusive or shared with this state's profile guard.
 func (s *profileTunnelState) invalidateAuthorizationLocked() {
 	if s == nil {
 		return

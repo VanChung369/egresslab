@@ -117,7 +117,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabAuthorization
 	}
 
-	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	releaseOperation, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, profileOperationLease)
 	if !acquired {
 		return CandidateInfo{}, errLabBusy
 	}
@@ -210,8 +210,14 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errEvidenceUnavailable
 	}
 
-	if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
-		return CandidateInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
+	if err := l.safety.commitAuthorization(func() error {
+		if err := v.VerifyAndConsume(*req.Capability, expected); err != nil {
+			return fmt.Errorf("%w: %w", errLabAuthorization, err)
+		}
+
+		return nil
+	}); err != nil {
+		return CandidateInfo{}, err
 	}
 
 	// The consumption point: from here, no failure or timeout restores the evidence.
@@ -229,6 +235,10 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	}
 
 	if _, err := l.verifyTunnelLocked(verifyCtx, lab); err != nil {
+		return CandidateInfo{}, err
+	}
+
+	if err := l.safety.authorizationError(); err != nil {
 		return CandidateInfo{}, err
 	}
 
@@ -275,16 +285,23 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabUncertain
 	}
 
-	if !evidence.fresh(time.Now()) || verifyCtx.Err() != nil {
-		return CandidateInfo{}, errEvidenceUnavailable
-	}
+	err = l.safety.commitAuthorization(func() error {
+		if !evidence.fresh(time.Now()) || verifyCtx.Err() != nil {
+			return errEvidenceUnavailable
+		}
 
-	// Every candidate receipt has its retirement record.
-	if err := l.rememberCandidateLocked(result); err != nil {
+		// Every published candidate has its retirement record.
+		if err := l.rememberCandidateLocked(result); err != nil {
+			return err
+		}
+
+		state.localCandidate = &localEgressCandidate{info: result, evidence: *evidence}
+
+		return nil
+	})
+	if err != nil {
 		return CandidateInfo{}, err
 	}
-
-	state.localCandidate = &localEgressCandidate{info: result, evidence: *evidence}
 
 	return result, nil
 }
