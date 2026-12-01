@@ -106,9 +106,34 @@ func (l *LabLifecycle) bindCandidateRetirement(
 		return errLabUncertain
 	}
 
+	// One prepared, unretired record per reservation and per egress IPv4, checked and bound under the
+	// same lock, so two profiles never prepare one address at once. A revocation is never refused
+	// for a collision. This complements, never replaces, the controller's reservation authority.
 	if preparationNonce != "" {
 		if current.retired || current.preparationNonce != "" {
 			return errLabUncertain
+		}
+
+		for nonce, other := range l.candidateRetirements {
+			if nonce == before.candidate.ReservationNonce {
+				continue
+			}
+
+			if other == nil {
+				return errLabUncertain
+			}
+
+			if other.retired || other.preparationNonce == "" {
+				continue
+			}
+
+			if other.reservationID == reservationID {
+				return fmt.Errorf("%w: reservation already prepared", errLabAuthorization)
+			}
+
+			if other.candidate.IPv4 == current.candidate.IPv4 {
+				return fmt.Errorf("%w: egress IPv4 already prepared", errLabAuthorization)
+			}
 		}
 
 		current.preparationNonce = preparationNonce

@@ -12,11 +12,12 @@ import (
 type fakeTrafficWindowBackend struct {
 	*fakeGenerationProbeBackend
 
-	opened      int
-	healthUntil time.Time
-	err         error
-	window      time.Duration // the run deadline, like the kernel element's; 2 s when zero
-	inWindow    func()        // runs in each open window, before its run
+	opened       int
+	healthUntil  time.Time
+	expectedIPv4 netip.Addr // 8.8.4.4 when invalid
+	err          error
+	window       time.Duration // the run deadline, like the kernel element's; 2 s when zero
+	inWindow     func()        // runs in each open window, before its run
 }
 
 func (b *fakeTrafficWindowBackend) WithTrafficWindow(
@@ -30,7 +31,12 @@ func (b *fakeTrafficWindowBackend) WithTrafficWindow(
 	b.opened++
 	b.healthUntil = healthUntil
 
-	if generation != b.generation || expectedIP.String() != "8.8.4.4" || uid != 1001 || !time.Now().Before(healthUntil) {
+	wantIP := b.expectedIPv4
+	if !wantIP.IsValid() {
+		wantIP = netip.MustParseAddr("8.8.4.4")
+	}
+
+	if generation != b.generation || expectedIP != wantIP || uid != 1001 || !time.Now().Before(healthUntil) {
 		return errLabInvalid
 	}
 

@@ -2225,6 +2225,84 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-tunnel admission and safety (Step 40.3C, 2026-12-01)
+
+This step tests two truly independent tunnels in the helper, each with its own generation, lease and traffic window, before the production limit is raised. The production limit is still one (`maxSlots` zero).
+
+| Invariant | Requirement |
+|---|---|
+| profile ownership | one tunnel attempt per profile |
+| namespace | never shared |
+| egress IPv4 | never shared between unretired prepared leases |
+| reservation | never shared between two leases |
+| cleanup | A never removes B's tunnel |
+| helper-wide block | stops running traffic too |
+| uncertain retirement | the address is not released |
+
+- **Admission.**
+  - `canCreateLabLocked` admits a new lab while a tunnel slot is free: with two slots, B's lab can be created after A is connected. `maxManagedLabs` still caps the labs.
+  - `createLocked` refuses a namespace the backend returns that another lab already has: it requests containment, and removes nothing, since the namespace may be another profile's.
+- **One address and one reservation per prepared lease** (`bindCandidateRetirement`):
+  - A preparation is refused while another unretired, prepared record holds the same reservation or the same egress IPv4.
+  - The check and the binding happen under one `retirementMu` hold, so two profiles never prepare one address at once.
+  - The address stays held from the accepted preparation until a confirmed retirement: through a failed preparation, and through an unconfirmed cleanup.
+  - A revocation is never refused for a collision, so a refused candidate can still be released.
+  - This adds to, and never replaces, the controller's global reservation authority.
+- **Helper-wide block.**
+  - `blockNewCreation` and `containProfiles` also cancel every registered traffic window, outside the lock.
+  - `blockNewAuthorizationLocked` does that and closes every plane. It drops no other profile's lease and proves no retirement.
+  - It replaces the plain block in production: a failed or invalid namespace creation, and a lease that is not its attempt's.
+  - On Linux, `holdProxyWindowLocked` stops accepting, and returns, as soon as its window is cancelled.
+  - The monitor's overlay is alive only while authorization still holds.
+  - The block is for helper-wide incidents only: one profile's VPN failure still stays that profile's.
+- **Independent fake tunnels** (`multi_profile_backend_test.go`):
+  - `multiProfileTestBackend` routes each namespace to a fake tunnel of its own (generation, address, kernel state, counters).
+  - `fakeTrafficWindowBackend` takes the expected address (default 8.8.4.4).
+  - `prepareIsolationLease` reads the pin and generation from the backend.
+  - `newTwoAdmittedProfiles` connects and prepares A, then creates, connects and prepares B beside it (8.8.4.4 and 8.8.8.8, two generations).
+- **Tests:**
+  - The guide's:
+    - `TestMultiProfileConcurrentWindowsAndRelease`: both prepared leases hold windows at the same moment; A's window ends and A is released while B's is still open. Only A's fake tunnel is cleaned up. B keeps its generation, its registration, its lease and its unretired record.
+    - `TestConcurrentPreparationIPCollision`: one of two concurrent preparations of one address wins.
+    - `TestGlobalBlockCancelsAllWindows`.
+  - The variants it asks for (`TestPreparationCollisions`):
+    - one reservation with two addresses;
+    - an address held after an accepted preparation and while no retirement is confirmed;
+    - a refused candidate still revocable;
+    - the address free again after a confirmed retirement.
+  - Added:
+    - `TestMultiProfileGlobalBlockClosesPlanes`: both profiles' planes close, no record is retired, no lease is dropped;
+    - `TestHelperBlocksClosePlanes`: a failed create and a mismatched lease each close another profile's plane;
+    - `TestProfileContainmentCancelsWindows`, `TestCreateRefusesDuplicateNamespace`, `TestMonitorOverlayEndsOnGlobalBlock`;
+    - Linux: `TestProxyStreamEndsOnGlobalBlock`, where the keeper ends within 300 ms of the block, not at its hold. It passed 50 runs; without the window's case in the hold, it took about 1 s each time.
+- **Mutations, 15: 13 caught, 2 left.**
+  - Caught:
+    - creation only without tunnels;
+    - a duplicate namespace accepted;
+    - a reservation or an address prepared twice;
+    - retired records still holding their address;
+    - collisions refusing revocations;
+    - the block or a profile containment leaving windows running;
+    - the block leaving planes open;
+    - the failed create, or the mismatch, blocking without closing planes;
+    - the overlay ignoring the block;
+    - Linux: the hold ignoring its window.
+  - Left, both equivalent:
+    - the record's own nonce not skipped in the collision loop: its own record is not prepared yet, so it is skipped anyway;
+    - Linux: the accept loop going on in a cancelled window. The `select` right after it returns anyway, and a dial in that window uses the cancelled context.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestProfile|TestCrossProfile|TestRetirementStore|TestSharedTrafficWindow|TestLifecycleContainment|TestRevoke`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 50 runs under `-race`;
+    - the guide's set with the proxy stream tests, 10 runs under `-race`;
+    - the two Linux-only mutants.
+
 ### Multi-tunnel create and connect preflight (Step 40.3B, 2026-12-01)
 
 The managed preflight recognized an existing tunnel's underlay table mostly by its name and the records in memory. The recovery scan and the ownership check also took the manager's lock twice. The preflight now verifies the whole managed inventory against the kernel, under one hold of the lock. The policy is conservative: no new lab or tunnel while any earlier attempt's resources are unverified. A refusal never faults, disconnects or cleans up a healthy tunnel.

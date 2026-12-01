@@ -106,7 +106,10 @@ func (l *LabLifecycle) monitorOverlayLocked(state *profileTunnelState, p *prepar
 		return MonitorTrafficOverlay{}, false
 	}
 
-	return MonitorTrafficOverlay{UID: plane.uid, HealthUntil: p.monitor.expiresAt, Alive: plane.streaming}, true
+	// A helper-wide block ends the overlay too.
+	alive := func() bool { return l.safety.allowsAuthorization() && plane.streaming() }
+
+	return MonitorTrafficOverlay{UID: plane.uid, HealthUntil: p.monitor.expiresAt, Alive: alive}, true
 }
 
 // monitorDueLocked: while proxy streams of the reservation run, the check is due as soon as no

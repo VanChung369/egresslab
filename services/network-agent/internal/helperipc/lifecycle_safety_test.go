@@ -263,3 +263,45 @@ func TestLifecycleSafetyClosedRefusesPolicy(t *testing.T) {
 		t.Fatalf("policy available after shutdown: %v", err)
 	}
 }
+
+func TestGlobalBlockCancelsAllWindows(t *testing.T) {
+	var safety lifecycleSafety
+
+	for range 2 {
+		ctx, release, err := safety.registerTrafficWindow(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer release()
+
+		defer func() {
+			if ctx.Err() == nil {
+				t.Error("a traffic window stayed active")
+			}
+		}()
+	}
+
+	safety.blockNewCreation()
+
+	if _, release, err := safety.registerTrafficWindow(context.Background()); release != nil ||
+		!errors.Is(err, errLabAuthorization) {
+		t.Fatalf("a window admitted after the block: %v", err)
+	}
+}
+
+func TestProfileContainmentCancelsWindows(t *testing.T) {
+	var safety lifecycleSafety
+
+	ctx, release, err := safety.registerTrafficWindow(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	safety.containProfiles(lifecycleProfile)
+
+	if ctx.Err() == nil || len(safety.activeWindows) != 0 {
+		t.Fatal("a profile containment left a window running")
+	}
+}

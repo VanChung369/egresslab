@@ -53,17 +53,23 @@ func (s *lifecycleSafety) beginShutdown() {
 	cancelTrafficWindows(windows)
 }
 
+// blockNewCreation is helper-wide: it also cancels every running traffic window.
 func (s *lifecycleSafety) blockNewCreation() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	s.blocked = true
+
+	windows := s.activeWindows
+	s.activeWindows = nil
+
+	s.mu.Unlock()
+
+	cancelTrafficWindows(windows)
 }
 
 // A contained profile's namespace is never cleaned up.
 func (s *lifecycleSafety) containProfiles(profileIDs ...string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	s.blocked = true
 
@@ -74,6 +80,13 @@ func (s *lifecycleSafety) containProfiles(profileIDs ...string) {
 	for _, profileID := range profileIDs {
 		s.contained[profileID] = true
 	}
+
+	windows := s.activeWindows
+	s.activeWindows = nil
+
+	s.mu.Unlock()
+
+	cancelTrafficWindows(windows)
 }
 
 func (s *lifecycleSafety) isContained(profileID string) bool {

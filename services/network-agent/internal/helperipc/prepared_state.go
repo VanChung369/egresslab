@@ -38,7 +38,7 @@ func (l *LabLifecycle) preparedOwnerLocked(state *profileTunnelState, p *prepare
 // The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) refusePreparedOwnerLocked(state *profileTunnelState, err error) error {
 	if errors.Is(err, errPreparedLeaseMismatch) {
-		l.safety.blockNewCreation()
+		l.blockNewAuthorizationLocked()
 		state.invalidateAuthorizationLocked()
 
 		return errLabUncertain

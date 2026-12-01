@@ -15,6 +15,20 @@ func (l *LabLifecycle) requestOwnershipContainmentLocked() error {
 	return errLabUncertain
 }
 
+// blockNewAuthorizationLocked blocks every new authorization helper-wide, cancels every running window
+// and closes every plane. It drops no other profile's lease and proves no retirement. For helper-wide
+// incidents only; one profile's VPN failure stays that profile's. The caller holds l.mu, shared or
+// exclusive.
+func (l *LabLifecycle) blockNewAuthorizationLocked() {
+	l.safety.blockNewCreation()
+
+	for _, state := range l.tunnelStates.knownStatesLocked() {
+		if plane := state.proxyPlane.Load(); plane != nil {
+			plane.close(errLabAuthorization)
+		}
+	}
+}
+
 // finalizeOwnershipContainmentLocked is phase two, under the exclusive l.mu: every evidence,
 // candidate and lease is dropped and every lab faulted. Resources and reservations stay for recovery.
 func (l *LabLifecycle) finalizeOwnershipContainmentLocked() {

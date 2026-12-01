@@ -394,7 +394,7 @@ func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, state *p
 	defer hold.Stop()
 
 	for {
-		for plane.ctx.Err() == nil && time.Now().Before(acceptUntil) {
+		for plane.ctx.Err() == nil && windowCtx.Err() == nil && time.Now().Before(acceptUntil) {
 			r := plane.next()
 			if r == nil {
 				break
@@ -422,6 +422,8 @@ func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, state *p
 		select {
 		case <-plane.ctx.Done():
 			return nil
+		case <-windowCtx.Done():
+			return windowCtx.Err()
 		case <-hold.C:
 			return nil
 		case <-plane.changed:

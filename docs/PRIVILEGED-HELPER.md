@@ -1097,7 +1097,11 @@ Known gaps:
     limit stays one (maxSlots zero), and no lab is created while a tunnel exists. Since Step 40.3B
     the managed preflight (CreateLab with the managed tunnel enabled, and every ConnectStage)
     verifies the whole managed inventory against the kernel under one hold of the manager's lock,
-    and admits nothing new beside an unverified attempt; it never changes a healthy tunnel.
+    and admits nothing new beside an unverified attempt; it never changes a healthy tunnel. Since
+    Step 40.3C a lab is created while a tunnel slot is free; an unretired prepared lease holds its
+    egress IPv4 and its reservation (a revocation is never refused for that); a helper-wide block
+    also cancels every traffic window and closes every plane, without dropping leases or proving
+    retirements.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

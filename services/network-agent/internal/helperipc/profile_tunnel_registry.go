@@ -227,8 +227,8 @@ func (r *profileTunnelRegistry) canClaimLabLocked(lab LabInfo) error {
 	return r.canClaimLabRegistryLocked(lab)
 }
 
-// canCreateLabLocked keeps the create-lab gate of one tunnel: the sealed backend's preflight would
-// still see a tunnel's underlay table.
+// canCreateLabLocked admits a new lab while a tunnel slot is free; the managed preflight verifies
+// the existing tunnels.
 func (r *profileTunnelRegistry) canCreateLabLocked() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -237,7 +237,7 @@ func (r *profileTunnelRegistry) canCreateLabLocked() error {
 		return err
 	}
 
-	if len(r.byProfile) != 0 {
+	if len(r.byProfile) >= r.slotLimit() {
 		return errTunnelSlotBusy
 	}
 

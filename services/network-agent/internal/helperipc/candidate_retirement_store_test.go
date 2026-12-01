@@ -224,3 +224,120 @@ func TestRetirementStoreRefusesPreparationAfterARevocationBound(t *testing.T) {
 		t.Fatalf("a candidate was prepared twice: %v", err)
 	}
 }
+
+// twoRetirementCandidates registers two profiles' candidates for the same egress IPv4.
+func twoRetirementCandidates(t *testing.T, l *LabLifecycle) (CandidateInfo, CandidateInfo) {
+	t.Helper()
+
+	a := retirementStoreCandidate(t)
+	b := a
+
+	b.ProfileID = tunnelTestProfile
+	b.Namespace = snapshotLabB.Namespace
+	b.TunnelGeneration = ipcGenerationB
+	b.ReservationNonce = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	for _, candidate := range []CandidateInfo{a, b} {
+		if err := l.registerCandidateRetirement(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return a, b
+}
+
+func prepareRetirement(l *LabLifecycle, candidate CandidateInfo, reservationID, nonce string) error {
+	return l.bindCandidateRetirement(l.candidateRetirementSnapshot(candidate.ReservationNonce), testLeaseAuthority,
+		reservationID, nonce)
+}
+
+func TestConcurrentPreparationIPCollision(t *testing.T) {
+	var l LabLifecycle
+
+	a, b := twoRetirementCandidates(t, &l)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	reservations := []string{testLeaseReservation, isolationReservationB}
+
+	for i, candidate := range []CandidateInfo{a, b} {
+		before := l.candidateRetirementSnapshot(candidate.ReservationNonce)
+
+		go func() {
+			<-start
+			results <- l.bindCandidateRetirement(before, testLeaseAuthority, reservations[i], fmt.Sprintf("%032x", i+100))
+		}()
+	}
+
+	close(start)
+
+	accepted := 0
+
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			accepted++
+		case errors.Is(err, errLabAuthorization):
+		default:
+			t.Fatalf("unexpected refusal: %v", err)
+		}
+	}
+
+	if accepted != 1 {
+		t.Fatalf("accepted %d preparations", accepted)
+	}
+}
+
+func TestPreparationCollisions(t *testing.T) {
+	t.Run("one reservation, two addresses", func(t *testing.T) {
+		var l LabLifecycle
+
+		a, b := twoRetirementCandidates(t, &l)
+		b.IPv4 = netip.MustParseAddr("8.8.8.8")
+
+		l.retirementMu.Lock()
+		l.candidateRetirements[b.ReservationNonce].candidate = b
+		l.retirementMu.Unlock()
+
+		if err := prepareRetirement(&l, a, testLeaseReservation, retirementStorePreparation); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := prepareRetirement(&l, b, testLeaseReservation, "cccccccccccccccccccccccccccccccc"); !errors.Is(err,
+			errLabAuthorization) {
+			t.Fatalf("a reservation prepared twice: %v", err)
+		}
+
+		if err := prepareRetirement(&l, b, isolationReservationB, "cccccccccccccccccccccccccccccccc"); err != nil {
+			t.Fatalf("another reservation and address: %v", err)
+		}
+	})
+
+	t.Run("held until a confirmed retirement", func(t *testing.T) {
+		var l LabLifecycle
+
+		a, b := twoRetirementCandidates(t, &l)
+
+		// Bound on acceptance: a preparation that then fails keeps its address, and so does a cleanup
+		// not confirmed.
+		if err := prepareRetirement(&l, a, testLeaseReservation, retirementStorePreparation); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := prepareRetirement(&l, b, isolationReservationB, "cccccccccccccccccccccccccccccccc"); !errors.Is(err,
+			errLabAuthorization) {
+			t.Fatalf("an address prepared twice: %v", err)
+		}
+
+		// The refused candidate can still be released.
+		if err := prepareRetirement(&l, b, isolationReservationB, ""); err != nil {
+			t.Fatalf("a refused candidate cannot be revoked: %v", err)
+		}
+
+		l.markCandidateGenerationRetiredLocked(LabInfo{ProfileID: a.ProfileID, Namespace: a.Namespace}, a.TunnelGeneration)
+
+		if err := prepareRetirement(&l, b, isolationReservationB, "cccccccccccccccccccccccccccccccc"); err != nil {
+			t.Fatalf("an address still held after a confirmed retirement: %v", err)
+		}
+	})
+}

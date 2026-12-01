@@ -73,13 +73,23 @@ type isolationLease struct {
 func prepareIsolationLease(
 	t *testing.T,
 	f *tunnelFixture,
-	backend *isolationWindowBackend,
+	backend GenerationProbeTunnelBackend,
 	lab LabInfo,
 	reservationID string,
 ) isolationLease {
 	t.Helper()
 
-	probe := f.mint(generationProbeIntent(t, lab, backend.pin.String(), backend.generation))
+	pin, err := backend.MultiProbePolicyPin()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	generation, err := backend.CurrentTunnelGeneration(lab.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := f.mint(generationProbeIntent(t, lab, pin.String(), generation))
 	if _, err := f.labs.executeMultiProbe(context.Background(), probe, f.verifier); err != nil {
 		t.Fatal(err)
 	}

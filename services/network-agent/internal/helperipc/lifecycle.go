@@ -356,8 +356,7 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	intent := *req.Intent
 
 	if req.Operation == helperauth.OpCreateLab {
-		// The create-lab gate (the sealed backend's) would see a tunnel's own underlay table: no lab is
-		// created while any tunnel exists, until that preflight learns the tunnels' tables.
+		// No lab while every tunnel slot is taken; the managed preflight verifies the tunnels there are.
 		if err := l.tunnelStates.canCreateLabLocked(); err != nil {
 			return LabInfo{}, err
 		}
@@ -437,13 +436,20 @@ func (l *LabLifecycle) createLocked(
 
 	name, err := l.backend.Create(ctx)
 	if err != nil {
-		l.safety.blockNewCreation()
+		l.blockNewAuthorizationLocked()
 		return LabInfo{}, fmt.Errorf("%w: create namespace: %w", errLabUncertain, err)
 	}
 
 	if !helperauth.ValidLabNamespace(name) {
-		l.safety.blockNewCreation()
+		l.blockNewAuthorizationLocked()
 		return LabInfo{}, fmt.Errorf("%w: backend returned an invalid namespace", errLabUncertain)
+	}
+
+	// Another profile's namespace: never removed here, since it may be that profile's.
+	for _, existing := range l.labs.list() {
+		if existing.Namespace == name {
+			return LabInfo{}, l.requestOwnershipContainmentLocked()
+		}
 	}
 
 	lab := LabInfo{ProfileID: intent.ProfileID, Namespace: name, State: LabFaulted}
@@ -461,7 +467,7 @@ func (l *LabLifecycle) createLocked(
 			return LabInfo{}, fmt.Errorf("seal namespace %s (rolled back): %w", name, err)
 		}
 
-		l.safety.blockNewCreation()
+		l.blockNewAuthorizationLocked()
 
 		return LabInfo{}, errors.Join(fmt.Errorf("%w: seal namespace %s: %w", errLabUncertain, name, err), cleanupErr)
 	}

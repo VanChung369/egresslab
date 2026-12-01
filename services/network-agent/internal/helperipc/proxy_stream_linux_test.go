@@ -780,3 +780,24 @@ func TestProxyStreamBesideForeignReader(t *testing.T) {
 
 	echoOnce(t, conn, "beside a reader")
 }
+
+// A helper-wide block cancels the keeper's window, and the keeper ends at once, not at its hold.
+func TestProxyStreamEndsOnGlobalBlock(t *testing.T) {
+	p := newProxyFixture(t, true)
+
+	conn, ack, err := p.open(t, p.capability(t, testProxyDestination))
+	if err != nil || !ack.OK {
+		t.Fatalf("stream refused: %+v %v", ack, err)
+	}
+	defer conn.Close()
+
+	echoOnce(t, conn, "before the block")
+
+	start := time.Now()
+	p.f.labs.safety.blockNewCreation()
+	p.waitPlaneGone(t)
+
+	if waited := time.Since(start); waited > 300*time.Millisecond {
+		t.Fatalf("the keeper outlived its cancelled window by %v", waited)
+	}
+}
