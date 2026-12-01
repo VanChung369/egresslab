@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -44,6 +45,55 @@ type managedTestKernel struct {
 	mtu              string            // set by "link set wg0 mtu"; empty means the WireGuard default
 	networkReadError string            // an "ip -4 -json" readback that fails
 	networkOverrides map[string]string // "ip -4 -json" readback -> value the kernel reports instead
+
+	underlayDevices map[string]int // the root devices' MTUs; nil for eth0 at 1500
+	underlayLinkAs  string         // the name a device read answers with, instead of the one asked
+	underlayRoute   string         // the root route lookup's answer, instead of one via eth0
+	underlayFail    bool           // the root route lookup fails
+	underlayLookups []string       // each root route lookup's arguments after "route get"
+}
+
+// underlayReadbackCommand: the root route lookup or device read of the MTU derivation.
+func underlayReadbackCommand(args []string) bool {
+	return len(args) > 4 && strings.Join(args[:4], " ") == "-4 -json route get" ||
+		len(args) == 5 && strings.Join(args[:4], " ") == "-json link show dev"
+}
+
+// underlayReadback answers as iproute2 5.15 did in WSL.
+func (k *managedTestKernel) underlayReadback(args []string) ([]byte, error) {
+	if args[0] == "-4" {
+		k.underlayLookups = append(k.underlayLookups, strings.Join(args[4:], " "))
+
+		if k.underlayFail {
+			return nil, errors.New("route lookup failed")
+		}
+
+		if k.underlayRoute != "" {
+			return []byte(k.underlayRoute), nil
+		}
+
+		return []byte(`[{"dst":"` + args[4] + `","gateway":"192.0.2.1","dev":"eth0","prefsrc":"192.0.2.2",` +
+			`"flags":[],"mark":43981,"uid":0,"cache":[]}]`), nil
+	}
+
+	devices := k.underlayDevices
+	if devices == nil {
+		devices = map[string]int{"eth0": 1500}
+	}
+
+	mtu, exists := devices[args[4]]
+	if !exists {
+		return nil, errors.New("device not found")
+	}
+
+	name := args[4]
+	if k.underlayLinkAs != "" {
+		name = k.underlayLinkAs
+	}
+
+	return fmt.Appendf(nil, `[{"ifindex":2,"ifname":%q,"flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":%d,`+
+		`"qdisc":"mq","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether"}]`,
+		name, mtu), nil
 }
 
 func newManagedTunnelFixture(t *testing.T) (*ManagedTunnelBackend, *managedTestKernel) {
@@ -180,6 +230,10 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 	namespace := ""
 	if len(args) >= 2 && args[0] == "-n" {
 		namespace, args = args[1], args[2:]
+	}
+
+	if namespace == "" && underlayReadbackCommand(args) {
+		return k.underlayReadback(args)
 	}
 
 	if strings.Join(args, " ") == "-details -json link show" {

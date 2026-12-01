@@ -21,8 +21,9 @@ const (
 	foreverLifetime   = 4294967295
 )
 
-// managedNetworkPolicy is the IPv4 network state the lab namespace must report, written down from
-// the vault config before the tunnel exists and never learned from the kernel.
+// managedNetworkPolicy is the IPv4 network state the lab namespace must report, written down before
+// the tunnel exists, from the vault config and, for an MTU it does not name, from the underlay's
+// route; never learned from the tunnel itself.
 type managedNetworkPolicy struct {
 	addresses []netip.Prefix
 	mtu       int
@@ -450,8 +451,8 @@ func (b *ManagedTunnelBackend) verifyRouteSelectionLocked(
 	return nil
 }
 
-// applyDefaultMTULocked sets the managed default when the config names no MTU, so the expected
-// value never depends on the kernel's own default. The caller must hold manager.mu.
+// applyDefaultMTULocked sets the MTU derived from the underlay when the config names none, so the
+// expected value never depends on the kernel's own default. The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) applyDefaultMTULocked(
 	ctx context.Context,
 	t *managedTunnel,

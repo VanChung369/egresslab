@@ -50,8 +50,9 @@ function Invoke-Lab([string[]]$LabArgs, [switch]$Local) {
     $text = ($out | ForEach-Object { "$_" }) -join "`n"
     $json = $null
     if ($LASTEXITCODE -eq 0) { try { $json = $text | ConvertFrom-Json } catch { } }
-    # Codes only: a helper error names no address, but keep the line short anyway.
-    $code = if ($LASTEXITCODE -eq 0) { 'ok' } elseif ($text -match '([A-Z_]{6,})') { $Matches[1] } else { 'error' }
+    # Codes only: a helper error names no address, but keep the line short anyway. The CLI prints
+    # "controller-lab: CODE: message"; -match would ignore case and take "controller" for the code.
+    $code = if ($LASTEXITCODE -eq 0) { 'ok' } elseif ($text -cmatch ': ([A-Z][A-Z_]{5,}):') { $Matches[1] } else { 'error' }
     return @{ ok = ($LASTEXITCODE -eq 0); json = $json; code = $code }
 }
 

@@ -2226,6 +2226,106 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Real run on Windows and WSL2 at `99a1868`, and the tunnel MTU from the underlay (2026-12-01)
+
+The first real run on WSL2 since the modules moved to `go 1.26` (`f300ec1`). The alpha.4 runs on Lima had passed; the Windows and WSL archives had never run.
+
+- **Tests first, all passed:**
+  - Windows (toolchain Go 1.26.11): `go test ./...` and `go vet ./...` for both modules, and vet for Linux and macOS.
+  - WSL, as a normal user (Go 1.27.4):
+    - vet and `go test -race ./...` for both modules;
+    - `TestRecovery|TestServeEndpoint` 10 runs under `-race`;
+    - `TestMultiProxy|TestConcurrentMonitor|TestMultiProfile|TestMultiLease|TestProxyStream` 5 runs.
+- **Runtime:** `99a1868` built on Windows (`-trimpath`, `CGO_ENABLED=0`) into `/usr/local/bin`, with the controller from the same commit. The `c5b661f` set is in `/root/egresslab-bin-backup-c5b661f`.
+- **HEAD could not verify egress here.**
+  - Two soak starts stopped at `probe-egress-multi`, before any hold. All 8 probes failed with `cloudflare_trace` `HTTPS_NO_ANSWER`. The first start never retried, because of the script bug below.
+  - A/B on the same machine, minutes apart, without a hold:
+
+    | Runtime | Probe |
+    |---|---|
+    | `c5b661f` | verified at once |
+    | HEAD's helper, `c5b661f`'s worker | verified |
+    | HEAD's worker built with `godebug tlsmlkem=0` | verified |
+    | HEAD as built | failed again |
+
+  - Why the worker: under `go 1.23` the binaries carried `DefaultGODEBUG=…tlsmlkem=0…`. Under `go 1.26`, Go's TLS offers X25519MLKEM768 by default, and the ClientHello grows to about 1.5 KB.
+  - What was measured:
+    - The VM's `eth0` has MTU 1360, and `wg0` had 1420. A full-size inner packet is 1480 bytes once encrypted, so the root namespace must fragment it.
+    - A capture on `wg0` showed:
+      - SYN MSS 1380, and Cloudflare's 1460;
+      - the ClientHello's first 1368-byte segment, a 1420-byte packet, sent five times and never acknowledged;
+      - its 115-byte tail SACKed.
+    - The capture used a packet socket opened in the lab; the process went back to its own namespace.
+    - Small packets passed, so the old ClientHello had worked. At 1280, everything passed (below).
+  - The likely mechanism is lost fragments of the encrypted packet on the host's path. It is not proven.
+    - A second capture, with the unfixed helper, recorded ICMP on `wg0` too. A packet socket sees packets before nftables. No "fragmentation needed" came back, so a smaller hop past the VPN server that signals back is not what happened.
+    - The lab firewall accepts established TCP only, and would drop such ICMP anyway. Logged in `docs/NEXT_MILESTONES.md`.
+    - At that moment the VPN server sent 1260-byte echo requests to the tunnel address, which the lab drops.
+    - The only fragment test, fragmented pings from the VM to 1.1.1.1, were all lost. Cloudflare may drop those itself, so the test proves nothing.
+  - The controller's DNS over HTTPS also sends a Go 1.26 ClientHello through the tunnel, to 8.8.8.8. In the soak with the patched worker, 9 of the 10 failed requests were isolated DNS failures: TLS handshake timeouts and streams closed under them. Four came at the start and five after the recovery.
+  - Not explained: a 3 KB request header, and a Go client's ML-KEM hello, both went through the proxy to `api4.ipify.org` and `ifconfig.co` before the fix.
+    - Those hosts advertise MSS 1400 (Cloudflare 1460, Google 1412), so the advertised MSS does not explain it.
+    - Perhaps the relay writes in pieces small enough for `TCP_NODELAY` segments. A capture of a proxied flow, which needs a hold, would tell.
+- **The fix** (`managed_tunnel_mtu.go`): a config without an MTU gets one derived as wg-quick does, in `connectConfigLocked`.
+  - When: after the endpoint is pinned and the link name and fwmark are drawn, before the tunnel is tracked and before any kernel change.
+  - The lookup is `ip -4 -json route get <endpoint> mark <mark> ipproto udp dport <port> uid 0` in the root namespace, routed as WireGuard's own socket.
+  - The value is the device's MTU (`ip -json link show dev <dev>`), or the route's own `mtu` metric if lower, less 80. It is capped at the former default of 1420.
+  - Refused with `ErrManagedUnderlayMTU`, before anything is created or reserved:
+    - an unreadable or failed lookup;
+    - a metric in an unknown form;
+    - a device that answers under another name;
+    - a result under 576.
+  - A config's own MTU is kept, and no lookup is made. The planned MTU is then set and verified as before.
+  - Here `wg0` gets 1280 and MSS 1240. HEAD's unmodified worker verified at the first probe, with the ClientHello acknowledged at once.
+- **Tests** (`managed_tunnel_mtu_test.go`). The fake kernel answers the root lookups in the shape iproute2 5.15 printed in WSL.
+  - Derived values: 1500 → 1420, 1360 → 1280, 9000 → 1420, another device, a route MTU below and above its device's, a learnt path MTU (`expires`), another metric only, and 656 → 576. Each case checks the lookup's exact arguments, and that the tunnel verifies.
+  - A hostname is looked up at its pinned address.
+  - A config's MTU skips the lookup.
+  - Twelve refusals, each with no mutation, no table and nothing tracked.
+  - Invalid input to the lookup is refused.
+  - Two tunnels each look up with their own mark (registry fixture).
+- **Review.** Codex could not run: its login token had expired. A separate agent reviewed instead.
+  - Taken:
+    - the lookup did not route as WireGuard's socket (`ipproto udp dport <port> uid 0` added);
+    - a route MTU above its device's (now capped at the device's);
+    - six test gaps.
+    - It also confirmed against iproute2 5.15 and 6.8: the `metrics` shape is `[{"mtu":N}]`, and a locked MTU prints as a plain number.
+  - Logged in `docs/NEXT_MILESTONES.md`:
+    - a failed lookup ends a recovery, like a failed endpoint resolution;
+    - the MTU is read once, and from the first hop only;
+    - a learnt path MTU counts.
+- **Mutations, 19: all caught.** Run on Windows, where the agent tests run.
+  - No derivation, or a config MTU replaced.
+  - No cap, or an overhead of 60.
+  - No floor, or a floor off by one.
+  - The route MTU ignored, or not capped by its device's.
+  - A metric error ignored, or its object form accepted.
+  - The lookup without the mark, without `uid 0`, with another port or with another address.
+  - Always `eth0`, or a device's name not compared.
+  - Several routes accepted.
+  - The derivation's error ignored.
+  - No input guard.
+- **Real soaks.** Each ran 30 min, with `wg0` down at 10 min and 3 recovery attempts.
+
+  | Run | Runtime | Requests | Recovery |
+  |---|---|---|---|
+  | `run-20261201-1924-99a1868-nomlkem` | HEAD, worker with `tlsmlkem=0` | 106 of 116 matched, 0 mismatched, 10 curl 97 (one at the fault, nine DNS) | about 5 s, attempt 1 of 3, same address |
+  | `run-20261201-2003-mtufix` | HEAD with the first fixed helper, unmodified worker and controller | 115 of 116 matched, the one failure at the fault; no DNS failure | about 15 s, attempt 1 of 3, same address |
+
+  - In the second run:
+    - the latency median was 2.9 s and p95 7.0 s, against 3.1 s and 8.9 s;
+    - the monitor counted 81 healthy checks, no soft check and no fault;
+    - the clock stepped 54 times, never by more than 1 s.
+  - Both released their holds with `generation_retired: true`.
+  - The journal grew from 25,268 to 28,622 to 31,974 bytes. `state.json` and the authority were unchanged; `runtimes.json` changed only its binding's `updated_at`.
+  - Nothing was left over.
+  - The download cut by the fault kept draining for about 6 minutes, then ended with curl 56: the slow-client finding again.
+  - The final helper (`8874ad82`, with the review changes) verified at the first probe without a hold.
+- **Soak script** (`windows-wsl.ps1`):
+  - The error code came from `-match '([A-Z_]{6,})'`, which ignores case. Every failure read "controller", so the probe's retry on `EVIDENCE_UNAVAILABLE` never ran.
+  - It now takes `: CODE:` with `-cmatch`. An uncoded error such as `RTNETLINK answers` is logged as `error`.
+- **Installed now:** HEAD's runtime with the fixed helper `8874ad82` and HEAD's worker `ec201d0a`.
+
 ### Contention-aware recovery in the controller (Step 44A, 2026-12-01)
 
 With several tunnels, another profile's operation holds the helper's lifecycle lock now and then, and a recovery got `LAB_BUSY`. Before this step, that busy answer stopped a recovery at once, and three busy lab lists in a row stopped a healthy endpoint. Step 44B handles the helper side (topology admission and teardown priority).

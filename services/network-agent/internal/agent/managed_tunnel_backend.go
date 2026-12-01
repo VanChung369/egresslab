@@ -140,7 +140,8 @@ func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespac
 		return err
 	}
 
-	// Before anything is created: the expected addresses and MTU, from the vault config alone.
+	// Before anything is created: the expected addresses and MTU, from the vault config; an MTU it does
+	// not name comes from the underlay below.
 	network, err := newManagedNetworkPolicy(cfg, plan)
 	if err != nil {
 		return err
@@ -190,6 +191,12 @@ func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespac
 	link, mark, err := b.allocateLinkLocked()
 	if err != nil {
 		return err
+	}
+
+	if cfg.mtu == 0 {
+		if network.mtu, err = b.managedTunnelMTULocked(ctx, plan.endpoint, mark); err != nil {
+			return err
+		}
 	}
 
 	table, err := underlayTableName(namespace)

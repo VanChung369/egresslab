@@ -883,12 +883,21 @@ no capability itself, so it must never be wired to the HTTP agent.
    tracked tunnel.
 7. A DNS name is resolved once and one IPv4 address is pinned (see "Endpoint resolution"). A
    failed or refused lookup stops here, before any kernel change. Then a random link name is
-   drawn; the fwmark derived from it must be free (see "Tunnel registry").
+   drawn; the fwmark derived from it must be free (see "Tunnel registry"). Without an MTU in the
+   config, the tunnel's is derived as wg-quick does. The root route to the pinned endpoint is
+   looked up as WireGuard's own socket routes:
+   `ip -4 -json route get <endpoint> mark <fwmark> ipproto udp dport <port> uid 0`. The tunnel's
+   MTU is that route's device MTU, or the route's own `mtu` metric if lower, less 80, and at most
+   1420. An unreadable lookup, or a result under 576, stops here (`ErrManagedUnderlayMTU`). With
+   1420 over a smaller underlay, a full-size packet no longer fits once encrypted and must be
+   fragmented. On WSL2 at MTU 1360, every such packet was lost while small ones passed. The value
+   is read once and from the first hop only. The lab firewall drops ICMP "fragmentation needed",
+   so path MTU discovery inside the lab cannot lower it later.
 8. The expected peer state is written down from the vault config alone: the interface public key
    (`wg pubkey`, the private key on stdin), the peer key, the pinned IPv4 endpoint and port, and
    the keepalive. A key that cannot be derived, or equals the peer's, stops here. So is the
    expected network state: the planned IPv4 addresses (distinct unicast prefixes) and the MTU
-   (the config's, or 1420).
+   (the config's, or the derived one).
 9. Every other tracked tunnel's underlay install was confirmed, and its table still reads back
    exactly that tunnel's policy. Then the root underlay table is installed, and the link is
    created with an alias `egresslab-managed:<namespace>:<link>`, moved into the lab and renamed
@@ -899,7 +908,7 @@ no capability itself, so it must never be wired to the HTTP agent.
     IPv6 switches, the underlay table and the fwmark are read back again, and the kernel must report the expected
     interface public key and no peer.
 11. The peer, addresses, MTU and default route are configured; without an MTU in the config,
-    1420 is set explicitly. The link, firewall, IPv6 switches and underlay are checked once more,
+    the derived one is set explicitly. The link, firewall, IPv6 switches and underlay are checked once more,
     and so are the peer (see "Peer verification") and the network (see "Network verification").
 
 What the backend guarantees:

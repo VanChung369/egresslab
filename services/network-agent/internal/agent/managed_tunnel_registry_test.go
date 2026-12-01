@@ -35,6 +35,7 @@ type registryFixture struct {
 
 	names      []string
 	connecting string
+	deriveMTU  bool // connect with a config that names no MTU
 
 	tables      map[string]string // underlay table in the root namespace -> its nft script
 	ambiguous   map[string]bool   // tables whose creation commits but reports failure
@@ -284,7 +285,7 @@ func (f *registryFixture) runIP(ctx context.Context, args ...string) ([]byte, er
 
 		return json.Marshal(links)
 
-	case len(args) == 5 && args[0] == "link" && args[1] == "add":
+	case len(args) == 5 && args[0] == "link" && args[1] == "add", underlayReadbackCommand(args):
 		return f.kernels[f.connecting].runIP(ctx, args...)
 	}
 
@@ -304,7 +305,12 @@ func (f *registryFixture) connect(t *testing.T, namespace string, names ...strin
 	f.names = append(f.names, names...)
 	f.connecting = namespace
 
-	return f.b.connectConfig(context.Background(), namespace, vpnTestConfig(t))
+	cfg := vpnTestConfig(t)
+	if f.deriveMTU {
+		cfg = vpnTestConfig(t, withoutMTU)
+	}
+
+	return f.b.connectConfig(context.Background(), namespace, cfg)
 }
 
 func (f *registryFixture) connectBoth(t *testing.T) {
