@@ -215,7 +215,7 @@ func (l *LabLifecycle) containMonitorRegistryDivergence(ctx context.Context) err
 	if ctx.Err() != nil || l.safety.isClosed() || !l.mu.TryLock() {
 		return nil
 	}
-	defer l.mu.Unlock()
+	defer l.unlockExclusiveCoordinator()
 
 	if ctx.Err() != nil || l.safety.isClosed() {
 		return nil

@@ -246,9 +246,18 @@ func (l *LabLifecycle) snapshot() ([]LabInfo, error) {
 		return nil, errLabUnavailable
 	}
 
+	// No lab is reported healthy while a containment waits for its finalization.
+	if l.safety.hasPendingContainment() {
+		l.tryFinalizeOwnershipContainment()
+
+		if l.safety.hasPendingContainment() {
+			return nil, errLabBusy
+		}
+	}
+
 	// Shared operations publish only settled lab states.
 	if l.mu.TryRLock() {
-		defer l.mu.RUnlock()
+		defer l.unlockSharedCoordinator()
 
 		if l.safety.isClosed() {
 			return nil, errLabUnavailable
@@ -323,6 +332,10 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 
 	if l.safety.isClosed() || ctx.Err() != nil {
 		return LabInfo{}, errLabUnavailable
+	}
+
+	if l.safety.hasLostOwnership() {
+		return LabInfo{}, errLabUncertain
 	}
 
 	intent := *req.Intent
@@ -496,8 +509,14 @@ func (l *LabLifecycle) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	l.finalizeOwnershipContainmentLocked()
+
 	l.labs.close()
 	l.invalidateAllAuthorizationLocked()
+
+	if l.safety.hasLostOwnership() {
+		return fmt.Errorf("%w: helper ownership lost; resources kept for recovery", errLabUncertain)
+	}
 
 	var errs []error
 
@@ -521,17 +540,12 @@ func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
 	}
 }
 
-// failTunnelOwnershipLocked contains inconsistent shared ownership: no namespace is cleaned up, and
-// nothing is created until a restart. The caller must hold l.mu.
-func (l *LabLifecycle) failTunnelOwnershipLocked(lab LabInfo) error {
-	// Sticky: a retry would find the lab faulted and take it for one without a tunnel.
-	l.safety.containProfiles(lab.ProfileID)
-	l.invalidateAllAuthorizationLocked()
-
-	lab.State = LabFaulted
-	l.labs.set(lab.ProfileID, lab)
-
-	return errLabUncertain
+// failTunnelOwnershipLocked contains inconsistent shared ownership. A registry that cannot be trusted
+// cannot say which profile is safe to clean up either, so the whole helper is quarantined: no
+// namespace is cleaned up, and nothing is created, until a restart. The caller must hold the
+// exclusive l.mu.
+func (l *LabLifecycle) failTunnelOwnershipLocked(_ LabInfo) error {
+	return l.containPreparedOwnershipLocked()
 }
 
 func validLabResponse(req Request, resp Response) bool {

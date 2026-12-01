@@ -100,6 +100,29 @@ func (l *LabLifecycle) candidateRetirementConfirmed(candidate CandidateInfo, aut
 }
 
 // Only after a confirmed cleanup. The caller holds l.mu, not retirementMu.
+// retireConfirmedTunnelLocked commits a retirement once the kernel confirmed the cleanup. Under
+// safety.mu's read lock, a containment and a new retirement proof never cross each other's commit.
+// Lock order: safety, then the registry or the retirement store.
+func (l *LabLifecycle) retireConfirmedTunnelLocked(lab LabInfo, state *profileTunnelState, generation string,
+	proofAllowed bool) error {
+	l.safety.mu.RLock()
+	defer l.safety.mu.RUnlock()
+
+	if l.safety.ownershipLost || l.safety.contained[lab.ProfileID] {
+		return errLabUncertain
+	}
+
+	if err := l.tunnelStates.retireLocked(lab, state); err != nil {
+		return err
+	}
+
+	if proofAllowed && generation != "" {
+		l.markCandidateGenerationRetiredLocked(lab, generation)
+	}
+
+	return nil
+}
+
 func (l *LabLifecycle) markCandidateGenerationRetiredLocked(lab LabInfo, generation string) {
 	if generation == "" {
 		return

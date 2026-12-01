@@ -46,22 +46,11 @@ func (l *LabLifecycle) refusePreparedOwnerLocked(state *profileTunnelState, err 
 }
 
 // containPreparedOwnershipLocked: the registry no longer tells which lab owns the kernel resources,
-// so every lab is kept for recovery, and nothing is retired. The caller must hold l.mu.
+// so the helper is quarantined, every lab is kept for recovery, and nothing is retired. The caller
+// must hold the exclusive l.mu.
 func (l *LabLifecycle) containPreparedOwnershipLocked() error {
-	labs := l.labs.list()
+	err := l.requestOwnershipContainmentLocked()
+	l.finalizeOwnershipContainmentLocked()
 
-	profiles := make([]string, 0, len(labs))
-	for _, lab := range labs {
-		profiles = append(profiles, lab.ProfileID)
-	}
-
-	l.safety.containProfiles(profiles...)
-	l.invalidateAllAuthorizationLocked()
-
-	for _, lab := range labs {
-		lab.State = LabFaulted
-		l.labs.set(lab.ProfileID, lab)
-	}
-
-	return errLabUncertain
+	return err
 }

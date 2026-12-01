@@ -254,6 +254,11 @@ func (l *LabLifecycle) revokeEgressLease(
 	var lab LabInfo
 
 	if !record.retired {
+		// A receipt already confirmed stays available; a new proof never comes from an untrusted state.
+		if l.safety.isContained(candidate.ProfileID) {
+			return RevokedLeaseInfo{}, errLabUncertain
+		}
+
 		var exists bool
 
 		lab, exists = l.labs.get(candidate.ProfileID)

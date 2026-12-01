@@ -152,12 +152,8 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 	}
 
 	// Only now, with the tunnel confirmed gone; the proof only once its state is gone too.
-	if err := l.tunnelStates.retireLocked(lab, state); err != nil {
+	if err := l.retireConfirmedTunnelLocked(lab, state, generation, proofAllowed); err != nil {
 		return l.failTunnelOwnershipLocked(lab)
-	}
-
-	if generation != "" && proofAllowed {
-		l.markCandidateGenerationRetiredLocked(lab, generation)
 	}
 
 	if !proofAllowed {

@@ -2225,6 +2225,77 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Concurrent-safe global containment (Step 40.2.7B, 2026-12-01)
+
+Containment cleared every profile's authorization at once. That is safe only while every caller holds the exclusive lifecycle lock: once traffic windows take the shared lock, one profile would drop a prepared lease another one is reading. Containment now has two phases.
+- **Phase 1, immediate** (`requestOwnershipContainmentLocked`, under the shared or the exclusive lock):
+  - it blocks every new authorization and marks the helper's ownership lost;
+  - it closes every plane, through the plane's own synchronization, for the attempts in the map and in its published copy alike (`knownStatesLocked`);
+  - it changes no profile's lease state.
+- **Phase 2, exclusive** (`finalizeOwnershipContainmentLocked`): every evidence, candidate and prepared lease is dropped and every lab faulted. Resources and reservations stay for recovery.
+- **Who finalizes:**
+  - No goroutine of its own runs it. Every release of the coordinator tries (`tryFinalizeOwnershipContainment`, `TryLock` only, never while holding `l.mu` or a guard), so the last holder to let go finalizes.
+  - The exclusive release finalizes before it unlocks. `unlockSharedCoordinator` and `unlockExclusiveCoordinator` serve the places that take `l.mu` directly: the snapshot, the policy read, the traffic window's lookup, and the monitor's divergence check.
+  - `Close` finalizes what is left.
+  - While a containment is pending, no operation starts and `ListLabs` answers busy, so no lab is reported healthy.
+- **Quarantine.** `ownershipLost` is sticky until the helper restarts.
+  - Every lifecycle operation answers `STATE_UNCERTAIN`, and `isContained` is true for every profile.
+  - `Close` returns an error and cleans up nothing.
+  - A release still returns the receipt of a retirement confirmed before the containment, but creates no new proof (it is refused before its capability is consumed).
+  - A lease mismatch is still only that: creation is blocked and the attempt loses its authorization, but its release stays open.
+- **An ownership failure now quarantines the whole helper** (`failTunnelOwnershipLocked`), not only the profile that found it: a registry that cannot be trusted cannot say which profile is safe to clean up.
+- **Proxy admission** (`submitAuthorizedProxyRequest`, `proxy_safety.go`):
+  - Queueing a request on a plane, and publishing a new plane, happen under `safety.mu`'s read lock. A containment, which takes its write lock, either sees the published plane and closes it, or the request is refused. The fast path, the reuse of a plane and a new plane all go through it.
+  - `proxyReleases.submit` has no other caller in production, and `joinProxyPlaneLocked` no longer stores the plane itself.
+  - Lock order: safety, then the release barriers, then the plane. `safety.mu` is never held across a socket, a dial or kernel work.
+  - Changed behaviour: a request on an existing plane is now refused while creation is blocked (after a lease mismatch, for instance), as a new plane already was.
+- **Retirement commit** (`retireConfirmedTunnelLocked`): after a confirmed cleanup, the registry's retirement and the generation's proof happen under `safety.mu`'s read lock, so a containment and a new proof never cross. With ownership lost or the profile contained, nothing is committed, and the cleanup ends as an ownership failure. Lock order: safety, then the registry or the retirement store.
+- **Tests** (`lifecycle_containment_test.go`):
+  - The guide's two:
+    - `TestLifecycleContainmentDrainsReaders`:
+      - phase 1 under two readers closes the plane and keeps the lease;
+      - nothing new starts, `ListLabs` and the policy read are refused, and the remaining reader holds the finalization off;
+      - the last release finalizes;
+      - afterwards no lifecycle operation, no shutdown cleanup and no retirement proof.
+    - `TestLifecycleContainmentRefusesPublication`.
+  - The regressions it asks for:
+    - `TestLifecycleContainmentRefusesRetirementCommit` (trusted, ownership lost, profile contained);
+    - `TestLifecycleContainmentConcurrentRequests`: two requests at once, finalized once, never reopened;
+    - `TestLifecycleContainmentDivergentRegistry`: the monitor's divergence check closes the planes, and drops the leases, of both the map's attempt and the published one.
+  - Added:
+    - `TestLifecycleContainmentRevocation`: no new proof, the capability not consumed, and a confirmed receipt kept;
+    - `TestProxyAdmissionFollowsSafety`: closed, blocked, ownership lost;
+    - `TestTunnelOwnershipFailureQuarantinesHelper`: an inconsistent registry at one profile's delete faults and refuses the other profile too, and removes nothing.
+  - The existing lease-mismatch tests pass unchanged.
+- **Mutations, 25: 22 caught, 3 equivalent.**
+  - Caught:
+    - containment not blocking, re-entrant, or ignored by `isContained`;
+    - phase 1 leaving planes open;
+    - the finalization keeping authorization, labs or its pending mark;
+    - a waiting `tryFinalize`;
+    - finalizing under a read lock;
+    - the shared release not finalizing;
+    - operations or snapshots while pending, or after lost ownership;
+    - a contained revocation going ahead;
+    - admission ignoring safety, or the block, or never publishing;
+    - the commit ignoring lost ownership, the profile's containment, or the proof;
+    - containment without finalization;
+    - an ownership failure containing one profile.
+  - Equivalent: the exclusive release's finalize, since the `tryFinalize` right after it does the same; and `Close`'s early return and its finalize, since `cleanupStateLocked` refuses every contained lab already, so nothing is removed either way.
+  - Checked by reading and grep, not by a test: that `safety.mu` is held across the submit and the commit (a race window), and that the three proxy call sites use the new function.
+  - The first round left 5 alive. Two of them (finalizing under a read lock, the single-profile ownership failure) led to the pending policy read and the quarantine test above.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestProfileCoordination|TestLifecycleSafety|TestProfileCleanup|TestProfileMonitor|TestProfileTraffic|TestRevok|TestRetirementStore|TestProxyReleaseBarrier`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 50 runs under `-race`;
+    - the guide's set with `TestProfileProxy|TestProxyStream|TestCrossProfile` 10 runs under `-race`. These include the Linux-only proxy admission, where the new submit path runs.
+
 ### Shared and exclusive lifecycle coordination (Step 40.2.7A, 2026-12-01)
 
 `LabLifecycle.mu` is a read-write coordination lock instead of a mutex. It is not removed: shutdown and containment change the state of several profiles at once. Shared operations of different profiles can now overlap in the helper itself. Everything else stays exclusive, including whatever could start global containment, until containment is migrated.

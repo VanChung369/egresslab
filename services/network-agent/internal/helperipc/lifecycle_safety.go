@@ -9,6 +9,11 @@ type lifecycleSafety struct {
 	closed    bool
 	blocked   bool
 	contained map[string]bool
+
+	// The registry's ownership could not be verified: the whole helper is quarantined until a
+	// restart. Sticky; containmentPending clears once the exclusive finalization ran.
+	ownershipLost      bool
+	containmentPending bool
 }
 
 func (s *lifecycleSafety) isClosed() bool {
@@ -66,5 +71,39 @@ func (s *lifecycleSafety) isContained(profileID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.contained[profileID]
+	return s.ownershipLost || s.contained[profileID]
+}
+
+func (s *lifecycleSafety) beginOwnershipContainment() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.ownershipLost {
+		return
+	}
+
+	s.blocked = true
+	s.ownershipLost = true
+	s.containmentPending = true
+}
+
+func (s *lifecycleSafety) hasLostOwnership() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.ownershipLost
+}
+
+func (s *lifecycleSafety) hasPendingContainment() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.containmentPending
+}
+
+func (s *lifecycleSafety) finishOwnershipContainment() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.containmentPending = false
 }

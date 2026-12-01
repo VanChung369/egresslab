@@ -187,7 +187,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 					return nil, errLabAuthorization
 				}
 
-				submitted, err := l.proxyReleases.submit(plane, r)
+				submitted, err := l.submitAuthorizedProxyRequest(state, plane, r, false)
 				if err != nil {
 					return nil, err
 				}
@@ -292,7 +292,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 			return nil, nil, false, errLabUncertain
 		}
 
-		submitted, err := l.proxyReleases.submit(plane, r)
+		submitted, err := l.submitAuthorizedProxyRequest(state, plane, r, false)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -309,7 +309,8 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 	plane.uid = uid
 	plane.revocationIntent = revocation
 
-	submitted, err := l.proxyReleases.submit(plane, r)
+	// Published only once its binding is complete, and only while authorization still holds.
+	submitted, err := l.submitAuthorizedProxyRequest(state, plane, r, true)
 	if err != nil {
 		plane.close(err)
 		return nil, nil, false, err
@@ -319,9 +320,6 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 		plane.close(errLabBusy)
 		return nil, nil, false, errLabBusy
 	}
-
-	// Published only once its binding is complete.
-	state.proxyPlane.Store(plane)
 
 	return state, plane, true, nil
 }

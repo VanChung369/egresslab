@@ -64,7 +64,7 @@ func (l *LabLifecycle) resolveTrafficWindowState(reservationID string) (*profile
 	if !l.mu.TryLock() {
 		return nil, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer l.unlockExclusiveCoordinator()
 
 	if l.safety.isClosed() {
 		return nil, errLabAuthorization

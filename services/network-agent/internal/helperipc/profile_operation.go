@@ -13,8 +13,17 @@ func (l *LabLifecycle) tryLockProfileOperation(profileID string) (func(), bool) 
 	return l.tryLockProfileOperationMode(profileID, profileOperationExclusive)
 }
 
-// Lock order: the profile guard, then l.mu. Never take a guard while holding l.mu.
+// Lock order: the profile guard, then l.mu. Never take a guard while holding l.mu. The last holder
+// to let go finalizes a pending containment; until it is finalized, nothing new starts.
 func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profileOperationMode) (func(), bool) {
+	if l.safety.hasPendingContainment() {
+		l.tryFinalizeOwnershipContainment()
+
+		if l.safety.hasPendingContainment() {
+			return nil, false
+		}
+	}
+
 	guard, ok := l.profileOps.tryAcquire(profileID)
 	if !ok {
 		return nil, false
@@ -39,6 +48,8 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 			return func() {
 				l.mu.RUnlock()
 				guard.release()
+
+				l.tryFinalizeOwnershipContainment()
 			}, true
 		}
 
@@ -54,12 +65,17 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 
 	if !l.mu.TryLock() {
 		guard.release()
+		l.tryFinalizeOwnershipContainment()
 
 		return nil, false
 	}
 
 	return func() {
+		l.finalizeOwnershipContainmentLocked()
+
 		l.mu.Unlock()
 		guard.release()
+
+		l.tryFinalizeOwnershipContainment()
 	}, true
 }

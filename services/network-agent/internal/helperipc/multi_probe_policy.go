@@ -64,7 +64,7 @@ func (l *LabLifecycle) readMultiProbePolicy(
 	if !l.mu.TryRLock() {
 		return MultiProbePolicyInfo{}, errLabBusy
 	}
-	defer l.mu.RUnlock()
+	defer l.unlockSharedCoordinator()
 
 	if l.safety.isClosed() || ctx.Err() != nil {
 		return MultiProbePolicyInfo{}, errLabUnavailable
