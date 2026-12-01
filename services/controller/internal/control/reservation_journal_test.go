@@ -269,6 +269,61 @@ func TestReservationJournalRejectsDuplicateOwnership(t *testing.T) {
 	}
 }
 
+func TestMultiLeaseJournalOwnership(t *testing.T) {
+	otherRuntime, otherHelper := "runtime_ffffffffffffffffffffffffffffffff", "helper_ffffffffffffffffffffffffffffffff"
+
+	for _, test := range []struct {
+		mode     string
+		edit     func(a EgressReservation, b *EgressReservation)
+		restored bool
+	}{
+		{"distinct", func(EgressReservation, *EgressReservation) {}, true},
+		{"namespace", func(a EgressReservation, b *EgressReservation) { b.Owner.Namespace = a.Owner.Namespace }, false},
+		{"generation", func(a EgressReservation, b *EgressReservation) {
+			b.Owner.TunnelGeneration = a.Owner.TunnelGeneration
+		}, false},
+		{"namespace in a later helper epoch", func(a EgressReservation, b *EgressReservation) {
+			b.Owner.Namespace, b.Owner.HelperEpoch = a.Owner.Namespace, otherHelper
+		}, false},
+		{"generation of another helper epoch", func(a EgressReservation, b *EgressReservation) {
+			b.Owner.TunnelGeneration, b.Owner.HelperEpoch = a.Owner.TunnelGeneration, otherHelper
+		}, true},
+		{"namespace of another runtime", func(a EgressReservation, b *EgressReservation) {
+			b.Owner.Namespace, b.Owner.RuntimeID, b.Owner.HelperEpoch = a.Owner.Namespace, otherRuntime, otherHelper
+		}, true},
+	} {
+		t.Run(test.mode, func(t *testing.T) {
+			a := testJournalHold(t, 1, 1, 1, "8.8.4.4")
+			b := testJournalHold(t, 2, 1, 2, "8.8.8.8")
+			test.edit(a, &b)
+
+			dir := newTestReservationJournal(t)
+
+			if err := os.WriteFile(filepath.Join(dir, reservationJournalFile), testJournalBytes(t, a, b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			holds, err := inspectReservationJournal(dir)
+			if !test.restored {
+				if !errors.Is(err, ErrReservationJournalCorrupt) || holds != nil {
+					t.Fatalf("conflicting ownership restored: %v", err)
+				}
+
+				return
+			}
+
+			if err != nil || len(holds) != 2 {
+				t.Fatalf("valid ownership refused: %v", err)
+			}
+
+			owners := map[string]LeaseOwner{holds[0].ID: holds[0].Owner, holds[1].ID: holds[1].Owner}
+			if owners[a.ID] != a.Owner || owners[b.ID] != b.Owner {
+				t.Fatal("restored owners changed")
+			}
+		})
+	}
+}
+
 // The writer refuses invalid records, so a test frame is assembled by hand around a canonical
 // payload with a correct checksum.
 func TestReservationJournalRejectsInvalidRecord(t *testing.T) {

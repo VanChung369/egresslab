@@ -425,15 +425,23 @@ func TestReservationAuthorityReadersShare(t *testing.T) {
 // exactly one is granted and every other one ends in a collision.
 func TestReservationAuthorityConcurrentReservations(t *testing.T) {
 	_, authority, _ := newTestAuthority(t)
-	base := reservationTestBase
-	clock := func() time.Time { return base.Add(11 * time.Second) }
 
 	const contenders = 8
 
 	admissions := make([]candidateAdmission, contenders)
 	for i := range admissions {
-		admissions[i] = testReservationAdmission(t, i+1, i+1, i+1, "8.8.4.4", base)
+		admissions[i] = testReservationAdmission(t, i+1, i+1, i+1, "8.8.4.4", reservationTestBase)
 	}
+
+	contendDurableReservations(t, authority, admissions)
+}
+
+// contendDurableReservations starts every admission at once, each retrying only a busy journal, and
+// requires exactly one hold.
+func contendDurableReservations(t *testing.T, authority *ReservationAuthority, admissions []candidateAdmission) {
+	t.Helper()
+
+	clock := func() time.Time { return reservationTestBase.Add(11 * time.Second) }
 
 	journal, err := authority.journal()
 	if err != nil {
@@ -441,7 +449,7 @@ func TestReservationAuthorityConcurrentReservations(t *testing.T) {
 	}
 
 	start := make(chan struct{})
-	results := make(chan error, contenders)
+	results := make(chan error, len(admissions))
 
 	var wg sync.WaitGroup
 	for _, a := range admissions {
@@ -479,7 +487,7 @@ func TestReservationAuthorityConcurrentReservations(t *testing.T) {
 		}
 	}
 
-	if items, err := authority.List(); err != nil || granted != 1 || collisions != contenders-1 || len(items) != 1 {
+	if items, err := authority.List(); err != nil || granted != 1 || collisions != len(admissions)-1 || len(items) != 1 {
 		t.Fatalf("granted %d, collisions %d, holds %d: %v", granted, collisions, len(items), err)
 	}
 }

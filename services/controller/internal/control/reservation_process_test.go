@@ -78,7 +78,7 @@ func TestReservationJournalSubprocess(t *testing.T) {
 			t.Fatal(err)
 		}
 
-	case "authority-reserve", "authority-release":
+	case "authority-reserve", "authority-reserve-same-runtime", "authority-release":
 		runAuthorityRaceChild(t, mode, dir)
 
 	case "authority-hold", "marker-hold":

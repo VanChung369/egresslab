@@ -17,16 +17,27 @@ func testReservationAdmission(t *testing.T, profileNumber, runtimeNumber, genera
 	base time.Time) candidateAdmission {
 	t.Helper()
 
+	return testLeaseAdmission(t, testLeaseNumbers{profile: profileNumber, runtime: runtimeNumber, helper: runtimeNumber,
+		namespace: profileNumber, generation: generationNumber}, rawIP, base)
+}
+
+type testLeaseNumbers struct {
+	profile, runtime, helper, namespace, generation int
+}
+
+func testLeaseAdmission(t *testing.T, n testLeaseNumbers, rawIP string, base time.Time) candidateAdmission {
+	t.Helper()
+
 	signer, profile, helper, binding, lab, policy := multiProbeFixture()
 
-	profile.ID = fmt.Sprintf("profile_%016x", profileNumber)
-	helper.RuntimeID = fmt.Sprintf("runtime_%032x", runtimeNumber)
-	helper.HelperID = fmt.Sprintf("helper_%032x", runtimeNumber)
+	profile.ID = fmt.Sprintf("profile_%016x", n.profile)
+	helper.RuntimeID = fmt.Sprintf("runtime_%032x", n.runtime)
+	helper.HelperID = fmt.Sprintf("helper_%032x", n.helper)
 
 	binding.ProfileID = profile.ID
 	binding.RuntimeID = helper.RuntimeID
 	binding.HelperEpoch = helper.HelperID
-	binding.Namespace = fmt.Sprintf("egresslab-lab-%016x", profileNumber)
+	binding.Namespace = fmt.Sprintf("egresslab-lab-%016x", n.namespace)
 	binding.UpdatedAt = base.Add(-time.Minute)
 
 	lab.ProfileID = profile.ID
@@ -40,14 +51,14 @@ func testReservationAdmission(t *testing.T, profileNumber, runtimeNumber, genera
 	target := LabMultiProbeTarget{
 		ProfileID:           profile.ID,
 		Namespace:           binding.Namespace,
-		TunnelGeneration:    fmt.Sprintf("tunnelgen_%032x", generationNumber),
+		TunnelGeneration:    fmt.Sprintf("tunnelgen_%032x", n.generation),
 		LabMultiProbePolicy: policy,
 	}
 
 	rt := TrustedRuntime{
 		ID:              helper.RuntimeID,
 		Provider:        "wsl",
-		Target:          fmt.Sprintf("Ubuntu-%d", runtimeNumber),
+		Target:          fmt.Sprintf("Ubuntu-%d", n.runtime),
 		PublicKeySHA256: helper.PublicKeySHA256,
 		TrustedAt:       base.Add(-time.Minute),
 	}

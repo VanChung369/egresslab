@@ -23,6 +23,7 @@ type releaseFlowTransport struct {
 	calls []string
 
 	helperEdit  func(*LabHelperInfo)
+	receiptEdit func(*LabRevokedLeaseInfo)
 	capability  LabCapability
 	afterRevoke func()
 }
@@ -78,6 +79,10 @@ func (f *releaseFlowTransport) RevokeEgressLease(_ context.Context, profileID, n
 
 	if f.mode == "wrong receipt" {
 		receipt.Intent.ReservationID = "reservation_ffffffffffffffffffffffffffffffff"
+	}
+
+	if f.receiptEdit != nil {
+		f.receiptEdit(&receipt)
 	}
 
 	if f.afterRevoke != nil {

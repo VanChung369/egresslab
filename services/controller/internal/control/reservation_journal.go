@@ -451,6 +451,10 @@ func restoreJournalHold(registry *egressReservationRegistry, reservation EgressR
 		return ErrReservationJournalCorrupt
 	}
 
+	if err := registry.checkOwnerConflictLocked(owner); err != nil {
+		return ErrReservationJournalCorrupt
+	}
+
 	reservation.recovered = true
 
 	registry.byOwner[owner] = reservation

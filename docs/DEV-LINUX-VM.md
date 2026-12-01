@@ -2225,6 +2225,68 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-lease management (Step 41, 2026-12-01)
+
+The controller's reservation authority already held many profiles across many runtimes. This step adds the ownership rules for several leases in one runtime and one helper epoch, and tests them against the durable authority.
+
+| Invariant | Scope |
+|---|---|
+| unique public IPv4 | the whole reservation authority |
+| one reservation per profile | the whole reservation authority |
+| unique namespace | one runtime |
+| unique tunnel generation | one helper epoch |
+| release | only the confirmed reservation and generation |
+
+- **`checkOwnerConflictLocked`** (`egress_reservation.go`):
+  - It refuses, with `ErrReservationOwnerHeld`, an owner whose runtime already has a hold with the same namespace, or whose helper epoch already has a hold with the same tunnel generation.
+  - A namespace stays refused across helper epochs of one runtime while the older hold is unretired.
+  - The same generation in another helper epoch, and the same namespace in another runtime, are admitted.
+  - `reserve()` runs it right after the profile check, so an owner conflict is reported before an address collision.
+  - `restoreJournalHold` runs it too, so a journal holding such a pair is `ErrReservationJournalCorrupt`. Replay is therefore stricter than before this step; namespaces are random and generations unique per epoch, so a journal written by a real helper should not hold such a pair.
+  - The four indexes are unchanged. The check is a linear scan, bounded by the 1,024-hold limit.
+- **Test fixtures:**
+  - `testLeaseAdmission` takes the profile, runtime, helper epoch, namespace and generation numbers separately; `testReservationAdmission` now calls it.
+  - `releaseFlowTransport.receiptEdit` changes the receipt the fake helper returns.
+  - `contendDurableReservations` and `authorityRaceWinner` were taken out of the existing race tests to be shared.
+  - A child mode, `authority-reserve-same-runtime`, races two profiles of runtime 1.
+- **Tests, by acceptance criterion:**
+  - Two profiles of one runtime prepare two addresses: `TestMultiLeasePreparationAndRelease`. Both leases share the runtime and the helper epoch.
+  - Two profiles of one runtime race for one address, and one wins:
+    - `TestMultiLeaseSameRuntimeRace`: eight goroutines on one durable journal;
+    - `TestMultiLeasePreparationFailureKeepsHolds`: a sequential collision stops before preparation, after two signatures.
+  - Two controller processes on one authority never reserve one address twice: `TestMultiLeaseReserveProcesses`.
+  - A duplicate namespace or generation is refused: `TestMultiLeaseSameRuntime` at `reserve()`, and `TestMultiLeaseJournalOwnership` at replay. Both include the later-helper-epoch variant and the admitted out-of-scope cases. The journal test also restores an unchanged pair, so the refusal comes from the new check.
+  - A failed preparation keeps the durable hold: in `TestMultiLeasePreparationFailureKeepsHolds`, B's refused preparation leaves both holds, unchanged after replay.
+  - Releasing A leaves B unchanged: `TestMultiLeasePreparationAndRelease`. Before and after the release, B is the same record, also after replay.
+  - A receipt with the wrong reservation or generation releases nothing. Every case returns `ErrLeaseRevocationUnconfirmed` and keeps both holds:
+    - a lost response;
+    - B's reservation ID;
+    - B's generation;
+    - B's whole revocation;
+    - a generation not retired.
+  - Replay restores every unretired hold:
+    - a reopened authority lists A and B before the release, then only B;
+    - after profile 1 reconnects in the same namespace with a new generation and A's old address, it lists B and the new hold.
+- **Mutations, 12 in the new code: 11 caught, 1 left.**
+  - Caught:
+    - the check missing from `reserve()` or from replay;
+    - the runtime scope inverted or removed;
+    - the namespace check removed, or limited to one helper epoch;
+    - the generation check made helper-wide, epoch-only or `||`;
+    - replay skipping a conflicting hold silently;
+    - `reserve()` reporting the conflict as an address collision.
+  - Left, equivalent: the check moved after the address check. Only which refusal is reported changes; both refuse, and neither changes an index.
+  - Two mutations of existing receipt validation, as a check of the new tests:
+    - Without the retired flag check, `generation not retired` fails.
+    - Without the intent comparison in `matchesReservation`, only the replay-validation tests fail. The new release cases are still refused, by the receipt-to-capability match.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - `TestMultiLease` 100 runs under `-race`;
+    - `TestReservation|TestPreparedLease|TestReleaseFlow` 10 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+
 ### Multi-tunnel admission and safety (Step 40.3C, 2026-12-01)
 
 This step tests two truly independent tunnels in the helper, each with its own generation, lease and traffic window, before the production limit is raised. The production limit is still one (`maxSlots` zero).

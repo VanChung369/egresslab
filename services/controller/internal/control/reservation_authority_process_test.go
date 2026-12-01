@@ -47,8 +47,13 @@ func runAuthorityRaceChild(t *testing.T, mode, dir string) {
 	var operation func() error
 
 	switch mode {
-	case "authority-reserve":
-		admission := testReservationAdmission(t, number, number, number, "8.8.4.4", now.Add(-11*time.Second))
+	case "authority-reserve", "authority-reserve-same-runtime":
+		runtime := number
+		if mode == "authority-reserve-same-runtime" {
+			runtime = 1
+		}
+
+		admission := testReservationAdmission(t, number, runtime, number, "8.8.4.4", now.Add(-11*time.Second))
 
 		operation = func() error {
 			_, err := reserveDurableEgressJournal(context.Background(), journal, admission, clock)
@@ -85,7 +90,7 @@ func runAuthorityRaceChild(t *testing.T, mode, dir string) {
 	var result string
 
 	switch {
-	case err == nil && mode == "authority-reserve":
+	case err == nil && mode != "authority-release":
 		result = "granted"
 	case err == nil:
 		result = "released"
@@ -258,12 +263,9 @@ func runAuthorityRace(t *testing.T, dir string, requests ...authorityRaceRequest
 	return startAuthorityRace(t, dir, requests...).finish(t)
 }
 
-func TestAuthorityConcurrentReserveProcesses(t *testing.T) {
-	dir, authority, _ := newTestAuthority(t)
-
-	results := runAuthorityRace(t, dir,
-		authorityRaceRequest{mode: "authority-reserve", number: 1},
-		authorityRaceRequest{mode: "authority-reserve", number: 2})
+// authorityRaceWinner requires exactly one granted reservation and returns its 1-based request.
+func authorityRaceWinner(t *testing.T, results []string) int {
+	t.Helper()
 
 	winner := 0
 
@@ -285,6 +287,16 @@ func TestAuthorityConcurrentReserveProcesses(t *testing.T) {
 	if winner == 0 {
 		t.Fatal("no reservation committed")
 	}
+
+	return winner
+}
+
+func TestAuthorityConcurrentReserveProcesses(t *testing.T) {
+	dir, authority, _ := newTestAuthority(t)
+
+	winner := authorityRaceWinner(t, runAuthorityRace(t, dir,
+		authorityRaceRequest{mode: "authority-reserve", number: 1},
+		authorityRaceRequest{mode: "authority-reserve", number: 2}))
 
 	items, err := authority.List()
 	if err != nil || len(items) != 1 || items[0].Owner.RuntimeID != fmt.Sprintf("runtime_%032x", winner) ||

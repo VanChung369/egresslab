@@ -110,6 +110,26 @@ func newEgressReservationRegistry() *egressReservationRegistry {
 	}
 }
 
+// checkOwnerConflictLocked keeps a namespace unique within a runtime and a tunnel generation unique
+// within a helper epoch. The caller holds r.mu, or owns a registry not yet published.
+func (r *egressReservationRegistry) checkOwnerConflictLocked(owner LeaseOwner) error {
+	for existing := range r.byOwner {
+		if existing.RuntimeID != owner.RuntimeID {
+			continue
+		}
+
+		if existing.Namespace == owner.Namespace {
+			return ErrReservationOwnerHeld
+		}
+
+		if existing.HelperEpoch == owner.HelperEpoch && existing.TunnelGeneration == owner.TunnelGeneration {
+			return ErrReservationOwnerHeld
+		}
+	}
+
+	return nil
+}
+
 // reserve validates the admission, checks every index and publishes the hold in one critical
 // section. A refusal never replaces an existing reservation or changes an index. Nothing in it
 // touches the network, the disk or a runtime.
@@ -148,6 +168,10 @@ func (r *egressReservationRegistry) reserve(admission candidateAdmission) (Egres
 	// A reconnect or a move to another runtime does not get a second hold for the profile.
 	if _, exists := r.byProfile[owner.ProfileID]; exists {
 		return EgressReservation{}, ErrReservationProfileHeld
+	}
+
+	if err := r.checkOwnerConflictLocked(owner); err != nil {
+		return EgressReservation{}, err
 	}
 
 	if _, exists := r.byIP[ip]; exists {
