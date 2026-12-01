@@ -69,6 +69,13 @@ var (
 	recoveryOpTimeout  = 300 * time.Second
 	errAddressChanged  = errors.New("the recovered route has another address")
 
+	// An explicit LAB_BUSY from contention with another profile's operation: retried, never counted as
+	// a failure, but bounded.
+	recoveryBusyWait        = 45 * time.Second
+	recoveryBusyGap         = 250 * time.Millisecond
+	recoveryReadBusyLimit   = 150 * time.Second
+	errRecoverySnapshotBusy = errors.New("recovery snapshot busy")
+
 	// releaseHold is releaseEgress; tests stand in for a busy journal.
 	releaseHold         = (*session).releaseEgress
 	errRecoveryExceeded = errors.New("automatic recovery attempts exhausted")
@@ -93,6 +100,8 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 	budget := &recoveryBudget{limit: policy.attempts, window: policy.window}
 	unreadable := 0
 
+	var busySince time.Time
+
 	tick := time.NewTicker(recoveryPoll)
 	defer tick.Stop()
 
@@ -112,6 +121,19 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 			return err
 		}
 
+		// The helper answered, busy with another operation: not unreadable, but not for ever.
+		if errors.Is(err, errRecoverySnapshotBusy) {
+			if busySince.IsZero() {
+				busySince = time.Now()
+			}
+
+			if time.Since(busySince) >= recoveryReadBusyLimit {
+				return fmt.Errorf("route state remained busy: %w", err)
+			}
+
+			continue
+		}
+
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -125,6 +147,7 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 		}
 
 		unreadable = 0
+		busySince = time.Time{}
 
 		switch state {
 		case control.LabTunnelConfigured:
@@ -189,6 +212,10 @@ func (s *session) routeState(ctx context.Context, plan endpointPlan) (string, er
 
 	labs, err := transport.ListLabs(readCtx)
 	if err != nil {
+		if labruntime.ErrorCode(err) == labruntime.CodeLabBusy {
+			return "", errors.Join(errRecoverySnapshotBusy, err)
+		}
+
 		return "", err
 	}
 
@@ -231,11 +258,7 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 
 	logRecovery("faulted hold released")
 
-	op, cancel := s.operation(ctx)
-	_, err = op.existingLab(profileID, faulted.plan.Owner.Namespace, "delete-lab")
-	cancel()
-
-	if err != nil {
+	if err := s.dropLeftover(ctx, authority, profileID, faulted.plan.Owner.Namespace); err != nil {
 		return nil, fmt.Errorf("delete the faulted lab: %w", err)
 	}
 
@@ -289,24 +312,28 @@ var releaseAgain = map[string]bool{
 	codeReservationBusy: true, codeReservationReleaseUnconfirmed: true, codeLeaseRevocationUnconfirmed: true,
 }
 
-// dropLeftover deletes a lab a failed attempt left, unless a hold for the profile appeared meanwhile:
-// that lab may then carry someone else's reservation.
+// dropLeftover deletes the profile's own lab, the faulted one or one a failed attempt left, unless a
+// hold for the profile appeared meanwhile: that lab may then carry someone else's reservation.
 func (s *session) dropLeftover(ctx context.Context, authority *control.ReservationAuthority, profileID, namespace string) error {
-	holds, err := authority.List()
-	if err != nil {
-		return &recoveryStop{fmt.Errorf("list holds before deleting a lab: %w", err)}
-	}
-
-	for _, hold := range holds {
-		if hold.Owner.ProfileID == profileID {
-			return &recoveryStop{fmt.Errorf("a hold for the profile exists (%s); its lab is left", hold.ID)}
-		}
-	}
-
 	op, cancel := s.operation(ctx)
 	defer cancel()
 
-	if _, err := op.existingLab(profileID, namespace, "delete-lab"); err != nil {
+	_, err := retryRecoveryContention(op.ctx, true, func() (control.LabInfo, error) {
+		// Before every try: a hold may appear while the helper was busy.
+		holds, err := authority.List()
+		if err != nil {
+			return control.LabInfo{}, reservationCommandError(err)
+		}
+
+		for _, hold := range holds {
+			if hold.Owner.ProfileID == profileID {
+				return control.LabInfo{}, &recoveryStop{fmt.Errorf("a hold for the profile exists (%s); its lab is left", hold.ID)}
+			}
+		}
+
+		return op.existingLab(profileID, namespace, "delete-lab")
+	})
+	if err != nil {
 		return &recoveryStop{fmt.Errorf("delete lab: %w", err)}
 	}
 
@@ -379,7 +406,9 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 	op, cancel := s.operation(ctx)
 	defer cancel()
 
-	lab, err := op.newLab(profileID, true)
+	lab, err := retryRecoveryContention(op.ctx, false, func() (control.LabInfo, error) {
+		return op.newLab(profileID, true)
+	})
 	if err != nil {
 		// A lab created without its record is still this attempt's to drop.
 		return nil, lab.Namespace, fmt.Errorf("create lab: %w", err)
@@ -392,14 +421,18 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 		return nil, namespace, fmt.Errorf("stage: %w", err)
 	}
 
-	if _, err := op.connectTunnel(profileID, namespace, stage.StageID); err != nil {
+	if _, err := retryRecoveryContention(op.ctx, false, func() (control.LabInfo, error) {
+		return op.connectTunnel(profileID, namespace, stage.StageID)
+	}); err != nil {
 		return nil, namespace, fmt.Errorf("connect tunnel: %w", err)
 	}
 
 	var probe control.LabMultiProbeInfo
 
 	for i := 1; ; i++ {
-		probe, err = op.probeEgressMulti(profileID, namespace)
+		probe, err = retryRecoveryContention(op.ctx, false, func() (control.LabMultiProbeInfo, error) {
+			return op.probeEgressMulti(profileID, namespace)
+		})
 		if err == nil {
 			break
 		}
@@ -428,7 +461,9 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 	var reserved reservationCommandResult
 
 	for i := 1; ; i++ {
-		reserved, err = op.reserveEgress(profileID, namespace)
+		reserved, err = retryRecoveryContention(op.ctx, false, func() (reservationCommandResult, error) {
+			return op.reserveEgress(profileID, namespace)
+		})
 		if err == nil {
 			break
 		}

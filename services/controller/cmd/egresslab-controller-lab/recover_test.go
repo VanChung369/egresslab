@@ -94,6 +94,27 @@ func waitForNewHold(t *testing.T, h *harness, old string) control.EgressReservat
 	return control.EgressReservation{}
 }
 
+// waitForNewHoldWhileServing fails with the endpoint's own error if it ends before a new hold appears.
+func waitForNewHoldWhileServing(t *testing.T, h *harness, running *runningEndpoint) control.EgressReservation {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		select {
+		case err := <-running.done:
+			t.Fatalf("the endpoint ended before a new hold: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		if holds := heldReservations(t, h); len(holds) == 1 && holds[0].ID != running.ReservationID {
+			return holds[0]
+		}
+	}
+
+	t.Fatal("no new hold")
+
+	return control.EgressReservation{}
+}
+
 func waitForEnd(t *testing.T, running *runningEndpoint) error {
 	t.Helper()
 
@@ -672,5 +693,258 @@ func TestRecoveryLeavesALabWithAHold(t *testing.T) {
 	var stop *recoveryStop
 	if !errors.As(err, &stop) || !strings.Contains(err.Error(), "hold for the profile exists") || e.rt.labs[e.profile.ID] != labNS {
 		t.Fatalf("leftover with a hold: %v", err)
+	}
+}
+
+// Busy readings of the route are contention, not unreadable reads: five in a row leave a healthy
+// route alone.
+func TestServeEndpointSurvivesBusySnapshots(t *testing.T) {
+	shortRecoveryTimings(t)
+
+	e := newEndpointHarness(t)
+	e.policy = recoveryPolicy{enabled: true, sameIP: true, attempts: 3}
+
+	start := e.rt.listCalls
+	resumed := make(chan struct{})
+
+	e.rt.onListLabs = func(call int) {
+		switch {
+		case call <= start+5:
+			e.rt.listErr = labruntime.Errorf(labruntime.CodeLabBusy, "another profile is probing")
+		case call == start+6:
+			e.rt.listErr = nil
+			close(resumed)
+		}
+	}
+
+	running := e.serve(t)
+
+	select {
+	case <-resumed:
+	case err := <-running.done:
+		t.Fatalf("endpoint stopped on contention: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor did not resume")
+	}
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(e.rt.revokeCalls) != 0 {
+		t.Fatal("healthy route was recovered")
+	}
+
+	if holds := heldReservations(t, e.harness); len(holds) != 1 || holds[0].ID != running.ReservationID {
+		t.Fatal("healthy reservation changed")
+	}
+}
+
+// A route that stays busy past recoveryReadBusyLimit stops the endpoint, releasing nothing.
+func TestServeEndpointStopsOnLongBusySnapshots(t *testing.T) {
+	shortRecoveryTimings(t)
+
+	limit := recoveryReadBusyLimit
+	recoveryReadBusyLimit = 500 * time.Millisecond
+	t.Cleanup(func() { recoveryReadBusyLimit = limit })
+
+	e := newEndpointHarness(t)
+	e.policy = recoveryPolicy{enabled: true, sameIP: true, attempts: 3}
+
+	start := e.rt.listCalls
+	e.rt.onListLabs = func(call int) {
+		if call > start {
+			e.rt.listErr = labruntime.Errorf(labruntime.CodeLabBusy, "another profile is probing")
+		}
+	}
+
+	running := e.serve(t)
+
+	err := waitForEnd(t, running)
+	if !errors.Is(err, errRecoverySnapshotBusy) || !strings.Contains(err.Error(), "remained busy") {
+		t.Fatalf("endpoint ended with %v", err)
+	}
+
+	if e.rt.listCalls-start <= recoveryUnreadable || len(e.rt.revokeCalls) != 0 {
+		t.Fatalf("busy reads %d, releases %d", e.rt.listCalls-start, len(e.rt.revokeCalls))
+	}
+
+	if holds := heldReservations(t, e.harness); len(holds) != 1 || holds[0].ID != running.ReservationID {
+		t.Fatal("the reservation changed")
+	}
+}
+
+// Contention during a recovery is waited out inside the one attempt the policy allows: each step
+// answers busy first, the faulted lab's delete and the new lab's create twice. A busy journal at the
+// reserve's commit (this test reads it) runs the whole reserve again, so probes and candidates vary.
+func TestServeEndpointRecoveryWaitsOutContention(t *testing.T) {
+	shortContentionTimings(t)
+
+	// Two creates or two reserves under -race can outlast the short deadline; its test is elsewhere.
+	recoveryBusyWait = 10 * time.Second
+
+	var created int
+
+	calls := make(map[string]int)
+	busy := labruntime.Errorf(labruntime.CodeLabBusy, "another lab operation is in progress")
+
+	e, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 1}, func(rt *fakeRuntime) {
+		created = len(rt.created)
+		rt.deleteBusy = 2
+		rt.createErr, rt.tunnelErr, rt.multiProbeErr, rt.candidateErr = busy, busy, busy, busy
+
+		// Runs before each call answers: the error is cleared for the call that should succeed.
+		rt.onRecord = func(op string) {
+			calls[op]++
+
+			switch {
+			case op == "CreateLab" && calls[op] == 3:
+				rt.createErr = nil
+			case op == "ConnectTunnel" && calls[op] == 2:
+				rt.tunnelErr = nil
+			case op == control.LabMultiProbeV2Op && calls[op] == 2:
+				rt.multiProbeErr = nil
+			case op == control.LabReserveEgressCandidateOp && calls[op] == 2:
+				rt.candidateErr = nil
+			}
+		}
+	})
+
+	waitForNewHoldWhileServing(t, e.harness, running)
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls["DeleteLab"] != 3 || len(e.rt.created) != created+3 || calls["ConnectTunnel"] != 2 ||
+		calls[control.LabMultiProbeV2Op] < 3 || calls[control.LabReserveEgressCandidateOp] < 2 ||
+		e.rt.labs[e.profile.ID] != labNS {
+		t.Fatalf("calls %v, creates %d", calls, len(e.rt.created)-created)
+	}
+}
+
+// A hold for the profile that appears while the helper answers busy keeps its lab: the authority is
+// read again before every try.
+func TestRecoveryLeftoverHoldBetweenRetries(t *testing.T) {
+	shortContentionTimings(t)
+
+	h := newHarness(t)
+	h.now = time.Now
+	h.mustRun("-approve", "init-reservations")
+
+	rt := setupReservationLab(t, h, "Ubuntu-A", h.profile.ID)
+
+	s := &session{d: h.deps(), dataDir: h.dir, provider: rt}
+
+	authority, _, err := s.openReservationAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt.deleteBusy = 1
+	reserved := false
+
+	rt.onRecord = func(op string) {
+		if op == "DeleteLab" && !reserved {
+			reserved = true
+			h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
+		}
+	}
+
+	err = s.dropLeftover(context.Background(), authority, h.profile.ID, labNS)
+
+	var stop *recoveryStop
+	if !errors.As(err, &stop) || !strings.Contains(err.Error(), "hold for the profile exists") || !reserved ||
+		rt.labs[h.profile.ID] != labNS {
+		t.Fatalf("a lab with a new hold was deleted: %v", err)
+	}
+
+	deletes := 0
+	for _, call := range rt.calls {
+		if call == "DeleteLab" {
+			deletes++
+		}
+	}
+
+	if deletes != 1 {
+		t.Fatalf("DeleteLab called %d times", deletes)
+	}
+}
+
+// The busy limit counts one uninterrupted stretch: busy readings separated by a successful one never
+// add up to it.
+func TestServeEndpointBusyLimitRestartsAfterARead(t *testing.T) {
+	shortRecoveryTimings(t)
+
+	limit := recoveryReadBusyLimit
+	recoveryReadBusyLimit = 200 * time.Millisecond
+	t.Cleanup(func() { recoveryReadBusyLimit = limit })
+
+	e := newEndpointHarness(t)
+	e.policy = recoveryPolicy{enabled: true, sameIP: true, attempts: 3}
+
+	start := e.rt.listCalls
+	done := make(chan struct{})
+
+	var firstBusy time.Time
+
+	e.rt.onListLabs = func(call int) {
+		n := call - start
+
+		switch {
+		case n <= 30 && n%3 != 0:
+			e.rt.listErr = labruntime.Errorf(labruntime.CodeLabBusy, "another profile is probing")
+
+			if firstBusy.IsZero() {
+				firstBusy = time.Now()
+			}
+		case n <= 30:
+			e.rt.listErr = nil
+		case n == 31:
+			e.rt.listErr = nil
+			close(done)
+		}
+	}
+
+	running := e.serve(t)
+
+	select {
+	case <-done:
+	case err := <-running.done:
+		t.Fatalf("separate busy stretches stopped the endpoint: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not resume")
+	}
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if time.Since(firstBusy) < recoveryReadBusyLimit || len(e.rt.revokeCalls) != 0 {
+		t.Fatal("the busy readings did not outlast the limit together")
+	}
+}
+
+// A busy answer to the preparation comes after the durable commit: it is never retried, and the new
+// hold and its lab are left for an operator.
+func TestServeEndpointRecoveryNeverRetriesAPreparation(t *testing.T) {
+	shortContentionTimings(t)
+	recoveryBusyWait = 10 * time.Second
+
+	var prepared int
+
+	e, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 3}, func(rt *fakeRuntime) {
+		prepared = len(rt.prepareCalls)
+		rt.prepareErr = labruntime.Errorf(labruntime.CodeLabBusy, "another lab operation is in progress")
+	})
+
+	if err := waitForEnd(t, running); labruntime.ErrorCode(err) != codeLeasePreparationUnconfirmed {
+		t.Fatalf("endpoint ended with %v", err)
+	}
+
+	holds := heldReservations(t, e.harness)
+	if len(e.rt.prepareCalls) != prepared+1 || len(holds) != 1 || holds[0].ID == running.ReservationID ||
+		e.rt.labs[e.profile.ID] == "" {
+		t.Fatalf("preparations %d, holds %d", len(e.rt.prepareCalls)-prepared, len(holds))
 	}
 }

@@ -2179,8 +2179,9 @@ lease's exact tunnel generation:
 - The monitor takes the lifecycle lock with `TryLock`: a busy lifecycle skips the check and renews
   nothing, and health that expired meanwhile faults the tunnel at the next check. While a monitor
   probe runs (a few seconds in every check), other lifecycle operations answer `LAB_BUSY`, release
-  and disconnect included; the controller does not retry, so the operator approves the command
-  again. Teardown has no priority over a running probe. Since Step 42 the checks of different
+  and disconnect included; a manual command is not retried, so the operator approves it again
+  (since Step 44A an automatic recovery asks again for up to 45 s). Teardown has no priority over a
+  running probe. Since Step 42 the checks of different
   profiles run at the same time, each under its own profile's guard, and one profile's fault stops
   no other check; the exclusive operations answer `LAB_BUSY` while any of them probes.
 - Its log lines go through a bounded queue: a stalled log sink drops lines rather than stop the

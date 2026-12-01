@@ -109,6 +109,8 @@ type fakeRuntime struct {
 	onRecord   func(op string) // runs after a call is recorded, outside the lock
 	onListLabs func(call int)  // runs inside ListLabs, in the caller's goroutine
 	listCalls  int
+	listErr    error
+	deleteBusy int // DeleteLab calls answered LAB_BUSY before any change
 
 	// A proxy listener calls these two concurrently, and a recovering endpoint the rest.
 	mu              sync.Mutex
@@ -176,6 +178,10 @@ func (f *fakeRuntime) ListLabs(context.Context) ([]control.LabInfo, error) {
 
 	if f.listCalls++; f.onListLabs != nil {
 		f.onListLabs(f.listCalls)
+	}
+
+	if f.listErr != nil {
+		return nil, f.listErr
 	}
 
 	var labs []control.LabInfo
@@ -289,6 +295,13 @@ func (f *fakeRuntime) Disconnect(_ context.Context, p, n string) (control.LabInf
 }
 
 func (f *fakeRuntime) DeleteLab(_ context.Context, p, n string) (control.LabInfo, error) {
+	if f.deleteBusy > 0 {
+		f.deleteBusy--
+		f.record("DeleteLab")
+
+		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeLabBusy, "another lab operation is in progress")
+	}
+
 	return f.lab("DeleteLab", p, n, control.LabDeleted)
 }
 

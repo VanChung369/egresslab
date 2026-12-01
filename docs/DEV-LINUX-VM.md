@@ -1909,17 +1909,18 @@ Tests:
 - **What triggers it.** A supervisor polls the helper every 5 s. Only a `faulted` state of the served lab, read from the helper epoch, runtime and key that prepared the hold, starts a recovery. Anything else stops the endpoint and touches nothing:
   - a lab that is missing, in another namespace, or `sealed`;
   - another helper epoch;
-  - three unreadable polls in a row.
+  - three unreadable polls in a row. Since Step 44A a `LAB_BUSY` answer to the lab list is not unreadable: the route stays served, and only 150 s of busy readings in a row, with no successful reading between them, stop the endpoint. A busy reading neither counts towards the three nor resets their count.
 - **During a recovery** every new connection is refused (the kill switch); the helper already closed the streams. A client keeps the route it found when it connected, for its DNS and its CONNECT, so no request mixes two routes.
 - **Steps:**
   1. Release the faulted hold. It must confirm `generation_retired`. A busy journal, an unconfirmed release or an unconfirmed revocation is asked again up to 6 times, 1 to 16 s apart. `release-egress` documents that remedy, and the helper reports a fault before it has finished removing the tunnel.
-  2. Delete the faulted lab.
+  2. Delete the faulted lab. Since Step 44A it is deleted like a failed attempt's lab: only while no hold for the profile exists, read again before each try.
   3. For each attempt:
      - check that the endpoint, its runtime and the helper epoch are still those approved;
      - create a lab, connect the tunnel and probe it (four tries while a source gives no answer);
      - apply the address policy before any hold;
      - reserve (again while the journal is busy), re-read the endpoint's plan and serve the new hold.
   - A failed attempt's lab is deleted at once, unless a hold for the profile appeared meanwhile. Attempts back off from 30 s to 5 min.
+  - Since Step 44A, a `LAB_BUSY` answer to these steps is asked again every 250 ms, for up to 45 s from the first, within the same attempt and without spending one. These steps are the deletes, the create, the connect, the probe and the reserve; the deletes also wait out a busy journal. Past 45 s, the recovery stops and leaves what exists.
 - **Stops, leaving what exists:**
   - a failed or unretired release;
   - `STATE_UNCERTAIN` and the other unconfirmed or authority codes;
@@ -2224,6 +2225,82 @@ Tests:
   - a recovery that waits only 2 s, binds an unbound profile, takes the lock after its preflight, or holds none;
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
+
+### Contention-aware recovery in the controller (Step 44A, 2026-12-01)
+
+With several tunnels, another profile's operation holds the helper's lifecycle lock now and then, and a recovery got `LAB_BUSY`. Before this step, that busy answer stopped a recovery at once, and three busy lab lists in a row stopped a healthy endpoint. Step 44B handles the helper side (topology admission and teardown priority).
+
+- **`retryRecoveryContention`** (`recover_contention.go`):
+  - It runs an operation again only on an explicit busy answer: `LAB_BUSY`, and a busy journal (`RESERVATION_BUSY`) where the caller allows it.
+  - The retries are 250 ms apart, for up to 45 s from the first busy answer (`recoveryBusyWait`, `recoveryBusyGap`).
+  - A stop (`recoveryStop`), every terminal code, and any other answer return at once. The terminal codes include `STATE_UNCERTAIN` and `LEASE_PREPARATION_UNCONFIRMED`; the other answers include `RUNTIME_UNAVAILABLE`.
+  - Past the deadline, or once the context has ended, it returns a stop, and the recovery leaves what exists. Nothing is cleaned up because a lock was busy.
+  - It is used only where a busy answer never follows a completed change: the helper answers busy before it acts. The controller's own busy answers are the binding lock and connect's "lab already has a tunnel", and both also come before any change. A retry mints a new capability only for an operation that did not happen.
+  - `stageInfo` is not wrapped: the helper reads the stage from the vault without the lifecycle lock, so it never answers busy for contention.
+- **Where it applies** (`recover.go`):
+  - `recoveryAttempt` wraps `newLab`, `connectTunnel`, the initial `probeEgressMulti` and `reserveEgress`. Busy retries happen inside one attempt and spend none. The existing retries for an unanswered source and a busy journal stay around them.
+  - `dropLeftover` now reads the holds again before every delete try. It waits out `LAB_BUSY` and a busy journal, and stops if a hold for the profile appears. `recoverEndpoint` uses it for the faulted lab too, after the confirmed release; before, it called `delete-lab` once.
+- **Busy route readings** (`routeState`, `superviseEndpoint`):
+  - A `LAB_BUSY` answer to the lab list is `errRecoverySnapshotBusy`. It counts neither as unreadable nor as a fault, and the route stays served.
+  - 150 s of busy readings in a row (`recoveryReadBusyLimit`) stop the endpoint; a successful reading starts the count again.
+  - The controller extends no lease or health. The helper still checks the binding, the generation, the monitor's health and the gate for every stream.
+- **Tests:**
+  - `recover_contention_test.go`:
+    - a busy answer is retried, for the lab and, where allowed, the journal;
+    - no retry for `STATE_UNCERTAIN`, `RUNTIME_UNAVAILABLE`, `AUTHORIZATION_DENIED`, `OWNERSHIP_MISMATCH`, `LAB_NOT_FOUND`, `LEASE_PREPARATION_UNCONFIRMED`, a busy journal where it is not allowed, or a stop whose cause was busy;
+    - the deadline;
+    - a context ended before the first try, and during a wait.
+  - `TestServeEndpointSurvivesBusySnapshots`: five busy readings in a row leave a healthy route and its hold alone.
+  - `TestServeEndpointStopsOnLongBusySnapshots`: busy past the limit stops the endpoint, with more busy readings than `recoveryUnreadable`, and releases nothing.
+  - `TestServeEndpointBusyLimitRestartsAfterARead`: busy stretches separated by a successful reading never add up to the limit, although together they outlast it.
+  - `TestServeEndpointRecoveryWaitsOutContention`: a recovery with one attempt completes although every step answers busy first, the deletes and the create twice.
+  - `TestRecoveryLeftoverHoldBetweenRetries`: a hold reserved for the profile during a busy delete keeps the lab, and nothing is deleted.
+  - `TestRecoveryLeftoverWaitsForTheJournal` (Linux and macOS): with the journal locked by another holder for 200 ms, the delete waits and then deletes the lab.
+  - `TestServeEndpointRecoveryNeverRetriesAPreparation`: the helper answers the preparation, which comes after the durable commit, with `LAB_BUSY`. The endpoint stops with `LEASE_PREPARATION_UNCONFIRMED` after exactly one preparation, and leaves the new hold and its lab. This checks, end to end, that a busy answer after a commit is never retried.
+  - Fake runtime: `listErr` for `ListLabs`, and `deleteBusy` for `DeleteLab`.
+- **Mutations, 18: all caught.**
+  - Route readings:
+    - a busy list not told apart, or its branch removed;
+    - the busy stretch not reset after a reading;
+    - the limit not enforced.
+  - In `retryRecoveryContention`:
+    - busy not retried;
+    - a busy journal never retried, or always retried;
+    - a stop retried;
+    - no deadline;
+    - no context check before a try, or none during the wait.
+  - In the recovery:
+    - the holds read only once;
+    - the faulted lab deleted without the retry;
+    - the create, connect, probe or reserve not retried;
+    - the delete not waiting for the journal.
+  - `TestRecoveryContentionCancelledWhileBusy` first passed with the wait ignoring the context, because the 100 ms deadline capped the wait. It now waits an hour, and must return within 2 s.
+- **Fixed in the tests on the way:**
+  - `TestServeEndpointRecoveryWaitsOutContention` failed 2 runs in 30 in the VM, under load: the 100 ms test deadline ended before two creates or two reserves under `-race`. It now allows 10 s; the deadline itself has its own test.
+  - It also counted the candidate calls exactly. A busy journal at the reserve's commit (the test reads the journal) runs the whole reserve again, so the count varies: 3 in 3 runs out of 100 on macOS. It is now a minimum.
+- **VM failures, as far as they are known:**
+  - `TestServeEndpointRecoveryBudgetLeavesTheNextFault` failed now and then; nothing answers busy in that test.
+    - With `the original trusted runtime is required`, a wall-clock check: interleaved 150-run batches gave the same rate on `e7ef5d0`.
+    - Once in 25 runs of the full set, with `INVALID_EGRESS_CANDIDATE` at the reserve. That was on this tree only, and not compared with `e7ef5d0`. But the same error also came from the harness's own `reserve-egress` during a test's setup, before any Step 44A code ran. The fake runtime stamps its observations with `time.Now().UTC()`, which drops the monotonic reading, so the admission compares wall clocks.
+  - In the last 30 runs of the new tests, two failed, both in paths this step does not change:
+    - `TestServeEndpointStopsOnLongBusySnapshots`, in that setup `reserve-egress`;
+    - `TestServeEndpointRecoveryNeverRetriesAPreparation`, in the release's trust-time check.
+  - `TestServeEndpointRecoveryWaitsOutContention` failed with "no new hold":
+    - twice in its first 30 runs;
+    - once more in a 5-run set after the 10 s deadline. Its cause was not captured.
+    - The 100 ms deadline is a likely cause of the first two, but was not observed: the logged rerun passed 40 runs out of 40.
+    - Since then it has passed 80 runs alone and 25 in the full set, and it now fails with the endpoint's own error if the endpoint ends first, so the next occurrence explains itself.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - `TestRecovery|TestServeEndpoint` 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab`:
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 30 runs (twice), then `TestServeEndpointRecoveryWaitsOutContention` 80 more alone;
+    - `TestRecovery|TestServeEndpoint` 25 runs under `-race`, with the one `INVALID_EGRESS_CANDIDATE` failure above.
 
 ### Multi-proxy plane (Step 43, 2026-12-01)
 
