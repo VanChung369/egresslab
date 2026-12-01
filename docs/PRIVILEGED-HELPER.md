@@ -1076,7 +1076,10 @@ Known gaps:
     lock, and so do root nftables readbacks and table deletions. Since Step 40.2.6D verification
     (`VerifyConfigured`, the sealed `Verify`) and the generation read hold them as well; only
     topology changes and global operations (connect, create, seal, delete, recovery, preflight)
-    take the write lock.
+    take the write lock. Since Step 40.2.7A `LabLifecycle.mu` is a read-write coordination lock:
+    the probe policy read (no guard), the probe target read and the verification of a lab without
+    a configured tunnel (with the profile's guard) are shared; every other operation, shutdown and
+    containment take it exclusively.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.

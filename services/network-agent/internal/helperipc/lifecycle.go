@@ -123,7 +123,9 @@ type LabInfo struct {
 // LabLifecycle keeps ownership in memory only; after a crash the labs are orphans for
 // egresslab-lab-recover.
 type LabLifecycle struct {
-	mu sync.Mutex
+	// Shared: independent operations of different profiles, each with its profile's guard (or none,
+	// for helper-wide metadata). Exclusive: everything else, shutdown and containment included.
+	mu sync.RWMutex
 
 	profileOps profileOperationLocks // taken before mu, never while holding it
 
@@ -152,7 +154,8 @@ type LabLifecycle struct {
 	proxyReleases proxyReleaseBarriers
 }
 
-// labRegistry maps profile IDs to labs; lifecycle operations change it under l.mu. settled marks a
+// labRegistry maps profile IDs to labs; lifecycle operations change it under l.mu, exclusive or
+// shared with the profile's guard (a shared operation only moves a sealed lab to faulted). settled marks a
 // holder of l.mu that changes a lab only to fault it (the streams' traffic windows, the monitor's
 // checks): ListLabs answers during those, as the keeper holds l.mu almost all the time, and stays
 // busy during any other operation, whose labs may not be settled yet.
@@ -243,8 +246,9 @@ func (l *LabLifecycle) snapshot() ([]LabInfo, error) {
 		return nil, errLabUnavailable
 	}
 
-	if l.mu.TryLock() {
-		defer l.mu.Unlock()
+	// Shared operations publish only settled lab states.
+	if l.mu.TryRLock() {
+		defer l.mu.RUnlock()
 
 		if l.safety.isClosed() {
 			return nil, errLabUnavailable
@@ -257,6 +261,7 @@ func (l *LabLifecycle) snapshot() ([]LabInfo, error) {
 		return nil, errLabUnavailable
 	}
 
+	// The exclusive holder may be a monitor or traffic window, which publishes settled states.
 	return l.labs.snapshot(true)
 }
 
@@ -304,8 +309,13 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 		return LabInfo{}, errLabInvalid
 	}
 
+	mode := profileOperationExclusive
+	if req.Operation == OpVerifyLab {
+		mode = profileOperationVerify
+	}
+
 	// Refuse rather than queue: a queued capability may expire.
-	releaseOperation, acquired := l.tryLockProfileOperation(req.Intent.ProfileID)
+	releaseOperation, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, mode)
 	if !acquired {
 		return LabInfo{}, errLabBusy
 	}

@@ -1,9 +1,54 @@
 package helperipc
 
-// Lock order: the profile guard, then l.mu. Never take a guard while holding l.mu.
+type profileOperationMode uint8
+
+const (
+	profileOperationExclusive profileOperationMode = iota
+	profileOperationMetadata
+	profileOperationVerify
+)
+
+// Operations stay exclusive until their containment and admission paths are migrated.
 func (l *LabLifecycle) tryLockProfileOperation(profileID string) (func(), bool) {
+	return l.tryLockProfileOperationMode(profileID, profileOperationExclusive)
+}
+
+// Lock order: the profile guard, then l.mu. Never take a guard while holding l.mu.
+func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profileOperationMode) (func(), bool) {
 	guard, ok := l.profileOps.tryAcquire(profileID)
 	if !ok {
+		return nil, false
+	}
+
+	switch mode {
+	case profileOperationMetadata, profileOperationVerify:
+		if !l.mu.TryRLock() {
+			guard.release()
+			return nil, false
+		}
+
+		shared := mode == profileOperationMetadata
+
+		if mode == profileOperationVerify {
+			// A configured tunnel's verification can fault, clean up and contain: exclusive.
+			lab, exists := l.labs.get(profileID)
+			shared = !exists || lab.State != LabTunnelConfigured
+		}
+
+		if shared {
+			return func() {
+				l.mu.RUnlock()
+				guard.release()
+			}, true
+		}
+
+		// A read lock is never upgraded: only the guard is kept across.
+		l.mu.RUnlock()
+
+	case profileOperationExclusive:
+
+	default:
+		guard.release()
 		return nil, false
 	}
 

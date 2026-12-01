@@ -2225,6 +2225,65 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Shared and exclusive lifecycle coordination (Step 40.2.7A, 2026-12-01)
+
+`LabLifecycle.mu` is a read-write coordination lock instead of a mutex. It is not removed: shutdown and containment change the state of several profiles at once. Shared operations of different profiles can now overlap in the helper itself. Everything else stays exclusive, including whatever could start global containment, until containment is migrated.
+
+| Operation | Lock |
+|---|---|
+| Read the multi-source probe policy | shared, no profile guard (helper-wide) |
+| Read the multi-source probe target | shared + the profile's guard |
+| Verify a lab that has no configured tunnel (sealed, or not found) | shared + the profile's guard |
+| Verify a configured tunnel | exclusive + the profile's guard: a failure faults, cleans up and may contain |
+| Create, connect, disconnect, delete | exclusive + the profile's guard |
+| Candidate, prepare, release, monitor, traffic window | exclusive for now |
+| Shutdown, global containment | exclusive |
+
+- **`tryLockProfileOperationMode`:**
+  - It takes the profile's guard, then `l.mu`, never the other way round.
+  - A verification reads the lab's state under the read lock. For a configured tunnel it gives the read lock back and then tries the exclusive lock, keeping only the guard in between: a read lock is never upgraded. `execute` reads the lab again after either lock.
+  - An unknown mode is refused, and its guard is given back.
+  - `tryLockProfileOperation` is the exclusive mode, so every other caller is unchanged.
+- **What a shared operation writes:**
+  - a sealed lab's verification moves the lab to faulted (`labRegistry` has its own lock);
+  - the target read may mark its own profile's attempt `candidateGenerationContradicted`, under that profile's guard. Every other reader of that flag holds the exclusive lock (proxy admission, the traffic window, the monitor, releases).
+  - Everything else they touch is read-only or has its own lock: the tunnel registry, the safety state, the verifier's identity.
+- **`ListLabs`:** while only shared operations run, the snapshot is taken under the read lock: shared operations leave only settled states. While an exclusive holder runs, the snapshot is answered only when the holder has marked the registry settled (a monitor or traffic window), as before. `labRegistry.settled` stays a boolean, since its holders are still exclusive.
+- **`Close`** is unchanged: it marks shutdown before taking the exclusive lock, which then waits for every shared operation.
+- **Tests** (`profile_coordination_test.go`):
+  - The guide's three:
+    - `TestProfileCoordinationTwoSealedVerifications`: two sealed verifications overlap, another operation of the same profile is busy, the exclusive lock stays unavailable, and `ListLabs` answers. Afterwards no guard or lock is left.
+    - `TestProfileCoordinationMetadataBesideVerify`: during B's sealed verification, A's target and the policy are read, while A's configured verification is busy.
+    - `TestProfileCoordinationShutdownDrainsReaders`: shutdown is published at once, then waits for both readers before it deletes the lab.
+  - Added:
+    - beside the two verifications, a delete, a disconnect, a connect and a create are busy, and a verification of an unknown profile answers not found;
+    - `TestProfileOperationModeRefusesUnknown`.
+  - The verification fixture wraps only `Verify`, so the old fake's counters stay single-threaded.
+- **Mutations, 16, all caught:**
+  - the metadata mode exclusive;
+  - a configured verification shared;
+  - a missing lab's verification exclusive;
+  - the read lock kept into the exclusive attempt;
+  - shared without the guard;
+  - an unknown mode granted;
+  - the target read without the guard, or exclusive;
+  - the policy read exclusive or unlocked;
+  - the snapshot exclusive, or demanding settled states under readers;
+  - verification exclusive;
+  - delete and disconnect, create, or connect run in the verification mode.
+  - The first round of 14 left one alive (delete and disconnect shared); the busy checks above came from it.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestProfileOperation|TestLifecycleSafety|TestReadMultiProbe|TestListLabs|TestCrossProfile`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 50 runs under `-race`;
+    - `TestProfileOperation|TestLifecycleSafety|TestReadMultiProbe|TestListLabs|TestCrossProfile|TestProfile|TestProxyStream|TestEgressMonitor|TestTrafficWindow` 10 runs under `-race`, with the Linux-only proxy files.
+
 ### Independent backend verification (Step 40.2.6D, 2026-12-01)
 
 Three methods took the manager's write lock although they change no topology, so profile A could wait on `CurrentTunnelGeneration` just before its traffic window while profile B probed. They now hold their namespace's guard with the read lock, like probes, windows and cleanups. The helper's lifecycle mutex still serializes them above.

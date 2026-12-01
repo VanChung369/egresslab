@@ -107,7 +107,8 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		return MultiProbeTargetInfo{}, errLabUnavailable
 	}
 
-	releaseOperation, acquired := l.tryLockProfileOperation(intent.ProfileID)
+	// The guard too: currentGenerationLocked may mark this profile's attempt contradicted.
+	releaseOperation, acquired := l.tryLockProfileOperationMode(intent.ProfileID, profileOperationMetadata)
 	if !acquired {
 		return MultiProbeTargetInfo{}, errLabBusy
 	}

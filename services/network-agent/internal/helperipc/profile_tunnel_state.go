@@ -17,7 +17,8 @@ type profileTunnelState struct {
 
 	candidateGeneration string // the tracked tunnel's candidate-bearing generation
 
-	// The backend once named another generation for it: no later cleanup proves its retirement.
+	// The backend once named another generation for it: no later cleanup proves its retirement. Also
+	// set under l.mu's read lock with the profile's guard.
 	candidateGenerationContradicted bool
 
 	// Set under mu; the keeper clears it without mu when it exits.

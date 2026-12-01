@@ -85,7 +85,8 @@ func (r *candidateRetirementRecord) bind(authorityID, reservationID string) {
 
 // currentGenerationLocked reads the backend's generation of lab's tunnel and remembers one that
 // contradicts its candidate-bearing generation, so that a later unreadable (faulted) tunnel cannot
-// turn the contradiction into retirement proof. The caller must hold l.mu.
+// turn the contradiction into retirement proof. The caller must hold l.mu exclusively, or shared with
+// lab's profile guard.
 func (l *LabLifecycle) currentGenerationLocked(lab LabInfo) (string, error) {
 	if l.generationProbes == nil {
 		return "", errLabUnavailable

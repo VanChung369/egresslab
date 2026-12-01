@@ -60,10 +60,11 @@ func (l *LabLifecycle) readMultiProbePolicy(
 		return MultiProbePolicyInfo{}, errLabUnavailable
 	}
 
-	if !l.mu.TryLock() {
+	// Helper-wide metadata: shared, with no profile guard.
+	if !l.mu.TryRLock() {
 		return MultiProbePolicyInfo{}, errLabBusy
 	}
-	defer l.mu.Unlock()
+	defer l.mu.RUnlock()
 
 	if l.safety.isClosed() || ctx.Err() != nil {
 		return MultiProbePolicyInfo{}, errLabUnavailable
@@ -89,7 +90,7 @@ func (l *LabLifecycle) readMultiProbePolicy(
 }
 
 // multiProbePolicyLocked reports the one operation this lifecycle enables: V2 in a generation
-// lifecycle, V1 otherwise. The caller must hold l.mu and have checked the lifecycle state.
+// lifecycle, V1 otherwise. The caller must hold l.mu, shared or exclusive, and have checked the lifecycle state.
 func (l *LabLifecycle) multiProbePolicyLocked(v *helperauth.Verifier, runtimeID string) (MultiProbePolicyInfo, error) {
 	pin, err := l.multiProbes.MultiProbePolicyPin()
 	if err != nil {
