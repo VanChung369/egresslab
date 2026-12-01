@@ -58,37 +58,46 @@ func (l *LabLifecycle) withProfileTrafficWindow(
 	return l.withPreparedTrafficWindow(ctx, state, plane, plane.reservationID, uid, run)
 }
 
-// resolveTrafficWindowState finds the attempt for the exported entry point that names only a
-// reservation, by membership alone: the helper holds one tunnel at most, and the window checks the
-// reservation again under that profile's guard. Several tunnels will need a reservation index.
-func (l *LabLifecycle) resolveTrafficWindowState(reservationID string) (*profileTunnelState, error) {
+// resolveTrafficWindowState routes the exported entry point, which names only a reservation, to the
+// attempt of the profile whose prepared record holds it. It authorizes nothing: the window checks the
+// record and the lease again under that profile's guard.
+func (l *LabLifecycle) resolveTrafficWindowState(
+	reservationID string,
+) (*profileTunnelState, *candidateRetirementRecord, error) {
 	if reservationID == "" {
-		return nil, errLabAuthorization
+		return nil, nil, errLabAuthorization
 	}
 
 	if !l.mu.TryRLock() {
-		return nil, errLabBusy
+		return nil, nil, errLabBusy
 	}
 	defer l.unlockSharedCoordinator()
 
 	if l.safety.isClosed() {
-		return nil, errLabAuthorization
+		return nil, nil, errLabAuthorization
 	}
 
 	if l.safety.hasLostOwnership() {
-		return nil, errLabUncertain
+		return nil, nil, errLabUncertain
 	}
 
 	states, err := l.tunnelStates.validatedStatesLocked()
 	if err != nil {
-		return nil, l.requestOwnershipContainmentLocked()
+		return nil, nil, l.requestOwnershipContainmentLocked()
 	}
 
-	if len(states) != 1 {
-		return nil, errLabAuthorization
+	record, err := l.preparedReservationSnapshot(reservationID)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return states[0], nil
+	for _, state := range states {
+		if state.tunnelProfile == record.candidate.ProfileID {
+			return state, record, nil
+		}
+	}
+
+	return nil, nil, errLabAuthorization
 }
 
 func (l *LabLifecycle) withPreparedTrafficWindow(
@@ -107,15 +116,17 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		return errLabAuthorization
 	}
 
+	var expectedRecord *candidateRetirementRecord
+
 	var profileID string
 
 	if expectedState == nil {
-		selected, err := l.resolveTrafficWindowState(reservationID)
+		selected, record, err := l.resolveTrafficWindowState(reservationID)
 		if err != nil {
 			return err
 		}
 
-		expectedState, profileID = selected, selected.tunnelProfile
+		expectedState, expectedRecord, profileID = selected, record, selected.tunnelProfile
 	} else {
 		if expectedPlane == nil {
 			return errLabInvalid
@@ -157,6 +168,29 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 	lab, err := l.preparedOwnerLocked(state, p)
 	if err != nil {
 		return l.refusePreparedOwnerLocked(state, err)
+	}
+
+	// Routed by reservation: the record must not have changed, and must describe exactly this lease.
+	if expectedRecord != nil {
+		current, err := l.preparedReservationSnapshot(reservationID)
+		if err != nil {
+			return err
+		}
+
+		if *current != *expectedRecord {
+			return errLabAuthorization
+		}
+
+		expectedLease := PreparedLeaseInfo{
+			CandidateInfo:    current.candidate,
+			AuthorityID:      current.authorityID,
+			ReservationID:    current.reservationID,
+			PreparationNonce: current.preparationNonce,
+		}
+
+		if p.info != expectedLease {
+			return errLabAuthorization
+		}
 	}
 
 	if expectedPlane != nil && (state.proxyPlane.Load() != expectedPlane || !expectedPlane.matchesPreparedLease(p) ||

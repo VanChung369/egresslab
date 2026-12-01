@@ -60,7 +60,7 @@ func (l *LabLifecycle) connectTunnelLocked(
 		return LabInfo{}, errLabFaulted
 	}
 
-	if err := l.tunnelStates.canClaimLocked(); err != nil {
+	if err := l.tunnelStates.canClaimLabLocked(lab); err != nil {
 		return LabInfo{}, err
 	}
 

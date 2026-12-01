@@ -46,6 +46,34 @@ func (l *LabLifecycle) registerCandidateRetirement(candidate CandidateInfo) erro
 	return nil
 }
 
+// preparedReservationSnapshot finds the one unretired, prepared record bound to reservationID, for
+// routing only: a record authorizes no traffic window. An ambiguous reservation is never chosen.
+func (l *LabLifecycle) preparedReservationSnapshot(reservationID string) (*candidateRetirementRecord, error) {
+	l.retirementMu.RLock()
+	defer l.retirementMu.RUnlock()
+
+	var selected *candidateRetirementRecord
+
+	for _, record := range l.candidateRetirements {
+		if record == nil || record.retired || record.reservationID != reservationID || record.preparationNonce == "" {
+			continue
+		}
+
+		if selected != nil {
+			return nil, errLabUncertain
+		}
+
+		snapshot := *record
+		selected = &snapshot
+	}
+
+	if selected == nil {
+		return nil, errLabAuthorization
+	}
+
+	return selected, nil
+}
+
 func (l *LabLifecycle) candidateRetirementSnapshot(nonce string) *candidateRetirementRecord {
 	l.retirementMu.RLock()
 	defer l.retirementMu.RUnlock()

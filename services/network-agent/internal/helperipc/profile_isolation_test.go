@@ -34,9 +34,14 @@ func (b *isolationWindowBackend) WithTrafficWindow(
 
 // newProfileIsolationFixture connects A's tunnel, with B's lab created beside it and still sealed.
 func newProfileIsolationFixture(t *testing.T) (*tunnelFixture, *isolationWindowBackend, LabInfo) {
+	return newProfileIsolationFixtureWithLimit(t, 1)
+}
+
+func newProfileIsolationFixtureWithLimit(t *testing.T, limit int) (*tunnelFixture, *isolationWindowBackend, LabInfo) {
 	t.Helper()
 
 	f := newTunnelFixture(t)
+	f.labs.tunnelStates.maxSlots = limit
 	other := f.createLab(t, tunnelTestProfile)
 
 	if _, err := f.execute(f.connectRequest()); err != nil {
@@ -340,4 +345,31 @@ func TestCrossProfileConcurrentAdmission(t *testing.T) {
 		len(r.byProfile) != 1 || f.tunnels.connects != 2 {
 		t.Fatal("the slot did not pass to the other profile")
 	}
+}
+
+// newTwoPreparedProfiles prepares a lease on A's tunnel and on B's. For membership and routing only:
+// the fake backend has one generation for both tunnels, so it does not carry two tunnels' traffic.
+func newTwoPreparedProfiles(t *testing.T) (*tunnelFixture, isolationLease, isolationLease) {
+	t.Helper()
+
+	f, backend, other := newProfileIsolationFixtureWithLimit(t, 2)
+
+	a := prepareIsolationLease(t, f, backend, f.lab, testLeaseReservation)
+
+	if _, err := f.execute(f.connectRequestFor(other)); err != nil {
+		t.Fatal(err)
+	}
+
+	backend.mutate = func(o *MultiProbeObservation) {
+		ip := netip.MustParseAddr("8.8.8.8")
+		o.IPv4 = ip
+
+		for i := range o.Sources {
+			o.Sources[i].IPv4 = ip
+		}
+	}
+
+	b := prepareIsolationLease(t, f, backend, other, isolationReservationB)
+
+	return f, a, b
 }

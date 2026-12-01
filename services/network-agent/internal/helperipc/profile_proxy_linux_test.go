@@ -491,3 +491,47 @@ func TestProfileProxyDivergenceBesideReader(t *testing.T) {
 		t.Fatal("the last reader did not finalize")
 	}
 }
+
+func TestMultiProfileProxyRouting(t *testing.T) {
+	f, a, b := newTwoPreparedProfiles(t)
+
+	planeA := newPreparedTestPlane(t, a.state.preparedLease)
+	planeB := newPreparedTestPlane(t, b.state.preparedLease)
+	planeA.uid, planeB.uid = 1001, 1001
+
+	a.state.proxyPlane.Store(planeA)
+	b.state.proxyPlane.Store(planeB)
+
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+
+	// The lock held: only the lock-free fast path can route.
+	f.labs.mu.Lock()
+	defer f.labs.mu.Unlock()
+
+	rA := profileProxyRequest(t, f, profileProxyBinding(t, a.info))
+	rB := profileProxyRequest(t, f, profileProxyBinding(t, b.info))
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), rA, k); err != nil || got != planeA {
+		t.Fatalf("A routed incorrectly: %v", err)
+	}
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), rB, k); err != nil || got != planeB {
+		t.Fatalf("B routed incorrectly: %v", err)
+	}
+
+	if !planeA.withdraw(rA) || !planeB.withdraw(rB) {
+		t.Fatal("the requests did not reach their own queues")
+	}
+
+	foreign := profileProxyBinding(t, a.info)
+	foreign.ProfileID = b.info.ProfileID
+
+	if got, err := f.labs.joinProxyPlane(context.Background(), profileProxyRequest(t, f, foreign), k); got != nil ||
+		!errors.Is(err, errLabAuthorization) {
+		t.Fatalf("a foreign binding was accepted: %v", err)
+	}
+
+	if !planeA.idle() || !planeB.idle() {
+		t.Fatal("a foreign request reached a queue")
+	}
+}

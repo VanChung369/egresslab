@@ -2225,6 +2225,60 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-profile registry and request routing (Step 40.3A, 2026-12-01)
+
+Three parts of the helper still assumed one tunnel: the registry's validation (one attempt at most), the proxy fast path (`snapshot.single()`), and the trusted traffic window (the one tunnel in the registry). They now work for up to 8 tunnels. The production admission stays at one (`maxSlots` zero) until the sealed backend's preflight and the isolation checks are ready.
+- **Registry** (`profile_tunnel_registry.go`):
+  - `maxSlots` is fixed at initialization; `slotLimit()` makes zero mean one.
+  - `validateTunnelMembership` requires one attempt per profile, a namespace of its own for each, no more than the limit, and a limit between 1 and `maxManagedLabs` (8).
+  - `validateRegistryLocked` also requires the map and its published copy to agree. `profileTunnelSnapshot.validate` checks a published copy alone, for the fast path.
+- **Admission per lab:**
+  - `canClaimLabRegistryLocked` refuses an attempt for a profile that has one, a namespace another profile holds (uncertain), and a full registry (busy). `claimLocked` and the connect's earlier check (`canClaimLabLocked`) use it, so refusals still come before the capability is consumed.
+  - `canCreateLabLocked` keeps creation closed while any tunnel exists: the sealed backend's preflight would still see its underlay table.
+- **Proxy fast path.** The request is routed by its own profile: its state, its namespace, then the plane's full binding, never the first tunnel found. A malformed copy still goes to the locked path, which contains. `single()` and `publishedSingle()` are now test-only.
+- **Trusted traffic window:**
+  - The exported `WithPreparedTrafficWindow`, which names only a reservation, is routed through the retirement store (`preparedReservationSnapshot`): the one unretired, prepared record bound to the reservation. Two such records are ambiguous and refused. A record authorizes nothing.
+  - Under the profile's guard, the record must still be the same, and must describe exactly the lease (candidate, authority, reservation, preparation nonce).
+  - The keeper's windows still go by their exact state and plane.
+- **Tests:**
+  - `multi_profile_registry_test.go` (the guide's):
+    - admission with two slots: a second attempt of one profile, a shared namespace, capacity and its reuse after a retirement, an older snapshot unchanged;
+    - the default limit of one;
+    - reservation routing, an unknown reservation, and an ambiguous one.
+  - Linux: `TestMultiProfileProxyRouting`, where two profiles' requests reach their own planes through the fast path and a foreign binding is refused.
+  - Fixtures: `newProfileIsolationFixtureWithLimit`, and `newTwoPreparedProfiles` for membership and routing only. The fake backend has one generation for every tunnel, so after B connects, A's generation no longer matches, and the fixture cannot carry two tunnels' traffic.
+  - Added:
+    - `TestMultiProfileRegistryRejectsInvalidMembership`: over the limit, a limit of zero or over the cap, a shared namespace, a wrong owner, no namespace, a nil state, and an empty published copy;
+    - `TestPreparedWindowRechecksItsRecord`, on one profile: a record that no longer describes its lease opens no window.
+- **Mutations, 18: 14 caught, 4 left.**
+  - Caught:
+    - a default limit of two;
+    - the membership ignoring the limit, the cap, the owner or a shared namespace;
+    - the claim allowing a second attempt, a taken namespace, or a full registry;
+    - creation beside a tunnel;
+    - an ambiguous reservation chosen;
+    - the lookup picking the first tunnel;
+    - the window skipping the record or the lease match;
+    - Linux: the fast path trusting a malformed copy.
+  - Left:
+    - the connect checking capacity only: a profile with a tunnel has a configured lab, which the connect refuses first, and real labs never share a namespace. `claimLocked` checks per lab again.
+    - a retired record routed: its lease is gone, so the window is refused anyway;
+    - the record compared again: the lease match covers it, and nothing can change it between the lookup and the check;
+    - Linux: the fast path ignoring the namespace. The plane's binding compares the whole intent, the namespace included, so the request is refused there anyway.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestProfile|TestCrossProfile|TestPreparedTrafficWindow|TestLifecycleContainment`) 20 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+    - No singleton lookup is left in production code. The guide's `git grep` misses untracked files, so plain `grep` was used.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 50 runs under `-race`;
+    - the guide's set with the proxy stream tests, 10 runs under `-race`;
+    - the two Linux-only mutants.
+
 ### Shared probes and configured verification (Step 40.2.7C.3, 2026-12-01)
 
 The last ordinary operations leave the exclusive lifecycle lock. Every operation now takes the shared lock with its profile's guard, except create, connect, disconnect and delete through `execute`, and the global ones (`Close`, the containment's finalization).

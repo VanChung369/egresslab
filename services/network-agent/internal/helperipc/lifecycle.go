@@ -356,9 +356,9 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 	intent := *req.Intent
 
 	if req.Operation == helperauth.OpCreateLab {
-		// The create-lab gate (the sealed backend's) would see the tunnel's own underlay table, and
-		// the lifecycle keeps one tunnel slot: no lab is created while a tunnel exists.
-		if err := l.tunnelStates.canClaimLocked(); err != nil {
+		// The create-lab gate (the sealed backend's) would see a tunnel's own underlay table: no lab is
+		// created while any tunnel exists, until that preflight learns the tunnels' tables.
+		if err := l.tunnelStates.canCreateLabLocked(); err != nil {
 			return LabInfo{}, err
 		}
 

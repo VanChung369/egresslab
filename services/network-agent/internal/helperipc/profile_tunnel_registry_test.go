@@ -24,6 +24,25 @@ func (r *profileTunnelRegistry) dropForTest(profileID string) {
 	delete(r.byProfile, profileID)
 }
 
+// single returns the one published state, or nil for anything else.
+func (s *profileTunnelSnapshot) single() *profileTunnelState {
+	if s == nil || len(s.byProfile) != 1 {
+		return nil
+	}
+
+	for profileID, state := range s.byProfile {
+		if profileID != "" && state != nil && state.tunnelProfile == profileID {
+			return state
+		}
+	}
+
+	return nil
+}
+
+func (r *profileTunnelRegistry) publishedSingle() *profileTunnelState {
+	return r.published.Load().single()
+}
+
 // current is for tests only, so that production cannot use it: the one published state, or a
 // detached empty one that is never registered. Tests must not write through it with no attempt.
 func (r *profileTunnelRegistry) current() *profileTunnelState {

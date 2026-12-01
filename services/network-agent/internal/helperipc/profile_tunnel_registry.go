@@ -10,19 +10,18 @@ type profileTunnelSnapshot struct {
 	byProfile map[string]*profileTunnelState
 }
 
-// single returns the one published state, or nil for anything else, while there is one tunnel at most.
-func (s *profileTunnelSnapshot) single() *profileTunnelState {
-	if s == nil || len(s.byProfile) != 1 {
+// validate checks a published copy on its own, as the proxy fast path reads it without the lock.
+func (s *profileTunnelSnapshot) validate(limit int) error {
+	if s == nil {
 		return nil
 	}
 
-	for profileID, state := range s.byProfile {
-		if profileID != "" && state != nil && state.tunnelProfile == profileID {
-			return state
-		}
+	// An empty map is published as nil, never as an empty copy.
+	if len(s.byProfile) == 0 {
+		return errLabUncertain
 	}
 
-	return nil
+	return validateTunnelMembership(s.byProfile, limit)
 }
 
 // mu guards membership only; the states' fields need the lifecycle coordinator (see
@@ -34,6 +33,40 @@ type profileTunnelRegistry struct {
 
 	byProfile map[string]*profileTunnelState
 	published atomic.Pointer[profileTunnelSnapshot]
+
+	// Immutable after the lifecycle's initialization. Zero keeps the single-tunnel limit.
+	maxSlots int
+}
+
+func (r *profileTunnelRegistry) slotLimit() int {
+	if r.maxSlots == 0 {
+		return 1
+	}
+
+	return r.maxSlots
+}
+
+// validateTunnelMembership: one attempt per profile, each in a namespace of its own, within limit.
+func validateTunnelMembership(states map[string]*profileTunnelState, limit int) error {
+	if limit < 1 || limit > maxManagedLabs || len(states) > limit {
+		return errLabUncertain
+	}
+
+	namespaces := make(map[string]struct{}, len(states))
+
+	for profileID, state := range states {
+		if profileID == "" || state == nil || state.tunnelProfile != profileID || state.namespace == "" {
+			return errLabUncertain
+		}
+
+		if _, exists := namespaces[state.namespace]; exists {
+			return errLabUncertain
+		}
+
+		namespaces[state.namespace] = struct{}{}
+	}
+
+	return nil
 }
 
 // publishLocked requires the write lock.
@@ -58,10 +91,6 @@ func (r *profileTunnelRegistry) lookupPublished(profileID string) *profileTunnel
 	}
 
 	return snapshot.byProfile[profileID]
-}
-
-func (r *profileTunnelRegistry) publishedSingle() *profileTunnelState {
-	return r.published.Load().single()
 }
 
 func (r *profileTunnelRegistry) getLocked(profileID string) (*profileTunnelState, bool) {
@@ -99,23 +128,13 @@ func (r *profileTunnelRegistry) validatePublishedLocked() error {
 	return nil
 }
 
-// More than one attempt is inconsistent while the lifecycle has one tunnel slot.
+// The map and its published copy agree, and the membership is valid within the slot limit.
 func (r *profileTunnelRegistry) validateRegistryLocked() error {
 	if err := r.validatePublishedLocked(); err != nil {
 		return err
 	}
 
-	if len(r.byProfile) > 1 {
-		return errLabUncertain
-	}
-
-	for profileID, state := range r.byProfile {
-		if profileID == "" || state == nil || state.tunnelProfile != profileID || state.namespace == "" {
-			return errLabUncertain
-		}
-	}
-
-	return nil
+	return validateTunnelMembership(r.byProfile, r.slotLimit())
 }
 
 func (r *profileTunnelRegistry) requireRegistryLocked(lab LabInfo) (*profileTunnelState, error) {
@@ -162,6 +181,58 @@ func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelS
 }
 
 func (r *profileTunnelRegistry) canClaimRegistryLocked() error {
+	if err := r.validateRegistryLocked(); err != nil {
+		return err
+	}
+
+	if len(r.byProfile) >= r.slotLimit() {
+		return errTunnelSlotBusy
+	}
+
+	return nil
+}
+
+// canClaimLabRegistryLocked admits lab's attempt only if its profile has none, no other profile holds
+// its namespace, and a slot is free.
+func (r *profileTunnelRegistry) canClaimLabRegistryLocked(lab LabInfo) error {
+	if err := r.validateRegistryLocked(); err != nil {
+		return err
+	}
+
+	if lab.ProfileID == "" || lab.Namespace == "" {
+		return errLabInvalid
+	}
+
+	if _, exists := r.byProfile[lab.ProfileID]; exists {
+		return errTunnelSlotBusy
+	}
+
+	for _, state := range r.byProfile {
+		if state.namespace == lab.Namespace {
+			return errLabUncertain
+		}
+	}
+
+	if len(r.byProfile) >= r.slotLimit() {
+		return errTunnelSlotBusy
+	}
+
+	return nil
+}
+
+func (r *profileTunnelRegistry) canClaimLabLocked(lab LabInfo) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.canClaimLabRegistryLocked(lab)
+}
+
+// canCreateLabLocked keeps the create-lab gate of one tunnel: the sealed backend's preflight would
+// still see a tunnel's underlay table.
+func (r *profileTunnelRegistry) canCreateLabLocked() error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	if err := r.validateRegistryLocked(); err != nil {
 		return err
 	}
@@ -244,12 +315,8 @@ func (r *profileTunnelRegistry) claimLocked(lab LabInfo) (*profileTunnelState, e
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if err := r.canClaimRegistryLocked(); err != nil {
+	if err := r.canClaimLabRegistryLocked(lab); err != nil {
 		return nil, err
-	}
-
-	if lab.ProfileID == "" || lab.Namespace == "" {
-		return nil, errLabInvalid
 	}
 
 	state := &profileTunnelState{tunnelProfile: lab.ProfileID, namespace: lab.Namespace}

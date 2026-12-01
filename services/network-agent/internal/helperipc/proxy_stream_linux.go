@@ -166,10 +166,8 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 
 		// Without the lock, from one snapshot: the published plane's binding is immutable.
 		if snapshot := l.tunnelStates.published.Load(); snapshot != nil {
-			state := snapshot.single()
-
 			// A malformed copy: the locked path checks it against the map, and contains.
-			if state == nil {
+			if err := snapshot.validate(l.tunnelStates.slotLimit()); err != nil {
 				if tryLock() {
 					break
 				}
@@ -177,8 +175,9 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 				return nil, errLabUncertain
 			}
 
-			// One tunnel at most, still: another profile's means this request's lease is gone.
-			if snapshot.byProfile[intent.ProfileID] != state {
+			// Routed by the request's own profile, never to the first tunnel found.
+			state := snapshot.byProfile[intent.ProfileID]
+			if state == nil || state.namespace != intent.Namespace {
 				return nil, errLabAuthorization
 			}
 
