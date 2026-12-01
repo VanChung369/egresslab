@@ -2226,6 +2226,103 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Topology admission and teardown priority (Step 44B, 2026-12-01)
+
+With several tunnel slots, create, connect, disconnect and delete took `LabLifecycle.mu` with `TryLock`. They answered `LAB_BUSY` whenever any profile held it shared, so overlapping checks, probes and windows could keep them out indefinitely (an open item from Step 42). The controller side is Step 44A.
+
+- **Admission** (`topology_admission.go`):
+  - At most one topology ticket exists, waiting or admitted. While it exists, `tryReader` and `tryWriter` refuse.
+  - A teardown replaces a waiting build. Nothing replaces an admitted writer or a waiting teardown. Every other request gets `LAB_BUSY` at once, so there is no queue.
+  - Tickets are never reused, so an old waiter's `end` cannot remove its replacement.
+- **Wait** (`lockTopologyOperation`, `topology_operation.go`):
+  - Before the wait:
+    - shutdown, lost ownership, a teardown's capability, missing lab or other namespace, and a build's creation block;
+    - a build's capability, checked with `Check` (it is consumed after admission, as before);
+    - a build's refusals that the lock would not change (`precheckTopologyBuild`): every slot held, a lab that exists; for a connect, no lab, another namespace, a tunnel already there, or no slot to claim. Each is checked again under the lock. Two things are not read before the wait:
+      - a faulted state, which a probe shows for a moment;
+      - the lab count, which can include another profile's create that later rolls back. `LAB_LIMIT` is terminal for the controller.
+  - The ticket polls every 20 ms for the profile's guard and then the exclusive lock. A build waits up to 20 s, a teardown up to 35 s.
+  - On every pass, these end the wait at once: the operation's context, the server's context, shutdown, lost ownership, a creation block (builds only), and a lost ticket.
+  - A build that had to wait gives up with `LAB_BUSY` once less than 10 s of its capability is left (`topologyCapabilityReserve`, for the preflight and the consumption). The time is measured on the monotonic clock from the request's arrival. A build admitted on its first try is never refused for this.
+  - The wait spends the operation's 80 s, and the response deadline is unchanged.
+- **Callers:**
+  - `execute` wraps `executeWithAdmission(admissionCtx, ctx, …)`. The server passes its own context for admission and `labCtx` for the operation.
+  - The shared paths take `tryReader`: profile operations, `snapshot`, `readMultiProbePolicy` and `resolveTrafficWindowState`. The exclusive branch of the profile lock takes `tryWriter`.
+  - The containment's finalization, the monitor's divergence check and `Close` keep taking `LabLifecycle.mu` directly.
+- **One slot:** unchanged, and no ticket is taken. Nothing outside tests raises `maxSlots`, so this step has no path a real run on WSL or Lima could exercise yet; none was made.
+- **Where it differs from the spec:**
+  - Shutdown and lost ownership are checked before the authorization and ownership checks, as `execute` did. A delete for a missing lab under quarantine still answers `STATE_UNCERTAIN`, not `LAB_NOT_FOUND`.
+  - The waits are package variables, so a test can shorten them.
+  - **A capability running out during the wait answers `LAB_BUSY`, not `AUTHORIZATION_DENIED`.** The spec polled `Unexpired` and refused with `AUTHORIZATION_DENIED`. The controller's recovery treats that code as terminal (`recoveryTerminal`), and retries `LAB_BUSY` with a new capability. Before this step, the same contention gave an immediate `LAB_BUSY`. Two further reasons:
+    - `MaxTTL` is 30 s against a 20 s wait, so a build admitted late could still expire in its preflight.
+    - `Unexpired` is also false while the wall clock reads behind, which the Lima VM does every 30 s.
+  - **Builds are pre-checked like teardowns.** Without it, a build that was sure to be refused (every slot held, for one) held off every other profile for up to 20 s before answering. The controller retries `LAB_BUSY` every 250 ms for 45 s, so that would repeat.
+- **Tests** (`topology_admission_test.go`, `topology_operation_test.go`, `topology_operation_linux_test.go`):
+  - Admission:
+    - readers drain;
+    - teardown priority, no queue, and a running build kept;
+    - an old waiter leaves the new ticket.
+  - Lifecycle:
+    - the spec's test, plus every shared mode and `ListLabs` refused while a writer waits;
+    - a teardown replaces a waiting build, whose capability survives;
+    - no preemption of a running teardown or a running build;
+    - cancellation, by the server and by the operation, frees the ticket and the guard;
+    - the bounded wait;
+    - a waiting build whose capability runs low answers `LAB_BUSY`, reaches nothing and keeps its capability, which a free lock then admits;
+    - a connect waits for its own profile's guard with `l.mu` free, and keeps its capability when a teardown replaces it;
+    - with every slot held, a create, a second connect and a connect of a sealed lab are refused at once;
+    - containment, and a creation block for a build, end a wait; the last reader then finalizes;
+    - shutdown while a writer waits;
+    - one slot refuses at once;
+    - another profile's lab and tunnel are left alone;
+    - the policy read and the window routing are refused while a ticket waits;
+    - the safety operations still go through;
+    - refusals come before any wait, the builds' ones included (lab exists, no lab, another namespace).
+  - Server (Linux): the server's shutdown ends a wait while `labCtx` lives on.
+- **Existing tests:** none slowed. The slowest helperipc tests take as long as at HEAD (6.0–6.3 s, the 6 s window hold).
+- **Mutations: 38 of 38 caught.**
+  - Admission: each of the three supersede conditions, `end` without its check, `tryReader` and `tryWriter` without the ticket, `tryAdmit` without the ticket check, and `running` never set.
+  - Wait:
+    - no lost-ownership check, no creation-block check;
+    - shutdown read as busy, no ticket check;
+    - the ticket or the guard not given back;
+    - the release not ending its ticket;
+    - `VerifyAndConsume` in place of `Check`;
+    - the teardown's capability, lab and ownership checks gone, the build's `Check` gone, the early lost-ownership check gone;
+    - the capability reserve gone, checked before the first try, or computed without the reserve;
+    - the build pre-check gone, or its slot, exists, lab and ownership, or claim check gone.
+  - Callers:
+    - the topology path with one slot;
+    - the server passing `labCtx` twice;
+    - `snapshot`, the shared profile lock, the exclusive profile lock, the policy read or the window routing back on `l.mu`;
+    - the finalization or the divergence check behind the ticket.
+  - The early creation-block check survived until the pre-check came after it. Without it, a blocked create for a profile with a lab answered `LAB_EXISTS` instead of `STATE_UNCERTAIN`; that case is now tested.
+  - The first run found four survivors: a running build preempted, `tryWriter`'s ticket check, `running` never set, and the exclusive profile lock. Three more came from the checks before the wait. Tests were added for each.
+  - The review's fixes then replaced the expiry poll, so that mutation is gone, and added eight.
+- **Runs:**
+  - Windows: `go test ./...`, `go vet` for Windows, Linux and macOS, gofmt and `git diff --check`.
+  - WSL as `awwh9`: `-race` on `TestTopology` ×100, the coordination, profile-operation, concurrent-monitor, multi-profile and containment tests (32) ×20, `-race ./...`, and `go vet ./...`.
+- **Review:**
+  - Codex did not run. It is logged in, but the model in its config is not available to a ChatGPT account.
+  - A separate agent reviewed instead. It found no bug against the stated rules: no deadlock, no leaked ticket or guard, no capability consumed on a refused path, no unbounded wait, no wrongful preemption.
+  - Fixed from it:
+    - a capability running out in the wait, and a wall clock reading behind, gave the terminal `AUTHORIZATION_DENIED`;
+    - builds sure to be refused waited first;
+    - a test assertion that could not fail;
+    - the expiry test never checked that a ticket was taken;
+    - the guard path and connects were untested.
+  - Recorded, not changed:
+    - another profile's tunnel can fault after a long wait, even one that never runs;
+    - other profiles' streams pause;
+    - a release during a wait drops its streams and keeps its hold.
+  - Left as they are:
+    - the single-slot path now also refuses once the server's context has ended (the spec's check), which `Close` would have followed anyway;
+    - a disconnect of a lab with no tunnel gets teardown priority.
+- **Open** (in `NEXT_MILESTONES.md`):
+  - another profile's monitor health during a long wait;
+  - every shared operation answering busy during the wait, other profiles' streams paused, and releases past 5 s;
+  - the budget left after a wait.
+
 ### Real run on Windows and WSL2 at `99a1868`, and the tunnel MTU from the underlay (2026-12-01)
 
 The first real run on WSL2 since the modules moved to `go 1.26` (`f300ec1`). The alpha.4 runs on Lima had passed; the Windows and WSL archives had never run.

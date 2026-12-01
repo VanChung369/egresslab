@@ -129,6 +129,9 @@ type LabLifecycle struct {
 
 	profileOps profileOperationLocks // taken before mu, never while holding it
 
+	// A waiting topology operation; the only queue there is. Taken after a guard, before mu.
+	topology topologyAdmission
+
 	backend LabBackend
 	labs    labRegistry
 
@@ -262,7 +265,7 @@ func (l *LabLifecycle) snapshot() ([]LabInfo, error) {
 	}
 
 	// Shared operations publish only settled lab states.
-	if l.mu.TryRLock() {
+	if l.topology.tryReader(&l.mu) {
 		defer l.unlockSharedCoordinator()
 
 		return l.snapshotWithSafety(false)
@@ -326,6 +329,17 @@ func validLifecycleIntent(op string, in *helperauth.Intent) bool {
 }
 
 func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.Verifier) (LabInfo, error) {
+	return l.executeWithAdmission(ctx, ctx, req, v)
+}
+
+// executeWithAdmission: admissionCtx ends only the wait for the lock (the server's shutdown); ctx is
+// the operation's, which the wait spends.
+func (l *LabLifecycle) executeWithAdmission(
+	admissionCtx context.Context,
+	ctx context.Context,
+	req Request,
+	v *helperauth.Verifier,
+) (LabInfo, error) {
 	if l == nil ||
 		l.backend == nil ||
 		req.Version != Version ||
@@ -338,14 +352,28 @@ func (l *LabLifecycle) execute(ctx context.Context, req Request, v *helperauth.V
 		mode = profileOperationVerify
 	}
 
-	// Refuse rather than queue: a queued capability may expire.
-	releaseOperation, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, mode)
-	if !acquired {
-		return LabInfo{}, errLabBusy
+	var releaseOperation func()
+
+	// One tunnel slot: refuse at once, as before. With several, a bounded wait for shared operations
+	// to drain; the capability is consumed only after it.
+	if mode == profileOperationExclusive && l.tunnelStates.slotLimit() > 1 {
+		release, err := l.lockTopologyOperation(admissionCtx, ctx, req, v)
+		if err != nil {
+			return LabInfo{}, err
+		}
+
+		releaseOperation = release
+	} else {
+		release, acquired := l.tryLockProfileOperationMode(req.Intent.ProfileID, mode)
+		if !acquired {
+			return LabInfo{}, errLabBusy
+		}
+
+		releaseOperation = release
 	}
 	defer releaseOperation()
 
-	if l.safety.isClosed() || ctx.Err() != nil {
+	if l.safety.isClosed() || ctx.Err() != nil || admissionCtx.Err() != nil {
 		return LabInfo{}, errLabUnavailable
 	}
 

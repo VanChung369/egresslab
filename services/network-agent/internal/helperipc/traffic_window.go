@@ -68,7 +68,7 @@ func (l *LabLifecycle) resolveTrafficWindowState(
 		return nil, nil, errLabAuthorization
 	}
 
-	if !l.mu.TryRLock() {
+	if !l.topology.tryReader(&l.mu) {
 		return nil, nil, errLabBusy
 	}
 	defer l.unlockSharedCoordinator()

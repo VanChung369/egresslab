@@ -525,7 +525,7 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		// Shutdown must not kill a kernel command halfway (after "ip netns add" but before
 		// ownership is recorded); the server waits for the operation instead.
 		labCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
-		lab, err := labs.execute(labCtx, req, v)
+		lab, err := labs.executeWithAdmission(ctx, labCtx, req, v)
 		cancel()
 
 		if err != nil {

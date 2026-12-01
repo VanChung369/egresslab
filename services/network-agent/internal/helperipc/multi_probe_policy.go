@@ -61,7 +61,7 @@ func (l *LabLifecycle) readMultiProbePolicy(
 	}
 
 	// Helper-wide metadata: shared, with no profile guard.
-	if !l.mu.TryRLock() {
+	if !l.topology.tryReader(&l.mu) {
 		return MultiProbePolicyInfo{}, errLabBusy
 	}
 	defer l.unlockSharedCoordinator()

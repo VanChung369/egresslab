@@ -75,6 +75,7 @@ design.
   kernel). It answers `LAB_BUSY` while another lifecycle operation runs, since that operation's lab
   may not be settled yet. Since Step 36 it answers while the lifecycle lock is held only by the proxy
   streams' traffic windows or the egress monitor's check: those change a lab only to fault it.
+  Since Step 44B it also answers `LAB_BUSY` while a topology operation waits for the lock.
 - The client checks that the production socket is served by root (`SO_PEERCRED`) before it sends
   anything.
 - `egresslab-helperctl` covers every helper operation except `AuthorizeCheck`, including
@@ -589,7 +590,7 @@ Every refusal carries a `code`. Clients act on it; the message is for people. On
 | `OPERATION_DISABLED` | not enabled on this helper (no key; no lifecycle, vault, tunnel or probe flag) |
 | `RUNTIME_UNAVAILABLE` | helper unreachable, shutting down, or not served by root |
 | `INVALID_REQUEST` | malformed frame, version, fields or arguments |
-| `LAB_BUSY` | another lab operation is running, or the managed tunnel slot is held (until `Disconnect` or `DeleteLab`; not worth retrying) |
+| `LAB_BUSY` | another lab operation is running, or the managed tunnel slot is held (until `Disconnect` or `DeleteLab`; not worth retrying). With several tunnel slots (Step 44B), create, connect, disconnect and delete answer it only after a bounded wait |
 | `LAB_NOT_FOUND` / `LAB_EXISTS` / `LAB_LIMIT` | no lab for the profile / one already / 8 reached |
 | `OWNERSHIP_MISMATCH` | the profile's lab is another namespace |
 | `FIREWALL_DRIFT` / `LAB_FAULTED` | the lab no longer matches (firewall / topology, or already faulted); delete it |
@@ -1115,7 +1116,32 @@ Known gaps:
     another profile's check. The scheduler's mutex is a leaf, never held across a probe or together
     with `LabLifecycle.mu`, and the monitor returns only after every check it started has ended.
     Since Step 43 a stream admission answers an owner the registry no longer confirms the way a window
-    does: a divergence requests containment, a lease mismatch blocks the helper.
+    does: a divergence requests containment, a lease mismatch blocks the helper. Since Step 44B, with
+    more than one tunnel slot, create, connect, disconnect and delete (`topology_operation.go`) no
+    longer refuse at once while shared operations run:
+    - One of them at a time holds a ticket (`topology_admission.go`) and waits for the running shared
+      operations to finish, a build (create, connect) for up to 20 s, a teardown (disconnect,
+      delete) for up to 35 s. Nothing running is cancelled for it. Meanwhile no new shared operation
+      is admitted, and every other topology request answers `LAB_BUSY` at once.
+    - The only exception: a teardown replaces a waiting build, which then answers `LAB_BUSY`. Nothing
+      replaces an admitted writer, and there is no queue.
+    - Before the wait, a build's capability is checked without being consumed. It is consumed after
+      admission, as before. A teardown checks its lab's ownership before the wait, and a build its
+      own sure refusals (every slot held, a lab that exists; for a connect, no lab,
+      another namespace, a tunnel or no slot). Each is checked again under the lock.
+    - A build that had to wait gives up with `LAB_BUSY` while 10 s of its capability is still left,
+      on the monotonic clock from its arrival, so its preflight and consumption still fit. It is not
+      `AUTHORIZATION_DENIED`, which the controller's recovery treats as terminal; the controller
+      asks again with a new capability. A build admitted on its first try is never refused for
+      this.
+    - Containment, a creation block (for builds), shutdown and the server's cancellation end the wait
+      at once.
+    - The wait spends the operation's own 80 s. A teardown that waited the full 35 s has 45 s left
+      for its tunnel cleanup and namespace delete, and the response deadline is unchanged.
+    - Lock order: the profile guard, then the admission's mutex, then `LabLifecycle.mu`, with
+      `TryLock` only. The containment's finalization, the monitor's divergence check and `Close`
+      still take `LabLifecycle.mu` directly.
+    - With one slot, the only setting outside tests so far, nothing changes: no ticket is ever taken.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
@@ -2192,7 +2218,22 @@ lease's exact tunnel generation:
   (since Step 44A an automatic recovery asks again for up to 45 s). Teardown has no priority over a
   running probe. Since Step 42 the checks of different
   profiles run at the same time, each under its own profile's guard, and one profile's fault stops
-  no other check; the exclusive operations answer `LAB_BUSY` while any of them probes.
+  no other check; the exclusive operations answer `LAB_BUSY` while any of them probes. Since
+  Step 44B, with several slots, they wait for the checks instead. Meanwhile a due check is skipped,
+  as on any busy lifecycle, and renews nothing.
+  - Health lasts at most 60 s from a check's start, and the next check is due 20 s after the last one
+    ended. That leaves about 37 s after a check is due, less its own probe.
+  - Most waits are short: windows end within about 6 s and probes within a few seconds. But a
+    reader can hold on longer: a check that probes for up to 30 s and then faults cleans its tunnel
+    up under the shared lock, for up to 40 s more. A teardown that waits its full 35 s behind it uses
+    up the margin even if it then times out and never runs. A check that misses its health faults its
+    tunnel at the next check: another profile's. So does that profile's first traffic window after
+    the wait.
+  - Other profiles' running streams pause for the whole wait and the operation, since no window
+    opens. A release cancels its own streams on each try and gives up after 5 s with `LAB_BUSY`,
+    so its streams are gone and its hold stays.
+  - Back-to-back topology operations give the checks no guaranteed turn.
+  - Recorded as an open item in `NEXT_MILESTONES.md`.
 - Its log lines go through a bounded queue: a stalled log sink drops lines rather than stop the
   monitor or the helper's shutdown, which stops the monitor before closing the labs and the vault.
 - A failed probe worker now names a fixed reason in the helper's error (`HTTPS_REQUEST_FAILED`,

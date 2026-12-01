@@ -16,8 +16,9 @@ func (l *LabLifecycle) tryLockProfileOperation(profileID string) (func(), bool) 
 	return l.tryLockProfileOperationMode(profileID, profileOperationExclusive)
 }
 
-// Lock order: the profile guard, then l.mu. Never take a guard while holding l.mu. The last holder
-// to let go finalizes a pending containment; until it is finalized, nothing new starts.
+// Lock order: the profile guard, then the topology admission, then l.mu. Never take a guard while
+// holding l.mu. While a topology operation waits, nothing new is admitted. The last holder to let go
+// finalizes a pending containment; until it is finalized, nothing new starts.
 func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profileOperationMode) (func(), bool) {
 	if l.safety.hasPendingContainment() {
 		l.tryFinalizeOwnershipContainment()
@@ -35,7 +36,7 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 	switch mode {
 	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane, profileOperationLease,
 		profileOperationProbe:
-		if !l.mu.TryRLock() {
+		if !l.topology.tryReader(&l.mu) {
 			guard.release()
 			return nil, false
 		}
@@ -64,7 +65,7 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 		return nil, false
 	}
 
-	if !l.mu.TryLock() {
+	if !l.topology.tryWriter(&l.mu) {
 		guard.release()
 		l.tryFinalizeOwnershipContainment()
 
