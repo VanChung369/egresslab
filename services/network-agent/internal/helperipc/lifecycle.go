@@ -155,10 +155,10 @@ type LabLifecycle struct {
 }
 
 // labRegistry maps profile IDs to labs; lifecycle operations change it under l.mu, exclusive or
-// shared with the profile's guard (a shared operation only moves a sealed lab to faulted). settled marks a
-// holder of l.mu that changes a lab only to fault it (the streams' traffic windows, the monitor's
-// checks): ListLabs answers during those, as the keeper holds l.mu almost all the time, and stays
-// busy during any other operation, whose labs may not be settled yet.
+// shared with the profile's guard (a shared operation only faults a lab: a sealed lab's verification,
+// a traffic window). settled marks an exclusive holder of l.mu that changes a lab only to fault it
+// (the monitor's checks): ListLabs answers during those, and stays busy during any other exclusive
+// operation, whose labs may not be settled yet.
 type labRegistry struct {
 	mu      sync.RWMutex
 	labs    map[string]LabInfo
@@ -259,19 +259,28 @@ func (l *LabLifecycle) snapshot() ([]LabInfo, error) {
 	if l.mu.TryRLock() {
 		defer l.unlockSharedCoordinator()
 
-		if l.safety.isClosed() {
-			return nil, errLabUnavailable
-		}
-
-		return l.labs.snapshot(false)
+		return l.snapshotWithSafety(false)
 	}
 
-	if l.safety.isClosed() {
+	// The exclusive holder may be the monitor, which publishes settled states.
+	return l.snapshotWithSafety(true)
+}
+
+// snapshotWithSafety reads the labs under safety.mu, so a containment that began after snapshot's
+// first check is still seen. Lock order: safety, then the lab registry.
+func (l *LabLifecycle) snapshotWithSafety(onlySettled bool) ([]LabInfo, error) {
+	l.safety.mu.RLock()
+	defer l.safety.mu.RUnlock()
+
+	if l.safety.closed {
 		return nil, errLabUnavailable
 	}
 
-	// The exclusive holder may be a monitor or traffic window, which publishes settled states.
-	return l.labs.snapshot(true)
+	if l.safety.containmentPending {
+		return nil, errLabBusy
+	}
+
+	return l.labs.snapshot(onlySettled)
 }
 
 func NewLabLifecycle(backend LabBackend) *LabLifecycle {
@@ -507,7 +516,8 @@ func (l *LabLifecycle) Close() error {
 	l.safety.beginShutdown()
 
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	// An ownership failure in the cleanup below is finalized before the lock is let go.
+	defer l.unlockExclusiveCoordinator()
 
 	l.finalizeOwnershipContainmentLocked()
 
@@ -542,10 +552,10 @@ func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
 
 // failTunnelOwnershipLocked contains inconsistent shared ownership. A registry that cannot be trusted
 // cannot say which profile is safe to clean up either, so the whole helper is quarantined: no
-// namespace is cleaned up, and nothing is created, until a restart. The caller must hold the
-// exclusive l.mu.
+// namespace is cleaned up, and nothing is created, until a restart. The caller holds l.mu, exclusive
+// or shared with the profile's guard; the last holder finalizes.
 func (l *LabLifecycle) failTunnelOwnershipLocked(_ LabInfo) error {
-	return l.containPreparedOwnershipLocked()
+	return l.requestOwnershipContainmentLocked()
 }
 
 func validLabResponse(req Request, resp Response) bool {

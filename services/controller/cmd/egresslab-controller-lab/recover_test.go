@@ -150,9 +150,30 @@ func TestServeEndpointRecoversAFault(t *testing.T) {
 
 	streams := e.rt.streamCalls
 	if hold.IPv4.String() != "8.8.4.4" || len(streams) == 0 ||
-		streams[len(streams)-1].Claims.Intent.ReservationID != hold.ID || len(e.rt.revokeCalls) != 1 ||
+		streams[len(streams)-1].Claims.Intent.ReservationID != hold.ID ||
 		!slices.Contains(e.rt.calls, "DeleteLab") || e.rt.labs[e.profile.ID] != labNS || e.rt.faulted[e.profile.ID] {
 		t.Fatalf("incorrect recovery: hold %s, streams %d, calls %v", hold.ID, len(streams), e.rt.calls)
+	}
+
+	// A journal read by this test can make a release busy, and the recovery then asks again.
+	revokes := e.rt.revokeCalls
+	if len(revokes) == 0 || len(revokes) > recoveryReleases {
+		t.Fatalf("unexpected release count: %d", len(revokes))
+	}
+
+	seenNonces := make(map[string]bool)
+
+	for _, revoke := range revokes {
+		if revoke.Claims.Intent.ReservationID != running.ReservationID {
+			t.Fatal("recovery revoked an unrelated reservation")
+		}
+
+		nonce := revoke.Claims.Nonce
+		if nonce == "" || seenNonces[nonce] {
+			t.Fatal("release reused a capability nonce")
+		}
+
+		seenNonces[nonce] = true
 	}
 }
 

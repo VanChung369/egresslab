@@ -58,46 +58,37 @@ func (l *LabLifecycle) withProfileTrafficWindow(
 	return l.withPreparedTrafficWindow(ctx, state, plane, plane.reservationID, uid, run)
 }
 
-// resolveTrafficWindowState finds the attempt holding reservationID, for the exported entry point
-// that names only a reservation. It authorizes nothing: the window checks again under the locks.
+// resolveTrafficWindowState finds the attempt for the exported entry point that names only a
+// reservation, by membership alone: the helper holds one tunnel at most, and the window checks the
+// reservation again under that profile's guard. Several tunnels will need a reservation index.
 func (l *LabLifecycle) resolveTrafficWindowState(reservationID string) (*profileTunnelState, error) {
-	if !l.mu.TryLock() {
+	if reservationID == "" {
+		return nil, errLabAuthorization
+	}
+
+	if !l.mu.TryRLock() {
 		return nil, errLabBusy
 	}
-	defer l.unlockExclusiveCoordinator()
+	defer l.unlockSharedCoordinator()
 
 	if l.safety.isClosed() {
 		return nil, errLabAuthorization
 	}
 
+	if l.safety.hasLostOwnership() {
+		return nil, errLabUncertain
+	}
+
 	states, err := l.tunnelStates.validatedStatesLocked()
 	if err != nil {
-		l.labs.settle(true)
-		defer l.labs.settle(false)
-
-		return nil, l.containPreparedOwnershipLocked()
+		return nil, l.requestOwnershipContainmentLocked()
 	}
 
-	var selected *profileTunnelState
-
-	for _, state := range states {
-		if p := state.preparedLease; p == nil || p.info.ReservationID != reservationID {
-			continue
-		}
-
-		// A reservation that two attempts hold is refused.
-		if selected != nil {
-			return nil, errLabAuthorization
-		}
-
-		selected = state
-	}
-
-	if selected == nil {
+	if len(states) != 1 {
 		return nil, errLabAuthorization
 	}
 
-	return selected, nil
+	return states[0], nil
 }
 
 func (l *LabLifecycle) withPreparedTrafficWindow(
@@ -133,21 +124,23 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		profileID = expectedPlane.profileID
 	}
 
-	release, acquired := l.tryLockProfileOperation(profileID)
+	// Shared: windows of different profiles overlap. Only this profile's state is written.
+	release, acquired := l.tryLockProfileOperationMode(profileID, profileOperationDataPlane)
 	if !acquired {
 		return errLabBusy
 	}
 	defer release()
 
-	l.labs.settle(true)
-	defer l.labs.settle(false)
-
 	if l.safety.isClosed() || ctx.Err() != nil {
 		return errLabAuthorization
 	}
 
+	if l.safety.hasLostOwnership() {
+		return errLabUncertain
+	}
+
 	if err := l.tunnelStates.validateLocked(); err != nil {
-		return l.containPreparedOwnershipLocked()
+		return l.requestOwnershipContainmentLocked()
 	}
 
 	// Only the attempt resolved or held before the locks; a replacement is refused, never used.
@@ -214,7 +207,32 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 		return errLabBusy
 	}
 
-	err = backend.WithTrafficWindow(ctx, lab.Namespace, p.info.TunnelGeneration, p.info.IPv4, uid, healthUntil, run)
+	// A shutdown or containment cancels the window's context; one that came first refuses it here.
+	trafficCtx, endWindow, err := l.safety.registerTrafficWindow(ctx)
+	if err != nil {
+		return err
+	}
+	defer endWindow()
+
+	guardedRun := func(windowCtx context.Context) error {
+		if !l.safety.allowsAuthorization() || windowCtx.Err() != nil {
+			return errLabAuthorization
+		}
+
+		return run(windowCtx)
+	}
+
+	err = backend.WithTrafficWindow(trafficCtx, lab.Namespace, p.info.TunnelGeneration, p.info.IPv4, uid, healthUntil,
+		guardedRun)
+
+	// The backend has closed its gate, or tried to. Under quarantine no tunnel cleanup starts.
+	if l.safety.hasLostOwnership() {
+		return errors.Join(errLabUncertain, err)
+	}
+
+	if l.safety.isClosed() {
+		return errors.Join(errLabUnavailable, err)
+	}
 
 	// Refused before anything was opened: the monitor goes first, the tunnel stays.
 	if errors.Is(err, ErrTrafficWindowTooLate) || errors.Is(err, ErrTrafficWindowBusy) {

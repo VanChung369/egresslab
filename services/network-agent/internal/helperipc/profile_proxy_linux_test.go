@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -448,5 +449,45 @@ func TestProfileProxyJoinGuard(t *testing.T) {
 
 	if !plane.withdraw(r) {
 		t.Fatal("the request was not queued")
+	}
+}
+
+// Plane creation is shared: with another profile's reader in, a divergent registry is only contained,
+// and the finalization waits for that reader.
+func TestProfileProxyDivergenceBesideReader(t *testing.T) {
+	f, _, _, lease := newTrafficWindowFixture(t)
+
+	state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
+	p := state.preparedLease
+	k := proxyKeeper{verifier: f.verifier, runtimeID: multiProbeTestRuntimeID, uid: 1001}
+	req := profileProxyRequest(t, f, profileProxyBinding(t, lease))
+
+	reader, ok := f.labs.tryLockProfileOperationMode(tunnelTestProfile, profileOperationMetadata)
+	if !ok {
+		t.Fatal("foreign reader refused")
+	}
+
+	var once sync.Once
+
+	release := func() { once.Do(reader) }
+	defer release()
+
+	f.labs.tunnelStates.dropForTest(f.lab.ProfileID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if got, err := f.labs.joinProxyPlane(ctx, req, k); got != nil || !errors.Is(err, errLabUncertain) {
+		t.Fatalf("a plane beside a divergent registry: %v", err)
+	}
+
+	if !f.labs.safety.hasPendingContainment() || state.preparedLease != p || state.proxyPlane.Load() != nil {
+		t.Fatal("plane creation finalized under a foreign reader")
+	}
+
+	release()
+
+	if f.labs.safety.hasPendingContainment() || state.preparedLease != nil {
+		t.Fatal("the last reader did not finalize")
 	}
 }

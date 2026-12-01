@@ -144,6 +144,11 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 		proofAllowed = l.generationProbes != nil && !state.candidateGenerationContradicted
 	}
 
+	// A containment may have begun since the check above, under another profile's shared lock.
+	if l.safety.isContained(lab.ProfileID) {
+		return errLabUncertain
+	}
+
 	if err := l.tunnels.CleanupStage(ctx, lab.Namespace); err != nil {
 		lab.State = LabFaulted
 		l.labs.set(lab.ProfileID, lab)

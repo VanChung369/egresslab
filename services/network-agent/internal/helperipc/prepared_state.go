@@ -33,7 +33,8 @@ func (l *LabLifecycle) preparedOwnerLocked(state *profileTunnelState, p *prepare
 // refusePreparedOwnerLocked answers preparedOwnerLocked's error. A lease that is not its attempt's
 // loses its authorization, and nothing new is created, but the attempt's cleanup and release stay
 // open: the registry still names the owner. An inconsistent registry names none, so every lab is
-// kept for recovery. The caller must hold l.mu.
+// kept for recovery: phase one of the containment here, the finalization by the last holder of l.mu.
+// The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) refusePreparedOwnerLocked(state *profileTunnelState, err error) error {
 	if errors.Is(err, errPreparedLeaseMismatch) {
 		l.safety.blockNewCreation()
@@ -42,12 +43,12 @@ func (l *LabLifecycle) refusePreparedOwnerLocked(state *profileTunnelState, err 
 		return errLabUncertain
 	}
 
-	return l.containPreparedOwnershipLocked()
+	return l.requestOwnershipContainmentLocked()
 }
 
 // containPreparedOwnershipLocked: the registry no longer tells which lab owns the kernel resources,
-// so the helper is quarantined, every lab is kept for recovery, and nothing is retired. The caller
-// must hold the exclusive l.mu.
+// so the helper is quarantined, every lab is kept for recovery, and nothing is retired. Only for
+// callers holding the exclusive l.mu; a shared one calls requestOwnershipContainmentLocked alone.
 func (l *LabLifecycle) containPreparedOwnershipLocked() error {
 	err := l.requestOwnershipContainmentLocked()
 	l.finalizeOwnershipContainmentLocked()

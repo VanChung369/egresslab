@@ -760,3 +760,23 @@ func TestProxyStreamWaitsForMonitor(t *testing.T) {
 
 	echoOnce(t, conn, "ping")
 }
+
+// A new plane, its windows and its stream need only the shared coordinator: another profile's reader
+// holds it throughout.
+func TestProxyStreamBesideForeignReader(t *testing.T) {
+	p := newProxyFixture(t, true)
+
+	release, ok := p.f.labs.tryLockProfileOperationMode(tunnelTestProfile, profileOperationMetadata)
+	if !ok {
+		t.Fatal("foreign reader refused")
+	}
+	defer release()
+
+	conn, ack, err := p.open(t, p.capability(t, testProxyDestination))
+	if err != nil || !ack.OK {
+		t.Fatalf("a foreign reader blocked a new plane: %+v %v", ack, err)
+	}
+	defer conn.Close()
+
+	echoOnce(t, conn, "beside a reader")
+}

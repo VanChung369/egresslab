@@ -71,8 +71,8 @@ func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
 }
 
 // authorizeProxyRequestLocked binds the consumed request to the keeper's own attempt and plane, the
-// prepared lease of this helper epoch and fresh monitoring health. The caller holds l.mu, inside a
-// traffic window.
+// prepared lease of this helper epoch and fresh monitoring health. The caller is inside the
+// profile's traffic window, holding l.mu's read lock with the profile's guard.
 func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, plane *proxyPlane, req Request,
 	k proxyKeeper) (netip.AddrPort, error) {
 	v := k.verifier
@@ -146,7 +146,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	var releaseOperation func()
 
 	tryLock := func() bool {
-		release, acquired := l.tryLockProfileOperation(intent.ProfileID)
+		release, acquired := l.tryLockProfileOperationMode(intent.ProfileID, profileOperationDataPlane)
 		if acquired {
 			releaseOperation = release
 		}
@@ -233,7 +233,8 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 }
 
 // joinProxyPlaneLocked finds the state by the request's profile and refuses any other binding before
-// it touches a plane. It returns the state the plane is stored in. The caller holds l.mu.
+// it touches a plane. It returns the state the plane is stored in. The caller holds l.mu's read lock
+// with the profile's guard.
 func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest, uid uint32) (*profileTunnelState,
 	*proxyPlane, bool, error) {
 	if r == nil || r.req.Intent == nil || uid == 0 || uid == ^uint32(0) {
@@ -251,7 +252,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 	intent := *r.req.Intent
 
 	if err := l.tunnelStates.validateLocked(); err != nil {
-		return nil, nil, false, l.containPreparedOwnershipLocked()
+		return nil, nil, false, l.requestOwnershipContainmentLocked()
 	}
 
 	state, exists := l.tunnelStates.getLocked(intent.ProfileID)

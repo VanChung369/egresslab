@@ -2225,6 +2225,83 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Shared traffic windows and proxy admission (Step 40.2.7C.1, 2026-12-01)
+
+**The controller's CI failure first.** CI failed on `db53937` at `TestServeEndpointRecoversAFault` (`incorrect recovery`): the recovery had succeeded, but with two `RevokeEgressLeaseV1` calls where the test required one.
+- The recovery asks again, by design, when a release finds the journal busy (`releaseAgain`), and the test reads the journal every 50 ms while it waits for the new hold.
+- The test now accepts 1 to `recoveryReleases` releases, each for the faulted reservation and each with a capability nonce of its own. Its other checks are unchanged.
+- No sign of a production fault.
+- The test passed 100 runs under `-race` on macOS, and the controller passed `go test -race ./...` and `go vet`.
+
+**Traffic windows and plane creation are now shared operations.** They take the profile's guard and the lifecycle lock's read side, in a new data-plane mode, so windows of different profiles overlap in the helper. The monitor and lease changes stay exclusive.
+- **Mode.** `profileOperationDataPlane` is shared like the metadata mode. Every shared mode checks for a pending containment again after taking the read lock, since one may have begun after the first check.
+- **Each window registers its context** (`traffic_safety.go`). A window can run without a plane, through the trusted `WithPreparedTrafficWindow`, so closing planes is not enough.
+  - The registration and the safety transitions share `safety.mu`: a window either registers before a shutdown or containment, which then cancels its context, or is refused.
+  - The contexts are cancelled outside the lock.
+  - Inside the backend's window, the caller's function runs only while authorization still holds.
+- **After the backend returns** (its gate closed, or tried to):
+  - with ownership lost, the window answers uncertain and starts no tunnel cleanup;
+  - after a shutdown, it answers unavailable and faults nothing;
+  - too late or busy is still busy;
+  - any other failure still faults and cleans up the tunnel.
+  - The kernel timeout, the gate's closing and the generation check are unchanged.
+- **Containment from shared callers is phase 1 only.** The registry check of a window, the owner check behind it (`refusePreparedOwnerLocked`), plane creation, and `failTunnelOwnershipLocked` now only request a containment. The last holder of the lock finalizes it. `containPreparedOwnershipLocked` stays for exclusive callers (the monitor). `Close` unlocks through `unlockExclusiveCoordinator`, so an ownership failure found during shutdown cleanup is finalized too.
+- **The window's lookup by reservation** takes the read lock and resolves membership only: the helper holds one tunnel at most, and the reservation is checked again under that profile's guard. Several tunnels will need a reservation index.
+- **The window no longer marks the lab registry settled**, since windows may now run at once. The monitor, which is still exclusive, still does.
+- **A late containment:**
+  - `faultMonitoredTunnelLocked` does nothing to the kernel with ownership lost;
+  - `clearTunnelLocked` checks containment again just before `CleanupStage`, since another profile's shared operation may have begun one since its first check.
+- **`ListLabs`** reads the labs under `safety.mu` (`snapshotWithSafety`), so a containment that began after its first check still answers busy. Lock order: safety, then the lab registry.
+- **What a shared window writes.** Only its own profile's state, under that profile's guard: its lab's state, its own attempt's authorization, its candidate generation's contradiction, and through a cleanup its registry membership and retirement records, each of which has its own lock. Other shared operations read only membership, immutable fields and atomic planes.
+- **Tests:**
+  - The guide's three (`shared_traffic_window_test.go`):
+    - `TestSharedTrafficWindowBesideReader`: a window under another profile's reader, and `ListLabs` from inside it;
+    - `TestSharedTrafficWindowContainment`: a containment cancels the open window, then finalizes with no cleanup and no proof;
+    - `TestTrafficSafetyRegistration`.
+  - Added:
+    - a released registration leaves nothing behind;
+    - `TestSharedTrafficWindowInterrupted`: a containment, a block or a shutdown inside an open window keeps the caller's function from running. Neither the containment nor the shutdown cleans up, and the shutdown faults nothing.
+    - `TestSharedContainmentWaitsForReaders`: a divergent registry (through the lookup, or in a keeper's window), a missing lab, and a window failure whose cleanup finds the registry untrusted. Each answers uncertain with no cleanup and leaves the finalization to the last reader.
+    - `TestCloseFinalizesOwnershipFailure`;
+    - `TestCleanupStopsAtContainment`: a containment begun during a delete's generation read stops it before `CleanupStage`;
+    - `TestSnapshotRefusesPendingContainment`;
+    - Linux:
+      - `TestProxyStreamBesideForeignReader`: a new plane, its windows and a stream echo work while another profile holds a reader;
+      - `TestProfileProxyDivergenceBesideReader`: plane creation with a divergent registry, beside a reader, only contains.
+- **Mutations, 22: 19 caught, 3 left.**
+  - Caught:
+    - the registration ignoring safety, or keeping a released window;
+    - shutdown or containment keeping the windows;
+    - the data-plane mode, the window, the lookup or plane creation (Linux) taken exclusively;
+    - an unregistered window;
+    - an unguarded run;
+    - a window faulting after shutdown;
+    - finalizing from a shared caller (the window's registry check, the lookup, the refused owner, the ownership failure, plane creation on Linux);
+    - `Close` not finalizing;
+    - `ListLabs` ignoring a pending containment;
+    - the cleanup ignoring a late containment.
+  - Left:
+    - the pending check after the read lock, which matters only inside a race window;
+    - the window's own check of lost ownership, and `faultMonitoredTunnelLocked`'s. Each is equivalent while the other remains, and `cleanupStateLocked` stops a contained cleanup as well.
+  - The first round left 8 alive on macOS and one on Linux. Six of them led to the added tests.
+- **Runs:**
+  - macOS (Go 1.26.11):
+    - the new tests 100 runs under `-race`;
+    - the guide's set (`TestProfile|TestLifecycleContainment|TestTrafficWindow|TestProxyStream|TestEgressMonitor`) 10 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows, and for the controller;
+    - `git diff --check`.
+  - Linux, in `egresslab` (Go 1.26.11):
+    - `go vet ./...` and `go test -race ./...`;
+    - the new tests 50 runs and the probe tests 30 runs under `-race`;
+    - the guide's set 10 runs under `-race`;
+    - the two Linux-only mutants, both caught.
+- **A flaky test of Step 40.2.6B, fixed.**
+  - One Linux run failed `TestManagedConcurrentProbes` with `WALL_CLOCK_STEPPED`.
+  - The `egresslab` instance's wall clock is stepped often: `systemd-resolved` logged "Clock change detected" dozens to hundreds of times an hour, apparently from Lima's guest agent keeping time.
+  - The probe was right to refuse that evidence. The test used the real clock, so it now uses a wall time derived from the monotonic clock (`newConcurrentProbeFixture`), which no step moves.
+  - The concurrent probe, cleanup and root-link tests that share the fixture then passed 30 runs under `-race` in the instance.
+
 ### Concurrent-safe global containment (Step 40.2.7B, 2026-12-01)
 
 Containment cleared every profile's authorization at once. That is safe only while every caller holds the exclusive lifecycle lock: once traffic windows take the shared lock, one profile would drop a prepared lease another one is reading. Containment now has two phases.

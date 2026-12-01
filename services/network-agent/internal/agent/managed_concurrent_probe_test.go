@@ -76,7 +76,12 @@ func newConcurrentProbeFixture(t *testing.T, probed ...string) (*registryFixture
 
 	concurrentProbeFirewall(t, f, windows, gates)
 
-	f.b.multiProbe = &managedMultiProbeConfig{identPin: sources[1].destination}
+	// Wall time from the monotonic clock: a host stepping the VM's clock must not decide a test.
+	base := time.Now()
+	f.b.multiProbe = &managedMultiProbeConfig{identPin: sources[1].destination, clock: func() (time.Time, time.Duration) {
+		elapsed := time.Since(base)
+		return base.Add(elapsed), elapsed
+	}}
 
 	return f, windows, gates
 }

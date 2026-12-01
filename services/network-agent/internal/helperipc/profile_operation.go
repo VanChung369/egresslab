@@ -6,6 +6,7 @@ const (
 	profileOperationExclusive profileOperationMode = iota
 	profileOperationMetadata
 	profileOperationVerify
+	profileOperationDataPlane // traffic windows and plane creation
 )
 
 // Operations stay exclusive until their containment and admission paths are migrated.
@@ -30,13 +31,23 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 	}
 
 	switch mode {
-	case profileOperationMetadata, profileOperationVerify:
+	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane:
 		if !l.mu.TryRLock() {
 			guard.release()
 			return nil, false
 		}
 
-		shared := mode == profileOperationMetadata
+		// A containment may have begun after the check above.
+		if l.safety.hasPendingContainment() {
+			l.mu.RUnlock()
+			guard.release()
+
+			l.tryFinalizeOwnershipContainment()
+
+			return nil, false
+		}
+
+		shared := mode != profileOperationVerify
 
 		if mode == profileOperationVerify {
 			// A configured tunnel's verification can fault, clean up and contain: exclusive.

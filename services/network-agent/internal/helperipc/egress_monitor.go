@@ -148,6 +148,10 @@ func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state
 // faultMonitoredTunnelLocked faults the lab and removes its tunnel. Only a confirmed cleanup retires
 // the generation; the durable hold stays with the controller. The caller must hold l.mu.
 func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) error {
+	if l.safety.hasLostOwnership() {
+		return errors.Join(errLabUncertain, cause)
+	}
+
 	lab.State = LabFaulted
 	l.labs.set(lab.ProfileID, lab)
 

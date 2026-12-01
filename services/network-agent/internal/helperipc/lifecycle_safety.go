@@ -14,6 +14,9 @@ type lifecycleSafety struct {
 	// restart. Sticky; containmentPending clears once the exclusive finalization ran.
 	ownershipLost      bool
 	containmentPending bool
+
+	// Running traffic windows, cancelled by a shutdown or a containment.
+	activeWindows map[*activeTrafficWindow]struct{}
 }
 
 func (s *lifecycleSafety) isClosed() bool {
@@ -39,9 +42,15 @@ func (s *lifecycleSafety) allowsAuthorization() bool {
 
 func (s *lifecycleSafety) beginShutdown() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	s.closed = true
+
+	windows := s.activeWindows
+	s.activeWindows = nil
+
+	s.mu.Unlock()
+
+	cancelTrafficWindows(windows)
 }
 
 func (s *lifecycleSafety) blockNewCreation() {
@@ -76,15 +85,22 @@ func (s *lifecycleSafety) isContained(profileID string) bool {
 
 func (s *lifecycleSafety) beginOwnershipContainment() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.ownershipLost {
+		s.mu.Unlock()
 		return
 	}
 
 	s.blocked = true
 	s.ownershipLost = true
 	s.containmentPending = true
+
+	windows := s.activeWindows
+	s.activeWindows = nil
+
+	s.mu.Unlock()
+
+	cancelTrafficWindows(windows)
 }
 
 func (s *lifecycleSafety) hasLostOwnership() bool {
