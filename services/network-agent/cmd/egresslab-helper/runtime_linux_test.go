@@ -110,6 +110,35 @@ func TestTunnelBackendOffersMonitorOverlay(t *testing.T) {
 	}
 }
 
+// Only the agent's refusals before any kernel change reach the helper as untouched.
+func TestAdaptConnectError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want error
+	}{
+		{fmt.Errorf("vault: %w", agent.ErrWGStageNotFound), helperipc.ErrStageNotFound},
+		{fmt.Errorf("%w: %w", agent.ErrManagedUnderlayUnavailable, agent.ErrEndpointResolution), helperipc.ErrUnderlayUnavailable},
+		{fmt.Errorf("%w: %w", agent.ErrManagedUnderlayUnavailable, agent.ErrManagedUnderlayMTU), helperipc.ErrUnderlayUnavailable},
+	} {
+		if err := adaptConnectError(tc.err); !errors.Is(err, tc.want) || !errors.Is(err, tc.err) {
+			t.Fatalf("%v adapted as %v", tc.err, err)
+		}
+	}
+
+	// Only the wrapper counts: the agent adds it where nothing has changed yet.
+	for _, err := range []error{agent.ErrEndpointResolution, agent.ErrManagedUnderlayMTU, agent.ErrManagedTunnelUncertain,
+		errors.New("link add failed")} {
+		if adapted := adaptConnectError(err); errors.Is(adapted, helperipc.ErrUnderlayUnavailable) ||
+			errors.Is(adapted, helperipc.ErrStageNotFound) {
+			t.Fatalf("%v adapted as untouched", err)
+		}
+	}
+
+	if adaptConnectError(nil) != nil {
+		t.Fatal("nil became an error")
+	}
+}
+
 // Only the agent's source without an answer, with the tunnel unchanged, reaches the helper as one.
 func TestAdaptProbeError(t *testing.T) {
 	soft := fmt.Errorf("source ident_me: %w", agent.ErrManagedProbeSourceUnavailable)

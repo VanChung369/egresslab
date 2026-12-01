@@ -267,6 +267,28 @@ func TestStaleStageLeavesLabSealed(t *testing.T) {
 	}
 }
 
+func TestUnavailableUnderlayLeavesLabSealed(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.tunnels.connectErr = fmt.Errorf("%w: route lookup failed", ErrUnderlayUnavailable)
+
+	_, err := f.execute(f.connectRequest())
+	if labCode(err) != CodeUnderlayUnavailable {
+		t.Fatalf("unavailable underlay: %v", err)
+	}
+
+	r := &f.labs.tunnelStates
+	if len(r.byProfile) != 0 || r.published.Load() != nil || f.labs.labs.peek(f.lab.ProfileID).State != LabSealed ||
+		f.labs.safety.creationBlocked() {
+		t.Fatal("an untouched connect faulted the lab, kept its slot or blocked the helper")
+	}
+
+	f.tunnels.connectErr = nil
+
+	if lab, err := f.execute(f.connectRequest()); err != nil || lab.State != LabTunnelConfigured {
+		t.Fatalf("connect once the underlay is back: %+v %v", lab, err)
+	}
+}
+
 func TestTunnelCleanupFailureBlocksDelete(t *testing.T) {
 	f := newTunnelFixture(t)
 

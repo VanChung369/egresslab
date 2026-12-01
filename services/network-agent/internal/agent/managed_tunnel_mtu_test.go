@@ -122,7 +122,7 @@ func TestManagedTunnelMTURefusals(t *testing.T) {
 				tt.fail, tt.route, tt.devices, tt.linkAs
 
 			err := b.connectConfig(context.Background(), vpnTestNS, vpnTestConfig(t, withoutMTU))
-			if !errors.Is(err, ErrManagedUnderlayMTU) {
+			if !errors.Is(err, ErrManagedUnderlayMTU) || !errors.Is(err, ErrManagedUnderlayUnavailable) {
 				t.Fatalf("connect: %v", err)
 			}
 
@@ -131,6 +131,21 @@ func TestManagedTunnelMTURefusals(t *testing.T) {
 					kernel.mutations, kernel.tableCreates, b.tunnels[vpnTestNS] != nil)
 			}
 		})
+	}
+}
+
+// A failure after a kernel change never reads as untouched, even after the underlay lookup ran.
+func TestManagedTunnelLaterFailureIsNotUnderlay(t *testing.T) {
+	b, kernel := newManagedTunnelFixture(t)
+	kernel.failAdd = true
+
+	err := b.connectConfig(context.Background(), vpnTestNS, vpnTestConfig(t, withoutMTU))
+	if !errors.Is(err, ErrManagedTunnelUncertain) || errors.Is(err, ErrManagedUnderlayUnavailable) {
+		t.Fatalf("connect: %v", err)
+	}
+
+	if len(kernel.underlayLookups) != 1 {
+		t.Fatalf("underlay lookups: %d", len(kernel.underlayLookups))
 	}
 }
 

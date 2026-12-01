@@ -2226,6 +2226,33 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Untouched connect refusals: `UNDERLAY_UNAVAILABLE` (2026-12-01)
+
+The tunnel MTU fix (`e1933a3`) left one regression open. A connect whose route lookup failed answered `STATE_UNCERTAIN` and faulted the lab, and the controller's recovery stopped there for good. A failed endpoint resolution was handled the same way. Both come before any kernel change.
+
+- **Agent:** `connectConfigLocked` wraps those two failures, and only them, in `ErrManagedUnderlayUnavailable`:
+  - endpoint resolution (`ErrEndpointResolution`);
+  - the derived MTU (`ErrManagedUnderlayMTU`).
+- **Helper:**
+  - The runtime's adapter (`adaptConnectError`, newly split out so it can be tested) maps that mark to `helperipc.ErrUnderlayUnavailable`. An unmarked endpoint or MTU error is not mapped.
+  - `connectTunnelLocked` treats it like `ErrStageNotFound`: the attempt is retired and the lab goes back to `sealed`.
+  - It answers the new code `UNDERLAY_UNAVAILABLE`. A failed retirement still answers `STATE_UNCERTAIN`.
+  - The capability is consumed, as it is for a stale stage.
+- **Controller:** `labruntime` knows the code, so it is no longer read as `INTERNAL`. `recoveryTerminal` leaves it out, so the recovery drops the attempt's lab, waits its backoff and makes the next attempt.
+- **Mixed versions:**
+  - an older controller reads the code as `INTERNAL`, which is not terminal either;
+  - an older helper still answers `STATE_UNCERTAIN`.
+- **Tests:**
+  - Agent: a failed lookup and a failed MTU derivation carry the mark. A link-add failure after the lookup does not (`TestManagedTunnelLaterFailureIsNotUnderlay`).
+  - Helper:
+    - `TestAdaptConnectError` (Linux): the mark maps, and plain endpoint, MTU or uncertain errors do not;
+    - `TestUnavailableUnderlayLeavesLabSealed`: the code, a sealed lab, a free slot, no block, then a connect that succeeds;
+    - the IPC test reads the code through the client.
+  - Controller:
+    - `TestServeEndpointRecoveryRetriesAnUnavailableUnderlay`: the first attempt's connect is refused; its lab is deleted and the second attempt reserves;
+    - `TestDecodeFailure` keeps the code.
+- **Mutations:** U1–U10, listed below with their results.
+
 ### Topology admission and teardown priority (Step 44B, 2026-12-01)
 
 With several tunnel slots, create, connect, disconnect and delete took `LabLifecycle.mu` with `TryLock`. They answered `LAB_BUSY` whenever any profile held it shared, so overlapping checks, probes and windows could keep them out indefinitely (an open item from Step 42). The controller side is Step 44A.

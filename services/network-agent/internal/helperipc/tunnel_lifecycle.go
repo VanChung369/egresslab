@@ -14,7 +14,7 @@ const (
 )
 
 // TunnelBackend deliberately exposes no probe, proxy, command or raw configuration.
-// ConnectStage wraps ErrStageNotFound only when it touched nothing.
+// ConnectStage wraps ErrStageNotFound or ErrUnderlayUnavailable only when it touched nothing.
 type TunnelBackend interface {
 	ConnectStage(ctx context.Context, profileID, namespace, stageID string) error
 	VerifyConfigured(ctx context.Context, namespace string) error
@@ -80,8 +80,9 @@ func (l *LabLifecycle) connectTunnelLocked(
 	l.labs.set(lab.ProfileID, lab)
 
 	if err := l.tunnels.ConnectStage(ctx, lab.ProfileID, lab.Namespace, intent.StageID); err != nil {
-		// The vault refused the stage before anything ran: the lab is untouched.
-		if errors.Is(err, ErrStageNotFound) {
+		// The vault refused the stage, or the backend the underlay, before anything ran: the lab is
+		// untouched.
+		if errors.Is(err, ErrStageNotFound) || errors.Is(err, ErrUnderlayUnavailable) {
 			if retireErr := l.tunnelStates.retireLocked(lab, state); retireErr != nil {
 				return LabInfo{}, errors.Join(errLabUncertain, err, retireErr)
 			}

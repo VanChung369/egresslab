@@ -15,6 +15,10 @@ const OpStageInfo = "StageInfo"
 var (
 	ErrStageNotFound = errors.New("WireGuard stage not found")
 	stageInfoPattern = regexp.MustCompile(`^wgstage_[0-9a-f]{32}$`)
+
+	// ErrUnderlayUnavailable: the TunnelBackend refused a connect before any kernel change, because
+	// the endpoint or the route to it is unavailable. Like ErrStageNotFound, the lab stays sealed.
+	ErrUnderlayUnavailable = errors.New("tunnel underlay unavailable")
 )
 
 type StageInfo struct {

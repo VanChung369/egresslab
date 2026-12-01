@@ -724,6 +724,7 @@ func TestDecodeFailure(t *testing.T) {
 		ok   bool
 	}{
 		"coded refusal":         {failure(CodeLabBusy, "busy"), CodeLabBusy, true},
+		"underlay unavailable":  {failure(CodeUnderlayUnavailable, "no route"), CodeUnderlayUnavailable, true},
 		"unknown code":          {failure("NEW_CODE", "x"), CodeInternal, true},
 		"whitespace message":    {failure(CodeLabBusy, " \n\t"), CodeLabBusy, true},
 		"control characters":    {failure(CodeLabBusy, "\x1b[2J"), CodeLabBusy, true},

@@ -88,6 +88,13 @@ func TestTunnelIPCCodes(t *testing.T) {
 	if _, err := ConnectTunnel(ctx, socket, f.lab.ProfileID, f.lab.Namespace, tunnelTestStage, *req.Capability); ErrorCode(err) != CodeStageNotFound {
 		t.Fatalf("stale stage: %v", err)
 	}
+
+	f.tunnels.connectErr = errors.Join(ErrUnderlayUnavailable, errors.New("no route"))
+
+	req = f.connectRequest()
+	if _, err := ConnectTunnel(ctx, socket, f.lab.ProfileID, f.lab.Namespace, tunnelTestStage, *req.Capability); ErrorCode(err) != CodeUnderlayUnavailable {
+		t.Fatalf("unavailable underlay: %v", err)
+	}
 }
 
 func TestTunnelOperationsDisabledWithoutBackend(t *testing.T) {

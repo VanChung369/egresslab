@@ -104,9 +104,10 @@ func classifyLabError(err error) error {
 	return fmt.Errorf("%w: %w", sentinel, err)
 }
 
-// tunnelBackend reports a stage the vault refused as helperipc.ErrStageNotFound. The vault refuses
-// before anything runs, so the lifecycle can leave the lab sealed. Other errors are not
-// classified: after a failed connect the lab is faulted whatever the cause.
+// tunnelBackend reports a stage the vault refused as helperipc.ErrStageNotFound, and an endpoint
+// or route the backend found unavailable as helperipc.ErrUnderlayUnavailable. Both come before
+// anything runs, so the lifecycle can leave the lab sealed. Other errors are not classified: after
+// such a failed connect the lab is faulted whatever the cause.
 type tunnelBackend struct{ *agent.ManagedTunnelBackend }
 
 // MultiProbePolicyPin is promoted from the embedded backend.
@@ -243,9 +244,16 @@ func (b tunnelBackend) WithTrafficWindow(
 }
 
 func (b tunnelBackend) ConnectStage(ctx context.Context, profileID, namespace, stageID string) error {
-	err := b.ManagedTunnelBackend.ConnectStage(ctx, profileID, namespace, stageID)
+	return adaptConnectError(b.ManagedTunnelBackend.ConnectStage(ctx, profileID, namespace, stageID))
+}
+
+func adaptConnectError(err error) error {
 	if errors.Is(err, agent.ErrWGStageNotFound) {
 		return fmt.Errorf("%w: %w", helperipc.ErrStageNotFound, err)
+	}
+
+	if errors.Is(err, agent.ErrManagedUnderlayUnavailable) {
+		return fmt.Errorf("%w: %w", helperipc.ErrUnderlayUnavailable, err)
 	}
 
 	return err

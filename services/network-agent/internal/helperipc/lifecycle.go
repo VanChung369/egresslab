@@ -66,6 +66,8 @@ func labCode(err error) string {
 		return CodeInvalidRequest
 	case errors.Is(err, ErrStageNotFound):
 		return CodeStageNotFound
+	case errors.Is(err, ErrUnderlayUnavailable):
+		return CodeUnderlayUnavailable
 	case errors.Is(err, errEvidenceUnavailable):
 		return CodeEvidenceUnavailable
 	case errors.Is(err, errLabUnavailable):
@@ -88,6 +90,7 @@ var labMessages = map[string]string{
 	CodeLabBusy:             "another lab operation is in progress, or a managed tunnel holds the only tunnel slot",
 	CodeLabNotFound:         "no lab for this profile",
 	CodeStageNotFound:       "WireGuard stage not found; read stage-info and sign again",
+	CodeUnderlayUnavailable: "VPN endpoint or the route to it unavailable; nothing was changed, try again",
 	CodeEvidenceUnavailable: "no matching fresh verified egress evidence",
 	CodeOwnershipMismatch:   "lab ownership mismatch",
 	CodeLabExists:           "profile already owns a lab",

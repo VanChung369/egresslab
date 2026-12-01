@@ -598,6 +598,7 @@ Every refusal carries a `code`. Clients act on it; the message is for people. On
 | `KERNEL_INCOMPATIBLE` | new namespaces would get extra devices |
 | `STATE_UNCERTAIN` | a create, tunnel connect or cleanup may have left kernel state behind; delete the lab, or check recovery before restarting the helper, which loses the egress retirement records (a revocation's answer says to keep it running) |
 | `STAGE_NOT_FOUND` | the vault holds no such stage for the profile (`StageInfo`, `ConnectTunnel`); the lab is untouched |
+| `UNDERLAY_UNAVAILABLE` | `ConnectTunnel` only: the endpoint did not resolve to an acceptable address, or the route lookup for the derived MTU failed; nothing was changed, the lab stays sealed, try again with a new capability |
 | `EVIDENCE_UNAVAILABLE` | no fresh, unconsumed V2 evidence matches the reservation (none, expired or already consumed); since Step 36 also a multi-source probe whose source gave no answer, with the lab left configured: approve a new attempt |
 | `INTERNAL` | anything else; details are in the helper log |
 
@@ -834,11 +835,16 @@ sealed topology, and `DeleteLab` removes the tunnel before the namespace. In hel
 - A stage the vault does not hold (replaced, revoked, another profile's) gets `STAGE_NOT_FOUND`;
   the vault refuses before anything runs, so the lab stays sealed. Read `stage-info` and sign
   again.
+- Since 2026-12-01, an endpoint or route the backend finds unavailable gets
+  `UNDERLAY_UNAVAILABLE`, and the lab stays sealed too. That is a hostname that does not resolve to
+  an acceptable address, or a route lookup for the derived MTU that fails or gives under 576 (step
+  7 below). Both come before any kernel change, and the agent marks them so
+  (`ErrManagedUnderlayUnavailable`); the helper maps only that mark. The capability is consumed, so
+  sign again; the controller's recovery treats it as a failed attempt, not a terminal one.
 - Any other failed connect leaves the lab `faulted` and the slot held, even after a clean
   rollback (`STATE_UNCERTAIN`). That includes a stage with `vpn_lab_compatible=false` (an IPv6
-  endpoint or a reserved domain, for example), so check `stage-info` before signing, and a
-  hostname that does not resolve to an acceptable address. `Disconnect` then releases the tunnel
-  and answers `faulted`; only `DeleteLab` clears the lab.
+  endpoint or a reserved domain, for example), so check `stage-info` before signing. `Disconnect`
+  then releases the tunnel and answers `faulted`; only `DeleteLab` clears the lab.
 - A failed `VerifyLab` faults the lab and removes the tunnel at once.
 - When removing a tunnel fails (on `Disconnect`, `DeleteLab`, a failed verify or shutdown), the
   lab, its namespace and the slot stay; nothing is deleted around a tunnel whose removal is
@@ -883,13 +889,15 @@ no capability itself, so it must never be wired to the HTTP agent.
 6. No `egwg*` link and no managed alias exists in the VM namespace, not even the stuck link of a
    tracked tunnel.
 7. A DNS name is resolved once and one IPv4 address is pinned (see "Endpoint resolution"). A
-   failed or refused lookup stops here, before any kernel change. Then a random link name is
+   failed or refused lookup stops here, before any kernel change (`UNDERLAY_UNAVAILABLE`, the lab
+   sealed). Then a random link name is
    drawn; the fwmark derived from it must be free (see "Tunnel registry"). Without an MTU in the
    config, the tunnel's is derived as wg-quick does. The root route to the pinned endpoint is
    looked up as WireGuard's own socket routes:
    `ip -4 -json route get <endpoint> mark <fwmark> ipproto udp dport <port> uid 0`. The tunnel's
    MTU is that route's device MTU, or the route's own `mtu` metric if lower, less 80, and at most
-   1420. An unreadable lookup, or a result under 576, stops here (`ErrManagedUnderlayMTU`). With
+   1420. An unreadable lookup, or a result under 576, stops here (`ErrManagedUnderlayMTU`, also
+   `UNDERLAY_UNAVAILABLE` with the lab sealed). With
    1420 over a smaller underlay, a full-size packet no longer fits once encrypted and must be
    fragmented. On WSL2 at MTU 1360, every such packet was lost while small ones passed. The value
    is read once and from the first hop only. The lab firewall drops ICMP "fragmentation needed",

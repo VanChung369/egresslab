@@ -17,6 +17,11 @@ const (
 
 var ErrEndpointResolution = errors.New("WireGuard endpoint resolution failed")
 
+// ErrManagedUnderlayUnavailable wraps a connect refused before any kernel change because the
+// endpoint, or the route to it, is unavailable (ErrEndpointResolution, ErrManagedUnderlayMTU).
+// Nothing is left to clean up, and a later connect may succeed.
+var ErrManagedUnderlayUnavailable = errors.New("managed tunnel underlay unavailable")
+
 type endpointLookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
 // newEndpointLookup uses the Linux runtime's own resolver configuration; no DNS server is

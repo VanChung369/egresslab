@@ -763,7 +763,7 @@ func TestManagedTunnelLookupFailureBeforeMutation(t *testing.T) {
 			b.lookupEndpoint = lookup
 
 			err := b.connectConfig(context.Background(), vpnTestNS, mustParse(t, demoConfig()))
-			if !errors.Is(err, ErrEndpointResolution) {
+			if !errors.Is(err, ErrEndpointResolution) || !errors.Is(err, ErrManagedUnderlayUnavailable) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 

@@ -185,7 +185,7 @@ func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespac
 	// The pinned address serves the underlay, the peer and the expected peer state; VerifyLab never
 	// resolves again.
 	if plan.endpoint, err = resolveManagedEndpoint(ctx, cfg.endpointHost, cfg.endpointPort, b.lookupEndpoint); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrManagedUnderlayUnavailable, err)
 	}
 
 	link, mark, err := b.allocateLinkLocked()
@@ -195,7 +195,7 @@ func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespac
 
 	if cfg.mtu == 0 {
 		if network.mtu, err = b.managedTunnelMTULocked(ctx, plan.endpoint, mark); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", ErrManagedUnderlayUnavailable, err)
 		}
 	}
 

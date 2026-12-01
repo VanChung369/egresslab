@@ -430,6 +430,39 @@ func TestServeEndpointRecoveryConfirmsTheRelease(t *testing.T) {
 
 // An uncertain outcome during an attempt stops the endpoint at once, whatever attempts are left, and
 // leaves the lab for an operator.
+// An unavailable underlay changed nothing on the helper: the attempt drops its lab, and the next one
+// goes ahead.
+func TestServeEndpointRecoveryRetriesAnUnavailableUnderlay(t *testing.T) {
+	var created int
+
+	calls := make(map[string]int)
+
+	e, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 2}, func(rt *fakeRuntime) {
+		created = len(rt.created)
+		rt.tunnelErr = labruntime.Errorf(labruntime.CodeUnderlayUnavailable, "no route to the endpoint")
+
+		rt.onRecord = func(op string) {
+			calls[op]++
+
+			if op == "ConnectTunnel" && calls[op] == 2 {
+				rt.tunnelErr = nil
+			}
+		}
+	})
+
+	waitForNewHoldWhileServing(t, e.harness, running)
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The faulted lab, then the first attempt's.
+	if calls["ConnectTunnel"] != 2 || calls["DeleteLab"] != 2 || len(e.rt.created) != created+2 ||
+		e.rt.labs[e.profile.ID] != labNS {
+		t.Fatalf("calls %v, creates %d", calls, len(e.rt.created)-created)
+	}
+}
+
 func TestServeEndpointRecoveryStopsWhenUncertain(t *testing.T) {
 	var created int
 
