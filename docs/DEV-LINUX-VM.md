@@ -2226,6 +2226,80 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Real four-tunnel run (Step 46C.4B, 2026-12-02): not passed
+
+Four tunnels came up and were reserved at four different addresses, but two of them stopped carrying traffic within two minutes, before the smoke test could start. The smoke test was never run.
+
+- **Setup:**
+  - build `2404f88` (helper `96e4e930`), installed in `egresslab` with no hold and the helper stopped;
+  - `/etc/egresslab/helper-auth.pub` matched the controller key and was left as it was.
+  - **Profiles and configs:**
+    - P1 = `profile_98e0aaeb5ef3564c` (CA-FREE-29, endpoint on 1080);
+    - P2 = `profile_3b12e9450758a345` (JP-FREE-25, 1081);
+    - P3 = `profile_8ac0406712275d35` (MX-FREE-17, endpoint `proxy_ba8e8a7cdcaf0f93` on 1082);
+    - P4 = `profile_25e63e05bc074f5d` (NL-FREE-126, endpoint `proxy_832bac8b52f9ade3` on 1083).
+    - P3 and P4 and their endpoints were created through the controller API, with the user's approval.
+    - The four configs are Proton VPN Free, each with its own client key, peer and endpoint (compared by hash only).
+  - Staging used the guide's `stage_config`, piping each config straight into `import.conf` with no copy elsewhere in the VM. The helper ran with `-experimental-tunnel-slots 4` and logged "maximum 4 tunnels".
+- **Provisioning, one profile at a time:** create, connect, probe, reserve. Every profile's first probe answered `EVIDENCE_UNAVAILABLE` (`cloudflare_trace`, `HTTPS_NO_ANSWER`); the second passed. Then:
+  - 4 labs `tunnel_configured`;
+  - 4 holds at 4 different addresses, one runtime and helper epoch, 4 namespaces and 4 generations;
+  - 4 namespaces and 4 underlay tables.
+- **The faults:**
+  - P3 connected at 15:23:37 and P4 at 15:23:55.
+  - P1 was last healthy at 15:23:36, and failed its next check at 15:23:58 (`ident_me`, then `cloudflare_trace`, no answer). That window contains both connects. Its health ran out and the lab was faulted at 15:24:33.
+  - P2 was last healthy at 15:23:54, and failed its next check at 15:24:16. That window starts with P4's connect. It was faulted at 15:24:53 ("monitor health expired").
+  - P3 and P4 stayed healthy until the teardown, and no fault crossed to them.
+  - Each faulted lab lost its underlay table and kept its namespace; its hold stayed until it was released.
+  - The VM was idle: load 0.03 on 2 CPUs, 1.6 GB of RAM free.
+- **The one agreed retry:**
+  - Both faulted holds were released (`generation_retired: true`).
+  - The first `delete-lab` of each answered `LAB_BUSY` ("another profile's monitor check must run first"); a second command about 20 s later deleted both at once.
+  - P1 and P2 were created and connected again. Neither got evidence: four probes each over about a minute, all with no answer from `cloudflare_trace`.
+  - P3 and P4 stayed healthy throughout.
+- **Root namespace, with all four connected:** four underlay tables, each with its own fwmark and accepting only its own peer's address on UDP 51820. There were no extra rules or routes, and no shared state between the tunnels was visible.
+- **Cause: not determined.** What the evidence shows is narrower: CA-29 and JP-25 went silent from about when the third and fourth tunnels came up, and could not connect again while MX-17 and NL-126 were up. In the retry, P1 and P2 were the newest and still failed, so this is not simply "a new connection pushes out the oldest". Two explanations were open:
+  - the provider's limit on simultaneous connections (the user confirmed that all four configs come from one Proton Free account; what that plan allows is not known);
+  - something about those two configs, keys or servers.
+  - Two tunnels ran together in Step 45B.2, with CA-29 and JP-25.
+- **The check that tells them apart (same day, with the user's approval):** CA-29 alone, with the helper at its default single slot. It started about 7 minutes after the four-tunnel helper had stopped (15:28:58).
+  - Create and connect worked (`tunnel_configured`). That state only means the interface was configured; whether a handshake took place was not observed.
+  - Seven probes from 15:36:30 to 15:37:47 all answered `EVIDENCE_UNAVAILABLE`, each with no answer from `cloudflare_trace`.
+  - The lab was deleted (no hold had been made), and the helper was stopped.
+  - **Result:**
+    - Other tunnels running in this runtime are not what keeps CA-29 silent.
+    - A fault in the config itself is unlikely: the same stage was healthy in this run until 15:23:36, and it passed Steps 45B.2 and 45C.1 earlier that day.
+    - What remains is something that changed around 15:23:36–15:23:58: the server, the provider no longer accepting that key, or the provider still counting connections. The account limit stays possible as the trigger of such a block.
+    - These cannot be told apart from here. JP-25 was not tried alone.
+- **Teardown:** P3's and P4's holds were released (`generation_retired: true`), then all four labs were deleted, each on its first attempt. With `list-reservations` empty, the helper was stopped with SIGTERM.
+  - Left behind:
+    - no namespace or `egresslab` table;
+    - no runtime process, `/dev/shm` entry, `import.conf` or controller process.
+  - After the CA-29 check, with the helper stopped, all four stages were revoked; `wg-vault.json` has no entries.
+  - Afterwards, at the user's request:
+    - all four configs were deleted from the Mac, so the next run needs new keys;
+    - P1 and P2 and their endpoints were deleted through the controller API.
+    - P3 and P4 remain. So do the runtime bindings of P1 and P2: `unbind-profile` needs a running helper.
+- **Two new keys, same day (16:00):** the user downloaded new configs: CA-FREE-29 (the same server, with a new key) and JP-FREE-20 (a different server from JP-25).
+  - **Profiles reused:** CA went into P3 and JP into P4, with endpoints 1082 and 1083. The profile names still say MX and NL.
+  - **Staging:** both staged with `vpn_lab_compatible: true`. The CA config also carries an IPv6 address and DNS server, and it staged and ran without changes.
+  - **Helper:** started with `-experimental-tunnel-slots 2` ("maximum 2 tunnels").
+  - **CA alone first:**
+    - its first probe answered `EVIDENCE_UNAVAILABLE` and the second passed, then it reserved;
+    - it was healthy at every monitor check for 2 minutes.
+  - **Then JP:** it reserved the same way, at a different address. Both stayed healthy for 3 minutes after JP's connect.
+  - **Smoke test:** `dual-tunnel-smoke.py --rounds 20`, with both endpoints and no `-recover`, passed.
+    - Each tunnel matched 20 of 20, the requests overlapped, and the reservations stayed unchanged.
+    - Latency: CA had a median of 2.5 s and a maximum of 12.3 s, with 8 requests over 5 s. JP had a median of 1.0 s and a maximum of 6.3 s.
+  - The helper logged 43 healthy monitor checks and no fault.
+  - **Teardown:** both releases returned `generation_retired: true`, both labs were deleted on the first attempt, there were 0 holds, and the helper was stopped. No namespace, `egresslab` table, `/dev/shm` entry or `import.conf` was left. **The two new stages remain in the vault.**
+  - **What this shows:** the same CA-29 server works with a new key, so the old CA-29 key was no longer accepted. Why it stopped being accepted, and when, the evidence cannot say. The provider's limit on simultaneous connections remains a likely trigger.
+- **Current limit (the user's decision, 2026-12-02):** with the Proton VPN Free account now in use, only two tunnels are run at the same time.
+  - Two have worked every time: Steps 45B.2 and 45C.1, and the new keys above.
+  - With four, two of the keys stopped being accepted.
+  - Real runs therefore stay at two tunnels. Steps 46C.4B and 46C.4C wait for configs that allow four or eight connections, from a paid plan or from several accounts.
+- **Next:** four configs that can run at the same time, as above. Then repeat the step.
+
 ### Scalable smoke harness (Step 46C.4A, 2026-12-02)
 
 One and two tunnels have run for real; four and eight only with fake tunnels. `scripts/soak/multi-tunnel-smoke.py` is the harness for the real runs (Step 46C.4B with four, then Step 46C.4C with eight once four passes). Nothing was run against real tunnels in this step.
