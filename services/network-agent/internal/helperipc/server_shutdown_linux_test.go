@@ -43,8 +43,10 @@ func TestPendingReadCanceledOnShutdown(t *testing.T) {
 
 			slots := newConnectionSlots(1, 1, 1)
 
-			releasePending, admitted := slots.tryPending()
-			if !admitted {
+			pool := newPendingReadPool(slots)
+
+			pending := pool.admit(context.Background(), server)
+			if pending == nil {
 				t.Fatal("pending slot unavailable")
 			}
 
@@ -55,7 +57,7 @@ func TestPendingReadCanceledOnShutdown(t *testing.T) {
 
 			go func() {
 				defer close(done)
-				handle(ctx, server, uint32(os.Getuid()), ServerOptions{}, slots, releasePending)
+				handle(ctx, server, uint32(os.Getuid()), ServerOptions{}, slots, pending)
 			}()
 
 			select {
@@ -87,8 +89,10 @@ func TestShutdownKeepsAdmittedRequest(t *testing.T) {
 	server, client := unixPair(t)
 	slots := newConnectionSlots(1, 1, 1)
 
-	releasePending, admitted := slots.tryPending()
-	if !admitted {
+	pool := newPendingReadPool(slots)
+
+	pending := pool.admit(context.Background(), server)
+	if pending == nil {
 		t.Fatal("pending slot unavailable")
 	}
 
@@ -109,7 +113,7 @@ func TestShutdownKeepsAdmittedRequest(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		handle(ctx, server, uint32(os.Getuid()), ServerOptions{Scan: scan}, slots, releasePending)
+		handle(ctx, server, uint32(os.Getuid()), ServerOptions{Scan: scan}, slots, pending)
 	}()
 
 	if err := WriteFrame(client, Request{Version: Version, Operation: OpRecoverScan}); err != nil {

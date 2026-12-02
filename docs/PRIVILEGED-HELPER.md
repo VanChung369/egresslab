@@ -2390,7 +2390,13 @@ runs in the foreground until interrupted and changes no global readiness.
   - a stream, once proven signed, takes one of 32 general slots;
   - a control request (a release, a revocation, a recovery, any other operation) takes one of 8 reserved slots, and a general one only when those are full;
   - streams never take the reserve, and connections not yet read never hold it;
-  - a request that was read but finds no slot is answered `LAB_BUSY`, with nothing done or consumed, still on its pending slot, as is every other refusal written before a slot is held. Only a full pending pool still closes a connection without an answer.
+  - a request that was read but finds no slot is answered `LAB_BUSY`, with nothing done or consumed, still on its pending slot, as is every other refusal written before a slot is held. Only a full pending pool still closes a connection without an answer, and since Step 46C.3B a reclaimed one (see below).
+- **Stalled handshakes (Step 46C.3B).** The accept loop checks the peer's UID before anything else; a peer of another UID is closed and never holds a pending slot. When all 40 are taken, a new connection from the allowed UID may reclaim the slot of the oldest one still reading its request after 500 ms:
+  - that connection is closed with no answer, and its request is never handled, even one read in full: the eviction and the end of the read are decided under one mutex;
+  - a connection younger than 500 ms, or one whose request is read, is never reclaimed;
+  - its slot is never released by force. The accept loop waits up to 100 ms for that connection's handler to give it back; if it does not, the new connection is closed unanswered;
+  - the limits stay 40, 32 and 8, so at most 80 connections are handled at once; at most one more socket waits in the accept loop.
+  - This protects against stuck clients, not against a process of the allowed UID: one that reconnects within 500 ms still holds the pool, and it can reclaim another client's slow handshake. Guaranteeing a release its place in that case needs a separate trust boundary or IPC endpoint.
 - **Server shutdown (Step 46C.3A).**
   - However the accept loop ends, by the caller's cancellation or a listener failure, `ServeWith` cancels the context it gives every connection before it waits for them. Planes and their streams derive from it, so a listener failure no longer waits on running streams. The error is returned once they are closed and their slots given back; the caller's context is left alone.
   - A connection whose request is not read yet (an idle peer, or a partial frame) is closed by the shutdown at once, with no answer, instead of holding its pending slot until the 5 s deadline.

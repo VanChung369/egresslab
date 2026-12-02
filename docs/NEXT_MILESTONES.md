@@ -118,7 +118,10 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - The assertion describes the surviving plane and the one published now.
 - **Step 46B review (2026-12-02):**
   - **A removed profile's slots drain with its handlers.** Kept by design: a successor may answer `LAB_BUSY` until the old streams' handlers return. Counters are never released by force.
-  - **Silent connections still fill the pending pool.** 40 connections from the allowed UID that send nothing hold every pending slot, each for up to 5 s (the request timeout). Meanwhile a release is closed without an answer. Since Step 46C.3A a shutdown closes them at once; while the server runs, they still hold their slots until the deadline.
+  - **Silent connections still fill the pending pool, in part.** 40 connections from the allowed UID that send nothing hold every pending slot, each for up to 5 s (the request timeout). Since Step 46C.3A a shutdown closes them at once. Since Step 46C.3B a new connection reclaims the oldest one silent for 500 ms, so stuck clients no longer lock a release out. Still open:
+    - a process of the allowed UID that reconnects within 500 ms still holds the pool;
+    - under a full pool, any client of that UID can reclaim another's handshake that takes longer than 500 ms. The Go clients write their request right after the dial, so none of theirs is expected to.
+    - A guarantee needs a separate trust boundary or IPC endpoint for control requests.
   - **`LAB_BUSY` from a full pool.** A control request now gets it where a full pool used to close the connection. The controller's recovery already retries `LAB_BUSY` for up to 45 s as contention; it now does so for a full pool too. Every other operation reports it as a failure.
   - **A stream's signature is verified twice** (`Check`, then the consumption), about 43 µs each on the Mac. To measure under load in Step 46D.
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.

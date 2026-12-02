@@ -2226,7 +2226,49 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
-### IPC shutdown and pending connections (Step 46C.3A, 2026-12-02)
+### Stalled handshake reclamation (Step 46C.3B, 2026-12-02)
+
+Until now, 40 connections that never finished their request held every pending slot until their 5 s deadline, and a release meanwhile was closed unanswered although the reserve was free. The limits stay 40, 32 and 8.
+
+- **`pendingReadPool`** (`pending_reads_linux.go`) tracks every connection that holds a pending slot. When the pool is full, `admit` picks the oldest one that is still reading and at least 500 ms old, marks it evicted under the pool's mutex, closes it, and waits up to 100 ms for its handler to give the slot back. It never releases that slot itself.
+- **`handle`** takes the pending read in place of its release function. Right after `ReadFrame`, `complete` marks the request as read under the same mutex; if an eviction came first, the handler returns without answering, even with the frame read in full. The 46C.3A prelude, the slot handover and `closeThen` are unchanged.
+- **`ServeWith`**: the peer's UID is checked in the accept loop, before `admit`, so a peer of another UID never holds a slot or reclaims one. Deviation: the check and the admission are one method, `admitPeer`, rather than inline, because a test cannot connect as another UID while every test socket carries the user's own, and `ServeWith`'s slots are private.
+- **Old tests:** the four direct calls to `handle` (`connection_slots_linux_test.go`, `server_shutdown_linux_test.go`) take their slot through a pool, after `unixPair`. No assertion changed.
+- **Tests** (`pending_reads_linux_test.go`). The guide's three, with every wait bounded:
+  - `TestPendingAdmissionReclaimsStalledRead`: an aged connection, its handler reading, is reclaimed; its client sees it closed, and a new request on the reclaimed slot answers;
+  - `TestPendingAdmissionProtectsRequests`: a young read, and an aged one already complete, are not reclaimed;
+  - `TestPendingReclaimWaitsForHandlerRelease`: with no handler, the reclaim gives up after 100 ms with the slot still taken; the socket is closed and the request may no longer run.
+- **Added**, each for an invariant the guide's tests leave open:
+  - `TestPendingReclaimNeverDispatchesEvicted`: a request written in full, then evicted before `handle` reads it, is neither handled (the scan is never called) nor answered;
+  - `TestPendingAdmissionChecksPeerFirst`: another UID takes no free slot and reclaims no stalled one; the allowed UID reclaims it;
+  - `TestPendingAdmissionEvictsOldest`: of two aged reads, the older is reclaimed;
+  - `TestPendingAdmissionAfterShutdown`: after the cancel, nothing is admitted or reclaimed;
+  - `TestServeReclaimsStalledHandshake`, through `Serve`: 40 silent connections, 700 ms later a ping answers, and exactly one of the 40 is closed. The 40 are read at once: read one by one under a shared deadline, every read after the first would time out without looking at its socket.
+  - The new tests also check that no pending read stays tracked.
+- **Mutations: 11 of 14 caught** (in `egresslab`, `TestPending|TestServe|TestConnectionSlots|TestShutdown`, 3 runs each):
+  - `complete` ignoring an eviction, or `handle` ignoring `complete`;
+  - a completed read reclaimable, or no age check;
+  - the slot released by force;
+  - no peer check in `admitPeer`;
+  - the youngest stalled read reclaimed instead of the oldest;
+  - a connection admitted after the cancel;
+  - `release` leaving the read tracked, or never signalling its handler's exit;
+  - no reclamation at all.
+- **Survived, and not covered by a test:**
+  - the accept loop calling `admit` instead of `admitPeer`: `handle` still refuses the peer, and telling the two apart needs a connection from another UID through `ServeWith`, which a normal user cannot make;
+  - the eviction marked after the close: differs only if the handler finishes its read in the moment between the two;
+  - the 100 ms wait ignoring the cancel: a shutdown then waits up to 100 ms longer, and admits nothing either way.
+- **Runs:**
+  - macOS:
+    - `go vet` for macOS, Linux and Windows;
+    - `go test -race ./...`;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - `TestPendingAdmission|TestPendingReclaim|TestServeReclaimsStalledHandshake` 100 runs under `-race`;
+    - `TestPending|TestServe|TestConnectionSlots|TestShutdown|TestScalableProxy` 10 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
 
 Before this step a listener failure left `ServeWith` waiting on its running streams, whose context it never cancelled, and a connection that had sent nothing kept its pending slot until the 5 s deadline, shutdown or not. No capacity changed: 40 pending, 32 general and 8 reserved slots.
 

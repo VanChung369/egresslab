@@ -113,6 +113,7 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 	}()
 
 	slots := newConnectionSlots(pendingConnections, maxProxyStreams, controlConnections)
+	pending := newPendingReadPool(slots)
 
 	// However the loop ends, the workers are canceled before they are waited for.
 	var workers sync.WaitGroup
@@ -128,9 +129,9 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 			return fmt.Errorf("accept helper IPC: %w", err)
 		}
 
-		releasePending, admitted := slots.tryPending()
-		if !admitted {
-			conn.Close()
+		read := pending.admitPeer(ctx, conn, allowedUID)
+		if read == nil {
+			_ = conn.Close()
 			continue
 		}
 
@@ -139,7 +140,7 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 		go func() {
 			defer workers.Done()
 
-			handle(ctx, conn, allowedUID, opts, slots, releasePending)
+			handle(ctx, conn, allowedUID, opts, slots, read)
 		}()
 	}
 }
@@ -171,7 +172,9 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 // only once the general or the reserved one is held, so at most pendingConnections + maxProxyStreams +
 // controlConnections connections are handled at once.
 func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts ServerOptions, slots *connectionSlots,
-	releasePending func()) {
+	pending *pendingRead) {
+	releasePending := pending.release
+
 	closeThen := func(release func()) func() {
 		return func() {
 			_ = conn.Close()
@@ -201,7 +204,15 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 	}
 
 	var req Request
-	if err := ReadFrame(conn, &req); err != nil {
+
+	readErr := ReadFrame(conn, &req)
+
+	// A reclaimed connection's request is never handled, even one read in full.
+	if !pending.complete() {
+		return
+	}
+
+	if readErr != nil {
 		// Do not echo anything from a frame that failed to parse.
 		if ctx.Err() == nil {
 			_ = WriteFrame(conn, Response{Version: Version, Code: CodeInvalidRequest, Error: "invalid request frame"})

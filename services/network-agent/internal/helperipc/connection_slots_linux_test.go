@@ -94,8 +94,6 @@ func TestServeAnswersBusyWhenFull(t *testing.T) {
 				_, _ = slots.tryControl()
 			}
 
-			releasePending, _ := slots.tryPending()
-
 			opts := ServerOptions{Verifier: f.verifier, Labs: f.labs, ProxyUID: 1001,
 				ProxyDial: func(context.Context, string, netip.AddrPort) (*net.TCPConn, error) {
 					t.Error("a refused stream dialed")
@@ -103,12 +101,20 @@ func TestServeAnswersBusyWhenFull(t *testing.T) {
 				}}
 
 			server, client := unixPair(t)
+
+			pool := newPendingReadPool(slots)
+
+			pending := pool.admit(context.Background(), server)
+			if pending == nil {
+				t.Fatal("pending slot unavailable")
+			}
+
 			filled := fillSocket(t, server)
 			done := make(chan struct{})
 
 			go func() {
 				defer close(done)
-				handle(context.Background(), server, uint32(os.Getuid()), opts, slots, releasePending)
+				handle(context.Background(), server, uint32(os.Getuid()), opts, slots, pending)
 			}()
 
 			_ = client.SetDeadline(time.Now().Add(5 * time.Second))
@@ -163,16 +169,23 @@ func TestServeHandsPendingOverToTheReserve(t *testing.T) {
 
 	slots := newConnectionSlots(1, 1, 1)
 	_, _ = slots.tryStream()
-	releasePending, _ := slots.tryPending()
 
 	server, client := unixPair(t)
+
+	pool := newPendingReadPool(slots)
+
+	pending := pool.admit(context.Background(), server)
+	if pending == nil {
+		t.Fatal("pending slot unavailable")
+	}
+
 	filled := fillSocket(t, server)
 	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
 		handle(context.Background(), server, uint32(os.Getuid()), ServerOptions{Verifier: f.verifier, Labs: f.labs},
-			slots, releasePending)
+			slots, pending)
 	}()
 
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
