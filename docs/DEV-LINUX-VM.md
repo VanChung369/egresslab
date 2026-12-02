@@ -2226,13 +2226,77 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Stream close diagnostics (Step 46D.6A, 2026-12-02)
+
+**Result:**
+- **Confirmed for the 2 traced streams:** the endpoint's half-close bound held them after their download. Step 46D.4's 7 fit the same timing (64–69 s) but were not traced.
+  - curl closed its side. The endpoint forwarded the FIN at once. The destination then sent nothing for 60 s, so `downloadIdleAfterFin` closed the stream.
+  - During that minute the stream kept its helper capacity, and the 32-stream churn got `LAB_BUSY`.
+- **Not determined:** why the destination stayed silent. The forwarded FIN returning (`target-closewrite-return`) is local to the endpoint; it does not show that the FIN reached the destination.
+- **Not changed:** the timeout, `LAB_BUSY` retries and the capacity, as the user decided.
+
+**Code:**
+- **Close trace** (`services/controller/internal/socks5/server.go`), off unless `EGRESSLAB_TRACE_CLOSE=1`:
+  - each relay writes `close_trace pid=… port=… at=… elapsed=… event=…` to the endpoint's stderr;
+  - `port` is the client's own port;
+  - there is no address, credential or traffic;
+  - with the variable unset (or any value but `1`), nothing is written.
+  - **Events:**
+    - `relay-start` and `relay-return`;
+    - `client-fin`, then `download-idle-timer-armed`, `target-closewrite-start` and `target-closewrite-return` (or `-error`);
+    - `destination-fin` and `client-closewrite-return`;
+    - `download-idle-timeout`, `target-close-start` and `target-close-return`;
+    - added beyond the guide: `runtime-stream-ended`, the helper ending the stream.
+  - Events after `relay-return` are side effects of the close. So is a `destination-fin` right after `target-close-start`, which is the closed stream's end of file, not the destination's FIN.
+  - `close_trace_test.go` checks each path's order: a silent destination, a destination that finishes, a blocked FIN, and an end in the runtime. It also checks that nothing is written when tracing is off, and that the pid and port are right with no address in the output.
+- **`dual-tunnel-load.py`:**
+  - **New per-row fields:** `local_port` (matches the trace's `port`), `http_version`, and `started_utc`/`ended_utc` (matched against the trace's `at`). Neither the port nor the version changes a row's result.
+  - **Size limit:** curl gets `--max-filesize` with the expected size.
+  - **Budget:** the planned total (rounds × clients × bytes) must fit `--budget-mib` (default 64; the churn plans 40 MiB). It is checked before anything is created.
+  - **`--connection-close`** (diagnostic only): `--http1.1` and `Connection: close`, recorded in the summary.
+  - The earlier guide had neither the size limit nor the budget, so their design is ours.
+- **Checks:**
+  - **Go:** gofmt, vet for macOS, Linux and Windows, and `go test -race ./...` on macOS passed. The socks5 tests also passed with `-race -count=3` in Lima.
+  - **Python:** 96 soak tests passed.
+  - **Mutation:** 29 mutations of the new code (16 Python, 13 Go) each failed a test; the earlier 38 still do.
+
+**Real run (macOS with Lima, P3 and P4, helper `2404f88`, endpoints with tracing):**
+- **Churn:** 16:16, 64 KiB from `speed.cloudflare.com`, unlimited, 20 rounds, 1 s gap, as in Step 46D.4.
+- **Smoke:** one round 1:1. Both rows' `local_port` matched a relay in the trace.
+
+| Run | OK | Held 60 s | `LAB_BUSY` | Dial failed |
+|---|---|---|---|---|
+| Default, first try (rounds 1–16) | 509 of 512 | 0 | 0 | 3 |
+| Default | 638 of 640 | 2 | 2 | 0 |
+| `Connection: close` | 637 of 640 | 0 | 0 | 3 |
+
+- **The first try was cut short:** the Mac went into idle sleep at 18:06:20 for 16.5 minutes and froze the VM. On waking, the monitor's health had expired, so the helper faulted both labs. Round 17 got `AUTHORIZATION_DENIED` and the script stopped on "Lab ownership mismatch".
+  - Its 16 rounds before the sleep are kept above.
+  - The labs were torn down and prepared again. The next runs kept the Mac awake with `caffeinate -s -i`.
+  - A long real run must keep the Mac awake.
+- **Default mode, the two held streams:** both on A, from rounds 3 and 13. Each had all its bytes when curl ended. The trace then shows:
+  - `client-fin` at curl's end;
+  - `target-closewrite-return` 28 µs later;
+  - 60.0 s with nothing from the destination;
+  - `download-idle-timeout`, and the stream closed.
+  - The helper logged both as "client gone" after 1m4s and 1m5s, the same as the 64–69 s seen in Step 46D.4.
+  - The two `LAB_BUSY` came in rounds 6 and 14, each while one of these streams was held.
+- **Every other relay in default mode:** the destination's FIN came a median 0.16–0.2 s after the client's, and at most 0.35 s.
+- **`Connection: close`:** the destination finished first in 624 of 645 relays, so it no longer waited on the client's FIN. No stream was held and none was refused.
+  - That zero alone does not separate the modes: the first default try had none in 509 either.
+  - Every run used HTTP/1.1, so the header was the only difference between the modes.
+- **Dial failures (`DESTINATION_UNREACHABLE` at the 4 s dial timeout):** 3 in the first default try, none in the second, 3 with `Connection: close`; unrelated to held streams.
+  - No run reached 640: the second default run lost its 2 to `LAB_BUSY`, the close run its 3 to dials.
+- **Teardown:** both releases retired their generations, both labs were deleted on the first attempt, 0 holds, and the helper was stopped. No namespace, `egresslab` table, `/dev/shm` entry or `import.conf` was left; the stages remain.
+- **Not done yet:** the guide's 12:12 and 16:16 against a download server of the user's own, then 24:8 again. That needs a URL from the user.
+
 ### Resource and performance validation (Steps 46D.2–46D.5, 2026-12-02): not passed
 
 The four steps were implemented together, with no production change and no extra VPN.
 
 **Not passed:**
 - The churn got 626 of 640, short of the strict 640.
-- Layout 24:8 lost 11 of 96, because of Cloudflare's limit per address.
+- Layout 24:8 lost 11 of 96: their dials did not finish in time. A limit at the destination per address is a hypothesis, not shown.
 
 Everything else passed: layouts up to 16:16, the fake 4- and 8-tunnel churn, and the phase comparison.
 
@@ -2300,7 +2364,7 @@ Everything else passed: layouts up to 16:16, the fake 4- and 8-tunnel churn, and
 
   - **Layouts:** 256 KiB each at 32 KiB/s, 3 rounds. **Churn:** 64 KiB unlimited, 20 rounds, 1 s apart.
   - **Egress and transport:** before and after every run, both profiles' egress matched. No download used another listener, and the reservations and ownership were unchanged after every round.
-  - **24:8 failed:** 11 of A's 72 downloads failed, 6 and then 5 of 24 in two rounds. The helper's dial got `DESTINATION_UNREACHABLE` at the worker's 4 s timeout; the endpoint answered `RUNTIME_UNAVAILABLE`. This matches 2026-11-30's finding, a limit at Cloudflare on 24 connections at once from one address.
+  - **24:8 failed:** 11 of A's 72 downloads failed, 6 and then 5 of 24 in two rounds. The helper's dial got `DESTINATION_UNREACHABLE` at the worker's 4 s timeout; the endpoint answered `RUNTIME_UNAVAILABLE`. This matches 2026-11-30's finding. `DESTINATION_UNREACHABLE` shows only that the dial did not finish within its time. A limit at Cloudflare on about 24 connections at once from one address is a hypothesis, not shown.
     - The guide runs the churn only if every layout passes. The user decided to run it anyway.
   - **Churn: 626 of 640, so no strict pass.**
     - 12 streams were refused with `LAB_BUSY` at admission (8 on A, 4 on B).

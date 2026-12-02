@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -228,12 +229,39 @@ func resolveDomain(ctx context.Context, client net.Conn, resolve ResolveFunc, do
 	return resolved, nil
 }
 
+// closeTraceOutput receives the relay events that EGRESSLAB_TRACE_CLOSE=1 turns on: the client's
+// port and timings only, no address, credential or traffic.
+var closeTraceOutput io.Writer = os.Stderr
+
+func closeTracer(client *net.TCPConn) func(string) {
+	if os.Getenv("EGRESSLAB_TRACE_CLOSE") != "1" {
+		return func(string) {}
+	}
+
+	out := closeTraceOutput
+	started := time.Now()
+	port := 0
+
+	if addr, ok := client.RemoteAddr().(*net.TCPAddr); ok {
+		port = addr.Port
+	}
+
+	return func(event string) {
+		_, _ = fmt.Fprintf(out, "close_trace pid=%d port=%d at=%s elapsed=%s event=%s\n", os.Getpid(), port,
+			time.Now().UTC().Format(time.RFC3339Nano), time.Since(started), event)
+	}
+}
+
 // relay carries an accepted CONNECT both ways until both directions end, after sending early, the
 // bytes the client sent before its CONNECT was answered. Each side's finish is forwarded, and a
 // half-closed relay is bounded: by uploadIdleAfterFin after the destination finished, and by
 // downloadIdleAfterFin of silence after the client finished. The caller closes target.
 func relay(client *net.TCPConn, target Stream, early []byte) {
 	_ = client.SetDeadline(time.Time{})
+
+	trace := closeTracer(client)
+	trace("relay-start")
+	defer trace("relay-return")
 
 	finished := make(chan struct{})
 	defer close(finished)
@@ -243,6 +271,7 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 		go func() {
 			select {
 			case <-ender.Done():
+				trace("runtime-stream-ended")
 				_ = client.Close()
 				_ = target.Close()
 			case <-finished:
@@ -269,7 +298,10 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 	idleCheck := func() {
 		quiet := elapsed() - time.Duration(lastDownload.Load())
 		if quiet >= downloadIdleAfterFin {
+			trace("download-idle-timeout")
+			trace("target-close-start")
 			_ = target.Close()
+			trace("target-close-return")
 			_ = client.Close()
 
 			return
@@ -324,6 +356,8 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 			}
 
 			if errors.Is(err, io.EOF) {
+				trace("client-fin")
+
 				// Armed before the FIN: forwarding it can block behind a full upload pipe.
 				if !downloaded.Load() {
 					lastDownload.Store(int64(elapsed()))
@@ -331,11 +365,18 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 					idleMu.Lock()
 					if !idleStopped {
 						idle = time.AfterFunc(downloadIdleAfterFin, idleCheck)
+						trace("download-idle-timer-armed")
 					}
 					idleMu.Unlock()
 				}
 
-				_ = target.CloseWrite()
+				trace("target-closewrite-start")
+
+				if err := target.CloseWrite(); err != nil {
+					trace("target-closewrite-error")
+				} else {
+					trace("target-closewrite-return")
+				}
 
 				return
 			}
@@ -368,6 +409,7 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 			}
 
 			if errors.Is(err, io.EOF) {
+				trace("destination-fin")
 				break
 			}
 
@@ -380,6 +422,7 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 		}
 
 		_ = client.CloseWrite()
+		trace("client-closewrite-return")
 
 		// The upload may go on, but no longer idle forever.
 		downloaded.Store(true)

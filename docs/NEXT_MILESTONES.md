@@ -135,7 +135,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**
-  - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, see below. Its refusals came while streams stayed open about a minute after their download.
+  - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
   - a release during downloads with the alpha.4 binaries;
@@ -154,9 +154,24 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
       - Each came while such streams were still open. No round without them had a refusal, though not every round with them had one.
       - Every round asks for the full 32, and a stream's capacity is held until its handler returns. So a stream left over from an earlier round can make one of the 32 too many.
       - Whether it does depends on how many of the round's own streams are still held when the last ones arrive. All 32 clients were in flight at once, but at most 20 had TLS ready at the same time.
-    - Why the close did not get through for about a minute (curl, the endpoint, the `limactl` bridge, or the helper's relay) is not determined. The rate-limited layouts had no such stream.
+    - The rate-limited layouts had no such stream.
     - 2 more failed their dial (`DESTINATION_UNREACHABLE`, rounds 16 and 19).
-  - **24 connections at once to `speed.cloudflare.com` through one VPN address fail in part.** In layout 24:8, 6 and then 5 of profile A's 24 dials failed with `DESTINATION_UNREACHABLE` at the worker's 4 s timeout. This is the same as 2026-11-30's finding, a limit at Cloudflare per address. Up to 16 per address passed.
+    - **Step 46D.6A traced it.** The endpoint's half-close bound holds these streams:
+      - curl closes its side, and the endpoint forwards the FIN at once;
+      - the destination then sends nothing, so `downloadIdleAfterFin` (60 s) closes the stream;
+      - while it waits, the stream keeps its helper capacity.
+      - In a traced default-mode churn, 2 of 638 streams were held exactly 60.0 s this way, and the run's only 2 `LAB_BUSY` came while they were held. The earlier 7 fit the same timing but were not traced.
+      - With `Connection: close` (the only difference; all runs used HTTP/1.1), the destination finished first in 624 of 645 relays, and no stream was held or refused.
+    - **Still open:** why a destination stays silent after the FIN. The FIN returning (`target-closewrite-return`) is local to the endpoint, so it does not show the FIN reached the destination.
+    - **Decided by the user (2026-12-02):**
+      - the 60 s bound is not shortened for now;
+      - no retry of `LAB_BUSY`;
+      - the capacity is not raised to 64;
+      - the 24-hour soak waits until this is settled;
+      - an independent check against a download server of the user's own is still to run (12:12, 16:16, then 24:8).
+  - **Dial failures to `speed.cloudflare.com`:** in Step 46D.6A, 3 in the first default try, none in the second, and 3 with `Connection: close` (`DESTINATION_UNREACHABLE` at the 4 s dial timeout). No run reached 640.
+  - **A long real run needs the Mac kept awake.** In Step 46D.6A the Mac idle-slept for 16.5 minutes mid-run. On waking, the monitor's health had expired, both labs faulted, and the proxy streams got `AUTHORIZATION_DENIED`. Keep the Mac awake with `caffeinate -s -i` for the run.
+  - **24 connections at once to `speed.cloudflare.com` through one VPN address fail in part.** In layout 24:8, 6 and then 5 of profile A's 24 dials failed with `DESTINATION_UNREACHABLE` at the worker's 4 s timeout. This is the same as 2026-11-30's finding. Up to 16 per address passed. The error shows only that the dials did not finish in time; a limit at Cloudflare per address is a hypothesis, not shown.
   - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. Not checked.
   - **Threads do not return after the load.** Helper 9 → 11; endpoints 13 → 36 and 13 → 29. Descriptors did return: helper 8 → 200 → 8, endpoints 7 → about 80 → 7. Go keeps the OS threads it has created, so watch whether the count grows across repeated runs.
   - **`egresslab-proxy-dial` exits once it has dialed,** so no proxy worker outlives the dial (up to 16 seen at once under load). "No proxy worker at the end of the drain" therefore says little; the helper's descriptors are the drain's measure. Each stream also has its own `egresslab-helperctl` in the runtime (558 seen while active).

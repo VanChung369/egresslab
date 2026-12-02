@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import csv
+import datetime
 import io
 import json
 import math
@@ -28,8 +29,9 @@ CREDENTIALS = [
 ]
 
 
-def output(http="200", remote="127.0.0.1", port="1082", size="262144", timings=("0.001", "0.9", "1.2", "8.5")):
-    return "|".join([http, remote, port, size, *timings])
+def output(http="200", remote="127.0.0.1", port="1082", size="262144", timings=("0.001", "0.9", "1.2", "8.5"),
+           local_port="53000", http_version="2"):
+    return "|".join([http, remote, port, size, *timings, local_port, http_version])
 
 
 def hold(i):
@@ -70,8 +72,20 @@ class DownloadParseTest(unittest.TestCase):
     def test_a_complete_download(self):
         self.assertEqual(parse_download(0, output() + "\n", "1082", 262144), {
             "result": "ok", "curl_exit": 0, "http_code": "200", "bytes": 262144, "connect_s": 0.001,
-            "tls_ready_s": 0.9, "ttfb_s": 1.2, "total_s": 8.5,
+            "tls_ready_s": 0.9, "ttfb_s": 1.2, "total_s": 8.5, "local_port": 53000, "http_version": "2",
         })
+
+    def test_the_local_port_and_version_never_change_the_result(self):
+        for local_port, http_version, expected in (("0", "0", (None, None)), ("x", "1.1", (None, "1.1")),
+                                                   ("65536", "2", (None, "2")), ("", "h2", (None, None)),
+                                                   ("65535", "1.1", (65535, "1.1"))):
+            with self.subTest(local_port=local_port, http_version=http_version):
+                result = parse_download(0, output(local_port=local_port, http_version=http_version), "1082", 262144)
+                self.assertEqual((result["result"], result["local_port"], result["http_version"]), ("ok", *expected))
+
+        refused = parse_download(97, output(http="000", remote="", port="0", size="0", local_port="53624",
+                                            http_version="0"), "1082", 262144)
+        self.assertEqual((refused["result"], refused["local_port"]), ("failed", 53624))
 
     def test_the_wrong_transport(self):
         for remote, port in (("10.0.0.1", "1082"), ("127.0.0.1", "1083"), ("8.8.8.8", "443")):
@@ -102,6 +116,7 @@ class DownloadParseTest(unittest.TestCase):
 
     def test_malformed_output(self):
         for text in ("", "200|127.0.0.1|1082|262144", output() + "|extra", output(size="x"), output(size="-1"),
+                     "200|127.0.0.1|1082|262144|0.001|0.9|1.2|8.5",
                      output(timings=("0.1", "nan", "1", "2")), output(timings=("0.1", "-1", "1", "2")),
                      output(timings=("0.1", "inf", "1", "2"))):
             with self.subTest(text=text):
@@ -175,12 +190,12 @@ class StatsTest(unittest.TestCase):
 
 
 class CurlTest(unittest.TestCase):
-    def run_download(self, rate, completed):
+    def run_download(self, rate, completed, *extra):
         run = mock.Mock(return_value=completed) if not isinstance(completed, Exception) else \
             mock.Mock(side_effect=completed)
 
         with mock.patch.object(scope["subprocess"], "run", run):
-            result = load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", URL, 262144, rate, 90)
+            result = load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", URL, 262144, rate, 90, *extra)
 
         return run, result
 
@@ -196,7 +211,19 @@ class CurlTest(unittest.TestCase):
         self.assertIn('proxy = "socks5h://127.0.0.1:1082"', run.call_args.kwargs["input"])
         self.assertEqual(argv[argv.index("--limit-rate") + 1], "32k")
         self.assertEqual(argv[argv.index("--max-time") + 1], "90")
+        self.assertEqual(argv[argv.index("--max-filesize") + 1], "262144")
+        self.assertEqual(argv[argv.index("--write-out") + 1], scope["WRITE_OUT"])
         self.assertIn("-q", argv)
+        self.assertNotIn("--http1.1", argv)
+        self.assertNotIn("Connection: close", argv)
+
+    def test_connection_close_mode(self):
+        run, _ = self.run_download(0, subprocess.CompletedProcess([], 0, stdout=output()), True)
+        argv = run.call_args.args[0]
+
+        self.assertIn("--http1.1", argv)
+        self.assertEqual(argv[argv.index("--header") + 1], "Connection: close")
+        self.assertEqual(argv[-1], URL)
 
     def test_unlimited_rate(self):
         run, _ = self.run_download(0, subprocess.CompletedProcess([], 0, stdout=output()))
@@ -236,6 +263,7 @@ class MainTest(unittest.TestCase):
         self.snapshots = 0
         self.egress = 0
         self.results = None
+        self.modes = set()
 
     def tearDown(self):
         self.dir.cleanup()
@@ -244,7 +272,8 @@ class MainTest(unittest.TestCase):
         self.assertEqual(args[0], "endpoint-credentials")
         return dict(CREDENTIALS[0] if args[1] == "proxy_a" else CREDENTIALS[1])
 
-    def download(self, curl, credentials, port, url, expected, rate, timeout):
+    def download(self, curl, credentials, port, url, expected, rate, timeout, connection_close):
+        self.modes.add(connection_close)
         result = self.results(port) if self.results else "ok"
         return parse_download(0, output(port=port, size="262144" if result == "ok" else "1000"), port, expected)
 
@@ -285,6 +314,16 @@ class MainTest(unittest.TestCase):
         self.assertEqual(summary["results"]["ok"], 6)
         self.assertEqual(summary["layout"], [2, 1])
         self.assertEqual((self.snapshots, self.egress), (4, 2))
+        self.assertEqual((summary["connection_close"], summary["budget_mib"], summary["planned_bytes"]),
+                         (False, 64, 2 * 3 * 262144))
+        self.assertEqual(self.modes, {False})
+        self.assertEqual({r["local_port"] for r in rows}, {"53000"})
+
+        for r in rows:
+            started = datetime.datetime.fromisoformat(r["started_utc"])
+            ended = datetime.datetime.fromisoformat(r["ended_utc"])
+            self.assertEqual(started.utcoffset(), datetime.timedelta(0))
+            self.assertLessEqual(started, ended)
 
         for secret in ("aa11", "bb22", "cc33", "dd44", "speed.example.net", "8.8.4.", "127.0.0.1"):
             self.assertNotIn(secret, written)
@@ -300,8 +339,22 @@ class MainTest(unittest.TestCase):
         summary = json.loads((self.out / "summary.json").read_text())
         self.assertEqual(summary["results"]["incomplete"], 2)
 
+    def test_a_run_exactly_at_the_budget(self):
+        def download(curl, credentials, port, url, expected, rate, timeout, connection_close):
+            return parse_download(0, output(port=port, size=str(expected)), port, expected)
+
+        self.download = download
+
+        self.assertIn("PASS: 9 downloads", self.run_main("--bytes", "4194304", "--rounds", "3", "--budget-mib", "36"))
+
+    def test_connection_close_reaches_every_download(self):
+        self.run_main("--connection-close")
+
+        self.assertEqual(self.modes, {True})
+        self.assertTrue(json.loads((self.out / "summary.json").read_text())["connection_close"])
+
     def test_a_wrong_listener_stops_the_run(self):
-        def download(curl, credentials, port, url, expected, rate, timeout):
+        def download(curl, credentials, port, url, expected, rate, timeout, connection_close):
             return parse_download(0, output(port="9999"), port, expected)
 
         self.download = download
@@ -315,7 +368,10 @@ class MainTest(unittest.TestCase):
     def test_argument_checks(self):
         for extra, message in ((["--rounds", "0"], "Invalid rounds"), (["--timeout", "9"], "Invalid timeout"),
                                (["--bytes", "65535"], "Invalid byte count"), (["--rate-kib", "-1"], "Invalid rate"),
-                               (["--gap", "61"], "Invalid gap")):
+                               (["--gap", "61"], "Invalid gap"), (["--budget-mib", "0"], "Invalid budget"),
+                               (["--bytes", "8388608", "--rounds", "3"], "plans 72 MiB, over the 64 MiB budget"),
+                               (["--bytes", "4194304", "--rounds", "3", "--budget-mib", "35"],
+                                "plans 36 MiB, over the 35 MiB budget")):
             with self.subTest(message), self.assertRaisesRegex(SmokeFailure, message):
                 self.run_main(*extra)
 

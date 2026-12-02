@@ -6,11 +6,17 @@ and HTTPS connection, and waits for all of them. A few requests to the address e
 each profile's egress before and after the load; the download URL never serves as one. The
 reservations, their ownership and the endpoints' credentials must be unchanged at the end. The CSV
 and summary hold no credentials, URL or public address. It starts, stops and changes nothing.
+
+No response may exceed the expected size (curl's --max-filesize), and the planned total must fit
+--budget-mib. Each row keeps curl's local port, which an endpoint's EGRESSLAB_TRACE_CLOSE=1 trace
+names, and its UTC start and end. --connection-close is a diagnostic mode: HTTP/1.1 with
+"Connection: close", so the destination closes after the response.
 """
 
 import argparse
 import concurrent.futures
 import csv
+import datetime
 import ipaddress
 import json
 import math
@@ -45,10 +51,11 @@ MAX_STREAMS = 32
 MAX_PER_PROFILE = 24
 LABELS = ("A", "B")
 RESULTS = ("ok", "incomplete", "unexpected-transport", "failed")
-FIELDS = ("profile", "round", "client", "result", "curl_exit", "http_code", "bytes", "connect_s", "tls_ready_s",
-          "ttfb_s", "total_s", "started_mono", "ended_mono")
+FIELDS = ("profile", "round", "client", "local_port", "http_version", "result", "curl_exit", "http_code", "bytes",
+          "connect_s", "tls_ready_s", "ttfb_s", "total_s", "started_mono", "ended_mono", "started_utc", "ended_utc")
 WRITE_OUT = ("%{http_code}|%{remote_ip}|%{remote_port}|%{size_download}|%{time_connect}|%{time_appconnect}|"
-             "%{time_starttransfer}|%{time_total}")
+             "%{time_starttransfer}|%{time_total}|%{local_port}|%{http_version}")
+MIB = 1024 * 1024
 
 
 def parse_layout(value):
@@ -89,15 +96,23 @@ def parse_download(exit_code, output, port, expected_bytes):
         "tls_ready_s": None,
         "ttfb_s": None,
         "total_s": None,
+        "local_port": None,
+        "http_version": None,
     }
 
     parts = output.strip().split("|")
 
-    if len(parts) != 8:
+    if len(parts) != 10:
         return result
 
-    http, remote, remote_port, size, *timings = parts
+    http, remote, remote_port, size, *timings, local_port, http_version = parts
     result["http_code"] = http
+
+    if local_port.isdigit() and 0 < int(local_port) < 65536:
+        result["local_port"] = int(local_port)
+
+    if http_version in ("1", "1.0", "1.1", "2", "3"):
+        result["http_version"] = http_version
 
     try:
         size = int(size)
@@ -138,13 +153,16 @@ def proxy_config(credentials):
     )
 
 
-def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout):
+def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close=False):
     # The credentials reach curl on stdin, never in its arguments; -q skips the user's .curlrc.
     command = [curl, "-q", "--config", "-", "--ipv4", "--silent", "--proto", "=https", "--output", os.devnull,
-               "--max-time", str(timeout), "--write-out", WRITE_OUT]
+               "--max-time", str(timeout), "--max-filesize", str(expected_bytes), "--write-out", WRITE_OUT]
 
     if rate_kib:
         command += ["--limit-rate", f"{rate_kib}k"]
+
+    if connection_close:
+        command += ["--http1.1", "--header", "Connection: close"]
 
     try:
         completed = subprocess.run([*command, url], input=proxy_config(credentials), capture_output=True, text=True,
@@ -155,17 +173,21 @@ def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout):
     return parse_download(completed.returncode, completed.stdout, port, expected_bytes)
 
 
-def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeout, barrier):
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeout, barrier, connection_close=False):
     label, credentials, port = job
 
     barrier.wait(timeout=30)
 
-    started = time.monotonic()
-    result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout)
-    ended = time.monotonic()
+    started_utc, started = utc_now(), time.monotonic()
+    result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close)
+    ended, ended_utc = time.monotonic(), utc_now()
 
     result.update({"profile": label, "round": round_number, "client": client, "started_mono": started,
-                   "ended_mono": ended})
+                   "ended_mono": ended, "started_utc": started_utc, "ended_utc": ended_utc})
 
     return result
 
@@ -320,6 +342,8 @@ def main():
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--gap", type=float, default=1)
     parser.add_argument("--timeout", type=int, default=90)
+    parser.add_argument("--budget-mib", type=int, default=64)
+    parser.add_argument("--connection-close", action="store_true")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -340,6 +364,11 @@ def main():
         "Invalid byte count",
     )
     require(0 <= args.rate_kib <= 102400, "Invalid rate")
+    require(1 <= args.budget_mib <= 4096, "Invalid budget")
+
+    planned = args.rounds * sum(args.layout) * args.bytes
+    require(planned <= args.budget_mib * MIB,
+            f"The run plans {planned / MIB:g} MiB, over the {args.budget_mib} MiB budget")
 
     curl = shutil.which("curl")
     require(curl is not None, "curl not found")
@@ -375,7 +404,8 @@ def main():
     rows = []
 
     print(f"Load: {args.rounds} round(s) of {len(jobs)} downloads of {args.bytes} bytes, "
-          f"{'unlimited' if not args.rate_kib else f'{args.rate_kib} KiB/s each'}")
+          f"{'unlimited' if not args.rate_kib else f'{args.rate_kib} KiB/s each'}, at most {planned / MIB:g} MiB"
+          f"{', HTTP/1.1 with Connection: close' if args.connection_close else ''}")
 
     def write_summary():
         summary = {
@@ -383,6 +413,9 @@ def main():
             "rounds": args.rounds,
             "bytes": args.bytes,
             "rate_kib": args.rate_kib,
+            "connection_close": args.connection_close,
+            "budget_mib": args.budget_mib,
+            "planned_bytes": planned,
             **summarize(rows, args.layout, args.rounds),
         }
         (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -398,7 +431,7 @@ def main():
             for n in range(1, args.rounds + 1):
                 barrier = threading.Barrier(len(jobs))
                 futures = [pool.submit(fetch, curl, job, n, i + 1, args.url, args.bytes, args.rate_kib, args.timeout,
-                                       barrier) for i, job in enumerate(jobs)]
+                                       barrier, args.connection_close) for i, job in enumerate(jobs)]
 
                 try:
                     batch = [future.result() for future in futures]
