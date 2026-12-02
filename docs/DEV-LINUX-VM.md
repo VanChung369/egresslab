@@ -2226,6 +2226,47 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Real dual-tunnel runtime (Step 45B.2, 2026-12-02)
+
+This is the first real run of the multi-profile path: two profiles, two VPN configs and two holds, in one WSL2 runtime with one helper started with `-experimental-dual-tunnel`. It is not run through two copies of `windows-wsl.ps1`, since each of them starts and stops its own helper.
+
+- **Procedure** (the guide's):
+  - Build every binary from one commit.
+  - Install it only once the old holds are released and the old helper has stopped. The signing key, the vault and the reservation authority are kept.
+  - Stage profile B's config while no helper runs.
+  - Start the helper with the flag; it logs `EXPERIMENTAL: dual-tunnel runtime enabled; maximum 2 tunnels`.
+  - Create, connect, probe and reserve A, then B beside it.
+  - Check the two holds: same runtime and helper epoch, different namespaces, generations and addresses, one authority.
+  - Serve the two saved SOCKS5 endpoints (1080 and 1081) without `-recover`, then run the smoke script.
+  - Read `ip netns list`, `nft list tables` and `list-labs`, never inside a live namespace. Expect two namespaces, two underlay tables and two `tunnel_configured` labs.
+  - Teardown: stop the endpoints, then release both holds; both receipts must say `generation_retired: true`. Only then delete both labs, and stop the helper last.
+  - On `LAB_BUSY`, read the state and repeat only what did not happen. Preparation unconfirmed, `STATE_UNCERTAIN` and `EGRESS_IP_COLLISION` are not retried or bypassed.
+- **`scripts/soak/dual-wsl-smoke.ps1`** tests both endpoints at once, and starts, stops and reserves nothing.
+  - **Before:**
+    - exactly one hold per profile;
+    - the same runtime and helper epoch, different namespaces, generations and addresses;
+    - two different listeners on 127.0.0.1, with hex credentials.
+  - **Requests:**
+    - Two jobs send their rounds 5 s apart, alternating `api4.ipify.org` and `ifconfig.co/ip`.
+    - curl's config, credentials included, goes in on stdin (`-q --config -`), never on the command line, and `noproxy = ""` overrides `NO_PROXY`.
+    - The connection must be to the endpoint's own listener (`remote_ip` 127.0.0.1 and its port), and the body must be the profile's reserved address.
+    - A mismatch or an unexpected transport stops the run at once.
+  - **After:**
+    - every request matched;
+    - at least one request of A overlapped one of B;
+    - both holds are unchanged (ID, address, generation, helper epoch).
+    - The results go to a CSV in `%TEMP%` (`-OutFile`).
+  - **Changed from the guide:**
+    - the command output is joined before `ConvertFrom-Json`, as `windows-wsl.ps1` does for Windows PowerShell 5.1;
+    - the hold helper's parameter is not named `$profile`, which is an automatic variable;
+    - the CSV is written to `%TEMP%` rather than into the repository.
+  - **Checked here:** curl's behaviour on macOS through a local SOCKS5 server with username/password authentication:
+    - the config is read from stdin with `-q`;
+    - `remote_ip`/`remote_port` are the proxy's;
+    - the body and the write-out line come apart as the script parses them.
+  - **Not executed:** PowerShell is not installed here.
+- **Results:** not measured yet. The expected outcome is 20 of 20 matches per profile, and it is a target, not a result.
+
 ### Health-aware admission and an experimental dual-tunnel runtime (Step 45B.1, 2026-12-02)
 
 This step opens the two-tunnel limit outside the test fixtures, behind a flag. It first fixes the problem Step 44B left open: a waiting topology operation could hold another profile's monitor check off until that profile's health expired.
