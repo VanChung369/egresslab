@@ -68,7 +68,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
     - mark the cleanup as in progress;
     - read a tunnel on a faulted lab as busy while its profile's guard is held.
   - **Shutdown code of a window.** A window ended by shutdown reaches the client as `AUTHORIZATION_DENIED`. Option: return `errLabUnavailable` alone after a shutdown.
-  - **A theoretical cleanup gap.** A kernel cleanup can begin under a containment requested just after its last check. The proof is still refused, and with one tunnel slot this cannot happen. Revisit with several tunnels.
+  - **A theoretical cleanup gap.** A kernel cleanup can begin under a containment requested just after its last check. The proof is still refused, and with one tunnel slot this cannot happen. Reachable since Step 45B.1 with `-experimental-dual-tunnel`: another profile's monitor can request containment between `clearTunnelLocked`'s check and its `CleanupStage`. That still needs a registry divergence.
   - **Two test gaps:** the late-containment check exercised through a shared window's fault cleanup, and what follows a block inside a window.
   - **The window's lookup by reservation** takes a profile's guard for a wrong reservation. It needs the reservation index planned for several tunnels.
 - **Real-clock tests in Lima.** The `egresslab` instance's wall clock steps back about 0.1 s every 30 s. Tests that verify capabilities with the real clock then fail now and then with `helper clock behind the latest time seen`: the verifier pauses authorization while the clock reads an earlier second than it has seen, by design. Seen on 2026-12-01 in `TestEgressMonitorFaults`, `TestGenerationProbeClockStepped` and `TestLifecycleContainmentRefusesRetirementCommit`. In the controller (Step 44A), `TestServeEndpointRecoveryBudgetLeavesTheNextFault` fails now and then with `the original trusted runtime is required`. The release requires the runtime's stored trust time not after now, and the test trusts the runtime milliseconds before it releases. Interleaved 150-run batches gave the same rate on `e7ef5d0` and on the Step 44A tree: 2, 2 and 0 failures each. The same test once failed instead with `INVALID_EGRESS_CANDIDATE` at the reserve, in 25 runs of the recovery tests. Option: inject a monotonic-based clock into the test fixtures' verifier, as was done for the agent's concurrent probe fixture.
@@ -84,16 +84,17 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - Two failures in the VM are not fully explained (details in `docs/DEV-LINUX-VM.md`, Step 44A):
     - `TestServeEndpointRecoveryWaitsOutContention` once failed with "no new hold" after the 10 s fix;
     - `TestServeEndpointRecoveryBudgetLeavesTheNextFault` once failed with `INVALID_EGRESS_CANDIDATE`, not compared with the old commit. The same error came once from a test harness's setup `reserve-egress`, outside the Step 44A code. The fake runtime stamps observations with `time.Now().UTC()`, without the monotonic reading, so a VM clock step can fail the admission. Option: stamp from a monotonic-based clock, as in the agent's fixture.
-- **Topology admission (Step 44B).** Mostly as specified; the deviations are in `docs/DEV-LINUX-VM.md`. With one tunnel slot, the only setting outside tests, none of this happens yet.
-  - **Another profile's health.** While a topology operation waits, every other profile's monitor check is skipped. A check is due about 37 s before its health expires, less its probe.
-    - Most waits end within seconds. But a reader can hold the shared lock for over 35 s: a check that probes for up to 30 s and then faults runs its tunnel's cleanup, up to 40 s, under that lock.
-    - A teardown that waits its full 35 s behind such a reader uses up the margin even if it then times out and never runs. The check that misses faults its own tunnel, which is another profile's, and so does that profile's first window after the wait.
-    - With the controller retrying `LAB_BUSY` every 250 ms, a 20 s build wait can repeat for up to 45 s. Back-to-back topology operations give the checks no guaranteed turn.
-    - Found by the independent review; reasoned from the code, not reproduced.
-    - Options:
-      - let a check whose renewal is close pass a waiting ticket;
-      - end the wait early when a profile's health would expire;
-      - shorten the teardown wait.
+- **Topology admission (Step 44B).** Mostly as specified; the deviations are in `docs/DEV-LINUX-VM.md`. One tunnel slot stays the default; since Step 45B.1, `-experimental-dual-tunnel` gives two, so all of this is reachable in a real runtime with that flag.
+  - **Another profile's health.** Addressed in Step 45B.1:
+    - a monitor check enters beside a waiting topology operation;
+    - an admitted operation answers `LAB_BUSY` while another profile's check is due or its health is short.
+
+    Still open:
+    - The check is at admission only. An operation admitted with 35 s of another profile's health left may run long: up to 80 s, plus a connect's rollback.
+    - A foreign check that keeps answering softly (a source without an answer, rechecked every 2 s) holds topology operations off while it lasts, perhaps 35 s or more. The controller retries `LAB_BUSY` for 45 s.
+      - The health refusal comes only after admission: each retry first takes a ticket and waits for the foreign probe's read lock.
+      - Meanwhile the healthy profile's new windows are refused too.
+  - **Policy reads across profiles (with the flag).** `MultiProbePolicy` answers `STATE_UNCERTAIN` for every profile while any tracked tunnel sits on a faulted lab. With two tunnels, a failed cleanup on one profile blocks the other's policy reads until it is recovered. The review of Step 45B.1 noted it; not checked further.
   - **Everything shared waits too.** New traffic windows, new streams, releases, probes, candidates, preparations, the probe policy and `ListLabs` answer `LAB_BUSY` during the wait.
     - Other profiles' running streams pause for the whole wait and the operation, since no window opens.
     - A release waits only 5 s for the lock, cancelling its own streams on each try. If a topology operation's wait outlasts that, its streams are gone, its answer is `LAB_BUSY`, and its hold stays.

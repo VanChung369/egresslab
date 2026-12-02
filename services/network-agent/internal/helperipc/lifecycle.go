@@ -87,7 +87,7 @@ func labCode(err error) string {
 
 var labMessages = map[string]string{
 	CodeAuthorizationDenied: "authorization denied",
-	CodeLabBusy:             "another lab operation is in progress, or a managed tunnel holds the only tunnel slot",
+	CodeLabBusy:             "another lab operation is in progress, or every managed tunnel slot is held",
 	CodeLabNotFound:         "no lab for this profile",
 	CodeStageNotFound:       "WireGuard stage not found; read stage-info and sign again",
 	CodeUnderlayUnavailable: "VPN endpoint or the route to it unavailable; nothing was changed, try again",
@@ -382,6 +382,13 @@ func (l *LabLifecycle) executeWithAdmission(
 
 	if l.safety.hasLostOwnership() {
 		return LabInfo{}, errLabUncertain
+	}
+
+	// Admitted, but nothing changed yet: another profile's due monitor check goes first.
+	if mode == profileOperationExclusive && l.tunnelStates.slotLimit() > 1 {
+		if err := l.checkTopologyHealthLocked(req.Intent.ProfileID, time.Now()); err != nil {
+			return LabInfo{}, err
+		}
 	}
 
 	intent := *req.Intent

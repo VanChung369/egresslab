@@ -6,7 +6,8 @@
 // answers the AuthorizeCheck dry-run, under a random helper ID (epoch) generated at every start.
 // With -enable-lab-lifecycle as well, it creates (signed), verifies and deletes sealed lab
 // namespaces; -enable-vault adds the managed WireGuard vault (StageInfo), and -enable-tunnel the
-// signed ConnectTunnel and Disconnect of a vault stage in a sealed lab (one tunnel per helper), and
+// signed ConnectTunnel and Disconnect of a vault stage in a sealed lab (one tunnel per helper, two
+// with -experimental-dual-tunnel), and
 // -enable-probe (with -probe-uid and -probe-gid) the signed PermitProbe, one diagnostic egress probe
 // run by an unprivileged worker. -enable-multi-probe (with the same IDs, and instead of
 // -enable-probe) enables the signed, generation-bound PermitMultiProbeV2, MultiProbePolicy and
@@ -73,19 +74,22 @@ func main() {
 		"enable signed proxy streams through the kernel-timed traffic gate (requires -enable-multi-probe)")
 	proxyUID := flag.Int("proxy-uid", -1, "dedicated unprivileged proxy UID")
 	proxyGID := flag.Int("proxy-gid", -1, "dedicated unprivileged proxy GID")
+	experimentalDualTunnel := flag.Bool("experimental-dual-tunnel", false,
+		"enable two managed tunnels for experimental validation (requires the multi-probe and proxy setup)")
 	flag.Parse()
 
 	if os.Geteuid() != 0 || *uid <= 0 || *gid <= 0 || flag.NArg() != 0 {
 		log.Fatal("usage: sudo egresslab-helper -uid <non-root UID> -gid <non-root GID> " +
 			"[-auth-public-key-file <path> [-enable-lab-lifecycle [-enable-vault [-enable-tunnel\n" +
 			"       [(-enable-probe | -enable-multi-probe) -probe-uid <UID> -probe-gid <GID>\n" +
-			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID>]]]]]\n" +
+			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-experimental-dual-tunnel]]]]]]\n" +
 			"       sudo egresslab-helper vault-init | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
 			"       sudo egresslab-helper check-multi-probe-pin PATH")
 	}
 
 	if err := run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
-		*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID}); err != nil {
+		*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID},
+		*experimentalDualTunnel); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -126,6 +130,22 @@ func validateProbeFlags(uid, gid int, enableTunnel, enableProbe, enableMultiProb
 	return nil
 }
 
+// validateExperimentalDualTunnel: two tunnels only on the full generation-bound setup with proxy
+// streams, which is where the multi-tunnel admission and monitor were built and tested.
+func validateExperimentalDualTunnel(enabled bool, publicKeyFile string, lifecycle, vault, tunnel, singleProbe,
+	multiProbe, proxy bool) error {
+	if !enabled {
+		return nil
+	}
+
+	if publicKeyFile == "" || !lifecycle || !vault || !tunnel || singleProbe || !multiProbe || !proxy {
+		return errors.New("experimental dual tunnel requires authorized lifecycle, vault, tunnel, " +
+			"generation-bound multi-probe and proxy")
+	}
+
+	return nil
+}
+
 type proxyFlags struct {
 	enable   bool
 	uid, gid int
@@ -160,7 +180,13 @@ func run(
 	probeUID, probeGID int,
 	enableMultiProbe bool,
 	proxy proxyFlags,
+	experimentalDualTunnel bool,
 ) error {
+	if err := validateExperimentalDualTunnel(experimentalDualTunnel, publicKeyFile, enableLifecycle, enableVault,
+		enableTunnel, enableProbe, enableMultiProbe, proxy.enable); err != nil {
+		return err
+	}
+
 	if err := validateProbeFlags(uid, gid, enableTunnel, enableProbe, enableMultiProbe, probeUID, probeGID); err != nil {
 		return err
 	}
@@ -267,6 +293,10 @@ func run(
 			managedLabs := managedLabBackend{labBackend: backend, managed: tunnels}
 
 			switch {
+			case experimentalDualTunnel:
+				labs = helperipc.NewExperimentalDualTunnelLifecycle(managedLabs, tunnelBackend{tunnels})
+
+				log.Print("EXPERIMENTAL: dual-tunnel runtime enabled; maximum 2 tunnels")
 			case enableMultiProbe:
 				labs = helperipc.NewGenerationProbeLifecycle(managedLabs, tunnelBackend{tunnels})
 			case enableProbe:

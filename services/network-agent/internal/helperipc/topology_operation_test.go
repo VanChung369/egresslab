@@ -126,6 +126,14 @@ func TestTopologyOperationWaitsForReader(t *testing.T) {
 		}
 	}
 
+	// Only a monitor check enters beside a waiting writer.
+	release, ok := f.labs.tryLockProfileOperationMode(topologyOtherProfile, profileOperationMonitor)
+	if !ok {
+		t.Fatal("monitor refused beside a waiting writer")
+	}
+
+	release()
+
 	if _, err := f.labs.snapshot(); !errors.Is(err, errLabBusy) {
 		t.Fatalf("lab list bypassed waiting writer: %v", err)
 	}

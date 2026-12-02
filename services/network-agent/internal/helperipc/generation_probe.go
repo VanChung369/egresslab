@@ -35,6 +35,15 @@ func NewGenerationProbeLifecycle(backend LabBackend, tunnels GenerationProbeTunn
 	return l
 }
 
+// NewExperimentalDualTunnelLifecycle is NewGenerationProbeLifecycle with exactly two managed tunnel
+// slots. The limit is set before the lifecycle is published and never changes afterwards.
+func NewExperimentalDualTunnelLifecycle(backend LabBackend, tunnels GenerationProbeTunnelBackend) *LabLifecycle {
+	l := NewGenerationProbeLifecycle(backend, tunnels)
+	l.tunnelStates.maxSlots = 2
+
+	return l
+}
+
 func (l *LabLifecycle) multiProbeOperationEnabled(op string) bool {
 	if l == nil || l.multiProbes == nil {
 		return false

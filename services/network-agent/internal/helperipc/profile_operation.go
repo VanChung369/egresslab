@@ -7,8 +7,9 @@ const (
 	profileOperationMetadata
 	profileOperationVerify
 	profileOperationDataPlane // traffic windows and plane creation
-	profileOperationLease     // monitor, candidate, preparation and release
+	profileOperationLease     // candidate, preparation and release
 	profileOperationProbe     // single-source and multi-source probes
+	profileOperationMonitor   // the egress monitor's check; it may enter beside a waiting topology operation
 )
 
 // The exclusive mode: create, connect, disconnect and delete. Every other operation is shared.
@@ -17,8 +18,8 @@ func (l *LabLifecycle) tryLockProfileOperation(profileID string) (func(), bool) 
 }
 
 // Lock order: the profile guard, then the topology admission, then l.mu. Never take a guard while
-// holding l.mu. While a topology operation waits, nothing new is admitted. The last holder to let go
-// finalizes a pending containment; until it is finalized, nothing new starts.
+// holding l.mu. While a topology operation waits, nothing new is admitted but a monitor check. The
+// last holder to let go finalizes a pending containment; until it is finalized, nothing new starts.
 func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profileOperationMode) (func(), bool) {
 	if l.safety.hasPendingContainment() {
 		l.tryFinalizeOwnershipContainment()
@@ -35,8 +36,15 @@ func (l *LabLifecycle) tryLockProfileOperationMode(profileID string, mode profil
 
 	switch mode {
 	case profileOperationMetadata, profileOperationVerify, profileOperationDataPlane, profileOperationLease,
-		profileOperationProbe:
-		if !l.topology.tryReader(&l.mu) {
+		profileOperationProbe, profileOperationMonitor:
+		var acquired bool
+		if mode == profileOperationMonitor {
+			acquired = l.topology.tryMonitorReader(&l.mu, profileID)
+		} else {
+			acquired = l.topology.tryReader(&l.mu)
+		}
+
+		if !acquired {
 			guard.release()
 			return nil, false
 		}

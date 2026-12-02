@@ -20,8 +20,8 @@ var (
 )
 
 // lockTopologyOperation takes the profile's guard and the exclusive l.mu for create, connect,
-// disconnect or delete with several tunnel slots. Its ticket stops new shared operations while the
-// running ones finish; none is cancelled. admissionCtx ends the wait (the server's shutdown), ctx is
+// disconnect or delete with several tunnel slots. Its ticket stops new shared operations, but other
+// profiles' monitor checks, while the running ones finish; none is cancelled. admissionCtx ends the wait (the server's shutdown), ctx is
 // the operation's. A capability is only checked here, and consumed later, after admission.
 //
 // A wait that ends without admission answers LAB_BUSY, never AUTHORIZATION_DENIED: the request did
@@ -84,7 +84,7 @@ func (l *LabLifecycle) lockTopologyOperation(
 	waitCtx, cancel := context.WithTimeout(admissionCtx, wait)
 	defer cancel()
 
-	ticket, ok := l.topology.begin(teardown)
+	ticket, ok := l.topology.beginFor(teardown, intent.ProfileID)
 	if !ok {
 		return nil, errLabBusy
 	}

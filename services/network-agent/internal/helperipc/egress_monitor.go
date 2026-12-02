@@ -196,7 +196,7 @@ func (l *LabLifecycle) monitorProfilePreparedOnce(ctx context.Context, state *pr
 	}
 
 	// Shared: each profile's check holds its own guard, beside other profiles' operations.
-	release, acquired := l.tryLockProfileOperationMode(state.tunnelProfile, profileOperationLease)
+	release, acquired := l.tryLockProfileOperationMode(state.tunnelProfile, profileOperationMonitor)
 	if !acquired {
 		return nil, nil
 	}

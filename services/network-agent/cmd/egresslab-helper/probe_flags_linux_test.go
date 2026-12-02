@@ -27,7 +27,7 @@ func TestProbeFlagsRefused(t *testing.T) {
 		"multi-source probe as the agent":   {true, false, true, 1000, 1000, "separate non-root"},
 	} {
 		err := run(1000, 1000, "/nonexistent/key", true, true, tt.tunnel, tt.probe, tt.probeUID, tt.probeGID, tt.multi,
-			proxyFlags{uid: -1, gid: -1})
+			proxyFlags{uid: -1, gid: -1}, false)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -125,5 +125,48 @@ func TestProxyFlagsRefused(t *testing.T) {
 
 	if err := validateProxyFlags(proxyFlags{true, 3000, 3000}, 1000, 1000, true, 2000, 2000); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Two tunnels need the whole generation-bound setup with proxy streams. A missing part is refused by
+// run() before the worker binary, the key, the socket or the kernel; the full setup gets past this
+// check to the worker binary and the key, read only.
+func TestExperimentalDualTunnelFlagRefused(t *testing.T) {
+	const want = "experimental dual tunnel requires"
+
+	type setup struct {
+		key                                    string
+		lifecycle, vault, tunnel, probe, multi bool
+		proxy                                  proxyFlags
+	}
+
+	full := setup{"/nonexistent/key", true, true, true, false, true, proxyFlags{true, 3000, 3000}}
+
+	for name, change := range map[string]func(*setup){
+		"no key":           func(s *setup) { s.key = "" },
+		"no lifecycle":     func(s *setup) { s.lifecycle = false },
+		"no vault":         func(s *setup) { s.vault = false },
+		"no tunnel":        func(s *setup) { s.tunnel = false },
+		"single probe":     func(s *setup) { s.probe, s.multi = true, false },
+		"no V2 probe":      func(s *setup) { s.multi = false },
+		"no proxy streams": func(s *setup) { s.proxy = proxyFlags{false, -1, -1} },
+	} {
+		s := full
+		change(&s)
+
+		err := run(1000, 1000, s.key, s.lifecycle, s.vault, s.tunnel, s.probe, 2000, 2000, s.multi, s.proxy, true)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// The full setup passes this check; whatever refuses it later is another one.
+	if err := run(1000, 1000, full.key, true, true, true, false, 2000, 2000, true, full.proxy, true); err == nil ||
+		strings.Contains(err.Error(), want) {
+		t.Fatalf("full setup: %v", err)
+	}
+
+	if err := validateExperimentalDualTunnel(false, "", false, false, false, true, false, false); err != nil {
+		t.Fatalf("disabled flag checked: %v", err)
 	}
 }

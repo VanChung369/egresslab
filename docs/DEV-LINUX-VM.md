@@ -2226,6 +2226,91 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Health-aware admission and an experimental dual-tunnel runtime (Step 45B.1, 2026-12-02)
+
+This step opens the two-tunnel limit outside the test fixtures, behind a flag. It first fixes the problem Step 44B left open: a waiting topology operation could hold another profile's monitor check off until that profile's health expired.
+
+- **Monitor beside a waiting operation:**
+  - New `tryMonitorReader` (`topology_admission.go`) and mode `profileOperationMonitor` (`profile_operation.go`).
+  - Another profile's check (`monitorProfilePreparedOnce`) takes the read lock beside a waiting ticket, never beside an admitted one. It still takes its profile's guard and checks its health as before.
+  - The waiting operation's own profile's check does not enter: it has nothing to protect, and would hold the guard the operation needs. This narrows the spec's rule after the review below; the ticket now records its profile.
+  - Every other shared operation, the lease mode's candidate, preparation and release included, is still refused during the wait.
+- **Health before a topology change** (`topology_health.go`, `checkTopologyHealthLocked`):
+  - **When:** once a topology operation is admitted with more than one slot, after the lost-ownership check and before anything else.
+  - **What:** it answers `LAB_BUSY` ("another profile's monitor check must run first") while another profile's prepared lease has health no longer fresh, a check due (`monitorDueLocked`), or less than 35 s left (the check's 30 s budget and a 5 s margin).
+  - **Not affected:**
+    - the caller's own profile;
+    - a helper-wide block, so teardown stays possible;
+    - the health TTL (60 s), which does not change.
+  - **Side effects:** nothing is consumed or changed, and the ticket is released. A divergent registry requests containment.
+- **Runtime:**
+  - `NewExperimentalDualTunnelLifecycle` (`generation_probe.go`) sets two slots before the lifecycle is published.
+  - The helper flag `-experimental-dual-tunnel` selects it.
+  - `validateExperimentalDualTunnel`, at the very start of `run()`, refuses the flag without the key, lifecycle, vault, tunnel, `-enable-multi-probe` (not `-enable-probe`) and `-enable-proxy`.
+  - The startup log says `EXPERIMENTAL: dual-tunnel runtime enabled; maximum 2 tunnels`.
+  - The default constructors keep one slot, and no launcher or service passes the flag.
+- **Tests:**
+  - `topology_health_test.go`, the spec's two tests:
+    - a monitor renews A's health while B's teardown waits, and the teardown then completes without touching A;
+    - a teardown beside A's due check is refused without a change, then goes ahead after A's renewal.
+  - Added in the same file:
+    - **Capability:** a create refused for A's health keeps its capability, and succeeds after the renewal.
+    - **Each refusal on its own, at a chosen moment:**
+      - 36 s and 35 s left pass, 34 s is refused;
+      - not fresh (before its check), due, and expired are refused;
+      - a second before due passes;
+      - the own profile passes.
+    - **Own profile:** A's own teardown goes ahead with A's check due.
+    - **Block:** a teardown under a helper-wide block goes ahead with A's health expired.
+    - **Admitted writer:** with A made due once the writer is admitted, the monitor does not run beside it (a gated delete), and its probe is not called.
+    - **Admission unit:** `tryMonitorReader` refuses a running ticket even with the coordinator released, and refuses the waiting ticket's own profile.
+    - **Own monitor:** A's check waits while A's teardown waits, and B's check runs.
+    - **Connect capability:** a connect refused for A's health keeps its capability.
+    - **Recheck:** due at its recheck, long before the routine check.
+    - **One slot:** a sealed lab's teardown beside a due lease, no health read.
+    - **Divergent registry:** containment requested.
+    - **Constructors:** one slot by default, two in the experimental one.
+  - `TestTopologyOperationWaitsForReader` (44B) now also admits the monitor mode beside a waiting writer.
+  - `TestExperimentalDualTunnelFlagRefused` (Linux) goes through `run()`:
+    - each missing prerequisite (no key, lifecycle, vault, tunnel, V2 probe or proxy, or the single probe instead) is refused with the validation's own message;
+    - the full setup passes it.
+  - No existing test changed its result: the full helperipc suite passed on Windows and in WSL right after the health check was wired.
+- **Mutations: 20 of 20 caught.**
+  - **Admission:** the running check dropped; the own-profile refusal dropped; the monitor treated as an ordinary reader; the monitor mode using `tryReader`; the monitor check back in the lease mode.
+  - **Lifecycle:** the health hook removed, or applied with one slot.
+  - **Health check:**
+    - each of the three conditions removed, or `monitorDueLocked` replaced by the routine `due`;
+    - the margin dropped; `<` as `<=`;
+    - the own-profile skip, the block exemption or the nil-lease skip removed;
+    - containment not requested.
+  - **Runtime:** the constructor without its two slots; the flag validation without its proxy or key condition (Linux).
+- **Runs (WSL, as `awwh9`, as specified):**
+  - `-race`: `TestTopologyHealth|TestExperimentalDualTunnel` ×100; `TestTopology|TestConcurrentMonitor|TestMultiProfile|TestMultiProxy` ×20; `./cmd/egresslab-helper`; `./...`.
+  - `go vet ./...`.
+  - Windows: `go test ./...`, and `go vet` for Windows and Linux.
+- **Build:**
+  - `go build -trimpath ./cmd/egresslab-helper` gives `4b605d8a`, and its `-h` lists `-experimental-dual-tunnel`.
+  - It was not installed. WSL still runs helper `8874ad82`, and no helper was started with the flag.
+- **Review** (a separate agent; Codex's configured model is not available to the account):
+  - No bug that blocks the change, no deadlock, and no break of Step 44B's rules. The health check comes before anything is consumed or changed, and its reads are ordered by the exclusive lock.
+  - Fixed from it:
+    - the own profile's check competing with its waiting teardown;
+    - the admitted-writer test, which could not fail;
+    - the missing recheck and connect cases;
+    - stale comments, the `LAB_BUSY` message ("every managed tunnel slot is held"), and the one-tunnel statements in `PRIVILEGED-HELPER.md`.
+  - Left as they are:
+    - the startup log line comes before later checks that can still refuse the start;
+    - the lifecycle switch's experimental case has no test, since it needs a real start.
+- **Now reachable with the flag, as specified and unchanged:**
+  - Other profiles' running streams pause while a topology operation waits.
+  - A release during a wait drops its streams, gives up after 5 s with `LAB_BUSY`, and keeps its hold.
+  - The health check is at admission only.
+  - A foreign check that keeps answering softly holds topology operations off while it lasts. Each retry still takes a ticket and waits before it is refused.
+  - Older items written for one slot: the cleanup gap under a late containment, the window's lookup by reservation, and policy reads blocked by another profile's faulted lab (in `NEXT_MILESTONES.md`).
+- **Not done:**
+  - No run of two real tunnels; that is Step 45B.
+  - The soak scripts still manage one helper per tunnel.
+
 ### Real-kernel concurrent isolation (Step 45A, 2026-12-02)
 
 `TestManagedTunnelRegistryRealKernel` now ends with two more parts (`managed_concurrent_real_linux_test.go`), on the same two synthetic tunnels. There is no VPN provider, no Internet and no application traffic.

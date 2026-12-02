@@ -109,6 +109,11 @@ design.
 - `OpenProxyStreamV1` with `-enable-proxy`: one IPv4 TCP stream to one destination for the prepared
   reservation of this helper epoch (see "SOCKS5 proxy runtime"); helperctl's `proxy-stream` carries
   it, and the controller's `serve-socks` sends one per CONNECT (Step 34).
+- `-experimental-dual-tunnel` (Step 45B.1): two managed tunnel slots instead of one, fixed at
+  startup. It is refused unless the helper also has the authorization key, the lab lifecycle, the
+  vault, the tunnel, `-enable-multi-probe` (not `-enable-probe`) and `-enable-proxy`; run() checks
+  this before anything else. The startup log says `EXPERIMENTAL: dual-tunnel runtime enabled`. No
+  launcher or service passes it.
 - Controller side (see "Controller and runtimes"):
   - an Ed25519 signer for `CreateLab`, `ConnectTunnel`, `PermitProbe`, `PermitMultiProbeV2`,
     `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`,
@@ -826,10 +831,11 @@ sealed topology, and `DeleteLab` removes the tunnel before the namespace. In hel
 `disconnect` (see "Tunnels from the controller").
 
 - `tunnel_configured` means a configured WireGuard link, nothing more. `network_ready` stays false.
-- One tunnel, or one unfinished attempt, per helper. While it exists, `CreateLab` and every
-  `ConnectTunnel` get `LAB_BUSY`; it clears only with `Disconnect` or `DeleteLab`. (The create-lab
-  gate would otherwise see the tunnel's own underlay table. The backend keeps a tunnel registry
-  since Step 39.1, but the lifecycle still has one tunnel slot; see "Tunnel registry".)
+- One tunnel, or one unfinished attempt, per helper (two with `-experimental-dual-tunnel`, since
+  Step 45B.1). While every slot is held, `CreateLab` and every `ConnectTunnel` get `LAB_BUSY`; it
+  clears only with `Disconnect` or `DeleteLab`. (The create-lab gate would otherwise see the
+  tunnel's own underlay table. The backend keeps a tunnel registry since Step 39.1; see "Tunnel
+  registry".)
 - Busy, faulted and uncertain-state refusals come before the capability is consumed. It is
   consumed just before the kernel work.
 - A stage the vault does not hold (replaced, revoked, another profile's) gets `STAGE_NOT_FOUND`;
@@ -1053,7 +1059,8 @@ table created.
 
 Known gaps:
 
-- One tunnel per helper (see "Signed tunnel lifecycle"). The backend registry and its preflight
+- One tunnel per helper by default; two with `-experimental-dual-tunnel` (Step 45B.1), not yet run
+  with two real tunnels (see "Signed tunnel lifecycle"). The backend registry and its preflight
   exist (Step 39.1). Still missing:
   - the lifecycle's state per profile. Since Step 40.1.1 the tunnel's owner, evidence, candidate,
     lease (with its monitor), candidate generation and proxy plane form one `profileTunnelState`.
@@ -1132,7 +1139,8 @@ Known gaps:
     - One of them at a time holds a ticket (`topology_admission.go`) and waits for the running shared
       operations to finish, a build (create, connect) for up to 20 s, a teardown (disconnect,
       delete) for up to 35 s. Nothing running is cancelled for it. Meanwhile no new shared operation
-      is admitted, and every other topology request answers `LAB_BUSY` at once.
+      is admitted (since Step 45B.1, except another profile's monitor check), and every other
+      topology request answers `LAB_BUSY` at once.
     - The only exception: a teardown replaces a waiting build, which then answers `LAB_BUSY`. Nothing
       replaces an admitted writer, and there is no queue.
     - Before the wait, a build's capability is checked without being consumed. It is consumed after
@@ -1151,7 +1159,21 @@ Known gaps:
     - Lock order: the profile guard, then the admission's mutex, then `LabLifecycle.mu`, with
       `TryLock` only. The containment's finalization, the monitor's divergence check and `Close`
       still take `LabLifecycle.mu` directly.
-    - With one slot, the only setting outside tests so far, nothing changes: no ticket is ever taken.
+    - With one slot, the default, nothing changes: no ticket is ever taken. Since Step 45B.1,
+      `-experimental-dual-tunnel` gives two.
+    - Since Step 45B.1:
+      - **Another profile's monitor check enters beside a waiting topology operation**
+        (`tryMonitorReader`), never beside an admitted one. The waiting operation's own profile's
+        check does not: it has nothing to protect, and would only hold the guard the operation
+        needs. No other shared operation enters either.
+      - **An admitted topology operation checks the other profiles' health first**
+        (`checkTopologyHealthLocked`), before it changes anything. It answers `LAB_BUSY` ("another
+        profile's monitor check must run first") while another profile's prepared lease has health
+        that is no longer fresh, a check due, or less than 35 s left (the check's 30 s budget and a
+        5 s margin). Its own profile is skipped, and so is everything under a helper-wide block. A
+        capability is not consumed.
+      - **The check is at admission only.** An operation admitted with 35 s of another profile's
+        health left is not checked again while it runs.
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
   process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
@@ -2229,16 +2251,14 @@ lease's exact tunnel generation:
   running probe. Since Step 42 the checks of different
   profiles run at the same time, each under its own profile's guard, and one profile's fault stops
   no other check; the exclusive operations answer `LAB_BUSY` while any of them probes. Since
-  Step 44B, with several slots, they wait for the checks instead. Meanwhile a due check is skipped,
-  as on any busy lifecycle, and renews nothing.
+  Step 44B, with several slots, they wait for the checks instead.
   - Health lasts at most 60 s from a check's start, and the next check is due 20 s after the last one
     ended. That leaves about 37 s after a check is due, less its own probe.
-  - Most waits are short: windows end within about 6 s and probes within a few seconds. But a
-    reader can hold on longer: a check that probes for up to 30 s and then faults cleans its tunnel
-    up under the shared lock, for up to 40 s more. A teardown that waits its full 35 s behind it uses
-    up the margin even if it then times out and never runs. A check that misses its health faults its
-    tunnel at the next check: another profile's. So does that profile's first traffic window after
-    the wait.
+  - Until Step 45B.1 a due check was skipped while a topology operation waited. A teardown waiting
+    its full 35 s behind a slow reader could use up another profile's margin, and the missed check
+    faulted that profile's tunnel. Since Step 45B.1 the check enters beside a waiting operation.
+    An admitted operation answers `LAB_BUSY` first when another profile's check is due or its health
+    is short (see the lifecycle locks above).
   - Other profiles' running streams pause for the whole wait and the operation, since no window
     opens. A release cancels its own streams on each try and gives up after 5 s with `LAB_BUSY`,
     so its streams are gone and its hold stays.
