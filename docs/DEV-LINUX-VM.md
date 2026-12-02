@@ -2226,6 +2226,51 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Scalable smoke harness (Step 46C.4A, 2026-12-02)
+
+One and two tunnels have run for real; four and eight only with fake tunnels. `scripts/soak/multi-tunnel-smoke.py` is the harness for the real runs (Step 46C.4B with four, then Step 46C.4C with eight once four passes). Nothing was run against real tunnels in this step.
+
+- **Reuse:** through `runpy`, `dual-tunnel-recovery.py`'s `read_holds`, `Runtime.verify_owner`, `Runtime.controller_options` and `require`, and `dual-tunnel-smoke.py`'s controller call, hold lookup, credential check, curl request and classification.
+- **Arguments:** `--slots 4|8`, one `--target PROFILE_ID ENDPOINT_ID` per tunnel, and the runtime (`--lima-instance`, `--wsl-distro` or `--native`). Also `--rounds` (2–100, default 20), `--gap` (0–60 s between rounds, default 5), `--timeout` (1–120 s per request, default 60) and `--out`. The target count must equal the slots, and profiles and endpoints must be distinct.
+- **Before the rounds:**
+  - `check_ownership`, for N holds: one runtime and helper epoch, and every profile, reservation, namespace, generation and address different. It returns the expected addresses.
+  - `verify_owner`: the runtime's helper and labs own every hold.
+  - Every endpoint has a listener of its own and the expected credential shape.
+- **Rounds:** all N requests of a round wait at one `threading.Barrier` and start together; rounds alternate between the address sources. After each round:
+  - a mismatch or an unexpected transport stops the run;
+  - `verify_snapshot`: the authority and every hold exactly as first read, and the ownership verified again, so a tunnel that recovered into another generation fails.
+- **At the end:** `check_results` requires every round complete with one request per tunnel, every request a match, and at least one round with all N in flight at once (`common_overlap`, measured at the client, not packets in the kernel). The credentials must be unchanged, and the snapshot is checked once more. The CSV is written in `finally`; it holds neither addresses nor credentials, only the labels `T1`…`T8`, which the start of the output maps to profiles and endpoints.
+- **The guide's code was cut off** after the first lines of `common_overlap`, `main` and the test file; the rest follows the two existing scripts. Additions: `--source` (as in both existing scripts), `check_results` and `write_report` as functions that can be tested, and the overlap required in one round rather than every round.
+- **Tests:**
+  - `scripts/soak/test_multi_tunnel_smoke.py`, 23 tests (30 with `test_dual_tunnel_recovery.py`):
+    - valid ownership for 4 and 8, and each invalid case refused: another runtime or epoch, a shared profile, namespace, generation, address or reservation;
+    - `common_overlap`: all in flight, one ended before the last started, touching, none;
+    - `verify_snapshot`, with `read_holds` and `Runtime` patched: unchanged, another authority, a hold recovered into another generation, namespace or epoch, a replaced reservation, a released hold;
+    - `check_results`: all matched, any failure, mismatch or unexpected transport, a missing request, a request counted twice, no round in flight at once;
+    - `probe`: the classification, the sources alternating, and waiting for the whole round; the CSV holds no address or credential;
+    - the arguments: a wrong target count, duplicate targets, slots other than 4 or 8.
+  - **Offline**, for `main` (a fake controller, eight loopback SOCKS5 proxies and eight echo servers, 5 rounds; kept outside the repo). Each case checks the exit code, the final message and where the run stopped:
+    - 4 and 8 tunnels pass;
+    - a proxy that comes out at another profile's address fails as an isolation violation, in round 1;
+    - a hold whose generation changes after round 3 fails right after it;
+    - a shared address, a wrong helper epoch and two endpoints on one listener fail before any request;
+    - an endpoint that does not answer fails as not all matched;
+    - credentials that change during the run fail at the end.
+    - No CSV held an address or a credential.
+- **Mutations:**
+  - **15 of 15 caught by the unit tests:** each ownership, overlap, snapshot, result and argument check removed or weakened, the sources shifted, and no barrier.
+  - **5 of 6 in `main`, caught by the offline cases:** a shared listener allowed, the credentials not compared at the end, no snapshot after each round, a violation that does not stop the run, and no ownership check before the rounds.
+  - **Survived:** no snapshot at the very end. The one after the last round makes the same checks a moment earlier, so the two differ only if a hold changes in between.
+- **Runs (macOS):** `python3 -m unittest discover -s scripts/soak -p 'test_*.py' -v` (30 tests), `git diff --check`, and no trailing whitespace in the two new files. Passed.
+- **For Step 46C.4B** (four tunnels, macOS with Lima):
+  ```sh
+  python3 scripts/soak/multi-tunnel-smoke.py --controller services/controller/bin/egresslab-controller-lab \
+    --slots 4 --lima-instance egresslab \
+    --target <P1> <E1> --target <P2> <E2> --target <P3> <E3> --target <P4> <E4> \
+    --rounds 20 --gap 5 --timeout 60
+  ```
+  Pass: 4 distinct addresses, 80 requests, all matched; no mismatch, unexpected transport or reservation change. A VPN that drops or an address source that does not answer fails the run too: this is a strict smoke test, not an SLA.
+
 ### Stalled handshake reclamation (Step 46C.3B, 2026-12-02)
 
 Until now, 40 connections that never finished their request held every pending slot until their 5 s deadline, and a release meanwhile was closed unanswered although the reserve was free. The limits stay 40, 32 and 8.

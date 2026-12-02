@@ -129,3 +129,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Not checked yet:**
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
   - a release during downloads with the alpha.4 binaries;
+  - four and eight real tunnels in one runtime (Steps 46C.4B and 46C.4C, with `scripts/soak/multi-tunnel-smoke.py`). One and two have run for real; four and eight only with fake tunnels. Eight waits until four meets the criteria.
+- **Soak scripts (found in Step 46C.4A, not fixed):**
+  - `controller()` in `dual-tunnel-smoke.py` names its first argument when it fails. For a call with runtime flags, such as `verify_owner`'s `helper-info` and `list-labs`, that reads "Controller operation failed: -runtime".
+  - `Runtime.verify_owner` asks once, while `read_holds` asks again when the journal is busy. `multi-tunnel-smoke.py` now runs it after every round. Whether `helper-info` or `list-labs` can fail for a moment under real traffic is unknown; watch the first Step 46C.4B run.
