@@ -134,7 +134,6 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 
 		go func() {
 			defer workers.Done()
-			defer releasePending()
 
 			handle(ctx, conn, allowedUID, opts, slots, releasePending)
 		}()
@@ -164,9 +163,19 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 	return uid, optErr
 }
 
+// handle holds a slot from the accept until its connection is closed: the pending one, handed over
+// only once the general or the reserved one is held, so at most pendingConnections + maxProxyStreams +
+// controlConnections connections are handled at once.
 func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts ServerOptions, slots *connectionSlots,
 	releasePending func()) {
-	defer conn.Close()
+	closeThen := func(release func()) func() {
+		return func() {
+			_ = conn.Close()
+			release()
+		}
+	}
+
+	defer closeThen(releasePending)()
 
 	// Authenticate the peer before reading or parsing anything from the socket.
 	// Unauthorized peers get no response.
@@ -186,8 +195,6 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 		return
 	}
 
-	releasePending()
-
 	// A proxy stream keeps the connection: an ack, then raw TCP bytes.
 	if req.Operation == helperauth.OpOpenProxyStream {
 		if opts.ProxyDial == nil || opts.Labs == nil || opts.Verifier == nil {
@@ -196,8 +203,19 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 		}
 
 		// Its general slot is taken only once the request is proven signed.
+		takeStream := func() (func(), bool) {
+			release, acquired := slots.tryStream()
+			if !acquired {
+				return nil, false
+			}
+
+			releasePending()
+
+			return closeThen(release), true
+		}
+
 		opts.Labs.serveProxyStream(ctx, conn, req, opts.Verifier, opts.RuntimeID, opts.ProxyUID, opts.ProxyDial,
-			slots.tryStream)
+			takeStream)
 
 		return
 	}
@@ -214,7 +232,9 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 
 		return
 	}
-	defer releaseSlot()
+	defer closeThen(releaseSlot)()
+
+	releasePending()
 
 	if duration := operationResponseTimeout(req.Operation); duration > 0 {
 		if err := conn.SetWriteDeadline(time.Now().Add(duration)); err != nil {

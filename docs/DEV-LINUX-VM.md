@@ -2226,6 +2226,46 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review: plane close order and connection slot handover (2026-12-02)
+
+A review rated two findings P1 and P2. Both are fixed.
+
+- **P1: a global block could return before a plane was closed.** `invalidateAuthorizationLocked` took the plane out of its state (`Swap(nil)`) before it closed it. A block that reached the state in between found no plane and returned while the plane and its stream were still open. This was the cause of the `TestMultiProxyGlobalBlock` failures (see `docs/NEXT_MILESTONES.md`). No egress leak was seen.
+  - The plane is now closed first and unpublished after (`CompareAndSwap`), as its keeper does. A block that still finds it waits for the close in progress; one that does not finds it closed.
+  - No new plane can be published between the two: the caller holds the profile's guard, or the exclusive lock, and a plane is created only under that guard.
+  - `TestInvalidationUnpublishesOnlyAClosedPlane` (macOS), with the plane's mutex held so that every close stops at its first step:
+    - while a cleanup closes the plane, it stays published;
+    - a block meanwhile does not return, and once the mutex is released it returns with the plane cancelled;
+    - after the cleanup the plane is closed and unpublished, and the lease dropped.
+  - The old order fails it ("the plane was unpublished before it was closed"), and so does a cleanup that never unpublishes.
+  - The earlier experiment, a 20 ms pause in the cleanup, now between the load and the close: 0 of 40 `TestMultiProxyGlobalBlock` runs failed, against at least 12 of 40 with the old order.
+- **P2: a handler could run without any connection slot.** The pending slot was given back right after the request was read, before the general or reserved slot was taken. A stream's signature check, and every refusal written then, ran outside every pool, so 40 + 32 + 8 was no hard limit.
+  - `handle` now keeps the pending slot until it holds the general slot (a stream, after `Check`) or a reserved one (a control request), and keeps it to the end otherwise. Every slot is given back only after the connection is closed. A connection therefore holds a slot from the accept until it is closed, and at most 80 are handled at once.
+  - `TestServeAnswersBusyWhenFull` now fills the client's socket first, so that the `LAB_BUSY` answer waits. Meanwhile the pending slot must stay taken, for a control request and for a signed stream.
+  - `TestServeHandsPendingOverToTheReserve`: an admitted control request, its answer waiting the same way, has given its pending slot back and holds a reserved one.
+  - A real client cannot make a refusal wait: the server writes nothing else on that connection, and the refusal is far smaller than the socket's buffer. The tests hold the answer by filling the socket from the server's side.
+  - Mutations, 6 of 7 caught (in `egresslab`); the seventh, a reserved slot given back before the close, survives (see below):
+    - the pending slot given back after the read, as before;
+    - a stream keeping its pending slot;
+    - the pending slot never given back;
+    - a stream, or a control request, giving its pending slot back before it holds the next one;
+    - an admitted control request keeping its pending slot.
+- **Not covered by a test:**
+  - that a slot is given back only after the close: the two are a few instructions apart;
+  - that no new plane is published between the close and the unpublish. This rests on the guard code: a plane is created only under the profile's guard, which the cleanup holds, or under the shared lock, which the exclusive one excludes.
+- **Runs:**
+  - macOS:
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - the new and changed tests, with the containment and drain tests, 20 runs under `-race`;
+    - `TestMultiProxyGlobalBlock` alone 200 runs under `-race`;
+    - `TestMultiProxy|TestProxy|TestServe` 5 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+
 ### Configurable tunnel slots (Step 46C.1, 2026-12-02)
 
 The helper can now start with 1, 2, 4 or 8 managed tunnel slots. Only the startup configuration and its limits change; four and eight slots are not yet claimed to work in a real runtime (Steps 46C.2 to 46C.4).

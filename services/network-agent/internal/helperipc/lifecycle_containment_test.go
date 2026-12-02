@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestLifecycleContainmentDrainsReaders(t *testing.T) {
@@ -107,6 +108,94 @@ func TestLifecycleContainmentDrainsReaders(t *testing.T) {
 
 	if backend.cleanups != 0 || f.backend.deleted != 0 {
 		t.Fatal("shutdown removed uncertain resources")
+	}
+}
+
+// A plane whose cleanup is closing it stays published until it is closed, so a block that comes
+// meanwhile returns only once its streams are gone.
+func TestInvalidationUnpublishesOnlyAClosedPlane(t *testing.T) {
+	f, _, preparation := newPreparedLeaseFixture(t)
+
+	if _, err := runPrepareLease(f, preparation); err != nil {
+		t.Fatal(err)
+	}
+
+	state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
+	plane := newPreparedTestPlane(t, state.preparedLease)
+	state.proxyPlane.Store(plane)
+
+	// Holding the plane's mutex stops every close at its first step.
+	plane.mu.Lock()
+	locked := true
+
+	defer func() {
+		if locked {
+			plane.mu.Unlock()
+		}
+	}()
+
+	invalidated := make(chan struct{})
+
+	go func() {
+		defer close(invalidated)
+
+		release, ok := f.labs.tryLockProfileOperationMode(f.lab.ProfileID, profileOperationMetadata)
+		if !ok {
+			t.Error("cleanup guard refused")
+			return
+		}
+		defer release()
+
+		state.invalidateAuthorizationLocked()
+	}()
+
+	for deadline := time.Now().Add(100 * time.Millisecond); time.Now().Before(deadline); {
+		if state.proxyPlane.Load() != plane {
+			t.Fatal("the plane was unpublished before it was closed")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	blocked := make(chan bool, 1)
+
+	go func() {
+		release, ok := f.labs.tryLockProfileOperationMode("profile_00000000000000ee", profileOperationMetadata)
+		if !ok {
+			t.Error("block guard refused")
+			blocked <- false
+
+			return
+		}
+		defer release()
+
+		f.labs.blockNewAuthorizationLocked()
+		blocked <- plane.ctx.Err() != nil
+	}()
+
+	select {
+	case <-blocked:
+		t.Fatal("the block returned before the plane was closed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	plane.mu.Unlock()
+	locked = false
+
+	if !<-blocked {
+		t.Fatal("the block returned with the plane open")
+	}
+
+	<-invalidated
+
+	select {
+	case <-plane.closed:
+	default:
+		t.Fatal("the plane was not closed")
+	}
+
+	if state.proxyPlane.Load() != nil || state.preparedLease != nil {
+		t.Fatal("the cleanup left the plane or the lease")
 	}
 }
 

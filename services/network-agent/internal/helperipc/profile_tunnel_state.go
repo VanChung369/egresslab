@@ -34,8 +34,11 @@ func (s *profileTunnelState) invalidateAuthorizationLocked() {
 		return
 	}
 
-	if plane := s.proxyPlane.Swap(nil); plane != nil {
+	// Closed before it is unpublished, as its keeper does: a block that still finds it waits for the
+	// close. The profile's guard, or the exclusive lock, keeps a new plane from being published meanwhile.
+	if plane := s.proxyPlane.Load(); plane != nil {
 		plane.close(errLabAuthorization)
+		s.proxyPlane.CompareAndSwap(plane, nil)
 	}
 
 	s.verifiedEvidence = nil

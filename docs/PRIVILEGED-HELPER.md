@@ -1115,7 +1115,9 @@ Known gaps:
     containment take it exclusively. Since Step 40.2.7B containment has two phases: an immediate one
     (block authorization, mark ownership lost, close every plane) that may run under the shared
     lock, and an exclusive finalization (drop leases, fault labs) that the last holder to release
-    the lock runs. Lost ownership quarantines the whole helper until a restart: no operation, no
+    the lock runs. Since 2026-12-02 a plane is unpublished only once it is closed, by its keeper or
+    by an invalidation, so a block beside another profile's cleanup returns only once every plane
+    is closed. Lost ownership quarantines the whole helper until a restart: no operation, no
     shutdown cleanup, no new retirement proof. Since Step 40.2.7C.1 traffic windows and plane
     creation are shared too (a data-plane mode, with the profile's guard); each window registers its
     context, which a shutdown or containment cancels; shared callers only request containment. Since
@@ -2380,11 +2382,11 @@ runs in the foreground until interrupted and changes no global readiness.
     - with more slots, each profile keeps a reserved share (8 with two slots, 4 with four, 2 with eight), and the rest (16) is a burst pool they share. One profile reaches its share plus 16 at most (24, 20 or 18) and never takes another's reserved share.
   - **Order.** A request's shape is checked first. It must then pass every signature and replay check (`Check`, which consumes nothing) before it is charged to any slot, and the consumption checks again.
 - **Connection pools (Step 46B review).** Until then the server's 40 connections were one pool, and the 8 beyond the streams were free for a release only in practice. Now:
-  - a connection holds one of 40 pending slots only while its peer is checked and its request read;
+  - a connection takes one of 40 pending slots at the accept, and keeps it while its peer is checked and its request read, until it holds a general or reserved slot (since the review of 2026-12-02 a connection holds a slot from the accept until it is closed, and each slot is given back only after the close, so at most 80 connections are handled at once);
   - a stream, once proven signed, takes one of 32 general slots;
   - a control request (a release, a revocation, a recovery, any other operation) takes one of 8 reserved slots, and a general one only when those are full;
   - streams never take the reserve, and connections not yet read never hold it;
-  - a request that was read but finds no slot is answered `LAB_BUSY`, with nothing done or consumed. Only a full pending pool still closes a connection without an answer.
+  - a request that was read but finds no slot is answered `LAB_BUSY`, with nothing done or consumed, still on its pending slot, as is every other refusal written before a slot is held. Only a full pending pool still closes a connection without an answer.
 - **Logs (since 2026-11-27).** Each stream logs one line when it ends, with its duration and the
   bytes each way: `proxy stream ended after 323s: download: connection reset (up 812 B, down 6524103 B)`.
   - The reason is the first cause only: an upload or download error by kind (`connection reset`,
