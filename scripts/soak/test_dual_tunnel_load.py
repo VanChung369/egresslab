@@ -2,6 +2,7 @@ import argparse
 import contextlib
 import csv
 import datetime
+import hashlib
 import io
 import json
 import math
@@ -287,6 +288,22 @@ class ControlledTest(unittest.TestCase):
         self.assertIn('header = "X-EgressLab-Benchmark-ID: 0123456789abcdef0123456789abcdef"', kwargs["input"])
         self.assertNotIn("EGRESSLAB_BENCH_TOKEN", kwargs["env"])
 
+    def test_origin_cacert_reaches_curl_only_when_given(self):
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=output()))
+
+        with mock.patch.object(scope["subprocess"], "run", run):
+            load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", CONTROLLED_URL, 262144, 0, 90, False, TOKEN,
+                             "0123456789abcdef0123456789abcdef", cacert="/tmp/origin-ca.crt")
+            with_ca = run.call_args.args[0]
+            load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", CONTROLLED_URL, 262144, 0, 90, False, TOKEN,
+                             "0123456789abcdef0123456789abcdef")
+            without = run.call_args.args[0]
+
+        i = with_ca.index("--cacert")
+        self.assertEqual(with_ca[i:i + 3], ["--cacert", "/tmp/origin-ca.crt", "--ssl-revoke-best-effort"])
+        self.assertNotIn("--cacert", without)
+        self.assertNotIn("--ssl-revoke-best-effort", without)
+
     def test_no_token_no_header(self):
         run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=output()))
 
@@ -299,7 +316,7 @@ class ControlledTest(unittest.TestCase):
     def test_fetch_gives_each_controlled_request_an_id(self):
         calls = []
 
-        def download(*args):
+        def download(*args, **kwargs):
             calls.append(args)
             return parse_download(0, output(), "1082", 262144)
 
@@ -350,6 +367,7 @@ class MainTest(unittest.TestCase):
         self.results = None
         self.modes = set()
         self.tokens = []
+        self.cacerts = set()
         self.expected_options = ["-runtime", "lima", "-lima-instance", "egresslab"]
 
     def tearDown(self):
@@ -360,9 +378,10 @@ class MainTest(unittest.TestCase):
         return dict(CREDENTIALS[0] if args[1] == "proxy_a" else CREDENTIALS[1])
 
     def download(self, curl, credentials, port, url, expected, rate, timeout, connection_close, token=None,
-                 request_id=None):
+                 request_id=None, cacert=None):
         self.modes.add(connection_close)
         self.tokens.append((token, request_id))
+        self.cacerts.add(cacert)
         result = self.results(port) if self.results else "ok"
         return parse_download(0, output(port=port, size="262144" if result == "ok" else "1000"), port, expected)
 
@@ -551,6 +570,31 @@ class MainTest(unittest.TestCase):
                 self.run_controlled(token, origin, url)
 
             self.assertFalse(self.out.exists())
+
+    def test_origin_cacert(self):
+        ca = self.out.parent / "origin-ca.crt"
+        ca.write_bytes(b"-----BEGIN CERTIFICATE-----\r\nMIIB\r\n-----END CERTIFICATE-----\r\n")
+
+        self.run_controlled(TOKEN, ORIGIN, CONTROLLED_URL, "--origin-cacert", str(ca))
+
+        summary = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(self.cacerts, {str(ca.resolve())})
+        self.assertEqual(summary["origin_cacert_sha256"], hashlib.sha256(ca.read_bytes()).hexdigest()[:16])
+
+    def test_origin_cacert_refusals(self):
+        key = self.out.parent / "with-key.pem"
+        key.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+                       "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n", encoding="ascii")
+        missing = self.out.parent / "missing.pem"
+
+        for path, message in ((key, "certificates only"), (missing, "Cannot read")):
+            with self.subTest(message), self.assertRaisesRegex(SmokeFailure, message):
+                self.run_controlled(TOKEN, ORIGIN, CONTROLLED_URL, "--origin-cacert", str(path))
+
+            self.assertFalse(self.out.exists())
+
+        with self.assertRaisesRegex(SmokeFailure, "needs --controlled"):
+            self.run_main("--origin-cacert", str(key))
 
     def test_never_overwrites_a_run(self):
         self.out.mkdir()

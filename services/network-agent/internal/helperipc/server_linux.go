@@ -43,6 +43,9 @@ type ServerOptions struct {
 	// The proxy data plane: the dedicated proxy user and its dial worker, from trusted startup flags.
 	ProxyUID  uint32
 	ProxyDial ProxyDialer
+
+	// ProxyDialTrace logs each stream request's stages and timings (dialtrace); it changes nothing else.
+	ProxyDialTrace bool
 }
 
 // Serve answers local, single-request connections until ctx is cancelled, without
@@ -88,6 +91,10 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 	if opts.ProxyDial != nil && (opts.Labs == nil || opts.Verifier == nil || opts.ProxyUID == 0 ||
 		opts.ProxyUID == ^uint32(0)) {
 		return errors.New("proxy streams require the authorized lab lifecycle and a proxy UID")
+	}
+
+	if opts.ProxyDialTrace && opts.ProxyDial == nil {
+		return errors.New("the proxy dial trace requires proxy streams")
 	}
 
 	if opts.ReadEpochRecovery != nil && (opts.Verifier == nil || opts.RuntimeID == "") {
@@ -246,7 +253,7 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 		}
 
 		opts.Labs.serveProxyStream(ctx, conn, req, opts.Verifier, opts.RuntimeID, opts.ProxyUID, opts.ProxyDial,
-			takeStream)
+			takeStream, opts.ProxyDialTrace)
 
 		return
 	}

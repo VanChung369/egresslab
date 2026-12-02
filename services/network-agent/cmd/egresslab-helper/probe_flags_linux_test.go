@@ -108,14 +108,15 @@ func TestProxyFlagsRefused(t *testing.T) {
 		proxy proxyFlags
 		want  string
 	}{
-		"IDs without the proxy":  {true, proxyFlags{false, 3000, 3000}, "require -enable-proxy"},
-		"proxy without V2 probe": {false, proxyFlags{true, 3000, 3000}, "require -enable-multi-probe"},
-		"proxy as root":          {true, proxyFlags{true, 0, 3000}, "separate non-root"},
-		"proxy as the agent":     {true, proxyFlags{true, 1000, 3000}, "separate non-root"},
-		"proxy in the agent GID": {true, proxyFlags{true, 3000, 1000}, "separate non-root"},
-		"proxy as the prober":    {true, proxyFlags{true, 2000, 3000}, "separate non-root"},
-		"proxy in the probe GID": {true, proxyFlags{true, 3000, 2000}, "separate non-root"},
-		"proxy IDs missing":      {true, proxyFlags{true, -1, -1}, "separate non-root"},
+		"IDs without the proxy":   {true, proxyFlags{false, 3000, 3000, false}, "require -enable-proxy"},
+		"proxy without V2 probe":  {false, proxyFlags{true, 3000, 3000, false}, "require -enable-multi-probe"},
+		"proxy as root":           {true, proxyFlags{true, 0, 3000, false}, "separate non-root"},
+		"proxy as the agent":      {true, proxyFlags{true, 1000, 3000, false}, "separate non-root"},
+		"proxy in the agent GID":  {true, proxyFlags{true, 3000, 1000, false}, "separate non-root"},
+		"proxy as the prober":     {true, proxyFlags{true, 2000, 3000, false}, "separate non-root"},
+		"proxy in the probe GID":  {true, proxyFlags{true, 3000, 2000, false}, "separate non-root"},
+		"proxy IDs missing":       {true, proxyFlags{true, -1, -1, false}, "separate non-root"},
+		"trace without the proxy": {true, proxyFlags{false, -1, -1, true}, "-trace-proxy-dial requires -enable-proxy"},
 	} {
 		err := validateProxyFlags(tt.proxy, 1000, 1000, tt.multi, 2000, 2000)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -123,8 +124,10 @@ func TestProxyFlagsRefused(t *testing.T) {
 		}
 	}
 
-	if err := validateProxyFlags(proxyFlags{true, 3000, 3000}, 1000, 1000, true, 2000, 2000); err != nil {
-		t.Fatal(err)
+	for _, trace := range []bool{false, true} {
+		if err := validateProxyFlags(proxyFlags{true, 3000, 3000, trace}, 1000, 1000, true, 2000, 2000); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -140,7 +143,7 @@ func TestExperimentalTunnelSlotsRefused(t *testing.T) {
 		proxy                                  proxyFlags
 	}
 
-	full := setup{"/nonexistent/key", true, true, true, false, true, proxyFlags{true, 3000, 3000}}
+	full := setup{"/nonexistent/key", true, true, true, false, true, proxyFlags{true, 3000, 3000, false}}
 
 	for name, change := range map[string]func(*setup){
 		"no key":           func(s *setup) { s.key = "" },
@@ -149,7 +152,7 @@ func TestExperimentalTunnelSlotsRefused(t *testing.T) {
 		"no tunnel":        func(s *setup) { s.tunnel = false },
 		"single probe":     func(s *setup) { s.probe, s.multi = true, false },
 		"no V2 probe":      func(s *setup) { s.multi = false },
-		"no proxy streams": func(s *setup) { s.proxy = proxyFlags{false, -1, -1} },
+		"no proxy streams": func(s *setup) { s.proxy = proxyFlags{false, -1, -1, false} },
 	} {
 		s := full
 		change(&s)

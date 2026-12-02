@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VanChung369/egresslab/services/network-agent/internal/dialtrace"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
@@ -72,6 +73,7 @@ type proxyRequest struct {
 	req    Request
 	conn   *net.UnixConn
 	result chan proxyAdmission
+	trace  *dialtrace.Trace // nil unless -trace-proxy-dial
 
 	taken bool // under the plane's mu
 }
@@ -141,6 +143,10 @@ func (p *proxyPlane) submit(r *proxyRequest) bool {
 	if p.closing || p.ctx.Err() != nil {
 		p.mu.Unlock()
 		return false
+	}
+
+	if r.trace != nil {
+		r.trace.Queued = dialtrace.Now()
 	}
 
 	p.queue = append(p.queue, r)

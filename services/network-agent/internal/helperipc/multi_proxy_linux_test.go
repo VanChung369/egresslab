@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VanChung369/egresslab/services/network-agent/internal/dialtrace"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
@@ -24,6 +25,8 @@ type multiProxyFixture struct {
 	socket string
 
 	windowsA chan struct{} // a signal for each window opened for A
+
+	dialTraced chan bool // whether each dial's context carried a dial trace
 }
 
 var (
@@ -32,6 +35,11 @@ var (
 )
 
 func newMultiProxyFixture(t *testing.T) *multiProxyFixture {
+	t.Helper()
+	return newMultiProxyFixtureTraced(t, false)
+}
+
+func newMultiProxyFixtureTraced(t *testing.T, traced bool) *multiProxyFixture {
 	t.Helper()
 
 	requireUnprivileged(t)
@@ -62,7 +70,14 @@ func newMultiProxyFixture(t *testing.T) *multiProxyFixture {
 	echoA := newProxyEcho(t)
 	echoB := newProxyEcho(t)
 
+	dialTraced := make(chan bool, 64)
+
 	dial := func(ctx context.Context, namespace string, destination netip.AddrPort) (*net.TCPConn, error) {
+		select {
+		case dialTraced <- dialtrace.From(ctx) != nil:
+		default:
+		}
+
 		var address string
 
 		switch {
@@ -90,13 +105,16 @@ func newMultiProxyFixture(t *testing.T) *multiProxyFixture {
 		RuntimeID: multiProbeTestRuntimeID,
 		ProxyUID:  1001,
 		ProxyDial: dial,
+
+		ProxyDialTrace: traced,
 	}
 
 	socket := serveWith(t, func(ctx context.Context, listener *net.UnixListener) error {
 		return ServeWith(ctx, listener, uint32(os.Getuid()), opts)
 	})
 
-	return &multiProxyFixture{f: f, backend: backend, a: a, b: b, socket: socket, windowsA: windowsA}
+	return &multiProxyFixture{f: f, backend: backend, a: a, b: b, socket: socket, windowsA: windowsA,
+		dialTraced: dialTraced}
 }
 
 // awaitNewWindowA returns once A's keeper has opened a window after this call: its whole hold is ahead.

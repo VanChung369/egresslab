@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check a controlled-origin run against the origin's log: each download came out at its own profile's address.
+"""Check a controlled-origin run against the origin's log: each download came out at its own profile's
+address, completed, and was served the way its mode says.
 
-usage: verify-controlled-origin.py RUN_DIRECTORY ORIGIN_LOG
+usage: verify-controlled-origin.py [--require isolation,workload,lifecycle] RUN_DIRECTORY ORIGIN_LOG
 
 The run's summary.json (dual-tunnel-load.py --controlled) holds each profile's expected peer tag, an
 HMAC of its reserved address, and requests.csv one request ID per row. The origin log is
@@ -18,13 +19,30 @@ Each row is one of:
   missing-evidence  reached the origin (an HTTP status or a TLS handshake) or downloaded, but never logged;
   not-reached       failed with no HTTP status and no TLS handshake, a dial failure for one: not an egress fault.
 
-It exits 1 on any fault class, or when no row is verified. Origin IDs absent from the run belong to
-other runs of the same log, and are only counted; so are connections the origin dropped before their
-request with one of this run's tags. A cut last line of the log is skipped. The result, with the
-origin-side close timings by mode and how the origin saw each client end, goes to
-origin-verification.json in the run directory.
+Three verdicts, each PASS or FAIL:
+  isolation  no row in a fault class, and each profile has a verified row;
+  workload   every row downloaded in full with verified egress;
+  lifecycle  every verified row has the origin's accept and close (close-start, then close-return), and
+             every completed one its mode's whole sequence and timing on the origin's clock: close, the
+             close within 1 s of body-sent; delay, the client's end, then the close 2 s after body-sent;
+             hold, the client's end, hold-start, 75 s to hold-end, then the close. At least one
+             completed row is needed.
+
+The step is complete only when all three pass. The exit code follows --require (all three by default):
+a capacity run, where dial failures are expected, can still check isolation and lifecycle. Origin IDs
+absent from the run belong to other runs of the same log, and are only counted; so are connections the
+origin dropped before their request with one of this run's tags. A cut last line of the log is skipped.
+A verified row without close-start yet is reported as open: verify a hold run once its 75 s holds have
+ended. The report, with isolation_pass, workload_pass and lifecycle_pass, goes to origin-verification.json
+in the run directory.
+
+How the origin saw the client end (client-close-notify, client-fin, ...) is inferred from whether raw
+bytes arrived during its last read. TLS may already have read a close_notify along with the request,
+and another record may come before a bare FIN, so it is a diagnostic, never proof of how the client
+closed.
 """
 
+import argparse
 import csv
 import json
 import re
@@ -36,9 +54,28 @@ from pathlib import Path
 
 FAULTS = ("cross-route", "unknown-egress", "duplicate", "wrong-mode", "origin-refused", "missing-evidence")
 CLASSES = ("verified", "not-reached", *FAULTS)
+VERDICTS = ("isolation", "workload", "lifecycle")
 CLIENT_ENDS = ("client-close-notify", "client-fin", "client-eof", "client-extra-data", "client-end-timeout",
                "client-read-error")
 TIMESTAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z")
+
+# The origin's delayFor, holdFor and endReadFor; LATE_S allows for scheduling after a deadline, EARLY_S
+# for a small wall-clock correction before one.
+DELAY_S, HOLD_S, END_READ_S = 2.0, 75.0, 10.0
+LATE_S, EARLY_S = 1.0, 0.1
+
+SEQUENCES = {
+    "close": ("accepted", "body-sent", "close-start", "close-return"),
+    "delay": ("accepted", "body-sent", "client-end", "close-start", "close-return"),
+    "hold": ("accepted", "body-sent", "client-end", "hold-start", "hold-end", "close-start", "close-return"),
+}
+TIMINGS = {
+    "close": (("body-sent", "close-start", -EARLY_S, LATE_S),),
+    "delay": (("body-sent", "close-start", DELAY_S - EARLY_S, DELAY_S + LATE_S),),
+    "hold": (("body-sent", "hold-start", -EARLY_S, END_READ_S + LATE_S),
+             ("hold-start", "hold-end", HOLD_S - EARLY_S, HOLD_S + LATE_S),
+             ("hold-end", "close-start", -EARLY_S, LATE_S)),
+}
 
 
 class VerifyFailure(Exception):
@@ -112,6 +149,39 @@ def classify(row, mine, expected, mode):
     return "verified"
 
 
+def lifecycle_fault(row, mine):
+    """None when the origin's events for a verified row follow its mode, otherwise why not. Log order is
+    the origin's order within one request; the timing is on its wall clock."""
+    names = tuple("client-end" if e.get("event") in CLIENT_ENDS else e.get("event") for e in mine)
+    sequence = "sequence " + ",".join(map(str, names))
+
+    if "close-start" not in names:
+        return "open: no close logged yet (a hold lasts 75 s; verify once the origin has closed)"
+
+    if row["result"] != "ok":
+        # The body may have stopped part way; the accept and the deferred close are always logged.
+        closed = names[-2:] == ("close-start", "close-return") and names.count("close-start") == 1
+        return None if names[0] == "accepted" and closed else sequence
+
+    mode = mine[0].get("mode")
+
+    if names != SEQUENCES.get(mode):
+        return sequence
+
+    at = {name: parse_at(e.get("at")) for name, e in zip(names, mine)}
+
+    if None in at.values():
+        return "timestamp"
+
+    for start, end, low, high in TIMINGS[mode]:
+        seconds = at[end] - at[start]
+
+        if not low <= seconds <= high:
+            return f"timing {start} to {end} {seconds:.3f} s"
+
+    return None
+
+
 def close_seconds(mine):
     """From body-sent to close-start, on the origin's own clock only."""
     times = {e.get("event"): parse_at(e.get("at")) for e in mine}
@@ -120,6 +190,10 @@ def close_seconds(mine):
         return None
 
     return times["close-start"] - times["body-sent"]
+
+
+def verdict(problems, fine):
+    return {"pass": not problems, "detail": "; ".join(problems) or fine}
 
 
 def verify(run_directory, origin_log):
@@ -145,37 +219,78 @@ def verify(run_directory, origin_log):
     closes = defaultdict(list)
     ends = Counter()
     faults = []
+    lifecycle_faults = []
+    completed = 0
+    short = 0
 
     for row in rows:
         mine = events.get(row["request_id"], [])
         result = classify(row, mine, expected, mode)
         counts[result] += 1
         by_profile[row["profile"]][result] += 1
+        where = {"profile": row["profile"], "round": row["round"], "client": row["client"],
+                 "request_id": row["request_id"]}
 
         if result in FAULTS:
-            faults.append({"profile": row["profile"], "round": row["round"], "client": row["client"],
-                           "request_id": row["request_id"], "class": result})
+            faults.append({**where, "class": result})
 
-        if result == "verified":
-            seconds = close_seconds(mine)
-            if seconds is not None:
-                closes[mine[0].get("mode")].append(seconds)
+        if result != "verified" or row["result"] != "ok":
+            short += 1
 
-            ends.update(e["event"] for e in mine if e.get("event") in CLIENT_ENDS)
+        if result != "verified":
+            continue
+
+        completed += row["result"] == "ok"
+        reason = lifecycle_fault(row, mine)
+
+        if reason:
+            lifecycle_faults.append({**where, "result": row["result"], "mode": mine[0].get("mode"), "reason": reason})
+
+        seconds = close_seconds(mine)
+        if seconds is not None:
+            closes[mine[0].get("mode")].append(seconds)
+
+        ends.update(e["event"] for e in mine if e.get("event") in CLIENT_ENDS)
 
     tags = set(expected.values())
     dropped = sum(1 for e in events.get("", []) if e.get("event") == "refused-pending" and e.get("peer_tag") in tags)
+    bad = sum(counts[k] for k in FAULTS)
+    unproven = [label for label in expected if not by_profile[label]["verified"]]
+
+    isolation = []
+    if bad:
+        isolation.append(f"{bad} row(s) without verified egress (" +
+                         ", ".join(f"{k} {counts[k]}" for k in FAULTS if counts[k]) + ")")
+    if unproven:
+        isolation.append(f"no verified row for profile {', '.join(unproven)}")
+
+    lifecycle = []
+    if lifecycle_faults:
+        lifecycle.append(f"{len(lifecycle_faults)} verified row(s) off their mode's sequence or timing")
+    if not completed:
+        lifecycle.append("no completed verified row to check")
 
     report = {
         "rows": len(rows),
         "classes": counts,
         "profiles": by_profile,
+        "isolation_pass": not isolation,
+        "workload_pass": not short,
+        "lifecycle_pass": not lifecycle,
+        "verdicts": {
+            "isolation": verdict(isolation, f"{counts['verified']} row(s) verified, each at its own profile's "
+                                            "address"),
+            "workload": verdict([f"{short} of {len(rows)} row(s) not downloaded in full with verified egress"]
+                                if short else [], f"all {len(rows)} row(s) downloaded in full with verified egress"),
+            "lifecycle": verdict(lifecycle, f"{completed} completed row(s) with their mode's events and timing"),
+        },
         "faults": faults,
+        "lifecycle_faults": lifecycle_faults,
         "other_origin_requests": len(set(events) - set(ids) - {""}),
         "pending_refusals_with_run_tags": dropped,
         "origin_close_s": {m: {"n": len(v), "median": round(statistics.median(v), 3), "max": round(max(v), 3)}
                            for m, v in closes.items()},
-        "client_end_seen_at_origin": dict(ends),
+        "client_end_inferred_at_origin": dict(ends),
     }
 
     (run / "origin-verification.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -183,13 +298,30 @@ def verify(run_directory, origin_log):
     return report
 
 
+def verdict_list(value):
+    names = [name.strip() for name in value.split(",") if name.strip()]
+
+    if not names or any(name not in VERDICTS for name in names):
+        raise argparse.ArgumentTypeError(f"expected a comma list of {', '.join(VERDICTS)}")
+
+    return list(dict.fromkeys(names))
+
+
 def main(argv):
-    if len(argv) != 3:
-        print(__doc__.splitlines()[2], file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(prog="verify-controlled-origin.py",
+                                     description="Check a controlled-origin run against the origin's log.")
+    parser.add_argument("--require", type=verdict_list, default=list(VERDICTS),
+                        help="the verdicts the exit code follows (default: all three)")
+    parser.add_argument("run_directory")
+    parser.add_argument("origin_log")
 
     try:
-        report = verify(argv[1], argv[2])
+        args = parser.parse_args(argv[1:])
+    except SystemExit as e:
+        return e.code
+
+    try:
+        report = verify(args.run_directory, args.origin_log)
     except (VerifyFailure, OSError, ValueError, KeyError) as e:
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
@@ -201,26 +333,32 @@ def main(argv):
     for mode, entry in report["origin_close_s"].items():
         print(f"  {mode}: closed {entry['median']} s after the body (median, origin clock), at most {entry['max']} s")
 
-    if report["client_end_seen_at_origin"]:
-        print("  client end seen by the origin: " +
-              ", ".join(f"{k} {v}" for k, v in report["client_end_seen_at_origin"].items()))
+    if report["client_end_inferred_at_origin"]:
+        print("  client end as the origin inferred it (diagnostic, not proof): " +
+              ", ".join(f"{k} {v}" for k, v in report["client_end_inferred_at_origin"].items()))
+
+    if report["lifecycle_faults"]:
+        reasons = Counter(fault["reason"].split()[0] for fault in report["lifecycle_faults"])
+        print("  lifecycle faults: " + ", ".join(f"{k} {v}" for k, v in reasons.items()) +
+              " (origin-verification.json lists them)")
 
     if report["pending_refusals_with_run_tags"]:
         print(f"  WARNING: the origin dropped {report['pending_refusals_with_run_tags']} connection(s) of this "
               "run's addresses before their request (this log may span other runs)")
 
-    bad = sum(classes[k] for k in FAULTS)
+    for name in VERDICTS:
+        entry = report["verdicts"][name]
+        print(f"{name}: {'PASS' if entry['pass'] else 'FAIL'} - {entry['detail']}")
 
-    if bad:
-        print(f"FAIL: {bad} row(s) without verified egress", file=sys.stderr)
+    failed = [name for name in args.require if not report["verdicts"][name]["pass"]]
+
+    if failed:
+        print(f"FAIL: {', '.join(failed)}", file=sys.stderr)
         return 1
 
-    if not classes["verified"]:
-        print("FAIL: no row verified at the origin", file=sys.stderr)
-        return 1
-
-    print(f"PASS: {classes['verified']} rows with egress verified at the origin, {classes['not-reached']} did not "
-          "reach it")
+    others = [name for name in VERDICTS if not report["verdicts"][name]["pass"]]
+    print(f"PASS: {', '.join(args.require)}" +
+          (f" (not required, failing: {', '.join(others)}; the step is not complete)" if others else ""))
 
     return 0
 

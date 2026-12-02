@@ -16,6 +16,8 @@ names, and its UTC start and end. --connection-close is a diagnostic mode: HTTP/
 with the token from EGRESSLAB_BENCH_TOKEN. The token reaches curl on stdin only, and is removed from
 this process's environment at start. Each row gets a request ID, and the summary the HMAC peer tag
 each profile's reserved address must show at the origin (verify-controlled-origin.py).
+--origin-cacert makes curl trust only that origin's own CA, for a test origin without a public
+certificate.
 """
 
 import argparse
@@ -191,7 +193,7 @@ def proxy_config(credentials):
 
 
 def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close=False, token=None,
-             request_id=None):
+             request_id=None, cacert=None):
     # The credentials and the token reach curl on stdin, never in its arguments; -q skips the user's .curlrc.
     command = [curl, "-q", "--config", "-", "--ipv4", "--silent", "--proto", "=https", "--output", os.devnull,
                "--max-time", str(timeout), "--max-filesize", str(expected_bytes), "--write-out", WRITE_OUT]
@@ -206,6 +208,10 @@ def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, co
     env = smoke["curl_env"]()
     env.pop("EGRESSLAB_BENCH_TOKEN", None)
     env.pop("SSLKEYLOGFILE", None)  # it would write the session keys to disk
+
+    if cacert is not None:
+        # A test origin's own CA has no revocation point, which Schannel refuses unless told best effort.
+        command += ["--cacert", cacert, "--ssl-revoke-best-effort"]
 
     if token is not None:
         command += ["--http1.1"]
@@ -226,7 +232,7 @@ def utc_now():
 
 
 def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeout, barrier, connection_close=False,
-          token=None):
+          token=None, cacert=None):
     label, credentials, port = job
 
     request_id = uuid.uuid4().hex if token else ""
@@ -237,7 +243,7 @@ def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeou
 
     if token:
         result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close, token,
-                          request_id)
+                          request_id, cacert=cacert)
     else:
         result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close)
 
@@ -406,6 +412,8 @@ def main():
     parser.add_argument("--budget-mib", type=int, default=64)
     parser.add_argument("--connection-close", action="store_true")
     parser.add_argument("--controlled", action="store_true", help="the controlled origin at EGRESSLAB_BENCH_ORIGIN")
+    parser.add_argument("--origin-cacert", help="with --controlled: the origin's own CA certificate (PEM), the only one "
+                                                "curl then trusts, for a test origin without a public certificate")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -421,6 +429,22 @@ def main():
         mode = controlled_mode(os.environ.get("EGRESSLAB_BENCH_ORIGIN", "").rstrip("/"), args.url, args.bytes)
     else:
         token = None
+
+    cacert, cacert_sha256 = None, None
+
+    if args.origin_cacert is not None:
+        require(args.controlled, "--origin-cacert needs --controlled")
+
+        try:
+            raw = Path(args.origin_cacert).read_bytes()
+            pem = raw.decode("ascii")
+        except (OSError, UnicodeDecodeError):
+            raise SmokeFailure("Cannot read the origin CA certificate")
+
+        require("-----BEGIN CERTIFICATE-----" in pem and "PRIVATE KEY" not in pem,
+                "The origin CA file must hold certificates only")
+        cacert = str(Path(args.origin_cacert).resolve())
+        cacert_sha256 = hashlib.sha256(raw).hexdigest()[:16]
 
     require(len(args.target) == 2, "Expected two targets")
 
@@ -496,6 +520,7 @@ def main():
             "budget_mib": args.budget_mib,
             "planned_bytes": planned,
             "controlled_mode": mode,
+            "origin_cacert_sha256": cacert_sha256,
             **summarize(rows, args.layout, args.rounds),
         }
 
@@ -515,7 +540,7 @@ def main():
             for n in range(1, args.rounds + 1):
                 barrier = threading.Barrier(len(jobs))
                 futures = [pool.submit(fetch, curl, job, n, i + 1, args.url, args.bytes, args.rate_kib, args.timeout,
-                                       barrier, args.connection_close, token) for i, job in enumerate(jobs)]
+                                       barrier, args.connection_close, token, cacert) for i, job in enumerate(jobs)]
 
                 try:
                     batch = [future.result() for future in futures]

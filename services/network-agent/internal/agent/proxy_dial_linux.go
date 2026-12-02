@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VanChung369/egresslab/services/network-agent/internal/dialtrace"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
@@ -57,6 +58,10 @@ func NewProxyDialer(uid, gid uint32) (ProxyDialer, error) {
 
 		if err := verifyProbeBinary(proxyDialBinary); err != nil {
 			return nil, err
+		}
+
+		if trace := dialtrace.From(ctx); trace != nil {
+			trace.Verified = dialtrace.Now()
 		}
 
 		return dialInNamespace(ctx, ipPath, setprivPath, proxyDialBinary, namespace, uid, gid, destination)
@@ -131,7 +136,82 @@ func dialInNamespace(
 	workerCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	cmd := exec.CommandContext(workerCtx, ipPath,
+	trace := dialtrace.From(ctx)
+
+	cmd := proxyDialCommand(workerCtx, ipPath, setprivPath, binary, namespace, uid, gid, destination, trace != nil)
+	cmd.ExtraFiles = []*os.File{child}
+
+	var stderr boundedProbeOutput
+	cmd.Stderr = &stderr
+
+	if trace != nil {
+		trace.SpawnStart = dialtrace.Now()
+	}
+
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	if trace != nil {
+		trace.Spawned = dialtrace.Now()
+	}
+
+	_ = child.Close()
+
+	conn, receiveErr := receiveProxySocket(unix, destination)
+
+	if trace != nil {
+		trace.Received = dialtrace.Now()
+	}
+
+	if receiveErr != nil {
+		cancel()
+	}
+
+	waitErr := cmd.Wait()
+	output := stderr.buf.String()
+
+	if trace != nil {
+		trace.Exited = dialtrace.Now()
+		output = trace.TakeWorkerLines(output)
+	}
+
+	if receiveErr == nil && waitErr == nil && ctx.Err() == nil {
+		return conn, nil
+	}
+
+	if conn != nil {
+		_ = conn.Close()
+	}
+
+	// The cleanup cancellation above is not the caller's: only the caller's context, or the dial
+	// deadline, reports as such.
+	if ctx.Err() != nil {
+		return nil, errors.Join(ErrProxyDialFailed, ctx.Err())
+	}
+
+	if waitErr != nil {
+		reason := proxyDialFailureReason(output)
+		if reason == "WORKER_EXECUTION_FAILED" && !time.Now().Before(deadline) {
+			reason = "WORKER_TIMEOUT"
+		}
+
+		return nil, fmt.Errorf("%w: %s", ErrProxyDialFailed, reason)
+	}
+
+	return nil, fmt.Errorf("%w: WORKER_HANDOFF_FAILED: %w", ErrProxyDialFailed, receiveErr)
+}
+
+// proxyDialCommand is the worker's command line and environment; traced adds only
+// dialtrace.WorkerEnv.
+func proxyDialCommand(
+	ctx context.Context,
+	ipPath, setprivPath, binary, namespace string,
+	uid, gid uint32,
+	destination netip.AddrPort,
+	traced bool,
+) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, ipPath,
 		"netns", "exec", namespace,
 		setprivPath,
 		"--reuid="+strconv.FormatUint(uint64(uid), 10),
@@ -152,49 +232,13 @@ func dialInNamespace(
 	// No proxy, TLS, HOME or loader variables are inherited.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LANG=C", "LC_ALL=C"}
-	cmd.ExtraFiles = []*os.File{child}
 	cmd.WaitDelay = time.Second
 
-	var stderr boundedProbeOutput
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return nil, err
+	if traced {
+		cmd.Env = append(cmd.Env, dialtrace.WorkerEnv)
 	}
 
-	_ = child.Close()
-
-	conn, receiveErr := receiveProxySocket(unix, destination)
-	if receiveErr != nil {
-		cancel()
-	}
-
-	waitErr := cmd.Wait()
-
-	if receiveErr == nil && waitErr == nil && ctx.Err() == nil {
-		return conn, nil
-	}
-
-	if conn != nil {
-		_ = conn.Close()
-	}
-
-	// The cleanup cancellation above is not the caller's: only the caller's context, or the dial
-	// deadline, reports as such.
-	if ctx.Err() != nil {
-		return nil, errors.Join(ErrProxyDialFailed, ctx.Err())
-	}
-
-	if waitErr != nil {
-		reason := proxyDialFailureReason(stderr.buf.String())
-		if reason == "WORKER_EXECUTION_FAILED" && !time.Now().Before(deadline) {
-			reason = "WORKER_TIMEOUT"
-		}
-
-		return nil, fmt.Errorf("%w: %s", ErrProxyDialFailed, reason)
-	}
-
-	return nil, fmt.Errorf("%w: WORKER_HANDOFF_FAILED: %w", ErrProxyDialFailed, receiveErr)
+	return cmd
 }
 
 // receiveProxySocket accepts one message of one byte carrying exactly one descriptor: a TCP socket

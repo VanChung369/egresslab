@@ -122,6 +122,10 @@ design.
     them, one hanging probe), and since Step 46C.2C 32 streams relayed through the IPC server
     across them (shares, a release with every connection taken, a monitor fault). Real tunnels wait
     for Step 46C.4.
+- `-trace-proxy-dial` (Step 46D.6C, with `-enable-proxy` only): diagnostics. After each proxy stream
+  request's answer, the helper logs one `proxy dial trace:` line with its stages in milliseconds and
+  no address (see "Dial trace" under "SOCKS5 proxy runtime"). It changes no timeout, capacity, code or
+  decision. No launcher or service passes it.
 - Controller side (see "Controller and runtimes"):
   - an Ed25519 signer for `CreateLab`, `ConnectTunnel`, `PermitProbe`, `PermitMultiProbeV2`,
     `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`,
@@ -2359,6 +2363,43 @@ runs in the foreground until interrupted and changes no global readiness.
   deadline is closed and refused the same way; a dial that failed only by its own deadline is still
   the destination's `RUNTIME_UNAVAILABLE`. Before, a dial cancelled by a release or a fault was
   reported as `RUNTIME_UNAVAILABLE`, and the controller dropped that address from its DNS cache.
+- **Dial trace** (Step 46D.6C, `-trace-proxy-dial`). Each request carries a trace of
+  `CLOCK_MONOTONIC` stamps, the one clock the helper and its worker share on a kernel; the wall
+  clock, which steps in WSL, is never used. The line's spans:
+  - `admit`: arrival to the plane's queue;
+  - `window_wait`: the queue to the keeper taking the request inside a traffic window;
+  - `authorize`: taken to the dial's start;
+  - `verify`: the worker binary's check;
+  - `spawn`: `cmd.Start`;
+  - `exec`: Start's return to the worker's `main` (ip netns exec, setpriv and its runtime start);
+  - `init`: the worker's `main` to its connect;
+  - `connect`: the TCP connect itself, with `connect_result`, a fixed word (`ok`, `refused`,
+    `timeout`, `unreachable` or `other`) and never the error's text;
+  - `handoff`: the connect's end to the helper holding the socket;
+  - `exit`: the worker's exit being collected;
+  - `dial`, `ack` and `total` around them. `budget` is the helper's deadline for the dial (the agent
+    caps it at 4 s), `window_left` the window's time left when taken, and `inflight` the traced dials
+    running when this one started.
+  - **The worker's stamps:** only with the trace does the worker get `EGRESSLAB_DIAL_TRACE=1`. It
+    then writes `dialtrace start` and `dialtrace connect` lines to stderr ahead of any fixed failure
+    line. The helper takes only well-formed lines in that order, keeps their stamps only inside its
+    own spawn-to-exit span, and maps the rest of stderr exactly as before. A malformed trace line
+    therefore maps to no known failure, never to another one.
+  - **Seq:** a gap in `seq` is a line the detached log dropped.
+  - **Profile:** shown only after the request's shape was checked.
+  - **`worker_lines`:** `ok`, or `missing`, `partial` or `dropped` for the worker's lines, and `-`
+    when no worker ran.
+  - **Analysis:** `scripts/soak/dial-trace-summary.py` summarizes the lines, by result, connect
+    result, dials in flight and profile, for a whole log or one phase's lines.
+  - **The limit that can fire on a connect** is the worker's own 3 s, not the helper's 4 s: the 4 s
+    also covers the worker's start. Linux 6.5 and later (WSL2's 6.6, `tcp_syn_linear_timeouts=4`)
+    sends a lost SYN again 1 s, 2 s and 3 s after the first, so the 3 s allow two retries (older
+    kernels: one, at 1 s). Any failed dial is still answered `RUNTIME_UNAVAILABLE`, with the
+    agent's reason only in the helper's log: `DESTINATION_UNREACHABLE` covers every connect failure
+    but a refusal, timeouts included. The trace's `connect_result` tells them apart.
+  - **Measured on Windows and WSL2 (Step 46D.6B.2):** the worker's start (`spawn` to `init`) stayed
+    under about 0.1 s at 32 streams; the wait for a traffic window (up to 11 s) and SYNs lost
+    before the destination made the time. See `docs/DEV-LINUX-VM.md`.
 - **Traffic windows.** Since Step 35 the streams of the prepared reservation share one keeper. It
   chains windows (6 s each, 250 ms apart) while any stream or request remains, giving way to a due
   monitor check; the gate closes only while the monitor probes. A request's capability is consumed

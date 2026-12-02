@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/VanChung369/egresslab/services/network-agent/internal/dialtrace"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
@@ -36,6 +37,31 @@ var (
 	proxyDialBudget  = 6 * time.Second
 	proxyDialReserve = 2 * time.Second
 )
+
+// proxyDialsTraced counts traced dials in progress; proxyDialTraceSeq numbers the trace lines, so a
+// line the detached log dropped shows as a gap.
+var (
+	proxyDialsTraced  atomic.Int32
+	proxyDialTraceSeq atomic.Uint64
+)
+
+// traceAnswered logs t once, after the request's answer. intent is nil until the request's shape was
+// checked, so an unchecked profile ID never reaches the log.
+func traceAnswered(t *dialtrace.Trace, intent *helperauth.Intent, result string) {
+	if t == nil || t.Answered != 0 {
+		return
+	}
+
+	t.Answered = dialtrace.Now()
+	t.Result = result
+
+	profile := "-"
+	if intent != nil {
+		profile = intent.ProfileID
+	}
+
+	logDetached("proxy dial trace: %s", t.Line(proxyDialTraceSeq.Add(1), profile))
+}
 
 // ProxyDialer opens one TCP connection inside namespace as the proxy user (agent.ProxyDialer).
 type ProxyDialer func(ctx context.Context, namespace string, destination netip.AddrPort) (*net.TCPConn, error)
@@ -413,6 +439,11 @@ func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, state *p
 				break
 			}
 
+			if r.trace != nil {
+				r.trace.Taken = dialtrace.Now()
+				r.trace.WindowLeft = time.Until(deadline)
+			}
+
 			if r.ctx.Err() != nil || plane.ctx.Err() != nil {
 				plane.finish(r, proxyAdmission{err: errLabBusy})
 				continue
@@ -463,7 +494,21 @@ func dialProxyStream(windowCtx context.Context, dialUntil time.Time, plane *prox
 		return proxyAdmission{err: errLabBusy}
 	}
 
-	target, err := dial(dialCtx, r.req.Intent.Namespace, destination)
+	ctx := dialCtx
+
+	if r.trace != nil {
+		r.trace.DialStart = dialtrace.Now()
+		r.trace.DialBudget = time.Until(dialUntil)
+		r.trace.InFlight = int(proxyDialsTraced.Add(1))
+		ctx = dialtrace.With(dialCtx, r.trace)
+	}
+
+	target, err := dial(ctx, r.req.Intent.Namespace, destination)
+
+	if r.trace != nil {
+		r.trace.DialEnd = dialtrace.Now()
+		proxyDialsTraced.Add(-1)
+	}
 
 	// A late dial publishes no stream once its window, request or plane has ended, or a socket once its
 	// dial deadline passed: busy, which says nothing about the destination. A dial that failed only
@@ -516,7 +561,15 @@ func (l *LabLifecycle) serveProxyStream(
 	proxyUID uint32,
 	dial ProxyDialer,
 	takeConnection func() (func(), bool),
+	traceDial bool,
 ) {
+	var trace *dialtrace.Trace
+	var checked *helperauth.Intent
+
+	if traceDial {
+		trace = &dialtrace.Trace{Arrived: dialtrace.Now()}
+	}
+
 	reply := func(ok bool, code string, bound netip.AddrPort) error {
 		ack := ProxyStreamAck{Version: Version, Operation: helperauth.OpOpenProxyStream, OK: ok, Code: code}
 		if ok {
@@ -528,6 +581,13 @@ func (l *LabLifecycle) serveProxyStream(
 		err := WriteFrame(conn, ack)
 		_ = conn.SetWriteDeadline(time.Time{})
 
+		result := code
+		if ok {
+			result = "ok"
+		}
+
+		traceAnswered(trace, checked, result)
+
 		return err
 	}
 
@@ -536,6 +596,8 @@ func (l *LabLifecycle) serveProxyStream(
 		_ = reply(false, labCode(err), netip.AddrPort{})
 		return
 	}
+
+	checked = req.Intent
 
 	// Signed for this profile before it is charged to its share; Check consumes nothing, and the
 	// consumption below checks again.
@@ -589,7 +651,7 @@ func (l *LabLifecycle) serveProxyStream(
 		_ = conn.SetReadDeadline(time.Time{})
 	}
 
-	r := &proxyRequest{ctx: requestCtx, req: req, conn: conn, result: make(chan proxyAdmission, 1)}
+	r := &proxyRequest{ctx: requestCtx, req: req, conn: conn, result: make(chan proxyAdmission, 1), trace: trace}
 
 	plane, err := l.joinProxyPlane(ctx, r, proxyKeeper{verifier: v, runtimeID: runtimeID, uid: proxyUID, dial: dial,
 		dialBudget: proxyDialBudget, dialReserve: proxyDialReserve})
@@ -616,7 +678,12 @@ func (l *LabLifecycle) serveProxyStream(
 	}()
 
 	local, ok := stream.target.LocalAddr().(*net.TCPAddr)
-	if requestCtx.Err() != nil || !ok || reply(true, "", local.AddrPort()) != nil {
+	if requestCtx.Err() != nil || !ok {
+		traceAnswered(trace, checked, "abandoned")
+		return
+	}
+
+	if reply(true, "", local.AddrPort()) != nil {
 		return
 	}
 

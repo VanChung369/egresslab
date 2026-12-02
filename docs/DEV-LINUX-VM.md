@@ -2226,7 +2226,174 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
-### Controlled destination validation (Step 46D.6B, 2026-12-02): built; capacity phases run against Cloudflare; T1–T3 waiting for an origin
+### Controlled origin run and dial trace on Windows and WSL2 (Steps 46D.6B.2 and 46D.6C, 2026-12-02)
+
+Step 46D.6B's T1–T3 against an origin of our own, every load phase checked at the destination, and Step 46D.6C's dial trace on the same run. No timeout, capacity or fail-closed rule changed.
+
+#### The dial trace (Step 46D.6C)
+
+- **Why:** the earlier runs lost dials as `RUNTIME_UNAVAILABLE`, which the helper's log names `DESTINATION_UNREACHABLE`: the worker's own connect failing, not the helper's 4 s. That reason covers every connect failure but a refusal, and says nothing about where the time went.
+- **`egresslab-helper -trace-proxy-dial`** (needs `-enable-proxy`; `ServerOptions.ProxyDialTrace`, refused without proxy streams): one `proxy dial trace:` line per stream request when it is answered. Its stages and fields are listed under "Dial trace" in `docs/PRIVILEGED-HELPER.md`.
+- **The worker's part:** with `EGRESSLAB_DIAL_TRACE=1`, added to its environment only when traced, `egresslab-proxy-dial` prints `dialtrace start NS` first and `dialtrace connect A B RESULT` right after its connect. The agent takes them off stderr before the fixed failure mapping:
+  - only well-formed lines in that order, with stamps inside the helper's own spawn-to-exit span, are kept;
+  - anything else stays in the rest, where it maps to no known failure, so `WORKER_TIMEOUT` and the other codes are as before.
+- **One clock:** the helper and the worker read `CLOCK_MONOTONIC` with the raw syscall. Neither `ip netns exec` nor setpriv creates a time namespace, so the stamps compare.
+- **Off, nothing changes:**
+  - the same argv, environment and timeouts: agent 4 s, worker 3 s, dial budget 6 s with a 2 s reserve, window hold 6 s, first window 45 s;
+  - the same capacity, codes and fail-closed answers.
+  - **On:** only the log lines, and one environment entry for the worker. The log holds no address. It shows the profile only after the request's shape is validated, results as lab codes, and connect results from a fixed set.
+- **The detached log** (128 lines, dropped when full) carries the lines: a gap in `seq` is a dropped line. They share it with the fault and stream-end lines that `logcounts` counts; this run dropped none.
+- **`scripts/soak/dial-trace-summary.py [--lines FROM:TO] [--json OUT] HELPER_LOG`:**
+  - per result, n, p50, p90, p99 and max of each stage;
+  - connect times in buckets (<100, 100–900, 900–1500 "one SYN again", 1500–2900, ≥2900 "the worker's 3 s limit"), by connect result, by dials in flight and by profile;
+  - the gaps in `seq`.
+- **Orchestration:**
+  - `wsl-root.sh start-helper LOG UID GID SLOTS trace`;
+  - `dual-wsl-run.ps1 -TraceDial` writes `PHASE-dial.txt` for each phase, from that phase's log lines.
+- **Tests:**
+  - **dialtrace:** the worker lines (order, ranges, malformed, signed and zero stamps, missing, partial, dropped), the connect results with a real expired dial, the context, `Reached`, the exact line with its 22 fields, and a worker that never started.
+  - **agent:** a fake worker through `TestMain`:
+    - the command is unchanged without the trace;
+    - failure reasons are unchanged with trace lines;
+    - a traced success returns the socket with ordered stamps;
+    - refused, privilege-failing and silent workers give the same errors traced and untraced.
+  - **helperipc:**
+    - one line per request, for `ok` and `RUNTIME_UNAVAILABLE`;
+    - a forged signature (`AUTHORIZATION_DENIED`, `reached=arrived`);
+    - an invalid request logged without its profile;
+    - `traceAnswered` logs once;
+    - no line without the flag;
+    - the refusal without proxy streams.
+  - **worker:** no line untraced; the start and connect lines traced; no connect line when the privilege check fails. The connect is now its own function, `connect`, so it can be tested without the worker's privileges.
+  - **helper flags:** `-trace-proxy-dial` refused without `-enable-proxy`.
+  - **Results:**
+    - Windows: `go vet` (also `GOOS=linux`) and `go test ./...` for network-agent; 133 soak tests, 9 skipped.
+    - WSL: `-race` for dialtrace, helperipc, agent and `cmd/...`.
+    - One `WALL_CLOCK_STEPPED` flake, in `TestManagedMultiProbeNoAnswer`, with 24 guest clock steps in 15 minutes; 3 of 3 reruns passed.
+- **Mutations: 21 of 22 caught:**
+  - **Caught:**
+    - the worker-line range, order, result and stamp checks;
+    - the timeout name;
+    - `-` for an unstarted worker;
+    - the worker's environment only when traced, its lines taken off, `Exited` stamped;
+    - one line per request, none without the flag, no unvalidated profile, `Taken` and `Queued` stamped;
+    - both refusals of the flag without proxy streams;
+    - both worker lines only when traced.
+  - **First survivors, then covered:** a `+` stamp, which `ParseInt` accepts; the once-only guard; the unvalidated profile; the worker's connect line.
+  - **Survives:** a request whose client leaves between its dial and its answer, logged as `abandoned`. That is a narrow race no test triggers on demand.
+- **Review** (a separate agent): no correctness or security bug in the helper, agent, worker or verifier. Seven low findings, all fixed:
+  - `inventory` counted helpers with `pgrep -x`, which never matches the 16-character name (the kernel keeps 15). It said `helpers 0` while one ran, in this run too. Now `pidof`.
+  - One failed endpoint delete skipped the other. Each now has its own try.
+  - A teardown listing that failed was silent. `list-reservations` and `list-labs` are now retried 15 times, as in `read_holds`, and a failure is logged. `holds_after` counts only the run's two profiles, or says `unknown`; `holds_after_all` counts every hold.
+  - `install` went on after a failed copy. It now stops; a backup appears only complete (a failed one stays in `BACKUP.partial`); and a failed install says the runtime is mixed.
+  - `stage` left `import.conf` if interrupted. A trap now removes it.
+  - `worker_lines=ok` for a worker whose `cmd.Start` failed. It is now `-`.
+  - `origin_cacert_sha256` hashed the text, not the file's bytes.
+  - **Checked after the fixes:**
+    - **wsl-root.sh, as root:** `inventory` counted a fake `egresslab-helper` process (it had said 0), and `install` with no arguments refused.
+    - **dual-wsl-run.ps1, on Windows,** with its own functions and delete block taken from the script:
+      - a read-only `list-reservations` gave 0 holds;
+      - a listing that kept failing was logged after 15 tries and gave `unknown`;
+      - with no API listening, both endpoint deletes were tried and logged.
+
+#### The run (Step 46D.6B.2)
+
+- **Origin:**
+  - the user's temporary NAT VPS: an Ubuntu 24.04 container with 512 MB, TCP 11451 forwarded one to one, and the NAT keeps the source address;
+  - `egresslab-controlled-origin` on 11451 as a transient systemd unit, with a throwaway CA and leaf made on the VPS, whose keys stay there;
+  - curl trusts only that CA (`--origin-cacert`). Schannel needs `--ssl-revoke-best-effort`, since the CA has no CRL;
+  - the token in a 0600 file on each side, never printed.
+- **Build:** runtime and controller from `6f5a3f0` with this step's changes (helper `cf39cf3e`), installed with `wsl-root.sh install` over `708436e` (backed up). It was built before the review's fixes: `worker_lines=-` for an unstarted worker, the worker's `connect` function, and the patched `install`, `stage`, `inventory` and teardown have unit tests and a check below, but no real run yet. WSL still has this build.
+- **Run:** `dual-wsl-run.ps1`, with the user's OK for two holds and the Mac's helper stopped:
+  - A CA-FREE-29, B JP-FREE-20;
+  - 2 tunnel slots, `-TraceDial -TraceClose`;
+  - every phase `--controlled`.
+
+  | Phase (A:B) | Rows | isolation | workload | lifecycle | A TLS ready p50/p95 (s) | B TLS ready p50/p95 (s) | Peak established |
+  |---|---|---|---|---|---|---|---|
+  | T1 close 4:4 | 8 | PASS | PASS | PASS: closed at most 0.003 s after the body | 12.08 / 12.08 | 1.95 / 1.95 | 4 |
+  | T2 delay 4:4 | 8 | PASS | PASS | PASS: closed 2.001 s after the body | 1.56 / 1.57 | 1.49 / 1.49 | 8 |
+  | T3 hold 4:4 | 8 | PASS | PASS | PASS: closed 76.1 s after the body, at most 76.3 s | 1.68 / 1.72 | 1.94 / 1.96 | 8 |
+  | ramp 4:4 | 8 | PASS | PASS | PASS | 3.14 / 3.15 | 2.98 / 3.10 | 8 |
+  | ramp 8:8 | 16 | PASS | PASS | PASS | 1.90 / 1.91 | 1.65 / 3.21 | 16 |
+  | T4 12:12, 3 rounds | 72 | PASS | PASS | PASS | 2.18 / 3.24 | 2.11 / 11.26 | 24 |
+  | T6 24:8, 3 rounds | 96 | PASS | PASS | PASS | 3.59 / 5.94 | 2.19 / 10.96 | 32 |
+  | T5 churn 16:16, 20 rounds | 640 | PASS | **FAIL: 626, 14 not reached** | PASS | 6.05 / 12.95 | 2.94 / 5.89 | 27 |
+
+- **Every row that downloaded was verified at its own profile's address:** 842 of 856, with no cross-route, unknown-egress or duplicate row.
+- **T6 passed 96 of 96 here.** Against Cloudflare, A had lost 18 of 72.
+- **The churn lost 14 dials** (A 9, B 5); against Cloudflare it lost 8. See below.
+- **Close behaviour,** from the close trace on both endpoints, joined to each download by its `local_port`:
+  - **T3:** on each side, the 4 held downloads ended with `download-idle-timeout` exactly 60.0 s after `client-fin`, with no `target-fin-frame`. This is Step 46D.6A's 60 s half-close bound, now reproduced on purpose. The phase's other 4 streams on each side ended with `target-fin-frame` within about 0.3 s.
+  - **T2:** the 4 downloads on each side got `target-fin-frame` 0.94–1.48 s after `client-fin` (the origin closes 2 s after the body). The origin inferred `client-close-notify` for all 8 rows (a diagnostic).
+- **Teardown:**
+  - both releases with `generation_retired: true`, labs and endpoints deleted at the first try;
+  - 0 holds, no leftovers, the authority unchanged, the journal 45,374 → 48,723 bytes.
+  - **Helper log:** healthy 93, soft 8, clock 8, `pin_confirmed` 0; no monitor or window fault and no authorization pause. 941 stream ends: 933 closed by both sides, 8 client gone.
+
+#### Where the dial time goes
+
+955 trace lines, none dropped: 290 before the churn, all `ok`, and 665 in it, 14 failed.
+
+| Stage (ms) | before the churn: p50 / p90 / p99 / max | churn, ok: p50 / p90 / p99 / max |
+|---|---|---|
+| admit | 0.4 / 0.5 / 248 / 2247 | 0.4 / 1.1 / 2195 / 2361 |
+| window_wait | 92 / 5340 / 8592 / 11289 | 144 / 8148 / 9006 / 9119 |
+| spawn (verify: about 0) | 0.5 / 1.6 / 8.0 / 9.8 | 0.8 / 4.4 / 10.9 / 17.2 |
+| exec | 6.3 / 30 / 64 / 103 | 7.1 / 37 / 63 / 87 |
+| init | 0.2 / 0.3 / 0.8 / 5.9 | 0.2 / 0.3 / 1.0 / 9.2 |
+| connect | 255 / 1083 / 1295 / 2307 | 254 / 2126 / 2326 / 2329 |
+| handoff, exit, ack | each p99 under 37 | each p99 under 38 |
+
+- **The dialer is quick.** From the binary check to the worker's connect it takes p99 about 0.1 s at 32 streams. The largest part is `exec` (`ip netns exec`, setpriv and the worker's start): p99 64 ms, max 103 ms.
+- **The traffic window makes the wait.** A request waits for the keeper's next window: p90 5–8 s, up to 11.3 s. That accounts for the TLS-ready p95 of 11–13 s, as Step 34's windows predict. It is not changed here.
+- **Every lost dial was the worker's connect at its 3 s limit:**
+  - 14 of 14 `connect_result=timeout`, at 3002 ms;
+  - the helper logged `managed proxy dial failed: DESTINATION_UNREACHABLE` and answered `RUNTIME_UNAVAILABLE`, as before;
+  - none was refused or unreachable, none hit the helper's 4 s, and none was `LAB_BUSY`.
+- **Lost SYNs.** The guest's kernel is 6.6 with `tcp_syn_linear_timeouts=4`, the same in a new network namespace. So a lost SYN is sent again 1 s, 2 s and 3 s after the first, not 1 s and then 3 s. The worker's 3 s allow two retries, and its timeout means three SYNs lost in a row. Each slow group sits at 1 s or 2 s plus the tunnel's round trip: A (about 270 ms) at 1.27 s and 2.3 s, B (about 78 ms) at 1.08 s and 2.1 s. Nothing fell between 1.5 and 1.9 s.
+
+  | Connect time | All 955 connects | T5, A (CA) | T5, B (JP) |
+  |---|---|---|---|
+  | under 900 ms | 659 | 178 (p50 276 ms) | 221 (p50 78 ms) |
+  | 900–1900 ms (one SYN again) | 184 | 87 | 70 |
+  | 1900–2900 ms (two SYNs again) | 98 | 60 | 35 |
+  | 3 s, timeout (three lost) | 14 | 9 | 5 |
+
+  - **The loss rises with the load:**
+    - ramp 8:8: 1 of 24 connects slow;
+    - T4: 11 of 80;
+    - T6: 18 of 110;
+    - the churn: 266 of 665.
+  - **Both tunnels lose heavily, A more:** in the churn, 156 of A's 334 connects (47%) and 110 of B's 331 (33%) were slow or failed.
+  - **With more dials in flight, it gets worse (in the churn only):**
+    - connects that started with 1–8 dials in flight: p50 252 ms (n 367);
+    - with 9–16: p50 1082 ms (n 257);
+    - with 17–32: p50 1093 ms (n 41).
+    - So more than half of those lost their first SYN.
+    - T6, at up to 32 in flight but rate-limited, showed no such rise.
+  - **Losses come in runs, not one by one:** of the churn's first SYNs, 40% were lost; of those, 41% lost the second too, and 13% of those the third.
+- **Where the SYNs are lost:**
+  - **Origin's counters** (its own network namespace, booted before the run): 4 SYN-ACK retransmits in the whole run (`TcpExtTCPSynRetrans`), no listen overflow or drop, no SYN cookie. So the lost packets are SYNs that never reached the origin, not answers lost on the way back.
+  - **The same churn with no tunnel**, 20 rounds of 32 TCP connects with a 3 s limit (`churn-probe.py` in the session's scratch directory):
+    - from Windows: 640 of 640, all under 900 ms;
+    - from the WSL guest's own namespace: 640 of 640, 6 at 900–1500 ms.
+    - The origin's SYN-ACK retransmits stayed at 4.
+  - **Ruled out:** the VPS's NAT, the origin, and the guest's own path out keep up with this connection rate, from one source address.
+  - **Not ruled out:**
+    - the lab's own path: its firewall, veth and WireGuard device. Its ruleset has no rate limit, but no drop counters were read before the teardown;
+    - WireGuard's UDP on the way out;
+    - the two free VPN servers, for example a limit on new connections per client, which would fit the dependence on the connection rate;
+    - filtering at the VPS's provider for the VPN servers' addresses;
+    - congestion from the downloads themselves, since the direct probe sent none alongside.
+- **Next, without changing the policy** (each needs two new holds):
+  - **Count SYNs on both sides:** on the lab's WireGuard device, from a packet socket opened in the namespace by a process that returns to the root namespace (never a process left in it), against the origin's received SYNs. That tells the lab's path from what lies beyond it.
+  - the churn rate-limited, to tell the downloads' traffic from the connection rate;
+  - fewer connections per round, which the in-flight dependence favours;
+  - another VPN plan.
+  - A strict 640 of 640 cannot be expected while three SYNs in a row can be lost within the worker's 3 s.
+
+### Controlled destination validation (Step 46D.6B, 2026-12-02): built; capacity phases run against Cloudflare; T1–T3 run in Step 46D.6B.2
 
 The real run needs a public origin of the user's own; everything else is built and tested. The aim is to reproduce Step 46D.6A's 60 s half-close on purpose, with an origin that holds after its response, and to check each download's egress at the destination, not only before and after the load.
 
@@ -2237,7 +2404,7 @@ The real run needs a public origin of the user's own; everything else is built a
     - `delay` reads the client's end and closes 2 s after the body;
     - `hold` reads the client's end (10 s at most), then stays silent 75 s.
   - **Why `delay` reads first:** an unread TLS close_notify would turn its close into a reset.
-  - **How the client's end is named**, by counting the raw bytes under TLS (both read as `io.EOF` through `tls.Conn`):
+  - **How the client's end is named**, by counting the raw bytes under TLS (both read as `io.EOF` through `tls.Conn`). This is inference, not proof (see the verifier below):
     - `client-close-notify`: a TLS close_notify;
     - `client-fin`: a bare FIN;
     - `client-end-timeout`;
@@ -2277,14 +2444,24 @@ The real run needs a public origin of the user's own; everything else is built a
     - `origin-refused`: refused after the token check, which voids the run;
     - `missing-evidence`: never logged, although the row downloaded, has an HTTP status or finished its TLS handshake;
     - `not-reached`: failed with no status and no handshake, a dial failure for one, which is not an egress fault.
-  - **Exit code:** 1 on any of the six faults, or when no row is verified.
+  - **Three verdicts** (after the review of 2026-12-02; the earlier version passed with 1 row verified and 639 not reached):
+    - `isolation_pass`: no row in a fault class, and a verified row for each profile;
+    - `workload_pass`: every row downloaded in full with verified egress;
+    - `lifecycle_pass`: every verified row has the origin's accept, then close-start and close-return. Every completed row also has its mode's whole sequence and timing on the origin's clock:
+      - `close`: the close within 1 s of `body-sent`;
+      - `delay`: a client end, then the close 2 s after `body-sent` (−0.1 s, +1 s);
+      - `hold`: a client end within 11 s, `hold-start`, 75 s to `hold-end` (−0.1 s, +1 s), then the close.
+      - At least one completed row is needed. A verified row with no `close-start` yet is reported as `open`: verify a hold run only after its holds have ended.
+    - The step is complete only when all three pass.
+  - **Exit code:** follows `--require` (all three by default). A capacity run, where dial failures are expected, can use `--require isolation,lifecycle`; its PASS line then names the failing verdict and says the step is not complete.
   - **Log handling:**
     - origin requests of other runs in the same log are only counted;
     - so are `refused-pending` connections carrying one of the run's tags, reported as a warning;
     - a cut last line is skipped, and a bad line before it fails;
     - a BOM is accepted.
   - **Timestamps:** Go's 9-digit form is parsed by hand, since Python 3.9 and 3.10 cannot read it with `fromisoformat`. Ubuntu 22.04 (the WSL distribution) has 3.10, and macOS's own `python3` 3.9.
-  - **Output:** `origin-verification.json`, with the origin-side time from body to close by mode, on the origin's clock only, and how the origin saw each client end.
+  - **Output:** `origin-verification.json`, with the verdicts, every lifecycle fault, the origin-side time from body to close by mode (on the origin's clock only), and `client_end_inferred_at_origin`.
+  - **Client end, a diagnostic only:** `client-close-notify` versus `client-fin` is inferred from whether raw bytes arrived during the origin's last read. TLS may already have read a close_notify along with the request, and another record may come before a bare FIN. It never proves how the client closed.
 - **Tests:**
   - **Go (origin):**
     - every refusal before the token check, including an oversized request and the request deadline;

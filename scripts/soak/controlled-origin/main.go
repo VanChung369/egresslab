@@ -266,7 +266,9 @@ func (o *origin) serve(conn net.Conn, raw *countingConn, releasePending func()) 
 	}
 }
 
-// clientEnd reads once until deadline and names how the client ended its side.
+// clientEnd reads once until deadline and names how the client ended its side. close_notify versus a
+// bare FIN is inferred from raw bytes arriving during this read: TLS may already have buffered the
+// alert with the request, and another record may precede a FIN, so the name is a diagnostic only.
 func clientEnd(conn net.Conn, raw *countingConn, deadline time.Time) string {
 	var before int64
 	if raw != nil {

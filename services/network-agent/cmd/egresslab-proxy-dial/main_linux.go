@@ -5,12 +5,14 @@
 // setpriv as the dedicated proxy user with no groups, no capabilities and no_new_privs, which it
 // checks first. It takes only a public IPv4 address and a port the helper authorized; it has no
 // listener and touches neither the vault, WireGuard nor the firewall. Failures print one fixed line.
+// With dialtrace.WorkerEnv set (the helper's -trace-proxy-dial), stamp lines precede it.
 package main
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VanChung369/egresslab/services/network-agent/internal/dialtrace"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
@@ -86,7 +89,30 @@ func parseTarget(args []string) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(ip, uint16(port)), nil
 }
 
+// connect dials target within the worker's 3 s; traced, it prints the connect line after.
+func connect(target netip.AddrPort, traced bool, stderr io.Writer) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var dialer net.Dialer
+
+	connectStart := dialtrace.Now()
+	raw, err := dialer.DialContext(ctx, "tcp4", target.String())
+
+	if traced {
+		fmt.Fprintln(stderr, dialtrace.ConnectLine(connectStart, dialtrace.Now(), dialtrace.ConnectResult(err)))
+	}
+
+	return raw, err
+}
+
 func run() error {
+	// Trace lines come first, so the helper can take them off before its fixed failure mapping.
+	traced := dialtrace.WorkerTraced()
+	if traced {
+		fmt.Fprintln(os.Stderr, dialtrace.StartLine(dialtrace.Now()))
+	}
+
 	target, err := parseTarget(os.Args[1:])
 	if err != nil {
 		return err
@@ -101,12 +127,8 @@ func run() error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	raw, err := connect(target, traced, os.Stderr)
 
-	var dialer net.Dialer
-
-	raw, err := dialer.DialContext(ctx, "tcp4", target.String())
 	switch {
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return errors.New("destination refused")

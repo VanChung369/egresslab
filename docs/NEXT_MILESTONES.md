@@ -142,18 +142,24 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Not checked yet:**
   - **Step 46D.6B, to test later (status on 2026-12-02):**
     - **Done:** the controlled origin, the load script's `--controlled` and `--wsl-distro` modes, and the verifier, built and tested (121 soak tests, the origin's Go tests, 37 of 37 mutations). The capacity phases also ran against Cloudflare on Windows and WSL2: 12:12 passed 72 of 72, 24:8 got 78 of 96 and the churn 632 of 640.
-    - **T1–T3 (close, delay, hold) and the per-request egress check:** waiting for an origin of our own.
-      - **What it needs:** a public IPv4 with an inbound TCP port, a valid certificate (a DuckDNS name with a Let's Encrypt DNS challenge would do), the token on both sides, and two new holds.
-      - **Candidate:** the user's free Altare sandbox (console.altare.gg). Its own address looks private. It works only if it has a public `IP:port` allocation NATed straight in, and can run our Linux binary. Not checked yet.
-      - **Otherwise:** a free VPS (Oracle Cloud Always Free, Google Cloud e2-micro), or the home connection with a forwarded port if it is not behind CGNAT.
-    - **T4–T6 again, with `--controlled`:** to check each download's egress at the destination, and to see whether the dial losses follow Cloudflare.
-    - **The dial losses:**
-      - 24:8 lost 18 of A's 72, 9 in each of rounds 2 and 3, on WSL2 as on Lima;
-      - the churn lost 8, spread out;
-      - each was curl 97 with `RUNTIME_UNAVAILABLE`, the helper's dial not finishing.
-      - **Next:** the dialer, the VPN's path, or a limit per address at the destination. Look at the helper's dial timing for those requests.
-    - **Half-close holds with Cloudflare:** 9 more were traced on Windows. Their cause stays with the destination until the controlled `hold` reproduces the policy.
-    - **The orchestration scripts** used for the Windows runs (`dual-run.ps1`, `dual-load.ps1`, `dual.sh`) are in the session's scratch directory, not in the repository. Bring them into `scripts/soak` if the Windows runs are to be repeated.
+    - **An origin of our own (2026-12-02):** the user's temporary NAT VPS (Ubuntu 24.04 container; ports 11451–11459 forwarded one to one). It runs the origin on 11451 with a throwaway test CA: its keys stay on the VPS, and `dual-tunnel-load.py --origin-cacert` makes curl trust only that CA. Checked directly, with no tunnel: the origin's peer tag matched this machine's public address, so the NAT keeps the source address. The VPS will be cancelled after the tests. See `docs/DEV-LINUX-VM.md`, Step 46D.6B.2.
+    - **Run against that origin (Step 46D.6B.2, 2026-12-02; `docs/DEV-LINUX-VM.md`):**
+      - T1, T2 and T3 (close, delay and hold), ramp 4:4 and 8:8, T4 12:12 and T6 24:8 passed all three verdicts: isolation, workload and lifecycle.
+      - Every row that downloaded was verified at its own profile's address, 842 of 856, with no cross-route or unknown egress.
+      - T6 passed 96 of 96, where Cloudflare had lost 18 of A's 72.
+      - **The churn reached 626 of 640:** isolation and lifecycle passed, workload failed on 14 dials.
+      - **The controlled `hold` reproduced the half-close bound on purpose:** each held download ended with `download-idle-timeout` exactly 60.0 s after `client-fin`, with no `target-fin-frame`. The Cloudflare holds therefore fit a destination that stays silent after the client's FIN; the bound itself works as designed.
+    - **The dial losses, traced (Step 46D.6C):**
+      - **Every lost dial was the worker's TCP connect at its 3 s limit:** 14 of 14 `timeout`. The helper's 4 s never fired, and no dial was refused, unreachable or `LAB_BUSY`.
+      - **The dialer itself takes about 0.1 s at p99,** even at 32 streams; the worker's start through `ip netns exec` and setpriv is most of it.
+      - **The wait for a traffic window is the long part:** p90 5–8 s, up to 11.3 s. That explains the 11–13 s TLS-ready p95.
+      - **Lost SYNs:** the guest's 6.6 kernel sends a lost SYN again at 1 s, 2 s and 3 s (`tcp_syn_linear_timeouts=4`). Connect times cluster at 1 s and 2 s plus the round trip, and at the 3 s timeout (three lost in a row). In the churn, 266 of 665 connects were slow or failed: 47% of A's and 33% of B's. With 9 or more dials in flight, the median connect was about 1.1 s.
+      - **Where they are lost:** the origin retransmitted only 4 SYN-ACKs in the whole run, so the SYNs never reached it. With no tunnel, the same churn from Windows and from the WSL guest got 640 of 640.
+      - **So the loss is not the dialer, the origin, its NAT or the guest's own path.** Still open: the lab's own path (firewall, veth, WireGuard device; no rate limit in its ruleset, but no counters read), WireGuard's UDP, the two free VPN servers (a limit on new connections per client would fit), the provider filtering VPN addresses, and congestion from the downloads (the direct probe carried none).
+      - **Next, without changing the policy** (each needs two new holds): count SYNs on the lab's WireGuard device against the origin's, the churn rate-limited, fewer connections per round, or another VPN plan.
+      - A strict 640 of 640 is not expected while three SYNs in a row can be lost within the worker's 3 s.
+    - **The VPS** still runs the origin, with this session's temporary SSH key; the user will cancel it after the tests.
+    - **The orchestration scripts are now in the repository** (review of Step 46D.6B, P3): `scripts/soak/dual-wsl-run.ps1` (the two scratch scripts, with every value a parameter), `build-runtime.ps1`, and `wsl-root.sh`, with `dual.sh`'s install, stage and inventory folded in.
   - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
   - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
@@ -192,7 +198,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - **Dial failures to `speed.cloudflare.com`:** in Step 46D.6A, 3 in the first default try, none in the second, and 3 with `Connection: close` (`DESTINATION_UNREACHABLE` at the 4 s dial timeout). No run reached 640.
   - **A long real run needs the Mac kept awake.** In Step 46D.6A the Mac idle-slept for 16.5 minutes mid-run. On waking, the monitor's health had expired, both labs faulted, and the proxy streams got `AUTHORIZATION_DENIED`. Keep the Mac awake with `caffeinate -s -i` for the run.
   - **24 connections at once to `speed.cloudflare.com` through one VPN address fail in part.** In layout 24:8, 6 and then 5 of profile A's 24 dials failed with `DESTINATION_UNREACHABLE` at the worker's 4 s timeout. This is the same as 2026-11-30's finding. Up to 16 per address passed. The error shows only that the dials did not finish in time; a limit at Cloudflare per address is a hypothesis, not shown.
-  - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. Not checked.
+  - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. **Checked in Step 46D.6C:** the dial trace's `window_wait` (queue to the keeper's next window) reached p90 5–8 s and at most 11.3 s, while the dial itself stayed near 0.3 s.
   - **Threads do not return after the load.** Helper 9 → 11; endpoints 13 → 36 and 13 → 29. Descriptors did return: helper 8 → 200 → 8, endpoints 7 → about 80 → 7. Go keeps the OS threads it has created, so watch whether the count grows across repeated runs.
   - **`egresslab-proxy-dial` exits once it has dialed,** so no proxy worker outlives the dial (up to 16 seen at once under load). "No proxy worker at the end of the drain" therefore says little; the helper's descriptors are the drain's measure. Each stream also has its own `egresslab-helperctl` in the runtime (558 seen while active).
 - **Found in the Step 46C.4B run (2026-12-02), not fixed:**

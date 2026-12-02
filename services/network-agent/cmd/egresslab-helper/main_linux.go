@@ -74,6 +74,8 @@ func main() {
 		"enable signed proxy streams through the kernel-timed traffic gate (requires -enable-multi-probe)")
 	proxyUID := flag.Int("proxy-uid", -1, "dedicated unprivileged proxy UID")
 	proxyGID := flag.Int("proxy-gid", -1, "dedicated unprivileged proxy GID")
+	traceProxyDial := flag.Bool("trace-proxy-dial", false,
+		"log each proxy stream request's stages and dial timings, without addresses (diagnostics; requires -enable-proxy)")
 	experimentalDualTunnel := flag.Bool("experimental-dual-tunnel", false,
 		"enable two managed tunnels for experimental validation (requires the multi-probe and proxy setup)")
 	experimentalTunnelSlots := flag.Int("experimental-tunnel-slots", 1,
@@ -84,7 +86,7 @@ func main() {
 		log.Fatal("usage: sudo egresslab-helper -uid <non-root UID> -gid <non-root GID> " +
 			"[-auth-public-key-file <path> [-enable-lab-lifecycle [-enable-vault [-enable-tunnel\n" +
 			"       [(-enable-probe | -enable-multi-probe) -probe-uid <UID> -probe-gid <GID>\n" +
-			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID>\n" +
+			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-trace-proxy-dial]\n" +
 			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel]]]]]]\n" +
 			"       sudo egresslab-helper vault-init | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
 			"       sudo egresslab-helper check-multi-probe-pin PATH")
@@ -104,7 +106,7 @@ func main() {
 	}
 
 	if err := run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
-		*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID},
+		*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID, *traceProxyDial},
 		tunnelSlots); err != nil {
 		log.Fatal(err)
 	}
@@ -187,6 +189,7 @@ func validateExperimentalTunnelSlots(slots int, publicKeyFile string, lifecycle,
 type proxyFlags struct {
 	enable   bool
 	uid, gid int
+	trace    bool
 }
 
 // validateProxyFlags: the proxy user is neither root, the agent nor the probe worker, and exists only
@@ -195,6 +198,10 @@ func validateProxyFlags(p proxyFlags, uid, gid int, enableMultiProbe bool, probe
 	if !p.enable {
 		if p.uid != -1 || p.gid != -1 {
 			return errors.New("proxy UID and GID require -enable-proxy")
+		}
+
+		if p.trace {
+			return errors.New("-trace-proxy-dial requires -enable-proxy")
 		}
 
 		return nil
@@ -406,6 +413,9 @@ func run(
 			mode = "signed generation-bound multi-source verification enabled; V1, single-source probe and proxy disabled"
 			if proxy.enable {
 				mode = "signed generation-bound multi-source verification and proxy streams enabled; V1 and single-source probe disabled"
+				if proxy.trace {
+					mode += "; proxy dial trace on"
+				}
 			}
 
 			log.Printf("Multi-source policy: %s; ident.me pin: %s", helperauth.OpPermitMultiProbeV2, identPin)
@@ -456,6 +466,7 @@ func run(
 		ReadEpochRecovery: readEpochRecovery,
 		ProxyUID:          proxyUID(proxy),
 		ProxyDial:         proxyDial,
+		ProxyDialTrace:    proxy.trace,
 	})
 
 	if stopMonitor != nil {

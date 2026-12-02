@@ -1,18 +1,77 @@
 #!/usr/bin/env bash
-# Root-side helper control and sampling for a soak run (scripts/soak/windows-wsl.ps1), run as
-# root in the WSL distribution. It never prints a key, an endpoint or an egress address.
+# Root-side helper control and sampling for the soak and dual-tunnel runs (windows-wsl.ps1,
+# dual-wsl-run.ps1), run as root in the WSL distribution. It never prints a key, a config, an
+# endpoint or an egress address: hashes, stage metadata and counts only.
 set -u
 
 SOCK=/run/egresslab/helper.sock
+BINS="egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent"
+IMPORT=/var/lib/egresslab/vault/import.conf
 
 case "${1:-}" in
 start-helper)
-  # start-helper LOG UID GID: the helper with every flag the proxy needs; returns when it exits.
+  # start-helper LOG UID GID [SLOTS] [trace]: the helper with every flag the proxy needs, plus
+  # -experimental-tunnel-slots SLOTS (1, 2, 4 or 8) and -trace-proxy-dial; returns when it exits.
   log=$2 uid=$3 gid=$4
+  extra=()
+  case "${5:-}" in
+    "") ;;
+    1|2|4|8) extra+=(-experimental-tunnel-slots "$5") ;;
+    *) echo "invalid SLOTS: $5" >&2; exit 2 ;;
+  esac
+  case "${6:-}" in
+    "") ;;
+    trace) extra+=(-trace-proxy-dial) ;;
+    *) echo "expected trace, not: $6" >&2; exit 2 ;;
+  esac
   exec /usr/local/bin/egresslab-helper -uid "$uid" -gid "$gid" \
     -auth-public-key-file /etc/egresslab/helper-auth.pub -enable-lab-lifecycle -enable-vault -enable-tunnel \
     -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
-    -enable-proxy -proxy-uid "$(id -u egresslab-proxy)" -proxy-gid "$(id -g egresslab-proxy)" >>"$log" 2>&1 ;;
+    -enable-proxy -proxy-uid "$(id -u egresslab-proxy)" -proxy-gid "$(id -g egresslab-proxy)" "${extra[@]}" \
+    >>"$log" 2>&1 ;;
+
+install)
+  # install SRC BACKUP: the six runtime binaries from SRC into /usr/local/bin, over no leftovers;
+  # the installed set is copied to BACKUP first unless BACKUP exists. Any failure stops it, and
+  # BACKUP only appears complete (a failed copy stays in BACKUP.partial).
+  src=${2:?SRC} backup=${3:?BACKUP}
+  for b in $BINS; do [ -f "$src/$b" ] || { echo "missing $src/$b"; exit 1; }; done
+  bash "$0" precheck || { echo "refused: leftovers"; exit 1; }
+  if [ ! -d "$backup" ]; then
+    [ -e "$backup.partial" ] && { echo "refused: $backup.partial exists"; exit 1; }
+    install -d -m 0700 "$backup.partial" || exit 1
+    for b in $BINS; do
+      cp -p "/usr/local/bin/$b" "$backup.partial/$b" || { echo "backup of $b failed"; exit 1; }
+    done
+    mv "$backup.partial" "$backup" || exit 1
+    echo "backup: $(sha256sum "$backup/egresslab-helper" | cut -c1-8) helper in $backup"
+  fi
+  for b in $BINS; do
+    install -o root -g root -m 0755 "$src/$b" "/usr/local/bin/$b" ||
+      { echo "install of $b failed: the runtime is mixed; restore it from $backup"; exit 1; }
+    echo "$(sha256sum "/usr/local/bin/$b" | cut -c1-8)  $b"
+  done ;;
+
+stage)
+  # stage PROFILE_ID FILE: FILE (a WireGuard config) into the vault for PROFILE_ID, with no helper
+  # running; the import copy is removed whatever happens.
+  profile=$2 file=$3
+  if pidof egresslab-helper >/dev/null; then echo "refused: helper running"; exit 1; fi
+  if [ -e "$IMPORT" ]; then echo "refused: import.conf exists"; exit 1; fi
+  install -o root -g root -m 0600 "$file" "$IMPORT" || exit 1
+  trap 'rm -f "$IMPORT"' EXIT
+  trap 'exit 1' INT TERM HUP
+  if ! /usr/local/bin/egresslab-helper vault-stage "$profile"; then
+    rm -f "$IMPORT"
+    echo "vault-stage failed; import.conf removed"
+    exit 1
+  fi
+  if [ -e "$IMPORT" ]; then rm -f "$IMPORT"; echo "import.conf was left; removed"; fi ;;
+
+inventory)
+  echo "netns $(ip netns list | grep -c '^egresslab-lab-') tables $(nft list tables | grep -c egresslab)" \
+    "wg $(ip -o link show type wireguard | wc -l) helpers $(pidof egresslab-helper | wc -w)" \
+    "import $([ -e "$IMPORT" ] && echo yes || echo no)" ;;
 
 wait-helper)
   for _ in $(seq 1 75); do [ -S "$SOCK" ] && exit 0; sleep 0.2; done
@@ -88,6 +147,6 @@ while time.monotonic() < end:
 ' "$2" ;;
 
 *)
-  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|logcounts|loglines|linkdown|clocksteps" >&2
+  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory" >&2
   exit 2 ;;
 esac

@@ -19,16 +19,33 @@ def rid(n):
     return f"{n:032x}"
 
 
-def event(n, name, tag=TAG_A, mode="close", at="2026-12-02T12:00:00.000000001Z"):
-    return {"request_id": rid(n), "mode": mode, "event": name, "peer_tag": tag, "at": at}
+def stamp(seconds):
+    """12:00:00 UTC plus seconds, in Go's 9-digit RFC3339Nano form."""
+    whole, nanos = divmod(round(seconds * 1e9), 10**9)
+    return f"2026-12-02T12:{whole // 60:02d}:{whole % 60:02d}.{nanos:09d}Z"
 
 
-def served(n, tag, mode="close", close_after=0, ends=()):
-    """An accepted request's events, its close close_after seconds after its body, in Go's 9-digit form."""
-    return [event(n, "accepted", tag, mode), event(n, "body-sent", tag, mode, "2026-12-02T12:00:01.123456789Z"),
-            *(event(n, end, tag, mode, "2026-12-02T12:00:01.2Z") for end in ends),
-            event(n, "close-start", tag, mode, f"2026-12-02T12:00:{1 + close_after:02d}.623456789Z"),
-            event(n, "close-return", tag, mode, f"2026-12-02T12:00:{1 + close_after:02d}.7Z")]
+def event(n, name, tag=TAG_A, mode="close", at=0.000000001):
+    return {"request_id": rid(n), "mode": mode, "event": name, "peer_tag": tag, "at": stamp(at)}
+
+
+def served(n, tag, mode="close", end="client-close-notify", close_s=None, hold_s=75.001):
+    """A served request's events in its mode's order. close_s is body-sent to close-start (close, delay)."""
+    body = 1.123456789
+    steps = [("accepted", 0.5), ("body-sent", body)]
+
+    if mode == "close":
+        close = body + (0.5 if close_s is None else close_s)
+    elif mode == "delay":
+        steps.append((end, body + 0.3))
+        close = body + (2.001 if close_s is None else close_s)
+    else:
+        steps += [(end, body + 0.3), ("hold-start", body + 0.3), ("hold-end", body + 0.3 + hold_s)]
+        close = body + 0.3 + hold_s + 0.001
+
+    steps += [("close-start", close), ("close-return", close + 0.01)]
+
+    return [event(n, name, tag, mode, at) for name, at in steps]
 
 
 class VerifyTest(unittest.TestCase):
@@ -56,24 +73,42 @@ class VerifyTest(unittest.TestCase):
 
         self.log.write_text(bom + "".join(json.dumps(e) + "\n" for e in events) + tail, encoding="utf-8")
 
-    def main(self):
+
+    def main(self, *options):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            code = verifier["main"](["verify", str(self.run), str(self.log)])
+            code = verifier["main"](["verify", *options, str(self.run), str(self.log)])
 
         return code, out.getvalue() + err.getvalue()
 
     def report(self):
         return json.loads((self.run / "origin-verification.json").read_text())
 
+    def verdicts(self):
+        return {name: entry["pass"] for name, entry in self.report()["verdicts"].items()}
+
     def test_every_row_verified_with_nanosecond_timestamps(self):
-        self.write([("A", 1, "ok"), ("B", 2, "ok")], served(1, TAG_A, close_after=2) + served(2, TAG_B, close_after=2))
+        self.write([("A", 1, "ok"), ("B", 2, "ok")], served(1, TAG_A) + served(2, TAG_B))
 
         code, text = self.main()
 
         self.assertEqual(code, 0, text)
         self.assertEqual(self.report()["classes"]["verified"], 2)
-        self.assertEqual(self.report()["origin_close_s"]["close"], {"n": 2, "median": 2.5, "max": 2.5})
-        self.assertIn("PASS: 2 rows with egress verified", text)
+        self.assertEqual(self.report()["origin_close_s"]["close"], {"n": 2, "median": 0.5, "max": 0.5})
+        self.assertEqual(self.verdicts(), {"isolation": True, "workload": True, "lifecycle": True})
+        self.assertEqual([self.report()[f"{name}_pass"] for name in ("isolation", "workload", "lifecycle")],
+                         [True, True, True])
+        self.assertIn("PASS: isolation, workload, lifecycle", text)
+
+    def test_each_mode_passes_with_its_own_sequence_and_timing(self):
+        for mode in ("close", "delay", "hold"):
+            with self.subTest(mode):
+                self.summary["controlled_mode"] = mode
+                self.write([("A", 1, "ok"), ("B", 2, "ok")], served(1, TAG_A, mode) + served(2, TAG_B, mode, "client-fin"))
+
+                code, text = self.main()
+
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.report()["lifecycle_faults"], [])
 
     def test_parse_at(self):
         parse_at = verifier["parse_at"]
@@ -87,7 +122,7 @@ class VerifyTest(unittest.TestCase):
             with self.subTest(bad):
                 self.assertIsNone(parse_at(bad))
 
-    def test_wrong_egress_and_unproven_rows_fail(self):
+    def test_wrong_egress_and_unproven_rows_fail_isolation(self):
         cases = [
             ("cross-route", [("A", 1, "ok")], served(1, TAG_B)),
             ("cross-route", [("A", 1, "ok")], served(1, TAG_B, "hold")),
@@ -104,43 +139,131 @@ class VerifyTest(unittest.TestCase):
 
         for name, rows, events in cases:
             with self.subTest(name, rows=rows):
-                self.write(rows + [("B", 2, "ok")], events + served(2, TAG_B))
+                self.write(rows + [("A", 3, "ok"), ("B", 2, "ok")], events + served(3, TAG_A) + served(2, TAG_B))
 
                 code, text = self.main()
 
                 self.assertEqual(code, 1, text)
                 self.assertEqual(self.report()["classes"][name], 1)
                 self.assertEqual(self.report()["faults"][0]["class"], name)
-                self.assertIn("FAIL: 1 row(s) without verified egress", text)
+                self.assertEqual(self.verdicts(), {"isolation": False, "workload": False, "lifecycle": True})
+                self.assertIn(f"isolation: FAIL - 1 row(s) without verified egress ({name} 1)", text)
 
-    def test_a_dial_failure_is_not_an_egress_fault(self):
-        self.write([("A", 1, "ok"), ("B", 2, "failed")], served(1, TAG_A))
+                self.assertEqual(self.main("--require", "lifecycle")[0], 0)
+
+    def test_dial_failures_fail_the_workload_only(self):
+        """One verified row per profile and the rest not reached passes isolation, never the step."""
+        self.write([("A", 1, "ok"), ("B", 2, "ok"), *(("A", n, "failed") for n in range(3, 640))],
+                   served(1, TAG_A) + served(2, TAG_B))
 
         code, text = self.main()
 
-        self.assertEqual(code, 0, text)
-        self.assertEqual((self.report()["classes"]["verified"], self.report()["classes"]["not-reached"]), (1, 1))
+        self.assertEqual(code, 1, text)
+        self.assertEqual((self.report()["classes"]["verified"], self.report()["classes"]["not-reached"]), (2, 637))
+        self.assertEqual(self.verdicts(), {"isolation": True, "workload": False, "lifecycle": True})
+        self.assertEqual([self.report()[f"{name}_pass"] for name in ("isolation", "workload", "lifecycle")],
+                         [True, False, True])
+        self.assertIn("workload: FAIL - 637 of 639 row(s) not downloaded in full", text)
+        self.assertIn("FAIL: workload", text)
 
-    def test_nothing_verified_fails(self):
+        code, text = self.main("--require", "isolation,lifecycle")
+
+        self.assertEqual(code, 0, text)
+        self.assertIn("PASS: isolation, lifecycle (not required, failing: workload; the step is not complete)", text)
+
+    def test_isolation_needs_a_verified_row_for_each_profile(self):
+        self.write([("A", 1, "ok"), ("B", 2, "failed")], served(1, TAG_A))
+
+        code, text = self.main("--require", "isolation")
+
+        self.assertEqual(code, 1, text)
+        self.assertIn("isolation: FAIL - no verified row for profile B", text)
+
+    def test_nothing_verified_fails_every_verdict(self):
         self.write([("A", 1, "failed"), ("B", 2, "failed")], [])
 
         code, text = self.main()
 
         self.assertEqual(code, 1)
-        self.assertIn("no row verified", text)
+        self.assertEqual(self.verdicts(), {"isolation": False, "workload": False, "lifecycle": False})
+        self.assertIn("no verified row for profile A, B", text)
+        self.assertIn("no completed verified row to check", text)
 
-    def test_an_incomplete_download_with_the_right_tag_is_verified_egress(self):
-        self.write([("A", 1, "incomplete")], served(1, TAG_A))
+    def test_lifecycle_faults(self):
+        def drop(events, name):
+            return [e for e in events if e["event"] != name]
 
-        self.assertEqual(self.main()[0], 0)
+        def swap(events, first, second):
+            names = [e["event"] for e in events]
+            i, j = names.index(first), names.index(second)
+            events[i], events[j] = events[j], events[i]
+            return events
+
+        def bad_stamp(events):
+            events[1]["at"] = "2026-12-02T12:00:01"
+            return events
+
+        cases = [
+            ("close", served(1, TAG_A, close_s=1.2), "timing body-sent to close-start 1.200 s"),
+            ("close", drop(served(1, TAG_A), "body-sent"), "sequence accepted,close-start,close-return"),
+            ("close", drop(served(1, TAG_A), "close-return"), "sequence"),
+            ("close", served(1, TAG_A) + [event(1, "body-write-error")], "sequence"),
+            ("delay", served(1, TAG_A, "delay", close_s=1.5), "timing body-sent to close-start 1.500 s"),
+            ("delay", served(1, TAG_A, "delay", close_s=3.5), "timing"),
+            ("delay", drop(served(1, TAG_A, "delay"), "client-close-notify"), "sequence"),
+            ("hold", served(1, TAG_A, "hold", hold_s=30), "timing hold-start to hold-end 30.000 s"),
+            ("hold", drop(served(1, TAG_A, "hold"), "hold-end"), "sequence"),
+            ("hold", served(1, TAG_A, "hold")[:-3], "open: no close logged yet"),
+            ("hold", swap(served(1, TAG_A, "hold"), "hold-start", "hold-end"), "sequence"),
+            ("close", bad_stamp(served(1, TAG_A)), "timestamp"),
+        ]
+
+        for mode, events, reason in cases:
+            with self.subTest(mode=mode, reason=reason):
+                self.summary["controlled_mode"] = mode
+                self.write([("A", 1, "ok"), ("A", 3, "ok"), ("B", 2, "ok")],
+                           events + served(3, TAG_A, mode) + served(2, TAG_B, mode))
+
+                code, text = self.main()
+
+                self.assertEqual(code, 1, text)
+                self.assertEqual(self.verdicts(), {"isolation": True, "workload": True, "lifecycle": False})
+                faults = self.report()["lifecycle_faults"]
+                self.assertEqual(len(faults), 1)
+                self.assertEqual((faults[0]["request_id"], faults[0]["mode"]), (rid(1), mode))
+                self.assertTrue(faults[0]["reason"].startswith(reason), faults[0]["reason"])
+                self.assertIn("lifecycle: FAIL - 1 verified row(s) off their mode's sequence or timing", text)
+
+    def test_an_incomplete_row_needs_only_its_accept_and_close(self):
+        partial = [event(1, "accepted"), event(1, "body-write-error"), event(1, "close-start"),
+                   event(1, "close-return")]
+        self.write([("A", 1, "incomplete"), ("B", 2, "ok")], partial + served(2, TAG_B))
+
+        code, text = self.main("--require", "isolation,lifecycle")
+
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.verdicts(), {"isolation": True, "workload": False, "lifecycle": True})
+
+        self.write([("A", 1, "incomplete"), ("B", 2, "ok")], partial[:-1] + served(2, TAG_B))
+
+        self.assertEqual(self.main("--require", "lifecycle")[0], 1)
+        self.assertTrue(self.report()["lifecycle_faults"][0]["reason"].startswith("sequence"))
+
+    def test_lifecycle_needs_a_completed_row(self):
+        self.write([("A", 1, "incomplete"), ("B", 2, "incomplete")], served(1, TAG_A) + served(2, TAG_B))
+
+        code, text = self.main("--require", "lifecycle")
+
+        self.assertEqual(code, 1, text)
+        self.assertIn("lifecycle: FAIL - no completed verified row to check", text)
 
     def test_other_runs_drops_a_cut_last_line_and_a_bom(self):
         dropped = [event(0, "refused-pending", TAG_A, ""), event(0, "refused-pending", TAG_OTHER, "")]
         for item in dropped:
             item["request_id"] = ""
 
-        self.write([("A", 1, "ok")], served(1, TAG_A) + served(99, TAG_B) + dropped, tail='{"request_id": "0',
-                   bom="﻿")
+        self.write([("A", 1, "ok"), ("B", 2, "ok")], served(1, TAG_A) + served(2, TAG_B) + served(99, TAG_B) + dropped,
+                   tail='{"request_id": "0', bom="﻿")
 
         code, text = self.main()
 
@@ -158,16 +281,17 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Origin log line 1 is not an event", text)
 
-    def test_close_timings_and_client_ends_by_mode(self):
+    def test_close_timings_and_inferred_client_ends(self):
         self.summary["controlled_mode"] = "hold"
         self.write([("A", 1, "ok"), ("B", 2, "ok")],
-                   served(1, TAG_A, "hold", 30, ("client-close-notify",)) + served(2, TAG_B, "hold", 30, ("client-fin",)))
+                   served(1, TAG_A, "hold", "client-close-notify") + served(2, TAG_B, "hold", "client-fin"))
 
         code, text = self.main()
 
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.report()["origin_close_s"]["hold"]["median"], 30.5)
-        self.assertEqual(self.report()["client_end_seen_at_origin"], {"client-close-notify": 1, "client-fin": 1})
+        self.assertEqual(self.report()["origin_close_s"]["hold"]["median"], 75.302)
+        self.assertEqual(self.report()["client_end_inferred_at_origin"], {"client-close-notify": 1, "client-fin": 1})
+        self.assertIn("client end as the origin inferred it (diagnostic, not proof)", text)
 
     def test_refused_inputs(self):
         for name, change in (("no tags", lambda s: s.pop("expected_peer_tags")),
@@ -204,8 +328,12 @@ class VerifyTest(unittest.TestCase):
                 self.assertIn("request ID of its own", text)
 
     def test_usage(self):
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(verifier["main"](["verify"]), 2)
+            self.assertEqual(verifier["main"](["verify", "--require", "speed", "run", "log"]), 2)
+            self.assertEqual(verifier["main"](["verify", "--require", ",", "run", "log"]), 2)
+
+        self.assertIn("expected a comma list of isolation, workload, lifecycle", err.getvalue())
 
 
 if __name__ == "__main__":
