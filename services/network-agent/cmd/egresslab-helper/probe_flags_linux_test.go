@@ -27,7 +27,7 @@ func TestProbeFlagsRefused(t *testing.T) {
 		"multi-source probe as the agent":   {true, false, true, 1000, 1000, "separate non-root"},
 	} {
 		err := run(1000, 1000, "/nonexistent/key", true, true, tt.tunnel, tt.probe, tt.probeUID, tt.probeGID, tt.multi,
-			proxyFlags{uid: -1, gid: -1}, false)
+			proxyFlags{uid: -1, gid: -1}, 1)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -128,11 +128,11 @@ func TestProxyFlagsRefused(t *testing.T) {
 	}
 }
 
-// Two tunnels need the whole generation-bound setup with proxy streams. A missing part is refused by
+// More than one tunnel needs the whole generation-bound setup with proxy streams. A missing part is refused by
 // run() before the worker binary, the key, the socket or the kernel; the full setup gets past this
 // check to the worker binary and the key, read only.
-func TestExperimentalDualTunnelFlagRefused(t *testing.T) {
-	const want = "experimental dual tunnel requires"
+func TestExperimentalTunnelSlotsRefused(t *testing.T) {
+	const want = "experimental multi-tunnel requires"
 
 	type setup struct {
 		key                                    string
@@ -154,19 +154,19 @@ func TestExperimentalDualTunnelFlagRefused(t *testing.T) {
 		s := full
 		change(&s)
 
-		err := run(1000, 1000, s.key, s.lifecycle, s.vault, s.tunnel, s.probe, 2000, 2000, s.multi, s.proxy, true)
+		err := run(1000, 1000, s.key, s.lifecycle, s.vault, s.tunnel, s.probe, 2000, 2000, s.multi, s.proxy, 2)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 
 	// The full setup passes this check; whatever refuses it later is another one.
-	if err := run(1000, 1000, full.key, true, true, true, false, 2000, 2000, true, full.proxy, true); err == nil ||
+	if err := run(1000, 1000, full.key, true, true, true, false, 2000, 2000, true, full.proxy, 2); err == nil ||
 		strings.Contains(err.Error(), want) {
 		t.Fatalf("full setup: %v", err)
 	}
 
-	if err := validateExperimentalDualTunnel(false, "", false, false, false, true, false, false); err != nil {
-		t.Fatalf("disabled flag checked: %v", err)
+	if err := validateExperimentalTunnelSlots(1, "", false, false, false, true, false, false); err != nil {
+		t.Fatalf("disabled configuration checked: %v", err)
 	}
 }

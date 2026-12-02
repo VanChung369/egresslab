@@ -414,16 +414,3 @@ func TestTopologyHealthOnlyWithSeveralSlots(t *testing.T) {
 		t.Fatalf("one slot read another profile's health: %v", err)
 	}
 }
-
-func TestExperimentalDualTunnelLifecycle(t *testing.T) {
-	backend := &multiProfileTestBackend{byNamespace: make(map[string]*fakeTrafficWindowBackend)}
-
-	if limit := NewGenerationProbeLifecycle(&fakeLifecycleBackend{}, backend).tunnelStates.slotLimit(); limit != 1 {
-		t.Fatalf("default slots: %d", limit)
-	}
-
-	l := NewExperimentalDualTunnelLifecycle(&fakeLifecycleBackend{}, backend)
-	if limit := l.tunnelStates.slotLimit(); limit != 2 || l.generationProbes == nil || l.multiProbes == nil {
-		t.Fatalf("experimental slots: %d", limit)
-	}
-}

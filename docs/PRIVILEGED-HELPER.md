@@ -109,11 +109,15 @@ design.
 - `OpenProxyStreamV1` with `-enable-proxy`: one IPv4 TCP stream to one destination for the prepared
   reservation of this helper epoch (see "SOCKS5 proxy runtime"); helperctl's `proxy-stream` carries
   it, and the controller's `serve-socks` sends one per CONNECT (Step 34).
-- `-experimental-dual-tunnel` (Step 45B.1): two managed tunnel slots instead of one, fixed at
-  startup. It is refused unless the helper also has the authorization key, the lab lifecycle, the
-  vault, the tunnel, `-enable-multi-probe` (not `-enable-probe`) and `-enable-proxy`; run() checks
-  this before anything else. The startup log says `EXPERIMENTAL: dual-tunnel runtime enabled`. No
-  launcher or service passes it.
+- `-experimental-tunnel-slots N` (Step 46C.1): N managed tunnel slots, 1 (the default), 2, 4 or 8,
+  fixed at startup. Any other value is refused. More than one is refused unless the helper also has
+  the authorization key, the lab lifecycle, the vault, the tunnel, `-enable-multi-probe` (not
+  `-enable-probe`) and `-enable-proxy`; run() checks this before anything else. The startup log says
+  `EXPERIMENTAL: multi-tunnel runtime enabled; maximum N tunnels`. No launcher or service passes it.
+  - `-experimental-dual-tunnel` (Step 45B.1) still works and means 2. Given together with
+    `-experimental-tunnel-slots`, even with the same value, the start is refused.
+  - Four and eight slots have run only in unit tests (Step 46C.2 adds lifecycle tests, Step 46C.4
+    real tunnels).
 - Controller side (see "Controller and runtimes"):
   - an Ed25519 signer for `CreateLab`, `ConnectTunnel`, `PermitProbe`, `PermitMultiProbeV2`,
     `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`,
@@ -831,8 +835,9 @@ sealed topology, and `DeleteLab` removes the tunnel before the namespace. In hel
 `disconnect` (see "Tunnels from the controller").
 
 - `tunnel_configured` means a configured WireGuard link, nothing more. `network_ready` stays false.
-- One tunnel, or one unfinished attempt, per helper (two with `-experimental-dual-tunnel`, since
-  Step 45B.1). While every slot is held, `CreateLab` and every `ConnectTunnel` get `LAB_BUSY`; it
+- One tunnel, or one unfinished attempt, per helper by default (up to the limit of
+  `-experimental-tunnel-slots`, 2, 4 or 8, since Step 46C.1; two with `-experimental-dual-tunnel`,
+  since Step 45B.1). While every slot is held, `CreateLab` and every `ConnectTunnel` get `LAB_BUSY`; it
   clears only with `Disconnect` or `DeleteLab`. (The create-lab gate would otherwise see the
   tunnel's own underlay table. The backend keeps a tunnel registry since Step 39.1; see "Tunnel
   registry".)
@@ -1059,8 +1064,9 @@ table created.
 
 Known gaps:
 
-- One tunnel per helper by default; two with `-experimental-dual-tunnel` (Step 45B.1), not yet run
-  with two real tunnels (see "Signed tunnel lifecycle"). The backend registry and its preflight
+- One tunnel per helper by default; 2, 4 or 8 with `-experimental-tunnel-slots` (Step 46C.1), and 2
+  with `-experimental-dual-tunnel` (Step 45B.1). Two real tunnels ran in Step 45B.2; four and eight
+  only in unit tests (see "Signed tunnel lifecycle"). The backend registry and its preflight
   exist (Step 39.1). Still missing:
   - the lifecycle's state per profile. Since Step 40.1.1 the tunnel's owner, evidence, candidate,
     lease (with its monitor), candidate generation and proxy plane form one `profileTunnelState`.
@@ -1160,7 +1166,8 @@ Known gaps:
       `TryLock` only. The containment's finalization, the monitor's divergence check and `Close`
       still take `LabLifecycle.mu` directly.
     - With one slot, the default, nothing changes: no ticket is ever taken. Since Step 45B.1,
-      `-experimental-dual-tunnel` gives two.
+      `-experimental-dual-tunnel` gives two; since Step 46C.1, `-experimental-tunnel-slots` gives 2,
+      4 or 8.
     - Since Step 45B.1:
       - **Another profile's monitor check enters beside a waiting topology operation**
         (`tryMonitorReader`), never beside an admitted one. The waiting operation's own profile's
@@ -2370,7 +2377,7 @@ runs in the foreground until interrupted and changes no global readiness.
   - **A slot's lifetime** is its handler's, from admission until the handler returns. A recovered profile's old streams therefore still count as its own until they close, which every release, fault and disconnect makes them do first.
   - **Shares.** The 32 are split by the tunnel slot limit:
     - with one slot, the profile has all 32;
-    - with more slots, each profile keeps a reserved share (8 with two slots), and the rest (16) is a burst pool they share. One profile reaches 24 at most and never takes another's reserved share.
+    - with more slots, each profile keeps a reserved share (8 with two slots, 4 with four, 2 with eight), and the rest (16) is a burst pool they share. One profile reaches its share plus 16 at most (24, 20 or 18) and never takes another's reserved share.
   - **Order.** A request's shape is checked first. It must then pass every signature and replay check (`Check`, which consumes nothing) before it is charged to any slot, and the consumption checks again.
 - **Connection pools (Step 46B review).** Until then the server's 40 connections were one pool, and the 8 beyond the streams were free for a release only in practice. Now:
   - a connection holds one of 40 pending slots only while its peer is checked and its request read;

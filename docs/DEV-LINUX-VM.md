@@ -2226,6 +2226,60 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Configurable tunnel slots (Step 46C.1, 2026-12-02)
+
+The helper can now start with 1, 2, 4 or 8 managed tunnel slots. Only the startup configuration and its limits change; four and eight slots are not yet claimed to work in a real runtime (Steps 46C.2 to 46C.4).
+
+- **`generation_probe.go`:**
+  - `ValidConfiguredTunnelSlots` accepts 1, 2, 4 and 8, never more than `maxManagedLabs`;
+  - `NewGenerationProbeLifecycleWithSlots` refuses any other value, and sets the limit before the lifecycle is used;
+  - it replaces `NewExperimentalDualTunnelLifecycle`. `NewGenerationProbeLifecycle` is unchanged and keeps one slot.
+- **`egresslab-helper`:**
+  - `-experimental-tunnel-slots N`, default 1;
+  - `-experimental-dual-tunnel` still works and means 2; the two flags together are refused, even with the same value (`resolveTunnelSlots`, with `flag.Visit` telling an explicit 1 from the default);
+  - `validateExperimentalTunnelSlots`, first in `run()`: an invalid value is refused before anything is read or created, and more than one slot needs the whole setup, as before;
+  - with `-enable-multi-probe`, the lifecycle gets the slot count; more than one logs `EXPERIMENTAL: multi-tunnel runtime enabled; maximum N tunnels`, which replaces the dual-tunnel line. No script read the old line.
+  - The usage and the file's header comment name the new flag. The header no longer says that proxy operations are not implemented.
+- **Stream shares** (from Step 46B) per slot count: 32 for 1; 8, 4 and 2 reserved for 2, 4 and 8, each with the shared 16.
+- **Tests:**
+  - `tunnel_scalability_test.go` (macOS):
+    - `TestConfiguredTunnelLifecycle`: the lifecycle for 1, 2, 4 and 8 slots; -1, 0, 3, 5 and 9 refused; the old constructor keeps 1;
+    - `TestTunnelRegistryConfiguredCapacity`: for each count, the registry fills, refuses one more, retires one, admits a new profile with a new state, leaves the others, and never changes an earlier published snapshot.
+  - `TestExperimentalDualTunnelLifecycle` (in `topology_health_test.go`) is removed with its constructor.
+  - `tunnel_slots_linux_test.go`: `TestResolveTunnelSlots`, `TestMultiTunnelRequiresFullSetup` and `TestInvalidTunnelSlotsRefusedEarly`, as in the guide.
+  - `probe_flags_linux_test.go`: `run()` takes 1 or 2 instead of false or true. `TestExperimentalDualTunnelFlagRefused` becomes `TestExperimentalTunnelSlotsRefused`.
+- **Mutations: 16 of 16 caught.**
+  - Lifecycle and registry (macOS):
+    - 3 slots accepted;
+    - 8 slots refused;
+    - the count not applied;
+    - the constructor not validating;
+    - the registry's claim limit off by one;
+    - a published snapshot changed in place;
+    - a retirement not published;
+    - the limit capped at two;
+    - a retired state reused.
+  - Flags (in `egresslab`):
+    - both flags accepted;
+    - the old flag giving one slot;
+    - `resolveTunnelSlots` or `run()` skipping the range;
+    - two slots without the full setup;
+    - no proxy required;
+    - no key required.
+- **Not covered:** `main()` itself (the flag parsing and `flag.Visit`), and the lifecycle `run()` builds, which needs root, the kernel and the vault. No helper was started with the new flag.
+- **Runs:**
+  - macOS:
+    - `TestConfiguredTunnel|TestTunnelRegistryConfigured|TestProxyCapacity` 100 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - the `egresslab-helper` tests 30 runs under `-race`;
+    - `TestConfiguredTunnel|TestTunnelRegistryConfigured|TestMultiProfile|TestProxyCapacity` 30 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+
 ### Review of Step 46B (2026-12-02)
 
 A review of Step 46B raised two P2 items and one P3. The first stays by design, now with tests; the second is fixed; the third is measured only.
@@ -2517,7 +2571,7 @@ This is the first real run of the multi-profile path: two profiles, two VPN conf
   - Build every binary from one commit.
   - Install it only once the old holds are released and the old helper has stopped. The signing key, the vault and the reservation authority are kept.
   - Stage profile B's config while no helper runs.
-  - Start the helper with the flag; it logs `EXPERIMENTAL: dual-tunnel runtime enabled; maximum 2 tunnels`.
+  - Start the helper with the flag; it logs `EXPERIMENTAL: dual-tunnel runtime enabled; maximum 2 tunnels` (since Step 46C.1, `EXPERIMENTAL: multi-tunnel runtime enabled; maximum 2 tunnels`).
   - Create, connect, probe and reserve A, then B beside it.
   - Check the two holds: same runtime and helper epoch, different namespaces, generations and addresses, one authority.
   - Serve the two saved SOCKS5 endpoints (1080 and 1081) without `-recover`, then run the smoke script.
