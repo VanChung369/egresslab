@@ -2265,7 +2265,59 @@ This is the first real run of the multi-profile path: two profiles, two VPN conf
     - `remote_ip`/`remote_port` are the proxy's;
     - the body and the write-out line come apart as the script parses them.
   - **Not executed:** PowerShell is not installed here.
-- **Results:** not measured yet. The expected outcome is 20 of 20 matches per profile, and it is a target, not a result.
+- **Results on Windows:** not measured yet. The expected outcome is 20 of 20 matches per profile, and it is a target, not a result.
+- **`scripts/soak/dual-tunnel-smoke.py`** has the same checks, using only the Python standard library and the system's curl, so one script serves macOS, Linux and Windows.
+  - Arguments: `--controller`, `--profile-a/-b`, `--endpoint-a/-b`, `--rounds`.
+  - Added for testing: `--gap`, `--timeout`, `--source` and `--out`.
+  - Proxy variables are removed from curl's environment.
+  - A mismatch or an unexpected transport stops both workers.
+  - The CSV holds neither the addresses nor the credentials, and nothing prints them.
+  - **Tested offline** with a fake controller, two loopback SOCKS5 servers and two echo servers:
+    - correct routing passes;
+    - a proxy returning the other profile's address fails on the first mismatch and stops the other worker;
+    - a connection to anything but the endpoint's own listener is `unexpected-transport`.
+
+#### macOS and Lima run (2026-12-02)
+
+The controller ran natively on macOS. The helper ran in `egresslab` with `-experimental-dual-tunnel`, built from `7e7ec02` (`GOARCH=arm64`, helper `b0302a95`). The reservation authority was the Mac's own.
+
+- **Before the run:**
+  - no hold, and no helper or leftovers in either VM;
+  - profile B (`profile_3b12e9450758a345`, config JP-FREE-25) was still bound to `egresslab-b`. That VM's alpha.4 helper was started for a moment with the lab lifecycle only, `unbind-profile` ran there, and the helper was stopped again;
+  - the build was installed while no helper ran and no hold existed;
+  - both configs were staged through `/dev/shm`. The configs were A = `profile_98e0aaeb5ef3564c` (CA-FREE-29, endpoint `proxy_39727e2729b61981` on 1080) and B (endpoint `proxy_c4d944d38730fbf5` on 1081).
+- **Tunnels:**
+  - The helper logged `EXPERIMENTAL: dual-tunnel runtime enabled; maximum 2 tunnels`.
+  - A then B: create, connect, probe, reserve. Each first probe right after the connect answered `EVIDENCE_UNAVAILABLE` (`cloudflare_trace`: `HTTPS_NO_ANSWER`), and the next one, 5 s later, passed.
+  - No `LAB_BUSY`, uncertainty or collision.
+  - Both holds were prepared, with the same runtime, helper epoch and authority, and different namespaces, generations and addresses.
+- **Smoke** (`dual-tunnel-smoke.py --rounds 20`, both endpoints without `-recover`):
+  - A matched 20 of 20 and B 20 of 20, with no mismatch, unexpected transport or failure;
+  - the requests overlapped;
+  - both holds were unchanged;
+  - median 1.8 s (A) and 1.5 s (B), at most 11.2 s, over 2 min 48 s;
+  - the helper log has 19 healthy monitor checks and no fault, uncertainty, `LAB_BUSY` or containment.
+- **Kernel during the run:** two namespaces, two `egresslab_ul_` tables, and two labs `tunnel_configured`. This was read from outside the namespaces only.
+- **Teardown:**
+  - both endpoints were stopped;
+  - both releases came back with `generation_retired: true`, leaving no hold;
+  - both labs were deleted and the helper stopped;
+  - after it: 0 namespaces, 0 tables, 0 probe and proxy processes, no socket;
+  - both stages were revoked, as they were before the run.
+- **Left as it is:**
+  - `egresslab` keeps the `7e7ec02` build, and `egresslab-b` alpha.4;
+  - profile B is now bound to `egresslab`, as its lab was made there.
+
+**Acceptance criteria: 10 of 10 met.**
+  - same runtime and helper epoch;
+  - separate namespaces and generations;
+  - two different public addresses;
+  - 20 of 20 for each of A and B;
+  - requests that overlapped;
+  - no connection outside the SOCKS5 listeners, checked on every request;
+  - reservations unchanged;
+  - both generations retired;
+  - no kernel resources left.
 
 ### Health-aware admission and an experimental dual-tunnel runtime (Step 45B.1, 2026-12-02)
 

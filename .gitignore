@@ -14,6 +14,9 @@ apps/desktop/src-tauri/target/
 /apps/desktop/src-tauri/gen/
 # Release builds
 /dist/
+# Local runtime and controller builds (Step 45B.2)
+/build/
+/services/controller/bin/
 # Go / state
 *.exe
 *.test
