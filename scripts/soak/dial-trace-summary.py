@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Summarize the helper's "proxy dial trace:" lines (egresslab-helper -trace-proxy-dial).
 
-usage: dial-trace-summary.py [--lines FROM:TO] [--json OUT] HELPER_LOG
+usage: dial-trace-summary.py [--lines FROM:TO] [--destination-port PORT] [--json OUT] HELPER_LOG
 
 Each line times one proxy stream request in stages (internal/dialtrace): admit, window_wait,
 authorize, verify, spawn, exec, init, connect, handoff, exit, with dial, ack and total around them.
 This prints, by result, the percentiles of each stage and a histogram of connect times, with the
 worker's connect result. --lines takes a 1-based, inclusive range of log lines, such as one load
 phase's (wsl-root.sh loglines before and after it). A gap in the seq numbers is a line the helper's
-detached log dropped. The log holds no address, and neither does the summary.
+detached log dropped; the gaps are counted over every line in the range, before the port filter.
+--destination-port keeps only the requests for that port (dest_port, set once the capability was
+checked), such as the origin's, without a client's DNS or egress checks; it needs a trace with
+dest_port. inflight is the helper's traced dials in progress when the dial started, itself included,
+over every port: dial workers running, not SYNs outstanding. The log holds no address, and neither
+does the summary.
 
 The worker connects with a 3 s limit inside the helper's 4 s dial. Linux 6.5 and later (WSL2's 6.6)
 sends a lost SYN again 1 s, 2 s and 3 s after the first (tcp_syn_linear_timeouts, 4 by default); older
@@ -75,10 +80,16 @@ def bucket(ms):
     return next(label for limit, label in BUCKETS if ms < limit)
 
 
-def summarize(lines):
-    traces = [t for t in (parse_line(line) for line in lines) if t is not None]
-    seqs = sorted(int(t["seq"]) for t in traces)
+def summarize(lines, destination_port=None):
+    every = [t for t in (parse_line(line) for line in lines) if t is not None]
+    seqs = sorted(int(t["seq"]) for t in every)
     missing = (seqs[-1] - seqs[0] + 1 - len(set(seqs))) if seqs else 0
+
+    traces = every
+    if destination_port is not None:
+        if any("dest_port" not in t for t in every):
+            raise ValueError("Trace does not contain destination ports")
+        traces = [t for t in every if t["dest_port"] == str(destination_port)]
 
     by_result = defaultdict(list)
     for t in traces:
@@ -103,6 +114,8 @@ def summarize(lines):
             by_profile[t.get("profile", "-")].append(ms)
 
     return {
+        "all_lines": len(every),
+        "destination_port": destination_port,
         "lines": len(traces),
         "seq_first": seqs[0] if seqs else None,
         "seq_last": seqs[-1] if seqs else None,
@@ -147,7 +160,8 @@ def line_span(value):
 
 
 def print_summary(s):
-    print(f"{s['lines']} trace lines, seq {s['seq_first']}..{s['seq_last']}, {s['seq_missing']} missing")
+    scope = f" for destination port {s['destination_port']}, of {s['all_lines']} in all" if s["destination_port"] else ""
+    print(f"{s['lines']} trace lines{scope}, seq {s['seq_first']}..{s['seq_last']}, {s['seq_missing']} missing")
 
     for key in ("results", "reached", "connect_result", "worker_lines"):
         print(f"  {key}: " + ", ".join(f"{k} {v}" for k, v in sorted(s[key].items(), key=lambda kv: -kv[1])))
@@ -162,7 +176,7 @@ def print_summary(s):
         print(f"  {result}: " + ", ".join(f"{label} {hist[label]}" for _, label in BUCKETS if label in hist))
 
     if s["connect_ms_by_inflight"]:
-        print("\nconnect ms by dials in flight:")
+        print("\nconnect ms by traced dials in progress at the start (every port, workers, not SYNs):")
         for k, v in s["connect_ms_by_inflight"].items():
             print(f"  {k:<6} n {v['n']}, p50 {v['p50']}, p90 {v['p90']}, max {v['max']}")
 
@@ -176,22 +190,30 @@ def print_summary(s):
 def main(argv):
     parser = argparse.ArgumentParser(prog="dial-trace-summary.py", description="Summarize proxy dial trace lines.")
     parser.add_argument("--lines", type=line_span, help="FROM:TO, 1-based and inclusive")
+    parser.add_argument("--destination-port", help="only the requests for this port, 1-65535")
     parser.add_argument("--json", help="also write the summary here")
     parser.add_argument("log")
 
     try:
         args = parser.parse_args(argv[1:])
+        port = args.destination_port
+        if port is not None and not (re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535):
+            parser.error("Invalid destination port")
     except SystemExit as e:
         return e.code
 
     try:
-        summary = summarize(read_lines(args.log, args.lines))
+        summary = summarize(read_lines(args.log, args.lines), None if port is None else int(port))
     except (OSError, ValueError) as e:
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
 
-    if not summary["lines"]:
+    if not summary["all_lines"]:
         print("FAIL: no proxy dial trace lines (was the helper started with -trace-proxy-dial?)", file=sys.stderr)
+        return 1
+
+    if not summary["lines"]:
+        print(f"FAIL: no proxy dial trace line for destination port {port}", file=sys.stderr)
         return 1
 
     print_summary(summary)

@@ -2226,6 +2226,87 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Connection rate and SYN loss on Windows and WSL2 (Step 46D.6D, 2026-12-02)
+
+Where the churn's SYNs are lost, and whether the connection rate or the concurrency makes it. No timeout, capacity or fail-closed rule changed.
+
+#### SYNs counted at both ends (first approach, kept for reference)
+
+- **The tools** (in the repository, not used from Step 46D.6D.1 on):
+  - `scripts/soak/syn-count.py lab OUT PORT LABEL=NAMESPACE...` and `origin OUT PORT TOKEN_FILE`: each connection's SYNs and SYN-ACKs from a packet socket with a classic BPF filter. In lab mode it opens one socket per namespace through `setns` and returns to its own namespace at once. In origin mode it labels each source with its peer tag, never its address.
+  - `wsl-root.sh syncount-start|syncount-stop|syncount-show`, and `dual-wsl-run.ps1 -CountSyn`, which stops the count before any lab is released.
+  - `scripts/soak/syn-account.py RUN_DIRECTORY LAB_SYN ORIGIN_SYN`: lost on the way up and down, per phase and profile.
+- **Stopped by the user's spec for Step 46D.6D:** no raw packet socket in a managed namespace at this stage. A socket or process held outside the lab's lifecycle can interfere with the namespace checks and the retirement. The lab-side count of the run below was therefore stopped 133 s into its first phase. Nothing else in that run was changed.
+- **In those 133 s** (only connections the lab saw start at least 4 s before the count stopped):
+
+  | | A (CA) | B (JP) |
+  |---|---|---|
+  | lab: connections, SYNs out, SYN-ACKs in | 142, 220, 139 | 143, 204, 141 |
+  | origin: connections, SYNs in, SYN-ACKs out | 139, 139, 139 | 141, 141, 141 |
+  | SYNs lost on the way up | 81 of 220 (37%) | 63 of 204 (31%) |
+  | SYN-ACKs lost on the way down | 0 of 139 | 0 of 139 |
+  | lab SYNs per connection (1 / 2 / 3) | 88 / 30 / 24 | 98 / 29 / 16 |
+
+  - The origin got exactly one SYN for each connection that reached it, and every answer reached the lab. The losses are SYNs between the lab's namespace and the origin: the lab's WireGuard device and UDP, the guest's and Windows' network, the VPN servers, and the paths around them.
+  - The 3 connections of A and 2 of B that got no answer never reached the origin at all.
+  - The origin's count over all three phases (stopped after the run) shows the same: at most 3 SYNs more than connections per phase and profile.
+
+#### The run: fast churn, rate-limited churn, 8:8 (`run46d6d`, 2026-12-02 23:20–23:36)
+
+Same runtime as Step 46D.6C (`cf0faf0` with the review's fixes, helper `d1fc6b7d`), same origin, two slots, dial and close trace.
+
+| Phase | Downloads | Failed dials | `LAB_BUSY` | Connects: under 900 ms / one SYN again / two / timeout |
+|---|---|---|---|---|
+| T5 16:16, unlimited, 20 rounds | 626 of 640 | 9 | 5 | 400 / 152 / 97 / 9 |
+| T5 16:16, 32 KiB/s each | 630 of 640 | 10 | 0 | 410 / 149 / 94 / 10 |
+| T5 8:8, unlimited, 20 rounds | **320 of 320** | 0 | 0 | 251 / 83 / 0 / 0 |
+
+- **Verified at the origin** (`verify-controlled-origin.py`, with the new shape check): isolation and lifecycle passed in all three, with every downloaded row at its own profile's address. Workload passed only for 8:8.
+- **The rate limit changed nothing.** At 32 KiB/s, the slow and failed connects were the same as unlimited. So the downloads' own traffic is not what loses the SYNs.
+- **Half the concurrency removed the runs of losses.** At 8:8, 25% of connects still lost their first SYN, but none lost the second. At 16:16, 39% lost the first, and 41% of those lost the second too.
+- **The 5 `LAB_BUSY`** (23:22:24–23:23:04) all came while one stream was held 65 s. It ended "client gone" at 23:23:06, the half-close bound of Step 46D.6A. They are not dial failures, and the comparisons keep them apart.
+- **Teardown:** both releases retired their generation; labs and endpoints were deleted at the first try. 0 holds, no leftovers, the authority unchanged, the journal 48,723 → 52,073 bytes. Helper log: healthy 82, soft 0, `pin_confirmed` 0, no fault; 1,636 stream ends, 1,635 closed by both sides.
+
+#### Connection rate matrix (Step 46D.6D.1)
+
+- **Download dials apart from name lookups:**
+  - the dial trace has `dest_port`: the intent's port, set once the capability was checked for it, so `0` for a request refused before;
+  - `dial-trace-summary.py --destination-port PORT` keeps one port's requests, and adds `all_lines` and `destination_port` to its JSON. The `seq` gaps are counted over every line first.
+  - In the churn above, the 665 traced dials for 640 downloads include the clients' name lookups and egress checks on 443; the controlled origin is on 11451.
+- **`inflight`** counts the helper's traced dials in progress when a dial starts, itself included, over every port. It is the number of dial workers running, not of SYNs waiting for an answer; the summary now says so.
+- **The verifier checks the workload's shape** (`workload_shape_fault`):
+  - the rows must be exactly the planned ones: each round of the summary's per-round list, A's clients 1..`layout[0]` and B's the rest, each once;
+  - `planned_bytes` must equal clients × rounds × bytes;
+  - otherwise workload fails with "Invalid workload shape", "Missing, duplicate or unexpected workload row" or "Invalid planned byte count", along with any short downloads.
+  - Before, a CSV missing a whole round still passed.
+- **`dual-wsl-run.ps1`:**
+  - phases D1–D5, 640 downloads of 64 KiB each in mode close, and a `gap` per phase (1 s by default) passed to the load script:
+
+    | Phase | Layout | Rate per client | Gap | Rounds |
+    |---|---|---|---|---|
+    | D1-fast-16x16 | 16:16 | unlimited | 1 s | 20 |
+    | D2-fast-8x8 | 8:8 | unlimited | 1 s | 40 |
+    | D3-limited-16x16 | 16:16 | 32 KiB/s | 1 s | 20 |
+    | D4-gap-16x16 | 16:16 | unlimited | 5 s | 20 |
+    | D5-fast-16x16 | 16:16 | unlimited | 1 s | 20 |
+
+  - with `-TraceDial`, `PHASE-dial.txt` and `PHASE-dial.json`, with `-Origin` only the origin's port; a failed summary ends the run, before more holds are spent on a runtime without `dest_port`;
+  - the benchmark token is read once and removed from the environment, and set again only while the load script starts. It is removed from the caller's PowerShell session too, so a second run from the same session must set it again.
+- **Review** (a separate agent): nothing significant. Fixed after it:
+  - a traced capacity refusal's port is now tested, so the assignment cannot move below the capacity unnoticed;
+  - a failed dial summary ends the run only after the phase's own wait and checks: a phase that stopped the run says so first, and a hold phase still waits for the origin's holds;
+  - paths reach `wslpath` and the summary through `wsl.exe -e`, never a shell, and `-OutDir`'s WSL form is taken before any hold;
+  - an origin on 443, where the dial summary cannot tell it from name lookups, is logged as a warning;
+  - `-CountSyn` stops only a count it started, and `syncount-start` kills a count that never became ready.
+- **Tests:**
+  - **dialtrace:** the exact line with `dest_port`, 23 fields; `dest_port=0` for a request refused before;
+  - **helperipc:** the port of an accepted and of a failed dial, of a capacity refusal, and `0` for a bad signature or an invalid request;
+  - **summary:** the filter, the gaps over every line, a trace without `dest_port`, a port with no line, and bad ports;
+  - **verifier:** a missing round, an extra round, a duplicate client, a missing profile, a client of the other profile, a bad layout or rounds, and the planned bytes; the shape check also passes on the three real runs above.
+  - 147 soak tests on Linux; `go test -race` for `dialtrace`, `helperipc` and `agent`; `go vet ./...`; `git diff --check`.
+  - **Mutations:** 19 of 19 caught. The duplicate-client case was first also missing a client, so a check that ignored duplicates survived; it now differs only by the duplicate.
+  - `dual-wsl-run.ps1`'s own dial block, run on a real helper log: every port without `-Origin`; a log without `dest_port` stops the run; with ports, 223 of 334 lines kept and no gap.
+
 ### Controlled origin run and dial trace on Windows and WSL2 (Steps 46D.6B.2 and 46D.6C, 2026-12-02)
 
 Step 46D.6B's T1–T3 against an origin of our own, every load phase checked at the destination, and Step 46D.6C's dial trace on the same run. No timeout, capacity or fail-closed rule changed.

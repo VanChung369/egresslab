@@ -27,6 +27,9 @@ const WorkerEnv = workerEnvName + "=1"
 // goroutine writes Arrived, Queued, Answered and Result, the keeper's goroutines the rest before
 // they hand the admission back, so the request reads them all after its answer.
 type Trace struct {
+	// Set once the capability was checked for the intent: 0 for a request refused before that.
+	DestinationPort uint16
+
 	Arrived int64
 	Queued  int64 // on the plane's queue
 	Taken   int64 // claimed by the keeper inside a traffic window
@@ -224,10 +227,10 @@ func (t *Trace) Line(seq uint64, profile string) string {
 		worker = "-"
 	}
 
-	return fmt.Sprintf("seq=%d profile=%s result=%s reached=%s admit=%s window_wait=%s authorize=%s verify=%s "+
+	return fmt.Sprintf("seq=%d profile=%s dest_port=%d result=%s reached=%s admit=%s window_wait=%s authorize=%s verify=%s "+
 		"spawn=%s exec=%s init=%s connect=%s connect_result=%s handoff=%s exit=%s dial=%s ack=%s total=%s "+
 		"budget=%s window_left=%s inflight=%d worker_lines=%s",
-		seq, profile, t.Result, t.Reached(), span(t.Arrived, t.Queued), span(t.Queued, t.Taken),
+		seq, profile, t.DestinationPort, t.Result, t.Reached(), span(t.Arrived, t.Queued), span(t.Queued, t.Taken),
 		span(t.Taken, t.DialStart), span(t.DialStart, t.Verified), span(t.SpawnStart, t.Spawned),
 		span(t.Spawned, t.WorkerStart), span(t.WorkerStart, t.ConnectStart), span(t.ConnectStart, t.ConnectEnd),
 		connectResult, span(t.ConnectEnd, t.Received), span(t.Received, t.Exited), span(t.DialStart, t.DialEnd),

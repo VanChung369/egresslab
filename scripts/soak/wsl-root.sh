@@ -73,6 +73,42 @@ inventory)
     "wg $(ip -o link show type wireguard | wc -l) helpers $(pidof egresslab-helper | wc -w)" \
     "import $([ -e "$IMPORT" ] && echo yes || echo no)" ;;
 
+syncount-start)
+  # syncount-start OUT PORT LABEL=NAMESPACE...: syn-count.py lab mode in the background, one at a
+  # time; it holds the namespaces until syncount-stop, which must come before the labs are deleted.
+  out=${2:?OUT}
+  pidfile=/run/egresslab-syncount.pid
+  if [ -e "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then echo "refused: already counting"; exit 1; fi
+  shift
+  setsid nohup python3 -I "$(dirname "$0")/syn-count.py" lab "$@" > "$out.log" 2>&1 < /dev/null &
+  echo $! > "$pidfile"
+  for _ in $(seq 1 50); do
+    if grep -q '^ready' "$out.log" 2>/dev/null; then cat "$out.log"; exit 0; fi
+    kill -0 "$(cat "$pidfile")" 2>/dev/null || break
+    sleep 0.1
+  done
+  # Not ready: it must not stay, holding the namespaces.
+  kill -KILL "$(cat "$pidfile")" 2>/dev/null
+  rm -f "$pidfile"
+  cat "$out.log"; exit 1 ;;
+
+syncount-stop)
+  pidfile=/run/egresslab-syncount.pid
+  [ -e "$pidfile" ] || { echo "not counting"; exit 0; }
+  pid=$(cat "$pidfile")
+  kill -TERM "$pid" 2>/dev/null
+  for _ in $(seq 1 100); do
+    if ! kill -0 "$pid" 2>/dev/null; then rm -f "$pidfile"; echo "stopped"; exit 0; fi
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null
+  rm -f "$pidfile"
+  echo "killed after 10 s"; exit 1 ;;
+
+syncount-show)
+  # syncount-show OUT: the count (times only, no address or port).
+  cat "${2:?OUT}" ;;
+
 wait-helper)
   for _ in $(seq 1 75); do [ -S "$SOCK" ] && exit 0; sleep 0.2; done
   exit 1 ;;
@@ -147,6 +183,6 @@ while time.monotonic() < end:
 ' "$2" ;;
 
 *)
-  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory" >&2
+  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory|syncount-start|syncount-stop|syncount-show" >&2
   exit 2 ;;
 esac

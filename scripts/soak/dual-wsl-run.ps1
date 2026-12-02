@@ -1,6 +1,7 @@
 # Two holds on Windows and WSL2, then the chosen phases, then the teardown in finally (the procedure of
 # Steps 45B.2, 46D.6B and 46D.6C). Each run needs the user's approval for the holds. Start it detached
-# (Start-Process): it outlives the shell that started it.
+# (Start-Process): it outlives the shell that started it. Steps 46D.6C and 46D.6D added the dial trace,
+# the churn variants, the SYN count and the connection rate matrix (D1-D5).
 #
 # Before it: both profiles staged (wsl-root.sh stage PROFILE FILE, with no helper running), the
 # runtime installed (wsl-root.sh install SRC BACKUP), and no leftovers (wsl-root.sh precheck). It
@@ -16,11 +17,23 @@
 #   T4-12x12        12:12 and 24:8 x 256 KiB at 32 KiB/s, three rounds
 #   T6-24x8
 #   T5-churn-16x16  16:16 x 64 KiB, unlimited, twenty rounds
+#   T5-churn-16x16-r32  the same at 32 KiB/s each
+#   T5-churn-8x8    8:8 x 64 KiB, unlimited, twenty rounds
+#   D1-fast-16x16     the connection rate matrix, 640 downloads of 64 KiB each, mode close:
+#   D2-fast-8x8         16:16 x 20 rounds, unlimited, 1 s between rounds; 8:8 x 40; 16:16 at 32 KiB/s;
+#   D3-limited-16x16    16:16 with 5 s between rounds; D5 repeats D1 at the end, for the VPN's drift
+#   D4-gap-16x16
+#   D5-fast-16x16
 # With -Origin, every load phase runs dual-tunnel-load.py --controlled against it (close unless the
 # phase names a mode), with the token from EGRESSLAB_BENCH_TOKEN and -OriginCaCert for a test origin's
-# own CA; without it, against -DownloadUrl. -TraceDial starts the helper with -trace-proxy-dial and
-# summarizes each load phase's dial stages (dial-trace-summary.py) into PHASE-dial.txt; -TraceClose
+# own CA; without it, against -DownloadUrl. The token stays in this script and is in the environment
+# only while the load script starts. -TraceDial starts the helper with -trace-proxy-dial and summarizes
+# each load phase's dial stages (dial-trace-summary.py) into PHASE-dial.txt and PHASE-dial.json, with
+# -Origin only the requests for the origin's port; a failed summary ends the run. -TraceClose
 # starts the endpoints with EGRESSLAB_TRACE_CLOSE=1, their trace in serve-A.err and serve-B.err.
+# -CountSyn (with -Origin) counts each connection's SYNs and SYN-ACKs in both labs (syn-count.py,
+# through wsl-root.sh) from the holds until the teardown, which stops it before any lab is deleted;
+# the count goes to lab-syn.jsonl. The origin's own count is run on its host (syn-count.py origin).
 #
 # It writes events, codes, counts and short hashes only: never an address, a key, the token or a
 # credential. The serve-endpoint outputs hold the SOCKS credentials until the teardown deletes them.
@@ -38,7 +51,8 @@ param(
     [string]$DownloadUrl = 'https://speed.cloudflare.com/__down?bytes={0}',
     [int]$PhaseGap = 65,
     [switch]$TraceDial,
-    [switch]$TraceClose
+    [switch]$TraceClose,
+    [switch]$CountSyn
 )
 
 # Not Stop: in Windows PowerShell 5.1, 2>&1 on a native command turns its stderr into terminating errors.
@@ -54,6 +68,13 @@ $catalog = [ordered]@{
     'T4-12x12'       = @{ layout = '12:12'; mode = 'close'; bytes = 262144; rate = 32; rounds = 3; after = 0 }
     'T6-24x8'        = @{ layout = '24:8'; mode = 'close'; bytes = 262144; rate = 32; rounds = 3; after = 0 }
     'T5-churn-16x16' = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; after = 0 }
+    'T5-churn-16x16-r32' = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 32; rounds = 20; after = 0 }
+    'T5-churn-8x8'   = @{ layout = '8:8'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; after = 0 }
+    'D1-fast-16x16'    = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; gap = 1; after = 0 }
+    'D2-fast-8x8'      = @{ layout = '8:8'; mode = 'close'; bytes = 65536; rate = 0; rounds = 40; gap = 1; after = 0 }
+    'D3-limited-16x16' = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 32; rounds = 20; gap = 1; after = 0 }
+    'D4-gap-16x16'     = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; gap = 5; after = 0 }
+    'D5-fast-16x16'    = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; gap = 1; after = 0 }
 }
 
 foreach ($name in $Phases) {
@@ -62,7 +83,11 @@ foreach ($name in $Phases) {
 }
 if ($ProfileA -eq $ProfileB) { throw 'Two distinct profiles required' }
 if ($OriginCaCert -ne '' -and $Origin -eq '') { throw '-OriginCaCert needs -Origin' }
+if ($CountSyn -and $Origin -eq '') { throw '-CountSyn needs -Origin' }
 if ($Origin -ne '' -and $env:EGRESSLAB_BENCH_TOKEN -notmatch '^[0-9a-f]{64}$') { throw '-Origin needs EGRESSLAB_BENCH_TOKEN' }
+# Out of the environment, so no other process this script starts inherits it.
+$benchToken = $env:EGRESSLAB_BENCH_TOKEN
+Remove-Item Env:EGRESSLAB_BENCH_TOKEN -ErrorAction SilentlyContinue
 
 $lab = Join-Path $ControllerDir 'egresslab-controller-lab.exe'
 $api = Join-Path $ControllerDir 'egresslab-controller.exe'
@@ -77,9 +102,12 @@ Add-Type -Namespace DualRun -Name Power -MemberDefinition @'
 '@
 [void][DualRun.Power]::SetThreadExecutionState(0x80000001)
 
-function ConvertTo-WslPath([string]$path) { (wsl.exe -d $Distro -- wslpath -a ($path -replace '\\', '/')).Trim() }
+# -e, not --: no shell sees the path.
+function ConvertTo-WslPath([string]$path) { (wsl.exe -d $Distro -e wslpath -a ($path -replace '\\', '/')).Trim() }
 $rootScript = ConvertTo-WslPath (Join-Path $PSScriptRoot 'wsl-root.sh')
 $traceSummary = ConvertTo-WslPath (Join-Path $PSScriptRoot 'dial-trace-summary.py')
+# Before any hold, so a path wslpath refuses ends the run with nothing spent.
+$outDirWsl = ConvertTo-WslPath (Resolve-Path $OutDir).Path
 $loadScript = Join-Path $PSScriptRoot 'dual-tunnel-load.py'
 $smokeScript = Join-Path $PSScriptRoot 'dual-wsl-smoke.ps1'
 
@@ -139,7 +167,11 @@ $summary = [ordered]@{ started = (Get-Date).ToString('o'); phases_requested = $P
     journal_bytes_start = (Get-Item $journal).Length; authority_sha_start = (Get-FileHash $authority).Hash.Substring(0, 12);
     helper_sha = ((wsl.exe -d $Distro -u root -- sha256sum /usr/local/bin/egresslab-helper) -split ' ')[0].Substring(0, 8);
     curl = (Get-Command curl.exe).Source; phases = @() }
+if ($TraceDial -and $Origin -ne '' -and ([uri]$Origin).Port -eq 443) {
+    Write-Event 'warning: the origin is on 443, as the name lookups and egress checks are: the dial summary cannot tell them apart'
+}
 $helper = $null; $clock = $null; $serves = @(); $endpointIds = @{}; $exitReason = 'completed'
+$namespaces = @{}; $counting = $false; $synOut = "/root/egresslab-syn-$stamp.jsonl"
 
 try {
     $check = Invoke-Root @('precheck')
@@ -169,11 +201,19 @@ try {
         $name = $pair[0]; $id = $pair[1]
         $c = Invoke-Step "create $name" @('-approve', 'create-lab', $id)
         $ns = $c.json.namespace
+        $namespaces[$name] = $ns
         $s = Invoke-Step "stage-info $name" @('stage-info', $id)
         Invoke-Step "connect $name" @('-approve', 'connect-tunnel', $id, $ns, $s.json.stage_id) | Out-Null
         Invoke-Step "probe $name" @('-approve', 'probe-egress-multi', $id, $ns) @('EVIDENCE_UNAVAILABLE', 'LAB_BUSY') 8 5 | Out-Null
         Invoke-Step "reserve $name" @('-approve', 'reserve-egress', $id, $ns) @('LAB_BUSY', 'RESERVATION_BUSY') | Out-Null
         Write-Event "hold $name prepared"
+    }
+
+    if ($CountSyn) {
+        $sc = Invoke-Root @('syncount-start', $synOut, ([uri]$Origin).Port, "A=$($namespaces['A'])", "B=$($namespaces['B'])")
+        $counting = ($sc.code -eq 0)
+        Write-Event "syn count: $($sc.code) $($sc.out)"
+        if (-not $counting) { throw 'syn count did not start' }
     }
 
     if ($TraceClose) { $env:EGRESSLAB_TRACE_CLOSE = '1' }
@@ -194,6 +234,7 @@ try {
         if (-not $first) { Start-Sleep -Seconds $PhaseGap }
         $first = $false
         $phase = $catalog[$name]
+        $gap = if ($null -ne $phase -and $phase.ContainsKey('gap')) { $phase.gap } else { 1 }
         $log = Join-Path $OutDir "$name.txt"
         $from = [int](Invoke-Root @('loglines', $helperLog)).out + 1
         Write-Event "phase $name start"
@@ -207,26 +248,36 @@ try {
             $loadArgs = @('-B', $loadScript, '--controller', $lab, '--wsl-distro', $Distro,
                 '--target', $ProfileA, $endpointIds['A'], '--target', $ProfileB, $endpointIds['B'],
                 '--layout', $phase.layout, '--bytes', $phase.bytes, '--rate-kib', $phase.rate, '--rounds', $phase.rounds,
-                '--gap', 1, '--out', (Join-Path $OutDir $name))
+                '--gap', $gap, '--out', (Join-Path $OutDir $name))
             if ($Origin -ne '') {
                 $loadArgs += @('--controlled', '--url', "$Origin/$($phase.mode)/$($phase.bytes)")
                 if ($OriginCaCert -ne '') { $loadArgs += @('--origin-cacert', $OriginCaCert) }
             } else {
                 $loadArgs += @('--url', ($DownloadUrl -f $phase.bytes))
             }
-            # The load script takes the token out of its own environment; this process keeps it for the next phase.
-            & python @loadArgs *> $log
-            $code = $LASTEXITCODE
+            # The load script takes the token out of its own environment.
+            if ($Origin -ne '') { $env:EGRESSLAB_BENCH_TOKEN = $benchToken }
+            try {
+                & python @loadArgs *> $log
+                $code = $LASTEXITCODE
+            } finally {
+                Remove-Item Env:EGRESSLAB_BENCH_TOKEN -ErrorAction SilentlyContinue
+            }
         }
 
         $to = [int](Invoke-Root @('loglines', $helperLog)).out
         $tail = ((Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 2) -join ' | ')
         Write-Event "phase $name exit $code (helper log lines $from-$to) : $tail"
-        $summary.phases += @{ name = $name; exit = $code; helper_log_lines = "$from-$to" }
+        $summary.phases += @{ name = $name; exit = $code; helper_log_lines = "$from-$to"; gap = $gap }
 
         if ($TraceDial -and $null -ne $phase -and $to -ge $from) {
-            $dial = wsl.exe -d $Distro -u root -- python3 -I $traceSummary --lines "${from}:$to" $helperLog 2>&1
+            $dialArgs = @('--lines', "${from}:$to", '--json', "$outDirWsl/$name-dial.json")
+            if ($Origin -ne '') { $dialArgs += @('--destination-port', ([uri]$Origin).Port) }
+            $dial = wsl.exe -d $Distro -u root -e python3 -I $traceSummary @dialArgs $helperLog 2>&1
+            $dialFailed = ($LASTEXITCODE -ne 0)
             ($dial | ForEach-Object { "$_" }) | Set-Content (Join-Path $OutDir "$name-dial.txt") -Encoding utf8
+        } else {
+            $dialFailed = $false
         }
 
         if ($null -ne $phase -and $phase.after -gt 0) {
@@ -238,6 +289,8 @@ try {
         # Windows PowerShell wraps a native stderr line, so the whole log is searched, not its tail.
         $incomplete = Select-String -Path $log -Pattern 'FAIL: \d+ of \d+ downloads did not complete' -Quiet
         if ($code -ne 0 -and -not $incomplete) { throw "phase $name stopped the run" }
+        # After the phase's own checks and waits: a phase that stopped the run says so first.
+        if ($dialFailed) { throw "Dial trace analysis failed: $name" }
     }
 
     $inv = Invoke-Root @('inventory'); Write-Event "inventory after the phases: $($inv.out)"
@@ -246,6 +299,11 @@ try {
     Write-Event $exitReason
 } finally {
     Write-Event "teardown ($exitReason)"
+    # Its sockets hold the labs' namespaces: it stops before anything is released or deleted.
+    if ($counting) {
+        $st = Invoke-Root @('syncount-stop')
+        Write-Event "syn count stop: $($st.code) $($st.out)"
+    }
     foreach ($p in $serves) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue } }
 
     $holds = Get-Listing @('list-reservations') -Local
@@ -303,6 +361,7 @@ try {
     $summary.authority_sha_end = (Get-FileHash $authority).Hash.Substring(0, 12)
     $summary.leftovers = (Invoke-Root @('leftovers')).out
     $summary.inventory_end = (Invoke-Root @('inventory')).out
+    if ($counting) { (Invoke-Root @('syncount-show', $synOut)).out | Set-Content (Join-Path $OutDir 'lab-syn.jsonl') -Encoding utf8 }
     $summary | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutDir 'summary.json') -Encoding utf8
 
     Remove-Item (Join-Path $OutDir 'serve-A.json'), (Join-Path $OutDir 'serve-B.json') -ErrorAction SilentlyContinue

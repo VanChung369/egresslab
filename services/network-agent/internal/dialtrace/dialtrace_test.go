@@ -161,13 +161,13 @@ func TestReached(t *testing.T) {
 func TestLine(t *testing.T) {
 	ms := int64(time.Millisecond)
 	full := Trace{
-		Arrived: 1 * ms, Queued: 3 * ms, Taken: 503 * ms, WindowLeft: 7500 * time.Millisecond,
+		Arrived: 1 * ms, Queued: 3 * ms, DestinationPort: 11451, Taken: 503 * ms, WindowLeft: 7500 * time.Millisecond,
 		DialStart: 504 * ms, DialBudget: 6 * time.Second, InFlight: 24, Verified: 505 * ms, SpawnStart: 505 * ms,
 		Spawned: 508 * ms, WorkerStart: 530 * ms, ConnectStart: 532 * ms, ConnectEnd: 1564 * ms, ConnectResult: "ok",
 		Received: 1565 * ms, Exited: 1567 * ms, DialEnd: 1568 * ms, Answered: 1568*ms + ms/2, Result: "ok",
 	}
 
-	want := "seq=7 profile=profile_0123456789abcdef result=ok reached=dialed admit=2.0 window_wait=500.0 " +
+	want := "seq=7 profile=profile_0123456789abcdef dest_port=11451 result=ok reached=dialed admit=2.0 window_wait=500.0 " +
 		"authorize=1.0 verify=1.0 spawn=3.0 exec=22.0 init=2.0 connect=1032.0 connect_result=ok handoff=1.0 " +
 		"exit=2.0 dial=1064.0 ack=0.5 total=1567.5 budget=6000.0 window_left=7500.0 inflight=24 worker_lines=ok"
 
@@ -177,7 +177,7 @@ func TestLine(t *testing.T) {
 
 	refused := Trace{Arrived: 1 * ms, Answered: 2 * ms, Result: "LAB_BUSY"}
 
-	want = "seq=8 profile=- result=LAB_BUSY reached=arrived admit=- window_wait=- authorize=- verify=- spawn=- " +
+	want = "seq=8 profile=- dest_port=0 result=LAB_BUSY reached=arrived admit=- window_wait=- authorize=- verify=- spawn=- " +
 		"exec=- init=- connect=- connect_result=- handoff=- exit=- dial=- ack=- total=1.0 budget=- window_left=- " +
 		"inflight=0 worker_lines=-"
 
@@ -208,7 +208,7 @@ func TestLineHasNoFreeText(t *testing.T) {
 		}
 	}
 
-	if strings.Count(line, "=") != 22 {
-		t.Fatalf("expected 22 fields: %s", fmt.Sprint(line))
+	if strings.Count(line, "=") != 23 {
+		t.Fatalf("expected 23 fields: %s", fmt.Sprint(line))
 	}
 }

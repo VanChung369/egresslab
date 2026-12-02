@@ -606,6 +606,10 @@ func (l *LabLifecycle) serveProxyStream(
 		return
 	}
 
+	if trace != nil {
+		trace.DestinationPort = req.Intent.DestinationPort
+	}
+
 	// The server's general connection slot, then the profile's share; the control plane's reserve is
 	// never a stream's.
 	releaseConnection, acquired := takeConnection()

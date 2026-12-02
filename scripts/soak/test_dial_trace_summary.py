@@ -11,8 +11,10 @@ summary = runpy.run_path(str(Path(__file__).with_name("dial-trace-summary.py")))
 PROFILE_A, PROFILE_B = "profile_" + "a" * 16, "profile_" + "b" * 16
 
 
-def trace(seq, result="ok", connect="32.0", connect_result="ok", profile=PROFILE_A, inflight=1, reached="dialed"):
-    return (f"2026/12/02 21:28:50 proxy dial trace: seq={seq} profile={profile} result={result} reached={reached} "
+def trace(seq, result="ok", connect="32.0", connect_result="ok", profile=PROFILE_A, inflight=1, reached="dialed",
+          dest_port=None):
+    port = "" if dest_port is None else f"dest_port={dest_port} "
+    return (f"2026/12/02 21:28:50 proxy dial trace: seq={seq} profile={profile} {port}result={result} reached={reached} "
             f"admit=0.4 window_wait=120.0 authorize=0.1 verify=0.1 spawn=2.0 exec=21.0 init=1.5 connect={connect} "
             f"connect_result={connect_result} handoff=0.6 exit=1.2 dial=60.0 ack=0.2 total=180.0 budget=6000.0 "
             f"window_left=9000.0 inflight={inflight} worker_lines=ok")
@@ -67,6 +69,54 @@ class SummaryTest(unittest.TestCase):
         self.assertNotIn("-", s["connect_ms_by_profile"])
         self.assertIn("4 trace lines, seq 1..5, 1 missing", text)
         self.assertIn(f"  {PROFILE_B} n 1, p50 3001.0", text)
+
+    def test_destination_port(self):
+        lines = [
+            trace(1, dest_port=11451),
+            trace(2, connect="1032.5", dest_port=53),
+            trace(4, "RUNTIME_UNAVAILABLE", "3001.0", "timeout", PROFILE_B, dest_port=11451),
+            trace(5, "AUTHORIZATION_DENIED", "-", "-", reached="arrived", dest_port=0),
+        ]
+        out = Path(self.dir.name) / "summary.json"
+
+        code, text = self.run_main(lines, "--destination-port", "11451", "--json", str(out))
+
+        self.assertEqual(code, 0, text)
+        s = json.loads(out.read_text(encoding="utf-8"))
+        # The gaps are the whole range's: the other ports' lines are no gap.
+        self.assertEqual((s["all_lines"], s["destination_port"], s["lines"], s["seq_missing"]), (4, 11451, 2, 1))
+        self.assertEqual(s["results"], {"ok": 1, "RUNTIME_UNAVAILABLE": 1})
+        self.assertEqual(s["connect_ms_by_connect_result"],
+                         {"ok": {"<100 ms": 1}, "timeout": {">=2900 ms (the worker's 3 s limit)": 1}})
+        self.assertIn("2 trace lines for destination port 11451, of 4 in all, seq 1..5, 1 missing", text)
+
+        code, text = self.run_main(lines, "--json", str(out))
+        s = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual((code, s["all_lines"], s["lines"], s["destination_port"]), (0, 4, 4, None))
+
+        code, text = self.run_main(lines, "--destination-port", "8443")
+        self.assertEqual(code, 1)
+        self.assertIn("no proxy dial trace line for destination port 8443", text)
+
+    def test_destination_port_needs_it_in_every_line(self):
+        code, text = self.run_main([trace(1, dest_port=11451), trace(2)], "--destination-port", "11451")
+
+        self.assertEqual(code, 1)
+        self.assertIn("Trace does not contain destination ports", text)
+
+        self.assertEqual(self.run_main([trace(1), trace(2)])[0], 0)
+
+    def test_bad_destination_port(self):
+        self.log.write_text(trace(1, dest_port=11451) + "\n", encoding="utf-8")
+
+        for bad in ("0", "65536", "-1", "x", "", "1e3", "+80", "١٢"):
+            with self.subTest(bad), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(summary["main"](["summary", "--destination-port", bad, str(self.log)]), 2)
+                self.assertIn("Invalid destination port", err.getvalue())
+
+        for good in ("1", "65535"):
+            with self.subTest(good):
+                self.assertEqual(self.run_main([trace(1, dest_port=good)], "--destination-port", good)[0], 0)
 
     def test_line_range(self):
         code, text = self.run_main([trace(1), trace(2), trace(3)], "--lines", "2:3")

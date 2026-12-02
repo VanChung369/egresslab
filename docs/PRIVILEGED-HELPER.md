@@ -2379,7 +2379,12 @@ runs in the foreground until interrupted and changes no global readiness.
   - `exit`: the worker's exit being collected;
   - `dial`, `ack` and `total` around them. `budget` is the helper's deadline for the dial (the agent
     caps it at 4 s), `window_left` the window's time left when taken, and `inflight` the traced dials
-    running when this one started.
+    running when this one started, itself included. That counts dial workers in progress over every
+    destination port, not SYNs waiting for an answer.
+  - **`dest_port`** (Step 46D.6D.1): the intent's destination port, set only once the capability
+    was checked for it, so `0` for a request refused before that. It tells a client's own requests
+    (the controlled origin's 11451) from its name lookups and egress checks (443). No address is
+    logged.
   - **The worker's stamps:** only with the trace does the worker get `EGRESSLAB_DIAL_TRACE=1`. It
     then writes `dialtrace start` and `dialtrace connect` lines to stderr ahead of any fixed failure
     line. The helper takes only well-formed lines in that order, keeps their stamps only inside its
@@ -2390,7 +2395,9 @@ runs in the foreground until interrupted and changes no global readiness.
   - **`worker_lines`:** `ok`, or `missing`, `partial` or `dropped` for the worker's lines, and `-`
     when no worker ran.
   - **Analysis:** `scripts/soak/dial-trace-summary.py` summarizes the lines, by result, connect
-    result, dials in flight and profile, for a whole log or one phase's lines.
+    result, dials in flight and profile, for a whole log or one phase's lines. With
+    `--destination-port` it keeps one port's requests; the gaps in `seq` are still counted over
+    every line, so a filtered line is never taken for a dropped one.
   - **The limit that can fire on a connect** is the worker's own 3 s, not the helper's 4 s: the 4 s
     also covers the worker's start. Linux 6.5 and later (WSL2's 6.6, `tcp_syn_linear_timeouts=4`)
     sends a lost SYN again 1 s, 2 s and 3 s after the first, so the 3 s allow two retries (older

@@ -11,8 +11,13 @@ verifier = runpy.run_path(str(Path(__file__).with_name("verify-controlled-origin
 
 TAG_A, TAG_B, TAG_OTHER = "a" * 64, "b" * 64, "c" * 64
 FIELDS = ("profile", "round", "client", "result", "http_code", "tls_ready_s", "request_id")
+BYTES = 65536
 REACHED = {"ok": ("200", "0.4"), "incomplete": ("200", "0.4"), "failed": ("000", ""), "refused": ("000", "0.4"),
            "status": ("503", "")}
+
+
+def planned(n):
+    return [{"round": k} for k in range(1, n + 1)]
 
 
 def rid(n):
@@ -60,16 +65,22 @@ class VerifyTest(unittest.TestCase):
         self.dir.cleanup()
 
     def write(self, rows, events, tail="", bom=""):
-        (self.run / "summary.json").write_text(json.dumps(self.summary))
+        """rows are (profile, n, kind), n naming the request; each takes its profile's next client in round 1
+        and the shape is the rows' own, unless a row gives (..., round, client) or the summary its shape."""
+        layout = [sum(1 for row in rows if row[0] == label) for label in ("A", "B")]
+        shape = {"layout": layout, "rounds": planned(1), "bytes": BYTES, "planned_bytes": sum(layout) * BYTES}
+        (self.run / "summary.json").write_text(json.dumps({**shape, **self.summary}))
+        clients = {"A": iter(range(1, layout[0] + 1)), "B": iter(range(layout[0] + 1, sum(layout) + 1))}
 
         with open(self.run / "requests.csv", "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=FIELDS)
             writer.writeheader()
-            for profile, n, kind in rows:
+            for profile, n, kind, *place in rows:
+                round_number, client = place or (1, next(clients[profile]))
                 http, tls = REACHED[kind]
                 result = kind if kind in ("ok", "incomplete") else "failed"
-                writer.writerow({"profile": profile, "round": 1, "client": n, "result": result, "http_code": http,
-                                 "tls_ready_s": tls, "request_id": rid(n)})
+                writer.writerow({"profile": profile, "round": round_number, "client": client, "result": result,
+                                 "http_code": http, "tls_ready_s": tls, "request_id": rid(n)})
 
         self.log.write_text(bom + "".join(json.dumps(e) + "\n" for e in events) + tail, encoding="utf-8")
 
@@ -98,6 +109,50 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual([self.report()[f"{name}_pass"] for name in ("isolation", "workload", "lifecycle")],
                          [True, True, True])
         self.assertIn("PASS: isolation, workload, lifecycle", text)
+
+    def test_the_workload_must_be_the_whole_plan(self):
+        ok = served(1, TAG_A) + served(2, TAG_B) + served(3, TAG_A) + served(4, TAG_B)
+        cases = [
+            ("missing round", {"rounds": planned(2)}, [("A", 1, "ok"), ("B", 2, "ok")],
+             "Missing, duplicate or unexpected"),
+            # Every planned row is there; one is there twice.
+            ("duplicate client", {"layout": [1, 1], "planned_bytes": 2 * BYTES},
+             [("A", 1, "ok", 1, 1), ("A", 3, "ok", 1, 1), ("B", 2, "ok", 1, 2)], "Missing, duplicate or unexpected"),
+            ("missing profile", {"layout": [2, 1], "planned_bytes": 3 * BYTES}, [("A", 1, "ok"), ("A", 3, "ok")],
+             "Missing, duplicate or unexpected"),
+            ("client of the other profile", {}, [("A", 1, "ok", 1, 2), ("B", 2, "ok", 1, 1)],
+             "Missing, duplicate or unexpected"),
+            ("extra round", {"layout": [1, 1], "planned_bytes": 2 * BYTES},
+             [("A", 1, "ok", 1, 1), ("B", 2, "ok", 1, 2), ("A", 3, "ok", 2, 1), ("B", 4, "ok", 2, 2)],
+             "Missing, duplicate or unexpected"),
+            ("no layout", {"layout": None}, [("A", 1, "ok"), ("B", 2, "ok")], "Invalid workload shape"),
+            ("layout as text", {"layout": "1:1"}, [("A", 1, "ok"), ("B", 2, "ok")], "Invalid workload shape"),
+            ("empty profile", {"layout": [2, 0]}, [("A", 1, "ok"), ("A", 3, "ok")], "Invalid workload shape"),
+            ("rounds as a number", {"rounds": 1}, [("A", 1, "ok"), ("B", 2, "ok")], "Invalid workload shape"),
+            ("no rounds", {"rounds": []}, [("A", 1, "ok"), ("B", 2, "ok")], "Invalid workload shape"),
+            ("rounds out of order", {"rounds": [{"round": 2}]}, [("A", 1, "ok"), ("B", 2, "ok")],
+             "Invalid workload shape"),
+            ("planned bytes", {"planned_bytes": BYTES}, [("A", 1, "ok"), ("B", 2, "ok")], "Invalid planned byte count"),
+        ]
+
+        for name, shape, rows, fault in cases:
+            with self.subTest(name):
+                self.summary = {"controlled_mode": "close", "expected_peer_tags": {"A": TAG_A, "B": TAG_B}, **shape}
+                self.write(rows, ok)
+
+                code, text = self.main()
+
+                self.assertEqual(code, 1, text)
+                self.assertFalse(self.verdicts()["workload"])
+                self.assertFalse(self.report()["workload_pass"])
+                self.assertIn(f"workload: FAIL - {fault}", text)
+
+        self.summary = {"controlled_mode": "close", "expected_peer_tags": {"A": TAG_A, "B": TAG_B},
+                        "layout": [1, 1], "rounds": planned(2), "planned_bytes": 4 * BYTES}
+        self.write([("A", 1, "ok", 1, 1), ("B", 2, "ok", 1, 2), ("A", 3, "ok", 2, 1), ("B", 4, "ok", 2, 2)], ok)
+        code, text = self.main()
+        self.assertEqual(code, 0, text)
+        self.assertIn("workload: PASS - all 4 planned row(s)", text)
 
     def test_each_mode_passes_with_its_own_sequence_and_timing(self):
         for mode in ("close", "delay", "hold"):

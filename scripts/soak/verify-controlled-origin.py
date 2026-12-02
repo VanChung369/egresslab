@@ -21,7 +21,9 @@ Each row is one of:
 
 Three verdicts, each PASS or FAIL:
   isolation  no row in a fault class, and each profile has a verified row;
-  workload   every row downloaded in full with verified egress;
+  workload   the rows are the run's whole plan, each client of its profile once a round (A clients
+             1..layout[0], B the rest) and planned_bytes their total, and every row downloaded in full
+             with verified egress;
   lifecycle  every verified row has the origin's accept and close (close-start, then close-return), and
              every completed one its mode's whole sequence and timing on the origin's clock: close, the
              close within 1 s of body-sent; delay, the client's end, then the close 2 s after body-sent;
@@ -192,6 +194,30 @@ def close_seconds(mine):
     return times["close-start"] - times["body-sent"]
 
 
+def workload_shape_fault(summary, rows):
+    # rounds is the summary's per-round list, one entry for each planned round in order.
+    layout, rounds, size = summary.get("layout"), summary.get("rounds"), summary.get("bytes")
+
+    if (not isinstance(layout, list) or len(layout) != 2 or any(type(n) is not int or n < 1 for n in layout)
+            or not isinstance(rounds, list) or not rounds
+            or [r.get("round") if isinstance(r, dict) else None for r in rounds] != list(range(1, len(rounds) + 1))
+            or type(size) is not int or size < 1):
+        return "Invalid workload shape"
+
+    rounds = len(rounds)
+    clients = {"A": range(1, layout[0] + 1), "B": range(layout[0] + 1, sum(layout) + 1)}
+    expected = Counter((str(n), label, str(client)) for n in range(1, rounds + 1)
+                       for label, numbers in clients.items() for client in numbers)
+
+    if Counter((row["round"], row["profile"], row["client"]) for row in rows) != expected:
+        return "Missing, duplicate or unexpected workload row"
+
+    if summary.get("planned_bytes") != sum(layout) * rounds * size:
+        return "Invalid planned byte count"
+
+    return None
+
+
 def verdict(problems, fine):
     return {"pass": not problems, "detail": "; ".join(problems) or fine}
 
@@ -270,18 +296,21 @@ def verify(run_directory, origin_log):
     if not completed:
         lifecycle.append("no completed verified row to check")
 
+    workload = [fault for fault in (workload_shape_fault(summary, rows),) if fault]
+    if short:
+        workload.append(f"{short} of {len(rows)} row(s) not downloaded in full with verified egress")
+
     report = {
         "rows": len(rows),
         "classes": counts,
         "profiles": by_profile,
         "isolation_pass": not isolation,
-        "workload_pass": not short,
+        "workload_pass": not workload,
         "lifecycle_pass": not lifecycle,
         "verdicts": {
             "isolation": verdict(isolation, f"{counts['verified']} row(s) verified, each at its own profile's "
                                             "address"),
-            "workload": verdict([f"{short} of {len(rows)} row(s) not downloaded in full with verified egress"]
-                                if short else [], f"all {len(rows)} row(s) downloaded in full with verified egress"),
+            "workload": verdict(workload, f"all {len(rows)} planned row(s) downloaded in full with verified egress"),
             "lifecycle": verdict(lifecycle, f"{completed} completed row(s) with their mode's events and timing"),
         },
         "faults": faults,

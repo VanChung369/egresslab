@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -127,6 +128,11 @@ func TestProxyDialTraceLogsEachRequestOnce(t *testing.T) {
 		t.Fatalf("results %v and %v", ok, failed)
 	}
 
+	if ok["dest_port"] != strconv.Itoa(int(multiProxyDestinationA.Port())) ||
+		failed["dest_port"] != strconv.Itoa(int(multiProxyDestinationB.Port())) {
+		t.Fatalf("destination ports %v and %v", ok, failed)
+	}
+
 	for range 2 {
 		if !<-p.dialTraced {
 			t.Fatal("a dial's context had no trace")
@@ -147,7 +153,40 @@ func TestProxyDialTraceLogsARequestThatNeverDials(t *testing.T) {
 	}
 
 	f := traceFields(t, awaitTraceLines(t, logs, 1)[0])
-	if f["reached"] != "arrived" || f["result"] != ack.Code || f["dial"] != "-" || f["total"] == "-" {
+	// Its signature failed, so its port is not one it may use.
+	if f["reached"] != "arrived" || f["result"] != ack.Code || f["dial"] != "-" || f["total"] == "-" ||
+		f["dest_port"] != "0" {
+		t.Fatalf("fields %v", f)
+	}
+}
+
+// A capacity refusal comes after the capability check, so its port is logged: a per-port summary
+// counts it.
+func TestProxyDialTraceLogsThePortOfACapacityRefusal(t *testing.T) {
+	logs := captureLog(t)
+	p := newMultiProxyFixtureTraced(t, true)
+	limit := p.f.labs.tunnelStates.slotLimit()
+
+	for held := 0; ; held++ {
+		if held > maxProxyStreams {
+			t.Fatal("the profile's share never filled")
+		}
+
+		release, ok := p.f.labs.proxySlots.tryAcquire(p.a.info.ProfileID, limit)
+		if !ok {
+			break
+		}
+		defer release()
+	}
+
+	_, ack, _ := p.tryOpen(p.capability(t, p.a, multiProxyDestinationA))
+	if ack.OK || ack.Code != CodeLabBusy {
+		t.Fatalf("expected a capacity refusal: %+v", ack)
+	}
+
+	f := traceFields(t, awaitTraceLines(t, logs, 1)[0])
+	if f["result"] != CodeLabBusy || f["reached"] != "arrived" ||
+		f["dest_port"] != strconv.Itoa(int(multiProxyDestinationA.Port())) {
 		t.Fatalf("fields %v", f)
 	}
 }
@@ -179,7 +218,7 @@ func TestProxyDialTraceLogsNoUnvalidatedProfile(t *testing.T) {
 	}
 
 	f := traceFields(t, awaitTraceLines(t, logs, 1)[0])
-	if f["profile"] != "-" || f["result"] != CodeInvalidRequest || f["reached"] != "arrived" {
+	if f["profile"] != "-" || f["dest_port"] != "0" || f["result"] != CodeInvalidRequest || f["reached"] != "arrived" {
 		t.Fatalf("fields %v", f)
 	}
 }
