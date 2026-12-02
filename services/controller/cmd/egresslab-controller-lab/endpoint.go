@@ -233,7 +233,10 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 	go func() {
 		defer supervisor.Done()
 
-		if stopped = s.superviseEndpoint(ctx, endpointID, authority, &current, policy); stopped != nil {
+		// Only a reason found while the endpoint still ran is the supervisor's own; anything after the
+		// listener ended or a signal came is just that interruption.
+		if err := s.superviseEndpoint(ctx, endpointID, authority, &current, policy); err != nil && ctx.Err() == nil {
+			stopped = err
 			stop()
 		}
 	}()
@@ -245,9 +248,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 	stop()
 	supervisor.Wait()
 
-	// An outcome from a step that was running when the endpoint stopped is reported, unless it is
-	// only that interruption.
-	if stopped != nil && !errors.Is(stopped, context.Canceled) && !errors.Is(stopped, context.DeadlineExceeded) {
+	if stopped != nil {
 		return stopped
 	}
 

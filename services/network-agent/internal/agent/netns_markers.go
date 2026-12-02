@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -164,6 +165,16 @@ func parseProcStatStart(stat string) (string, error) {
 }
 
 func processAlive(pid int, start string) bool {
-	current, err := processStartTime(pid)
-	return err == nil && current == start
+	return processAliveFrom(processStartTime, pid, start)
+}
+
+// processAliveFrom calls an owner dead only when its process is gone or its PID now names another
+// process. A stat it cannot read or parse proves nothing, so the owner counts as alive.
+func processAliveFrom(read func(int) (string, error), pid int, start string) bool {
+	current, err := read(pid)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return false
+	}
+
+	return err != nil || current == start
 }

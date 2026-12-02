@@ -102,13 +102,23 @@ for l in json.load(open(sys.argv[1]))["labs"]:
     event "helper left running: ${holds:-unknown} holds remain"
   fi
 
-  python3 -I - "$out/summary.json" <<EOF
+  recoveries=$(grep -c 'route replaced' "$out/endpoint-err.log" 2>/dev/null)
+  python3 -I - "$out/summary.json" "$started" "$(date +%Y-%m-%dT%H:%M:%S%z)" "$hours" "$fault_after" "$attempts" \
+    "$exit_reason" "$journal_start" "$(stat -f %z "$journal")" "${recoveries:-0}" "$(root leftovers 2>/dev/null)" \
+    "$helper_log" <<'EOF'
 import json, sys
-json.dump({"started": "$started", "ended": "$(date +%Y-%m-%dT%H:%M:%S%z)", "hours": $hours,
-  "fault_after_minutes": $fault_after, "recover_attempts": $attempts, "exit_reason": "$exit_reason",
-  "journal_bytes_start": $journal_start, "journal_bytes_end": $(stat -f %z "$journal"),
-  "recoveries": $(grep -c 'route replaced' "$out/endpoint-err.log" 2>/dev/null || echo 0),
-  "leftovers": "$(root leftovers 2>/dev/null)", "helper_log": "$helper_log"}, open(sys.argv[1], "w"), indent=2)
+def num(s):
+    for kind in (int, float):
+        try:
+            return kind(s)
+        except ValueError:
+            pass
+    return None
+path, started, ended, hours, fault_after, attempts, reason, j_start, j_end, recoveries, leftovers, log = sys.argv[1:]
+json.dump({"started": started, "ended": ended, "hours": num(hours),
+  "fault_after_minutes": num(fault_after), "recover_attempts": num(attempts), "exit_reason": reason,
+  "journal_bytes_start": num(j_start), "journal_bytes_end": num(j_end),
+  "recoveries": num(recoveries), "leftovers": leftovers, "helper_log": log}, open(path, "w"), indent=2)
 EOF
 
   rm -f "$out/endpoint-out.json" "$out/.reserved" "$out/.curlrc" "$out"/.holds.json "$out"/.labs.json "$out"/.release.* "$out"/.delete.err
@@ -233,7 +243,7 @@ for l in json.load(sys.stdin)["labs"]:
     fds=$(lsof -p "$serve_pid" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
     threads=$(ps -M -p "$serve_pid" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
     limas=$(pgrep limactl | wc -l | tr -d ' ')
-    recoveries=$(grep -c 'route replaced' "$out/endpoint-err.log" 2>/dev/null)
+    recoveries=$(grep -c 'route replaced' "$out/endpoint-err.log" 2>/dev/null); recoveries=${recoveries:-0}
     echo "$(date +%Y-%m-%dT%H:%M:%S%z),$(python3 -I -c "print(round(($now - $start) / 60, 1))"),$s,$(python3 -I -c "print(round(${rss:-0} / 1024, 1))"),$fds,$threads,$limas,$(stat -f %z "$journal"),$recoveries,$ok,$mismatch,$failed,$restarts,$logs" >> "$out/samples.csv"
     next_sample=$((now + 60))
   fi

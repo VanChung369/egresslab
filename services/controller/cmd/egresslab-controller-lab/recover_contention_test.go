@@ -91,20 +91,28 @@ func TestRecoveryContentionStopsOnUncertainty(t *testing.T) {
 	})
 }
 
+// Both ways out at the deadline report the busy answer, never a context error: a gap longer than
+// what is left sleeps to the deadline and leaves at the next check.
 func TestRecoveryContentionDeadline(t *testing.T) {
-	shortContentionTimings(t)
+	for _, gap := range []time.Duration{time.Millisecond, time.Hour} {
+		t.Run(gap.String(), func(t *testing.T) {
+			shortContentionTimings(t)
+			recoveryBusyGap = gap
 
-	calls := 0
-	started := time.Now()
+			calls := 0
+			started := time.Now()
 
-	_, err := retryRecoveryContention(context.Background(), false, func() (int, error) {
-		calls++
-		return 0, labruntime.Errorf(labruntime.CodeLabBusy, "busy")
-	})
+			_, err := retryRecoveryContention(context.Background(), false, func() (int, error) {
+				calls++
+				return 0, labruntime.Errorf(labruntime.CodeLabBusy, "busy")
+			})
 
-	var stop *recoveryStop
-	if !errors.As(err, &stop) || calls < 2 || time.Since(started) < recoveryBusyWait {
-		t.Fatalf("contention did not stop at its deadline: %d calls, %v", calls, err)
+			var stop *recoveryStop
+			if !errors.As(err, &stop) || labruntime.ErrorCode(err) != labruntime.CodeLabBusy ||
+				errors.Is(err, context.DeadlineExceeded) || time.Since(started) < recoveryBusyWait {
+				t.Fatalf("contention did not stop at its deadline as busy: %d calls, %v", calls, err)
+			}
+		})
 	}
 }
 

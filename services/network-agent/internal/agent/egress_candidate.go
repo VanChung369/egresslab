@@ -264,6 +264,9 @@ func (r *EgressCandidateRegistry) Deactivate(profileID string) error {
 		return fmt.Errorf("persist lease removal: %w", err)
 	}
 
+	// Its unexpired candidate would otherwise keep the address from other profiles until the TTL.
+	r.releaseLocked(profileID)
+
 	return nil
 }
 

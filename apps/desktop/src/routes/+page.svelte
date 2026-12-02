@@ -27,6 +27,7 @@
   let busy = false;
   let light = false;
   let error = '';
+  let connectionError = '';
   let notice = '';
   let health: Health | null = null;
   let overview: Overview | null = null;
@@ -91,11 +92,12 @@
       profiles = p.items;
       endpoints = e.items;
       connected = true;
+      connectionError = '';
       if (!quiet) error = '';
     } catch (e) {
       if (!refreshes.isLatest(ticket)) return;
       connected = false;
-      if (!quiet) error = e instanceof Error ? e.message : 'Unknown connection error';
+      connectionError = e instanceof Error ? e.message : 'Unknown connection error';
     } finally {
       if (refreshes.isLatest(ticket)) loading = false;
     }
@@ -160,6 +162,12 @@
     error = '';
     notice = '';
     endpointDialog = true;
+  }
+
+  function closeDialog(): void {
+    profileDialog = false;
+    endpointDialog = false;
+    error = '';
   }
 
   async function saveProfile(): Promise<void> {
@@ -339,6 +347,7 @@
                 The local controller did not respond. Check that it can start, or restart EgressLab.
                 The UI does not substitute mock network status.
               </p>
+              {#if connectionError}<code>{connectionError}</code>{/if}
               <button type="button" class="btn primary" on:click={() => void refresh()}
                 >Retry connection</button
               >
@@ -739,7 +748,7 @@
       class="modal-backdrop"
       role="presentation"
       on:click={(e) => {
-        if (e.target === e.currentTarget) profileDialog = false;
+        if (e.target === e.currentTarget) closeDialog();
       }}
     >
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
@@ -748,11 +757,8 @@
             <div class="eyebrow">NEW RESOURCE</div>
             <h2 id="profile-title">Create routing profile</h2>
           </div>
-          <button
-            class="icon-button"
-            type="button"
-            aria-label="Close dialog"
-            on:click={() => (profileDialog = false)}>×</button
+          <button class="icon-button" type="button" aria-label="Close dialog" on:click={closeDialog}
+            >×</button
           >
         </header>
         <form on:submit|preventDefault={saveProfile}>
@@ -771,10 +777,10 @@
           </div>
           {#if error}<p class="form-error" role="alert">{error}</p>{/if}
           <footer>
-            <button class="btn" type="button" on:click={() => (profileDialog = false)}
-              >Cancel</button
-            ><button class="btn primary" type="submit" disabled={busy}
-              >{busy ? 'Saving…' : 'Create profile'}</button
+            <button class="btn" type="button" on:click={closeDialog}>Cancel</button><button
+              class="btn primary"
+              type="submit"
+              disabled={busy}>{busy ? 'Saving…' : 'Create profile'}</button
             >
           </footer>
         </form>
@@ -787,7 +793,7 @@
       class="modal-backdrop"
       role="presentation"
       on:click={(e) => {
-        if (e.target === e.currentTarget) endpointDialog = false;
+        if (e.target === e.currentTarget) closeDialog();
       }}
     >
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="endpoint-title">
@@ -796,11 +802,8 @@
             <div class="eyebrow">NEW RESOURCE</div>
             <h2 id="endpoint-title">Create proxy endpoint</h2>
           </div>
-          <button
-            class="icon-button"
-            type="button"
-            aria-label="Close dialog"
-            on:click={() => (endpointDialog = false)}>×</button
+          <button class="icon-button" type="button" aria-label="Close dialog" on:click={closeDialog}
+            >×</button
           >
         </header>
         <form on:submit|preventDefault={saveEndpoint}>
@@ -846,10 +849,10 @@
           </div>
           {#if error}<p class="form-error" role="alert">{error}</p>{/if}
           <footer>
-            <button class="btn" type="button" on:click={() => (endpointDialog = false)}
-              >Cancel</button
-            ><button class="btn primary" type="submit" disabled={busy}
-              >{busy ? 'Saving…' : 'Save draft endpoint'}</button
+            <button class="btn" type="button" on:click={closeDialog}>Cancel</button><button
+              class="btn primary"
+              type="submit"
+              disabled={busy}>{busy ? 'Saving…' : 'Save draft endpoint'}</button
             >
           </footer>
         </form>

@@ -134,3 +134,35 @@ func TestNewStoreRejectsDuplicates(t *testing.T) {
 		})
 	}
 }
+
+// Names that only one folding rule tells apart (I and İ) are refused when created, so the stored
+// state always loads again.
+func TestStoreNameFoldingMatchesValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := store.CreateProfile("Istanbul")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.CreateProfile("İstanbul"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a name the loader treats as a duplicate was stored: %v", err)
+	}
+
+	if _, err := store.CreateEndpoint("Istanbul", "socks5", p.ID, 1080); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.CreateEndpoint("İstanbul", "socks5", p.ID, 1081); !errors.Is(err, ErrConflict) {
+		t.Fatalf("an endpoint name the loader treats as a duplicate was stored: %v", err)
+	}
+
+	if _, err := NewStore(path); err != nil {
+		t.Fatalf("the stored state no longer loads: %v", err)
+	}
+}

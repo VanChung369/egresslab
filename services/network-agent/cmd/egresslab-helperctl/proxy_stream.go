@@ -142,7 +142,10 @@ func readCapabilityFrame(r io.Reader) (helperauth.SignedCapability, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 
-	if err := decoder.Decode(&capability); err != nil || decoder.More() {
+	// More() misses trailing data that starts with } or ]; only io.EOF proves there is none.
+	var extra any
+
+	if err := decoder.Decode(&capability); err != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
 		return helperauth.SignedCapability{}, invalid("invalid capability JSON")
 	}
 

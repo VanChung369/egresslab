@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,9 @@ func TestFakeProxyHelperctl(t *testing.T) {
 	case "silent":
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "trailing-ack":
+		writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":true,"bound_ipv4":"10.0.0.2","bound_port":40000}]`)
+		os.Exit(0)
 	}
 
 	writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":true,"bound_ipv4":"10.0.0.2","bound_port":40000}`)
@@ -69,6 +73,19 @@ func TestFakeProxyHelperctl(t *testing.T) {
 	if mode == "end" {
 		writeFrame(streamFrameEnd, nil)
 		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+
+	// The destination is done first; the runtime then ends the stream while the client may still send.
+	if mode == "fin-end" || mode == "fin-exit" {
+		writeFrame(streamFrameFin, nil)
+		time.Sleep(200 * time.Millisecond)
+
+		if mode == "fin-end" {
+			writeFrame(streamFrameEnd, nil)
+			_, _ = io.Copy(io.Discard, os.Stdin)
+		}
+
 		os.Exit(0)
 	}
 
@@ -248,4 +265,43 @@ func TestProxyStreamTransportRefusals(t *testing.T) {
 			t.Fatalf("unexpected result: %v after %v", err, time.Since(started))
 		}
 	})
+}
+
+// After the destination's FIN, an END or the end of helperctl's output still ends the stream for the
+// client, without waiting for it to close.
+func TestProxyStreamTransportEndAfterFin(t *testing.T) {
+	for _, mode := range []string{"fin-end", "fin-exit"} {
+		t.Run(mode, func(t *testing.T) {
+			stream, err := (&commandTransport{l: &fakeProxyLauncher{mode: mode}}).OpenProxyStream(context.Background(),
+				proxyCapability())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+
+			if n, err := stream.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+				t.Fatalf("FIN not read as EOF: %d %v", n, err)
+			}
+
+			select {
+			case <-stream.Done():
+				t.Fatal("the FIN alone ended the stream")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			select {
+			case <-stream.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the runtime's end after a FIN did not end the stream")
+			}
+		})
+	}
+}
+
+func TestProxyStreamTransportRejectsTrailingAck(t *testing.T) {
+	_, err := (&commandTransport{l: &fakeProxyLauncher{mode: "trailing-ack"}}).OpenProxyStream(context.Background(),
+		proxyCapability())
+	if err == nil || !strings.Contains(err.Error(), "invalid proxy stream acknowledgement") {
+		t.Fatalf("an acknowledgement with trailing bytes was accepted: %v", err)
+	}
 }

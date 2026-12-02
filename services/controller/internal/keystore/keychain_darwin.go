@@ -126,8 +126,9 @@ func (s keychainStore) create(seed []byte) error {
 	}
 	defer clear(stored)
 
+	// Another process stored its key between the check and the add: the same answer as the check's.
 	if !bytes.Equal(stored, seed) {
-		return errors.New("the Keychain holds a different signing key; it was not replaced")
+		return fmt.Errorf("%w: the Keychain holds a different signing key", ErrKeyExists)
 	}
 
 	return nil

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 )
 
@@ -63,7 +64,8 @@ func decodeProbeJSON(data []byte, target any) error {
 		return err
 	}
 
-	if decoder.More() {
+	var extra any
+	if !errors.Is(decoder.Decode(&extra), io.EOF) {
 		return errors.New("trailing JSON")
 	}
 

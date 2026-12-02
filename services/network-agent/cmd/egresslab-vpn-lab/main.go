@@ -173,11 +173,11 @@ func run(file, probeURL string) (resultErr error) {
 		})
 		return err
 	}); err != nil {
-		if errors.Is(err, labcli.ErrInterrupted) {
+		isolationFailed := errors.Is(err, agent.ErrVPNIsolationNotVerified)
+
+		if errors.Is(err, labcli.ErrInterrupted) && !isolationFailed {
 			return err
 		}
-
-		isolationFailed := errors.Is(err, agent.ErrVPNIsolationNotVerified)
 
 		if !isolationFailed {
 			if handshake, hsErr := lab.LatestHandshake(context.Background(), ns); hsErr == nil && handshake.IsZero() {
@@ -192,7 +192,7 @@ func run(file, probeURL string) (resultErr error) {
 			fmt.Println("Quarantining the tunnel now. Do not activate this route.")
 
 			// Never wait for input while an unsafe tunnel may still be up.
-			return quarantineAfter(lab, ns, fmt.Errorf("isolation verification failed: %w", err))
+			return quarantineAfter(lab, ns, isolationFailure(err))
 		}
 
 		fmt.Printf("Probe through tunnel failed: %v\n", err)
@@ -310,6 +310,16 @@ func run(file, probeURL string) (resultErr error) {
 
 // quarantineAfter removes the tunnel right away after an isolation failure and returns cause,
 // joined with any quarantine error (in which case isolation must not be assumed restored).
+// isolationFailure keeps an interruption that came at the same moment out of the chain: Close would
+// turn it into a clean exit, and an isolation failure must always fail the run.
+func isolationFailure(err error) error {
+	if errors.Is(err, labcli.ErrInterrupted) {
+		return fmt.Errorf("isolation verification failed (while interrupted): %w", agent.ErrVPNIsolationNotVerified)
+	}
+
+	return fmt.Errorf("isolation verification failed: %w", err)
+}
+
 func quarantineAfter(lab *agent.VPNEgressLab, ns string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()

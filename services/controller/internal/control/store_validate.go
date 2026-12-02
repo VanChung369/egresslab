@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 )
 
 // ErrInvalidState means persisted state broke an invariant; the controller must refuse to start
@@ -40,7 +39,7 @@ func validateSnapshot(state snapshot) error {
 			return invalidState(where, err.Error())
 		}
 
-		folded := strings.ToLower(p.Name)
+		folded := nameKey(p.Name)
 		if profileNames[folded] {
 			return invalidState(where, "duplicate name")
 		}
@@ -83,7 +82,7 @@ func validateSnapshot(state snapshot) error {
 			return invalidState(where, err.Error())
 		}
 
-		folded := strings.ToLower(e.Name)
+		folded := nameKey(e.Name)
 		if endpointNames[folded] {
 			return invalidState(where, "duplicate name")
 		}

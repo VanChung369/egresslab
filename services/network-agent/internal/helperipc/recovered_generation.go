@@ -45,8 +45,12 @@ func recoverRetiredGeneration(
 		return RevokedLeaseInfo{}, errLabInvalid
 	}
 
-	if v == nil || read == nil || req.Capability == nil {
+	if v == nil || read == nil {
 		return RevokedLeaseInfo{}, errLabUnavailable
+	}
+
+	if req.Capability == nil {
+		return RevokedLeaseInfo{}, errLabAuthorization
 	}
 
 	if ctx.Err() != nil {

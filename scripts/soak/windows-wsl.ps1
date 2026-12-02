@@ -4,7 +4,8 @@
 # "stop" in OutDir ends it early, with the same teardown.
 #
 # It never prints or records an egress address, a key or the SOCKS password: addresses are only
-# compared. The SOCKS credentials sit in OutDir while the run lasts and are deleted at teardown.
+# compared. The SOCKS credentials sit in OutDir and in a curl config under TEMP while the run lasts,
+# and are deleted at teardown.
 param(
     [Parameter(Mandatory)][string]$ControllerDir,   # egresslab-controller-lab.exe and egresslab-controller.exe
     [Parameter(Mandatory)][string]$ProfileId,
@@ -50,9 +51,8 @@ function Invoke-Lab([string[]]$LabArgs, [switch]$Local) {
     $text = ($out | ForEach-Object { "$_" }) -join "`n"
     $json = $null
     if ($LASTEXITCODE -eq 0) { try { $json = $text | ConvertFrom-Json } catch { } }
-    # Codes only: a helper error names no address, but keep the line short anyway. The CLI prints
-    # "controller-lab: CODE: message"; -match would ignore case and take "controller" for the code.
-    $code = if ($LASTEXITCODE -eq 0) { 'ok' } elseif ($text -cmatch ': ([A-Z][A-Z_]{5,}):') { $Matches[1] } else { 'error' }
+    # Codes only: a helper error names no address, but keep the line short anyway.
+    $code = if ($LASTEXITCODE -eq 0) { 'ok' } elseif ($text -cmatch 'controller-lab: (?:[a-z][a-z -]*: )*([A-Z][A-Z_]{2,}):') { $Matches[1] } else { 'error' }
     return @{ ok = ($LASTEXITCODE -eq 0); json = $json; code = $code }
 }
 
@@ -61,7 +61,7 @@ $helperLog = "/root/egresslab-soak-$stamp.log"
 $journal = Join-Path $env:APPDATA 'EgressLab\egress-reservations.journal'
 $summary = [ordered]@{ started = (Get-Date).ToString('o'); hours = $Hours; fault_after_minutes = $FaultAfterMinutes;
     recover_attempts = $RecoverAttempts; journal_bytes_start = (Get-Item $journal).Length }
-$helper = $null; $serve = $null; $download = $null; $clock = $null; $endpointId = $null
+$helper = $null; $serve = $null; $download = $null; $clock = $null; $endpointId = $null; $apiProc = $null; $curlrc = $null
 $exitReason = 'completed'
 
 try {
@@ -69,7 +69,7 @@ try {
     if ($check.code -ne 0) { throw "precheck: $($check.out)" }
 
     $uid = (wsl.exe -d $Distro -- id -u).Trim(); $gid = (wsl.exe -d $Distro -- id -g).Trim()
-    $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -- bash $rootScript start-helper $helperLog $uid $gid" -WindowStyle Hidden -PassThru
+    $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -- bash `"$rootScript`" start-helper $helperLog $uid $gid" -WindowStyle Hidden -PassThru
     if ((Invoke-Root @('wait-helper')).code -ne 0) { throw 'helper did not start' }
     $logStart = [int](Invoke-Root @('loglines', $helperLog)).out
     Write-Event 'helper started'
@@ -106,13 +106,15 @@ try {
     $serveOut = Join-Path $OutDir 'endpoint-out.json'; $serveErr = Join-Path $OutDir 'endpoint-err.log'
     $serve = Start-Process $lab -ArgumentList "-approve -recover -recover-ip same -recover-attempts $RecoverAttempts serve-endpoint $endpointId" `
         -RedirectStandardOutput $serveOut -RedirectStandardError $serveErr -WindowStyle Hidden -PassThru
+    [void]$serve.Handle
     for ($i = 0; $i -lt 100 -and -not ((Test-Path $serveOut) -and (Get-Content $serveOut -Raw) -match 'password'); $i++) { Start-Sleep -Milliseconds 200 }
     $listener = Get-Content $serveOut -Raw -ErrorAction Stop | ConvertFrom-Json
     if (-not $listener.password) { throw 'serve-endpoint did not start' }
-    $proxy = "socks5h://$($listener.username):$($listener.password)@$($listener.listen)"
+    $curlrc = Join-Path $env:TEMP "egresslab-soak-$stamp.curlrc"
+    "proxy = `"socks5h://$($listener.username):$($listener.password)@$($listener.listen)`"" | Set-Content -LiteralPath $curlrc -Encoding ascii
     Write-Event 'endpoint serving with automatic recovery'
 
-    $clock = Start-Process wsl.exe -ArgumentList "-d $Distro -- bash $rootScript clocksteps $([int]($Hours * 3600))" `
+    $clock = Start-Process wsl.exe -ArgumentList "-d $Distro -- bash `"$rootScript`" clocksteps $([int]($Hours * 3600))" `
         -RedirectStandardOutput (Join-Path $OutDir 'clocksteps.log') -WindowStyle Hidden -PassThru
 
     $requests = Join-Path $OutDir 'requests.csv'; 'time,host,result,http,seconds,curl_exit' | Set-Content $requests
@@ -140,13 +142,13 @@ try {
             $downloadOut = Join-Path $OutDir 'download-current.out'
             $downloadStarted = $now
             $download = Start-Process $curl -ArgumentList @('-4', '-s', '-o', 'NUL', '--limit-rate', $DownloadRate, '--max-time', '86400',
-                '-x', $proxy, '-w', '"%{http_code} %{size_download} %{time_total}"', $DownloadUrl) -RedirectStandardOutput $downloadOut -WindowStyle Hidden -PassThru
+                '-K', "`"$curlrc`"", '-w', '"%{http_code} %{size_download} %{time_total}"', $DownloadUrl) -RedirectStandardOutput $downloadOut -WindowStyle Hidden -PassThru
             [void]$download.Handle   # keeps the handle, without which ExitCode reads empty
         }
 
         if ($now -ge $nextRequest) {
             $target = $Hosts[$hostIndex % $Hosts.Count]; $hostIndex++
-            $lines = & $curl -4 -s --max-time 60 -x $proxy -w '\n%{http_code} %{time_total}' "https://$target" 2>$null
+            $lines = & $curl -4 -s --max-time 60 -K $curlrc -w '\n%{http_code} %{time_total}' "https://$target" 2>$null
             $exit = $LASTEXITCODE
             $meta = ("$($lines | Select-Object -Last 1)").Trim() -split ' '
             $body = ("$($lines | Select-Object -First 1)").Trim()
@@ -182,7 +184,7 @@ try {
     Write-Event $exitReason
 } finally {
     Write-Event "teardown ($exitReason)"
-    foreach ($p in @($download, $serve, $clock)) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue } }
+    foreach ($p in @($download, $serve, $clock, $apiProc)) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue } }
 
     $holds = Invoke-Lab @('list-reservations') -Local
     foreach ($hold in @($holds.json.reservations | Where-Object { $_.owner.profile_id -eq $ProfileId })) {
@@ -219,6 +221,7 @@ try {
     $summary | ConvertTo-Json | Set-Content (Join-Path $OutDir 'summary.json') -Encoding utf8
 
     Remove-Item (Join-Path $OutDir 'endpoint-out.json') -ErrorAction SilentlyContinue
+    if ($curlrc) { Remove-Item -LiteralPath $curlrc -ErrorAction SilentlyContinue }
     Write-Event 'done'
     [void][Soak.Power]::SetThreadExecutionState(0x80000000)
 }

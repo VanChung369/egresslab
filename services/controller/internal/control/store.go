@@ -115,6 +115,10 @@ func newID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
+// nameKey is the one comparison for duplicate names, when stored and when loaded: EqualFold and
+// ToLower disagree on some letters (I and İ), and a pair stored under one would fail the other.
+func nameKey(name string) string { return strings.ToLower(name) }
+
 func validateName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if utf8.RuneCountInString(name) < 2 || utf8.RuneCountInString(name) > 64 {
@@ -148,7 +152,7 @@ func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
 	defer s.mu.Unlock()
 
 	for _, p := range s.profiles {
-		if strings.EqualFold(p.Name, name) {
+		if nameKey(p.Name) == nameKey(name) {
 			return RoutingProfile{}, fmt.Errorf("%w: profile name already exists", ErrConflict)
 		}
 	}
@@ -206,7 +210,7 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 			return ProxyEndpoint{}, fmt.Errorf("%w: local port already assigned", ErrConflict)
 		}
 
-		if strings.EqualFold(p.Name, name) {
+		if nameKey(p.Name) == nameKey(name) {
 			return ProxyEndpoint{}, fmt.Errorf("%w: endpoint name already exists", ErrConflict)
 		}
 	}

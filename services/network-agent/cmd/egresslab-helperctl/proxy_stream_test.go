@@ -246,6 +246,7 @@ func TestProxyStreamModeRefusesBadCapability(t *testing.T) {
 		"empty":     nil,
 		"truncated": {0, 0, 0, 10, '{'},
 		"not JSON":  append([]byte{0, 0, 0, 3}, "abc"...),
+		"trailing":  trailingCapabilityFrame(t),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout bytes.Buffer
@@ -264,3 +265,16 @@ func TestProxyStreamModeRefusesBadCapability(t *testing.T) {
 }
 
 func netipMustParse(raw string) netip.AddrPort { return netip.MustParseAddrPort(raw) }
+
+// trailingCapabilityFrame is a valid capability followed by a closing bracket, which More() misses.
+func trailingCapabilityFrame(t *testing.T) []byte {
+	t.Helper()
+
+	frame := proxyCapabilityFrame(t)
+	payload := append(append([]byte{}, frame[4:]...), ']')
+
+	trailing := make([]byte, 4, 4+len(payload))
+	binary.BigEndian.PutUint32(trailing, uint32(len(payload)))
+
+	return append(trailing, payload...)
+}

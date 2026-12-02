@@ -289,6 +289,11 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 			}
 		}
 
+		// No attempt left even after the backoff: stop now, not after refusing connections meanwhile.
+		if budget.exhausted(time.Now().Add(backoff)) {
+			return nil, errRecoveryExceeded
+		}
+
 		timer := time.NewTimer(backoff)
 
 		select {

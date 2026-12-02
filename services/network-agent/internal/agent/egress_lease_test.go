@@ -255,3 +255,21 @@ func TestFailedLeasePersistRollsBack(t *testing.T) {
 		t.Fatalf("failed activation left a lease behind: %+v", snap)
 	}
 }
+
+// Deactivating a lease whose candidate is still fresh frees the address at once, not after the TTL.
+func TestDeactivateFreesAFreshCandidate(t *testing.T) {
+	registry, now := newTestCandidateRegistry(t)
+
+	observe(t, registry, candidateProfileA, "1.1.1.1", *now)
+	activate(t, registry, candidateProfileA)
+
+	if err := registry.Deactivate(candidateProfileA); err != nil {
+		t.Fatal(err)
+	}
+
+	if snap := registry.Snapshot(candidateProfileA); snap.Status != "absent" {
+		t.Fatalf("the deactivated profile kept its candidate: %+v", snap)
+	}
+
+	observe(t, registry, candidateProfileB, "1.1.1.1", *now)
+}

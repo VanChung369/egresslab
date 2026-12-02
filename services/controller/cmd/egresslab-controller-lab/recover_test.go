@@ -981,3 +981,95 @@ func TestServeEndpointRecoveryNeverRetriesAPreparation(t *testing.T) {
 		t.Fatalf("preparations %d, holds %d", len(e.rt.prepareCalls)-prepared, len(holds))
 	}
 }
+
+// A recovery that stops on contention, spaced as in production, ends the endpoint with that error,
+// not with a clean exit.
+func TestServeEndpointReportsAContentionStop(t *testing.T) {
+	shortContentionTimings(t)
+	recoveryBusyWait, recoveryBusyGap = 600*time.Millisecond, 250*time.Millisecond
+
+	_, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 3}, func(rt *fakeRuntime) {
+		rt.createErr = labruntime.Errorf(labruntime.CodeLabBusy, "the managed tunnel slot is held")
+	})
+
+	err := waitForEnd(t, running)
+	if err == nil || labruntime.ErrorCode(err) != labruntime.CodeLabBusy || !strings.Contains(err.Error(), "remained busy") {
+		t.Fatalf("endpoint ended with %v", err)
+	}
+}
+
+// A recovery step that runs out of its operation's time ends the endpoint with that error: a context
+// error is an interruption only when the endpoint itself was stopped.
+func TestServeEndpointReportsAnOperationTimeout(t *testing.T) {
+	shortContentionTimings(t)
+	recoveryBusyWait = time.Minute
+
+	timeout := recoveryOpTimeout
+	recoveryOpTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { recoveryOpTimeout = timeout })
+
+	_, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 3}, func(rt *fakeRuntime) {
+		rt.createErr = labruntime.Errorf(labruntime.CodeLabBusy, "the managed tunnel slot is held")
+	})
+
+	if err := waitForEnd(t, running); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("endpoint ended with %v", err)
+	}
+}
+
+// After the last attempt the endpoint stops at once, not after a backoff that no attempt follows.
+func TestServeEndpointStopsAfterTheLastAttempt(t *testing.T) {
+	for _, window := range []time.Duration{0, time.Hour} {
+		t.Run(fmt.Sprint("window ", window), func(t *testing.T) {
+			started := time.Now()
+
+			// Set in the supervisor's goroutine, before the recovery reads it.
+			e, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 1, window: window},
+				func(rt *fakeRuntime) {
+					reportOtherAddress(rt)
+					recoveryBackoff = time.Minute
+				})
+
+			if err := waitForEnd(t, running); !errors.Is(err, errRecoveryExceeded) || time.Since(started) > 5*time.Second {
+				t.Fatalf("endpoint ended with %v after %s", err, time.Since(started))
+			}
+
+			if holds := heldReservations(t, e.harness); len(holds) != 0 {
+				t.Fatal("a hold was left")
+			}
+		})
+	}
+}
+
+// With a window, an attempt that ages out during the backoff makes room for the next one: the endpoint
+// waits for it instead of stopping.
+func TestServeEndpointRecoveryWaitsForAnAttemptToAgeOut(t *testing.T) {
+	e, running := newRecoveringEndpoint(t,
+		recoveryPolicy{enabled: true, sameIP: true, attempts: 1, window: 300 * time.Millisecond},
+		func(rt *fakeRuntime) {
+			recoveryBackoff, recoveryMaxBackoff = 400*time.Millisecond, 400*time.Millisecond
+
+			created := len(rt.created)
+			stamp := rt.multiProbeEdit
+			other := netip.MustParseAddr("8.8.8.8")
+
+			// The first attempt's tunnel comes back elsewhere, the second at the same address.
+			rt.multiProbeEdit = func(info *control.LabMultiProbeInfo) {
+				stamp(info)
+
+				if len(rt.created) == created+1 {
+					info.IPv4 = other
+
+					for i := range info.Sources {
+						info.Sources[i].IPv4 = other
+					}
+				}
+			}
+		})
+
+	waitForNewHoldWhileServing(t, e.harness, running)
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+}

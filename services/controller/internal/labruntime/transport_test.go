@@ -60,6 +60,14 @@ func TestFakeHelperctl(t *testing.T) {
 	case "crash":
 		fmt.Fprintln(os.Stderr, "wsl: the distribution is not installed")
 		os.Exit(1)
+	case "noisy", "noisy-crash":
+		// A launcher that is chatty on stderr: more than the 4 KiB kept.
+		fmt.Fprintln(os.Stderr, "wsl: first line of the runtime's noise")
+		fmt.Fprint(os.Stderr, strings.Repeat("x", 6000))
+
+		if mode == "noisy-crash" {
+			os.Exit(1)
+		}
 	}
 
 	respond := func(op string, extra string) {
@@ -605,6 +613,13 @@ func TestTransportValidatesBeforeLaunching(t *testing.T) {
 
 	if _, err := tr.CreateLab(ctx, testProfile, capabilityFor("profile_ffffffffffffffff")); err == nil {
 		t.Error("capability for another profile sent")
+	}
+
+	other := capabilityFor(testProfile)
+	other.Claims.Intent.Operation = "DeleteLab"
+
+	if _, err := tr.CreateLab(ctx, testProfile, other); ErrorCode(err) != CodeInvalidRequest {
+		t.Errorf("a capability for another operation was sent: %v", err)
 	}
 
 	if _, err := tr.VerifyLab(ctx, testProfile, "../default"); err == nil {
@@ -1460,5 +1475,21 @@ func TestRecoveredGenerationResponseMetadata(t *testing.T) {
 
 	if _, err := decodeResponse(raw, control.LabRecoverRetiredGenerationOp); err == nil {
 		t.Fatal("same-boot recovery receipt accepted")
+	}
+}
+
+// More stderr than is kept never fails a command that succeeded, and a failure still names its first
+// line.
+func TestCommandTransportNoisyStderr(t *testing.T) {
+	ctx := context.Background()
+
+	info, err := newCommandProvider(&fakeLauncher{mode: "noisy"}).Transport().HelperInfo(ctx)
+	if err != nil || info.HelperID != testHelperID {
+		t.Fatalf("a successful command failed on its stderr: %v", err)
+	}
+
+	_, err = newCommandProvider(&fakeLauncher{mode: "noisy-crash"}).Transport().HelperInfo(ctx)
+	if ErrorCode(err) != CodeRuntimeUnavailable || !strings.HasSuffix(err.Error(), ": wsl: first line of the runtime's noise") {
+		t.Fatalf("noisy failure: %v", err)
 	}
 }

@@ -59,6 +59,21 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+// truncatingBuffer keeps the first limit bytes and drops the rest without failing: stderr is only a
+// diagnostic, and a write error there would fail a command that succeeded.
+type truncatingBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *truncatingBuffer) Write(p []byte) (int, error) {
+	if room := b.limit - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(room, len(p))])
+	}
+
+	return len(p), nil
+}
+
 type commandTransport struct{ l launcher }
 
 func (t *commandTransport) run(ctx context.Context, expected string, input []byte, args ...string) (helperResponse, error) {
@@ -74,7 +89,7 @@ func (t *commandTransport) run(ctx context.Context, expected string, input []byt
 	}
 
 	stdout := &limitedBuffer{limit: maxResponseBytes}
-	stderr := &limitedBuffer{limit: maxStderrBytes}
+	stderr := &truncatingBuffer{limit: maxStderrBytes}
 
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout = stdout
@@ -338,8 +353,9 @@ func (t *commandTransport) ListLabs(ctx context.Context) ([]control.LabInfo, err
 // CreateLab sends the capability on stdin only. It never retries: after an error the result is
 // uncertain, and ListLabs shows whether the lab exists.
 func (t *commandTransport) CreateLab(ctx context.Context, profileID string, capability control.LabCapability) (control.LabInfo, error) {
-	if !control.ValidProfileID(profileID) || capability.Claims.Intent.ProfileID != profileID {
-		return control.LabInfo{}, errors.New("invalid CreateLab request")
+	if !control.ValidProfileID(profileID) ||
+		capability.Claims.Intent != (control.LabIntent{Operation: "CreateLab", ProfileID: profileID}) {
+		return control.LabInfo{}, Errorf(CodeInvalidRequest, "invalid CreateLab request")
 	}
 
 	payload, err := json.Marshal(capability)

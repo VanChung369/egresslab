@@ -31,6 +31,27 @@ pub struct DesktopRequest {
     body: Value,
 }
 
+impl DesktopRequest {
+    fn encode(self) -> Result<Vec<u8>, String> {
+        let payload = json!({
+            "version": 1,
+            "method": self.method,
+            "path": self.path,
+            "body": self.body
+        });
+
+        let mut bytes = serde_json::to_vec(&payload).map_err(|_| "Could not encode request")?;
+
+        if bytes.len() + 1 >= MAX_REQUEST {
+            return Err("Request too large".into());
+        }
+
+        bytes.push(b'\n');
+
+        Ok(bytes)
+    }
+}
+
 struct ControllerSession {
     // Shared with the supervisor, so that shutdown can stop it while a request holds the session.
     child: Arc<Mutex<Child>>,
@@ -136,22 +157,12 @@ impl ControllerSession {
         })
     }
 
+    #[cfg(test)]
     fn request(&mut self, request: DesktopRequest, deadline: Instant) -> Reply {
-        let payload = json!({
-            "version": 1,
-            "method": request.method,
-            "path": request.path,
-            "body": request.body
-        });
+        self.send(request.encode()?, deadline)
+    }
 
-        let mut bytes = serde_json::to_vec(&payload).map_err(|_| "Could not encode request")?;
-
-        if bytes.len() + 1 >= MAX_REQUEST {
-            return Err("Request too large".into());
-        }
-
-        bytes.push(b'\n');
-
+    fn send(&mut self, bytes: Vec<u8>, deadline: Instant) -> Reply {
         let (tx, rx) = mpsc::channel();
 
         self.sender
@@ -220,6 +231,9 @@ impl ControllerSupervisor {
         start: impl FnOnce() -> Result<ControllerSession, String>,
         request: DesktopRequest,
     ) -> Reply {
+        // Checked before the session is taken, so an invalid request never costs the controller.
+        let request = request.encode()?;
+
         // The deadline counts the wait behind earlier requests too.
         let deadline = Instant::now() + self.timeout;
 
@@ -266,7 +280,7 @@ impl ControllerSupervisor {
         let result = session
             .as_mut()
             .ok_or("Controller unavailable")?
-            .request(request, deadline);
+            .send(request, deadline);
 
         if let Err(error) = result {
             // The outcome is unknown: discard the session and never replay the request.
@@ -537,6 +551,7 @@ mod tests {
         assert!(supervisor.session.lock().unwrap().is_none());
     }
 
+    #[cfg(unix)]
     fn never_answering() -> Command {
         let mut command = Command::new("sh");
         command.args(["-c", "exec sleep 30", "sh"]);
@@ -551,6 +566,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn alive(pid: u32) -> bool {
         Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -665,6 +681,29 @@ mod tests {
             .unwrap_err()
             .starts_with("Another EgressLab controller is using this data directory"));
         assert!(supervisor.session.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn oversized_requests_keep_the_controller() {
+        let data = ScratchDir::new("oversized-kept");
+        let supervisor = ControllerSupervisor::default();
+
+        let first =
+            supervisor.request_with(|| ControllerSession::spawn(controller(&data)), health());
+        assert_eq!(first.unwrap()["status"], 200);
+
+        let oversized = supervisor.request_with(
+            || Err("restarted".into()),
+            DesktopRequest {
+                method: "POST".into(),
+                path: "/profiles".into(),
+                body: json!({ "name": "x".repeat(MAX_REQUEST) }),
+            },
+        );
+        assert_eq!(oversized.unwrap_err(), "Request too large");
+
+        let again = supervisor.request_with(|| Err("restarted".into()), health());
+        assert_eq!(again.unwrap()["status"], 200);
     }
 
     #[test]

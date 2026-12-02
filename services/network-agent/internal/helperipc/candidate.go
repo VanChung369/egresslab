@@ -50,6 +50,16 @@ func (c *CandidateInfo) valid() bool {
 		c.ExpiresAt.Sub(c.ObservedAt) <= verifiedProbeEvidenceTTL
 }
 
+// candidateExpiry: the evidence's deadline holds on the monotonic clock, but read on the wall clock a
+// step back of up to a second may put it past the observation's TTL, which a receipt may never claim.
+func candidateExpiry(observedAt, expiresAt time.Time) time.Time {
+	if limit := observedAt.Add(verifiedProbeEvidenceTTL); expiresAt.After(limit) {
+		return limit
+	}
+
+	return expiresAt
+}
+
 func validCandidateIntent(intent *helperauth.Intent) bool {
 	if intent == nil {
 		return false
@@ -278,7 +288,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		ReservationNonce: req.Capability.Claims.Nonce,
 		IPv4:             evidence.ipv4,
 		ObservedAt:       evidence.observedAt.UTC(),
-		ExpiresAt:        evidence.expiresAt.UTC(),
+		ExpiresAt:        candidateExpiry(evidence.observedAt.UTC(), evidence.expiresAt.UTC()),
 	}
 
 	if !result.matchesCapability(&expected, req.Capability) {

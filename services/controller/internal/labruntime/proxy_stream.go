@@ -53,7 +53,6 @@ type ProxyStream struct {
 	cancel context.CancelFunc
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
-	stderr *limitedBuffer
 	bound  netip.AddrPort
 
 	writeMu   sync.Mutex
@@ -104,8 +103,8 @@ func (t *commandTransport) OpenProxyStream(ctx context.Context, capability contr
 		return nil, err
 	}
 
-	stderr := &limitedBuffer{limit: maxStderrBytes}
-	cmd.Stderr = stderr
+	// Nothing reads a stream's stderr: a buffer that refused to grow would break the pipe mid-stream.
+	cmd.Stderr = nil
 	cmd.WaitDelay = proxyStreamCloseWait
 
 	if err := cmd.Start(); err != nil {
@@ -113,7 +112,7 @@ func (t *commandTransport) OpenProxyStream(ctx context.Context, capability contr
 		return nil, Errorf(CodeRuntimeUnavailable, t.l.name()+": helperctl proxy-stream failed to start: "+err.Error())
 	}
 
-	stream := &ProxyStream{cmd: cmd, cancel: cancel, stdin: stdin, stdout: stdout, stderr: stderr,
+	stream := &ProxyStream{cmd: cmd, cancel: cancel, stdin: stdin, stdout: stdout,
 		done: make(chan struct{}), exited: make(chan struct{})}
 
 	frame := make([]byte, 4, 4+len(payload))
@@ -188,7 +187,9 @@ func (s *ProxyStream) readAck(ctx context.Context) (proxyStreamAck, error) {
 		decoder := json.NewDecoder(bytes.NewReader(payload))
 		decoder.DisallowUnknownFields()
 
-		if err := decoder.Decode(&ack); err != nil || decoder.More() || ack.Version != 1 ||
+		var extra any
+
+		if err := decoder.Decode(&ack); err != nil || !errors.Is(decoder.Decode(&extra), io.EOF) || ack.Version != 1 ||
 			ack.Operation != control.LabOpenProxyStreamOp || (ack.OK && ack.Code != "") || (!ack.OK && ack.Code == "") {
 			done <- result{err: errors.New("invalid proxy stream acknowledgement")}
 			return
@@ -239,6 +240,10 @@ func (s *ProxyStream) Read(p []byte) (int, error) {
 
 		case header[0] == streamFrameFin && size == 0:
 			s.readEnd = true
+
+			// Nothing but END or the end of stdout may follow; either still ends the stream.
+			go s.watchEnd()
+
 			return 0, io.EOF
 
 		default:
@@ -256,6 +261,14 @@ func (s *ProxyStream) Read(p []byte) (int, error) {
 }
 
 func (s *ProxyStream) end() { s.endOnce.Do(func() { close(s.done) }) }
+
+// watchEnd reads stdout after the destination's FIN, when Read no longer does.
+func (s *ProxyStream) watchEnd() {
+	var header [5]byte
+	_, _ = io.ReadFull(s.stdout, header[:])
+
+	s.end()
+}
 
 // Done is closed once the stream has ended in the runtime (an END frame, a broken pipe or Close); a
 // FIN alone does not close it.

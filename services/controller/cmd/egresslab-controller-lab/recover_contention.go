@@ -15,6 +15,7 @@ func retryRecoveryContention[T any](ctx context.Context, retryJournal bool, run 
 	var (
 		result   T
 		deadline time.Time
+		busy     error
 	)
 
 	for {
@@ -22,8 +23,9 @@ func retryRecoveryContention[T any](ctx context.Context, retryJournal bool, run 
 			return result, &recoveryStop{err}
 		}
 
+		// Reported as the busy answer, never as a deadline: a context error reads as an interruption.
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
-			return result, &recoveryStop{fmt.Errorf("recovery contention deadline: %w", context.DeadlineExceeded)}
+			return result, &recoveryStop{fmt.Errorf("recovery remained busy: %w", busy)}
 		}
 
 		value, err := run()
@@ -41,6 +43,8 @@ func retryRecoveryContention[T any](ctx context.Context, retryJournal bool, run 
 		if code != labruntime.CodeLabBusy && (!retryJournal || code != codeReservationBusy) {
 			return result, err
 		}
+
+		busy = err
 
 		if deadline.IsZero() {
 			deadline = time.Now().Add(recoveryBusyWait)
