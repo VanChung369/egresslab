@@ -3,6 +3,7 @@ package socks5
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -96,7 +98,7 @@ func traceEvents(t *testing.T, b *traceBuffer, client *net.TCPConn) []string {
 	}
 
 	for _, event := range events[end+1:] {
-		if event != "target-close-return" && event != "runtime-stream-ended" {
+		if event != "target-close-return" && event != "target-done" {
 			t.Fatalf("events %v: %s after relay-return", events, event)
 		}
 	}
@@ -163,7 +165,7 @@ func TestCloseTraceSilentDestinationAfterClientFin(t *testing.T) {
 		"target-closewrite-return", "relay-return")
 	requireOrder(t, events, "download-idle-timeout", "target-close-start", "target-close-return")
 	requireOrder(t, events, "download-idle-timeout", "relay-return")
-	requireAbsent(t, events, "destination-fin", "client-closewrite-return", "target-closewrite-error")
+	requireAbsent(t, events, "target-read-eof", "client-closewrite-return", "target-closewrite-error")
 }
 
 func TestCloseTraceDestinationFinishes(t *testing.T) {
@@ -195,8 +197,52 @@ func TestCloseTraceDestinationFinishes(t *testing.T) {
 
 	events := traceEvents(t, b, c)
 	requireOrder(t, events, "client-fin", "target-closewrite-start", "target-closewrite-return")
-	requireOrder(t, events, "destination-fin", "client-closewrite-return", "relay-return")
-	requireAbsent(t, events, "download-idle-timeout", "target-close-start", "target-closewrite-error")
+	requireOrder(t, events, "target-read-eof", "client-closewrite-return", "relay-return")
+	requireAbsent(t, events, "download-idle-timeout", "target-close-start", "target-closewrite-error",
+		"target-fin-frame")
+}
+
+// finFrameStream reads like a runtime stream whose EOF came with the helper's FIN frame.
+type finFrameStream struct {
+	tcpStream
+	fin *atomic.Bool
+}
+
+func (s finFrameStream) Read(p []byte) (int, error) {
+	n, err := s.tcpStream.Read(p)
+	if errors.Is(err, io.EOF) {
+		s.fin.Store(true)
+	}
+
+	return n, err
+}
+
+func (s finFrameStream) ReadEndedByFin() bool { return s.fin.Load() }
+
+func TestCloseTraceFinFrame(t *testing.T) {
+	b := traceTo(t, "1")
+	echo := echoServer(t)
+
+	c, done := connectThrough(t, func(context.Context, netip.AddrPort) (Stream, error) {
+		conn, err := net.Dial("tcp4", echo)
+		if err != nil {
+			return nil, err
+		}
+
+		return finFrameStream{tcpStream{conn.(*net.TCPConn)}, &atomic.Bool{}}, nil
+	})
+
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.ReadAll(c); err != nil {
+		t.Fatal(err)
+	}
+
+	waitRelay(t, done)
+
+	requireOrder(t, traceEvents(t, b, c), "target-fin-frame", "target-read-eof", "client-closewrite-return")
 }
 
 func TestCloseTraceBlockedFin(t *testing.T) {
@@ -248,8 +294,8 @@ func TestCloseTraceStreamEndedInRuntime(t *testing.T) {
 	waitRelay(t, done)
 
 	events := traceEvents(t, b, c)
-	requireOrder(t, events, "relay-start", "runtime-stream-ended", "relay-return")
-	requireAbsent(t, events, "client-fin", "destination-fin", "download-idle-timeout")
+	requireOrder(t, events, "relay-start", "target-done", "relay-return")
+	requireAbsent(t, events, "client-fin", "target-read-eof", "download-idle-timeout")
 }
 
 func TestCloseTraceOff(t *testing.T) {

@@ -44,6 +44,7 @@ def fake_process(proc, pid, executable, name="egresslab-help", fds=3, **stat):
     return path
 
 
+@unittest.skipUnless(os.name == "posix", "the collector runs in the Linux guest; its fixtures need symlinks and geteuid")
 class CollectorTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -328,7 +329,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(summary["workers"]["probe"], {"samples_seen": 2, "processes": 1, "longest_run_samples": 2})
         self.assertEqual(summary["counts"]["helpers"], {"min": 1, "max": 1})
         self.assertIn("probe workers: seen in 2 of 4 samples", output)
-        self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
+
+        # Windows has no POSIX mode bits; the run directory is private by its user profile's ACL.
+        if os.name == "posix":
+            self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
 
     def test_a_replaced_endpoint_fails(self):
         starts = iter(["one", "one", "two"])

@@ -65,10 +65,7 @@ func newTunnelFixture(t *testing.T) *tunnelFixture {
 		t.Fatal(err)
 	}
 
-	v, err := helperauth.NewVerifier(public, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := testVerifier(t, public, id)
 
 	mintAt := func(intent helperauth.Intent, issuedAt time.Time) Request {
 		t.Helper()

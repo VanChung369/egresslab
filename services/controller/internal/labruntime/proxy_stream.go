@@ -60,6 +60,7 @@ type ProxyStream struct {
 
 	pending []byte // the rest of the current data frame
 	readEnd bool
+	finRead bool // Read ended at the helper's FIN frame, not at a broken pipe or a bad frame
 	done    chan struct{}
 	endOnce sync.Once
 	exited  chan struct{} // closed once the process has been reaped
@@ -239,7 +240,7 @@ func (s *ProxyStream) Read(p []byte) (int, error) {
 			}
 
 		case header[0] == streamFrameFin && size == 0:
-			s.readEnd = true
+			s.readEnd, s.finRead = true, true
 
 			// Nothing but END or the end of stdout may follow; either still ends the stream.
 			go s.watchEnd()
@@ -270,7 +271,12 @@ func (s *ProxyStream) watchEnd() {
 	s.end()
 }
 
-// Done is closed once the stream has ended in the runtime (an END frame, a broken pipe or Close); a
+// ReadEndedByFin reports whether Read returned io.EOF because the helper sent its FIN frame (the
+// destination finished, as the helper saw it), rather than a broken or closed pipe or a bad frame.
+// For the goroutine that calls Read.
+func (s *ProxyStream) ReadEndedByFin() bool { return s.finRead }
+
+// Done is closed once the stream has ended (an END frame, a broken pipe, or this side's Close); a
 // FIN alone does not close it.
 func (s *ProxyStream) Done() <-chan struct{} { return s.done }
 

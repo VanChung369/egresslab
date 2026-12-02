@@ -39,10 +39,7 @@ func TestHelperInfoAndEpochBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		v, err := helperauth.NewVerifier(public, id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		v := testVerifier(t, public, id)
 
 		socket := serveAuthorizedTest(t, v)
 

@@ -271,7 +271,8 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 		go func() {
 			select {
 			case <-ender.Done():
-				trace("runtime-stream-ended")
+				// Also this side's own Close, so not proof that the runtime ended it.
+				trace("target-done")
 				_ = client.Close()
 				_ = target.Close()
 			case <-finished:
@@ -362,12 +363,19 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 				if !downloaded.Load() {
 					lastDownload.Store(int64(elapsed()))
 
+					armed := false
+
 					idleMu.Lock()
 					if !idleStopped {
 						idle = time.AfterFunc(downloadIdleAfterFin, idleCheck)
-						trace("download-idle-timer-armed")
+						armed = true
 					}
 					idleMu.Unlock()
+
+					// Outside idleMu: a blocked trace must not hold the timer's cleanup.
+					if armed {
+						trace("download-idle-timer-armed")
+					}
 				}
 
 				trace("target-closewrite-start")
@@ -409,7 +417,13 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 			}
 
 			if errors.Is(err, io.EOF) {
-				trace("destination-fin")
+				// EOF also comes from a closed pipe or a bad frame; only the FIN frame says the
+				// destination finished.
+				if fin, ok := target.(interface{ ReadEndedByFin() bool }); ok && fin.ReadEndedByFin() {
+					trace("target-fin-frame")
+				}
+
+				trace("target-read-eof")
 				break
 			}
 

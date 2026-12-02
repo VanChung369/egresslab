@@ -367,7 +367,13 @@ type Verifier struct {
 }
 
 func NewVerifier(public ed25519.PublicKey, helperID string) (*Verifier, error) {
-	if len(public) != ed25519.PublicKeySize || !helperPattern.MatchString(helperID) {
+	return NewVerifierWithClock(public, helperID, time.Now)
+}
+
+// NewVerifierWithClock is NewVerifier reading the time from now. Tests in VMs whose wall clock steps
+// pass one that never goes back; the helper uses NewVerifier.
+func NewVerifierWithClock(public ed25519.PublicKey, helperID string, now func() time.Time) (*Verifier, error) {
+	if len(public) != ed25519.PublicKeySize || !helperPattern.MatchString(helperID) || now == nil {
 		return nil, ErrInvalidCapability
 	}
 
@@ -375,7 +381,7 @@ func NewVerifier(public ed25519.PublicKey, helperID string) (*Verifier, error) {
 		key:      append(ed25519.PublicKey(nil), public...),
 		helperID: helperID,
 		used:     make(map[string]int64),
-		now:      time.Now,
+		now:      now,
 		logf:     logDetached,
 	}, nil
 }

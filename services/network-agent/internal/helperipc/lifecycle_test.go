@@ -58,6 +58,21 @@ func (f *fakeLifecycleBackend) Delete(context.Context, string) error {
 	return f.deleteErr
 }
 
+// testVerifier reads wall time off the monotonic clock, so a VM whose wall clock steps back (WSL2,
+// Lima) cannot pause authorization in the middle of a test.
+func testVerifier(t *testing.T, public ed25519.PublicKey, helperID string) *helperauth.Verifier {
+	t.Helper()
+
+	base := time.Now()
+
+	v, err := helperauth.NewVerifierWithClock(public, helperID, func() time.Time { return base.Add(time.Since(base)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return v
+}
+
 func lifecycleSigner(t *testing.T) (*helperauth.Verifier, func(string) Request) {
 	t.Helper()
 
@@ -71,10 +86,7 @@ func lifecycleSigner(t *testing.T) (*helperauth.Verifier, func(string) Request) 
 		t.Fatal(err)
 	}
 
-	v, err := helperauth.NewVerifier(public, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := testVerifier(t, public, id)
 
 	mint := func(profileID string) Request {
 		t.Helper()

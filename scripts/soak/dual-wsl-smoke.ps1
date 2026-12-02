@@ -184,7 +184,9 @@ try {
         }
     }
 
-    $results | Export-Csv -Path $OutFile -NoTypeInformation
+    # Receive-Job adds PSComputerName, RunspaceId and PSShowComputerName to every row.
+    $results | Select-Object Profile, Round, Source, Result, Started, Ended, Seconds, CurlExit |
+        Export-Csv -Path $OutFile -NoTypeInformation
     Write-Host "Results: $OutFile"
 
     $results | Group-Object Profile, Result | Select-Object Name, Count | Format-Table

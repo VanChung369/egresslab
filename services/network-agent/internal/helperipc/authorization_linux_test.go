@@ -38,10 +38,7 @@ func authorizedServer(t *testing.T) (string, func(helperauth.Intent) helperauth.
 		t.Fatal(err)
 	}
 
-	verifier, err := helperauth.NewVerifier(public, testHelperID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verifier := testVerifier(t, public, testHelperID)
 
 	socket := serveAuthorizedTest(t, verifier)
 

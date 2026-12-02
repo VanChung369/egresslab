@@ -2226,6 +2226,49 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Tests on Windows and WSL2 at `91a958b` (2026-12-02)
+
+The automated suites on the Windows host and its WSL2 guest at the merge of Step 46D.6A, then the first real dual-tunnel run on Windows (Step 45B.2's procedure), with the user's approval.
+
+- **Windows, automated:**
+  - Go: `go test ./...` and `go vet` for both modules passed (also `GOOS=linux` vet for the controller).
+  - Python soak tests: 7 of 96 failed at first, all in `test_resource_benchmark.py`:
+    - six `CollectorTest` cases build a fake `/proc` with `os.symlink`, which Windows refuses without a privilege (WinError 1314), or patch `os.geteuid`, which Windows lacks;
+    - `test_writes_samples_and_summary` checked the run directory's POSIX mode 0700, which Windows does not have.
+  - **Fixed in the tests only.** `CollectorTest` is skipped where `os.name` is not POSIX: its collector runs in the Linux guest. The mode is checked on POSIX only. Now 96 run, 9 skipped on Windows; 96 run, none skipped, in WSL.
+- **WSL2 (`-race`, as `awwh9`):**
+  - The controller passed.
+  - network-agent failed once: `TestMultiProxyGlobalStreamLimit` refused a stream with `AUTHORIZATION_DENIED`.
+    - The guest's journal has a clock change at 19:15:24.005, the second of the refusal.
+    - Clock steps recorded during the real run below went both ways, 3 back (−1.2 to −1.3 s) and 8 forward (+1.3 to +1.9 s) in 4 minutes. A step back pauses the helper's verifier ("helper clock behind the latest time seen"), and that refuses every capability, a stream's included.
+  - **Fixed in the tests:**
+    - `helperauth.NewVerifierWithClock` (the helper still uses `NewVerifier`);
+    - `helperipc`'s four test verifiers now read wall time off the monotonic clock (`testVerifier`), as the agent's concurrent probe fixture already did;
+    - with it, `-race` passed: `helperauth` and `helperipc` ×3, and `TestMultiProxyGlobalStreamLimit` with the identity and authorization tests ×30;
+    - `TestNewVerifierWithClock` checks that the given clock decides, and that a nil clock is refused.
+  - Test mints still read the real clock, so a forward step of more than `MaxIssueSkew` (4 s) between a mint and its check could still refuse.
+- **Real dual-tunnel run** (`dual-run.ps1` in the session's scratch directory; output in `%LOCALAPPDATA%\EgressLab\soak\dual-20261202-1953-91a958b`):
+  - **Install:** the runtime at `91a958b` (helper `721fba4b`) was installed in WSL with the helper stopped. The earlier set (helper `8874ad82`) is kept in `/root/egresslab-bin-backup-8874ad82`.
+  - **Configs:** the user's two keys, `wg-CA-FREE-29.conf` and `wg-JP-FREE-20.conf`, each piped straight into `import.conf` and staged, both `vpn_lab_compatible: true`. The user confirmed the Mac's helper was stopped first, since the same keys had served the Lima runs.
+    - Profile A, `profile_156714f52695b619` (CA-FREE-29), was staged again: its earlier key had been deleted.
+    - Profile B, `profile_0a460f619242a0dd` ("WireGuard JP-FREE-20"), was created through the controller API, with two endpoints on 1080 and 1081.
+  - **Helper:** started with `-experimental-tunnel-slots 2`, and logged "maximum 2 tunnels".
+  - **Provisioning:** A, then B: create, connect, probe, reserve. Each first probe answered `EVIDENCE_UNAVAILABLE`, and the second, about 8 s later, passed. No `LAB_BUSY`, uncertainty or collision.
+  - **During the run:** two lab namespaces, two `egresslab` tables, and both labs `tunnel_configured`.
+  - **Smoke** (`dual-wsl-smoke.ps1 -Rounds 20`, endpoints without `-recover`): `PASS: dual-tunnel public IP validation`.
+    - A matched 20 of 20 and B 20 of 20, the requests overlapped, and both holds stayed unchanged.
+    - Median 2.4 s (A) and 1.2 s (B); at most 10.9 s and 7.5 s; 9 and 6 requests over 5 s.
+    - The helper log has 17 monitor lines, and no fault or busy line.
+  - **Teardown:**
+    - both releases answered `generation_retired: true`;
+    - both labs were deleted on the first attempt;
+    - both endpoints were deleted, and the helper was stopped;
+    - 0 holds; no namespace, table, `import.conf` or `/dev/shm` entry; precheck clean.
+    - The authority was unchanged, and the journal grew from 35,326 to 38,676 bytes.
+    - Profile B and both stages remain.
+  - **Fixed from the run:** `dual-wsl-smoke.ps1` wrote `Receive-Job`'s `PSComputerName`, `RunspaceId` and `PSShowComputerName` into every CSV row; it now selects its own columns.
+  - It was the first execution of `dual-wsl-smoke.ps1`. Its parse had been checked first, against no hold ("Expected exactly one reservation… found 0").
+
 ### Stream close diagnostics (Step 46D.6A, 2026-12-02)
 
 **Result:**
@@ -2244,10 +2287,21 @@ Tests:
   - **Events:**
     - `relay-start` and `relay-return`;
     - `client-fin`, then `download-idle-timer-armed`, `target-closewrite-start` and `target-closewrite-return` (or `-error`);
-    - `destination-fin` and `client-closewrite-return`;
+    - `target-fin-frame` (the helper's FIN frame), `target-read-eof` and `client-closewrite-return`; until the review below these two were one event, `destination-fin`;
     - `download-idle-timeout`, `target-close-start` and `target-close-return`;
-    - added beyond the guide: `runtime-stream-ended`, the helper ending the stream.
-  - Events after `relay-return` are side effects of the close. So is a `destination-fin` right after `target-close-start`, which is the closed stream's end of file, not the destination's FIN.
+    - added beyond the guide: `target-done` (named `runtime-stream-ended` until the review below).
+  - Events after `relay-return` are side effects of the close. So is a `target-read-eof` right after `target-close-start`, which is the closed stream's end of file, not the destination's FIN.
+- **Changed after the review of this step (2026-12-02), all confirmed in the code:**
+  - **`destination-fin` → `target-read-eof`.** `ProxyStream.Read` returns `io.EOF` for the helper's FIN frame, but also for a closed or broken pipe (this side's own `Close` included), a cut data frame and a bad frame.
+    - `ProxyStream.ReadEndedByFin` now tells the FIN frame apart.
+    - The relay writes `target-fin-frame` just before `target-read-eof` when it was one.
+  - **`runtime-stream-ended` → `target-done`.** `ProxyStream.Close` closes `Done()` itself, so the event also follows this side's own close (an idle timeout, say). It is not proof that the helper ended the stream or returned its capacity.
+  - **Lock:** `download-idle-timer-armed` is written after `idleMu` is released, so a blocked stderr cannot hold the timer's cleanup.
+  - **Trace writes are still synchronous.** Keep tracing for diagnosis, not routine use.
+  - **Tests:**
+    - `TestCloseTraceFinFrame`, and the renamed events in the other trace tests;
+    - `ReadEndedByFin` true after the FIN frame and false after END in the transport tests.
+  - **Mutations: 5 of 5 caught** (the FIN-frame trace removed or inverted, the flag never set or always true, the old event name). The lock move has no test, since only timing would show it.
   - `close_trace_test.go` checks each path's order: a silent destination, a destination that finishes, a blocked FIN, and an end in the runtime. It also checks that nothing is written when tracing is off, and that the pid and port are right with no address in the output.
 - **`dual-tunnel-load.py`:**
   - **New per-row fields:** `local_port` (matches the trace's `port`), `http_version`, and `started_utc`/`ended_utc` (matched against the trace's `at`). Neither the port nor the version changes a row's result.
@@ -3182,7 +3236,9 @@ This is the first real run of the multi-profile path: two profiles, two VPN conf
     - `remote_ip`/`remote_port` are the proxy's;
     - the body and the write-out line come apart as the script parses them.
   - **Not executed:** PowerShell is not installed here.
-- **Results on Windows:** not measured yet. The expected outcome is 20 of 20 matches per profile, and it is a target, not a result.
+- **Results on Windows (2026-12-02, at `91a958b`):** passed. See "Tests on Windows and WSL2 at `91a958b`".
+  - A matched 20 of 20 and B 20 of 20, and the requests overlapped.
+  - Median 2.4 s (A) and 1.2 s (B), at most 10.9 s and 7.5 s.
 - **`scripts/soak/dual-tunnel-smoke.py`** has the same checks, using only the Python standard library and the system's curl, so one script serves macOS, Linux and Windows.
   - Arguments: `--controller`, `--profile-a/-b`, `--endpoint-a/-b`, `--rounds`.
   - Added for testing: `--gap`, `--timeout`, `--source` and `--out`.

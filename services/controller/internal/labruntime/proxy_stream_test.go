@@ -210,6 +210,10 @@ func TestProxyStreamTransportEnd(t *testing.T) {
 		t.Fatalf("END not read as EOF: %d %v", n, err)
 	}
 
+	if stream.ReadEndedByFin() {
+		t.Fatal("END read as the destination's FIN")
+	}
+
 	select {
 	case <-stream.Done():
 	case <-time.After(5 * time.Second):
@@ -279,8 +283,8 @@ func TestProxyStreamTransportEndAfterFin(t *testing.T) {
 			}
 			defer stream.Close()
 
-			if n, err := stream.Read(make([]byte, 1)); n != 0 || err != io.EOF {
-				t.Fatalf("FIN not read as EOF: %d %v", n, err)
+			if n, err := stream.Read(make([]byte, 1)); n != 0 || err != io.EOF || !stream.ReadEndedByFin() {
+				t.Fatalf("FIN not read as the destination's EOF: %d %v", n, err)
 			}
 
 			select {

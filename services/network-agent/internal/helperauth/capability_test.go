@@ -490,3 +490,41 @@ func nonceHex(i int) string {
 
 	return string(b)
 }
+
+func TestNewVerifierWithClock(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewVerifierWithClock(public, testHelper, nil); !errors.Is(err, ErrInvalidCapability) {
+		t.Fatalf("nil clock: %v", err)
+	}
+
+	issued := time.Unix(1795500000, 0)
+	claims, err := NewClaims(probeIntent(), testHelper, issued)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := Mint(private, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The given clock decides, not the wall clock.
+	at := issued.Add(time.Second)
+	v, err := NewVerifierWithClock(public, testHelper, func() time.Time { return at })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := v.Check(token, probeIntent()); err != nil {
+		t.Fatalf("valid by the given clock: %v", err)
+	}
+
+	at = issued.Add(MaxTTL)
+	if err := v.Check(token, probeIntent()); !errors.Is(err, ErrInvalidCapability) {
+		t.Fatalf("expired by the given clock: %v", err)
+	}
+}
