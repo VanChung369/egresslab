@@ -2226,6 +2226,40 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-tunnel proxy through the IPC server with fake tunnels (Step 46C.2C, 2026-12-02)
+
+Four and eight profiles relay real TCP through one IPC server, each to a local echo server of its own. The tunnels stay fake; nothing reaches the Internet. No production code changed.
+
+- **`newScalableProxyFixture`** (`multi_tunnel_proxy_linux_test.go`): `newScalableAdmittedProfiles` with fresh monitor health. Each profile has its own namespace and destination (93.184.216.34, port 8443 upwards, never dialed) routed to its own echo server. The dialer refuses any other pair as a cross-profile dial.
+  - `openBatch` opens streams at once and fails only after every attempt has answered, so nothing is left open.
+  - `requireCapacity` and `requireRefused` check the capacity per profile and a refusal's code.
+- **`TestScalableProxyFairnessAndRelease`** (4 and 8):
+  - the first profile opens its share and the whole burst pool (20 with four tunnels, 18 with eight), and one more answers `LAB_BUSY` without its capability consumed;
+  - every other profile opens its reserved share (4 or 2) beside it: 32 streams, each echoing through its own profile's plane;
+  - with every slot taken, another stream answers `LAB_BUSY`, and an unsigned one `AUTHORIZATION_DENIED`, with the capacity unchanged;
+  - the first profile is released through the IPC server while every general connection is taken. Its streams close, its capacity drops to zero and its generation alone is retired. Every other plane and stream carries on;
+  - the capability refused earlier then opens a stream, and once every stream is closed the capacity drains to zero.
+- **`TestScalableProxyMonitorFault`** (4 and 8): one stream per profile. Between the victim's traffic windows its monitor check fails. Its stream closes, its plane ends, and only its generation is retired; every other stream still echoes, and the helper is not blocked. Each case takes about 6 s, waiting for the keeper's 6 s hold to end.
+- **Mutations: 7 of 7 caught** (production code, in `egresslab`):
+  - shares computed as for two tunnels;
+  - the burst pool unchecked;
+  - every stream charged to one profile;
+  - a release dropping every profile's authorization;
+  - control requests only from the general pool;
+  - a stream's capacity never given back;
+  - a monitor fault closing every plane.
+- **Runs:**
+  - macOS:
+    - `go vet` for macOS, Linux and Windows;
+    - `go test -race ./...`;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - `^TestScalableProxy` 10 runs under `-race`;
+    - `TestScalable|TestMultiProxy|TestConnectionSlots|TestServe` 5 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+
 ### Concurrent monitor and fault isolation with fake tunnels (Step 46C.2B, 2026-12-02)
 
 The egress monitor's scheduler already ran one check per profile, up to the slot limit; its concurrency tests used two profiles. These tests run four and eight. No production code changed.
