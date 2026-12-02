@@ -204,7 +204,15 @@ def main():
         "--interval", type=int, default=10
     )
     parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--stop-file",
+        type=Path,
+        help="Finish sampling when this file appears",
+    )
     args = parser.parse_args()
+
+    if args.stop_file and args.stop_file.exists():
+        parser.error("Stop file already exists")
 
     if not 1 <= len(args.endpoint_pid) <= 2:
         parser.error("Expected one or two endpoint PIDs")
@@ -230,6 +238,7 @@ def main():
     collector = COLLECTOR.read_text()
     labels = {pid: f"controller-{chr(ord('a') + i)}" for i, pid in enumerate(args.endpoint_pid)}
     identities = {}
+    helper_identity = None
     tracker = CpuTracker()
     sightings = {}
     process_rows = []
@@ -266,6 +275,37 @@ def main():
 
             runtime = read_runtime(args.lima_instance, collector)
 
+            helpers = [
+                process
+                for process in runtime["processes"]
+                if process["component"] == "helper"
+            ]
+
+            if len(helpers) != 1:
+                raise BenchmarkFailure("Expected exactly one helper")
+
+            helper = helpers[0]
+            current_identity = (
+                runtime["boot_id"],
+                helper["pid"],
+                helper["identity"],
+            )
+
+            if helper_identity is None:
+                helper_identity = current_identity
+            elif helper_identity != current_identity:
+                raise BenchmarkFailure(
+                    "Helper restarted during benchmark"
+                )
+
+            if (
+                runtime["namespaces"] != len(labels)
+                or runtime["underlay_tables"] != len(labels)
+            ):
+                raise BenchmarkFailure(
+                    "Runtime topology changed"
+                )
+
             for process in runtime["processes"]:
                 batch.append(("runtime", process, tracker.percent("runtime", process, runtime["clock"])))
 
@@ -285,11 +325,14 @@ def main():
             pf.flush()
             rf.flush()
 
-            helper = [process for side, process, _ in batch if process["component"] == "helper"]
-            helper_text = f"; helper {mib(helper[0]['rss_bytes'])}, {helper[0]['fds']} fds" if len(helper) == 1 else ""
             print(f"  sample {n + 1:3d}/{samples} at {elapsed:6.1f} s: " +
-                  ", ".join(f"{k} {v}" for k, v in counts.items()) + helper_text, flush=True)
+                  ", ".join(f"{k} {v}" for k, v in counts.items()) +
+                  f"; helper {mib(helper['rss_bytes'])}, {helper['fds']} fds", flush=True)
 
+            if args.stop_file and args.stop_file.exists():
+                break
+
+    samples = len(resource_rows)
     components, ranges = summarize(process_rows, resource_rows)
     workers = worker_runs(sightings)
 
@@ -299,7 +342,18 @@ def main():
         "duration": args.duration,
         "interval": args.interval,
         "samples": samples,
+        "actual_duration": resource_rows[-1]["elapsed"],
+        "stopped_by": (
+            "stop-file"
+            if args.stop_file and args.stop_file.exists()
+            else "duration"
+        ),
         "endpoints": len(labels),
+        "session_identity": {
+            "instance": args.lima_instance,
+            "helper": list(helper_identity),
+            "controllers": identities,
+        },
         "components": components,
         "counts": ranges,
         "workers": workers,

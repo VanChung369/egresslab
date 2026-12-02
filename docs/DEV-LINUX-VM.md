@@ -2226,6 +2226,129 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Resource and performance validation (Steps 46D.2–46D.5, 2026-12-02): not passed
+
+The four steps were implemented together, with no production change and no extra VPN.
+
+**Not passed:**
+- The churn got 626 of 640, short of the strict 640.
+- Layout 24:8 lost 11 of 96, because of Cloudflare's limit per address.
+
+Everything else passed: layouts up to 16:16, the fake 4- and 8-tunnel churn, and the phase comparison.
+
+- **`scripts/soak/dual-tunnel-load.py` (46D.2, 46D.3):** concurrent HTTPS downloads through two prepared tunnels' endpoints.
+  - **Flags:**
+    - `--layout A:B`: clients per round. Each profile takes 1–24 and both together at most 32, the helper's two-slot shares, so 25:1 and 16:17 are refused.
+    - `--bytes`, `--rate-kib` (0 = unlimited), `--rounds`, `--gap`, `--timeout`.
+  - **Each client** is one curl process with its own HTTPS connection, and gets the proxy credentials on stdin. Its result is `ok`, `incomplete` (200 but the wrong size), `unexpected-transport` (not the endpoint's own listener) or `failed`.
+  - **Timings:**
+    - `connect_s` is only the TCP connection to the local listener.
+    - `tls_ready_s` also covers SOCKS, the helper's admission and dial, and TLS.
+    - Also recorded: TTFB and total.
+  - **Per round:** the peak in flight, the peak established (from TLS ready to the end), and the aggregate throughput.
+  - **Checks:**
+    - before and after: the egress of both profiles against the address echo services, a few requests only;
+    - after every round and at the end: the reservations and ownership;
+    - at the end: the credentials.
+  - **Output:** `requests.csv` and `summary.json`, with no credentials, URL or address. The summary is written even when a round fails.
+- **`resource-snapshot-linux.py`** adds the boot ID.
+- **`resource-benchmark.py`:**
+  - it requires exactly one helper, with the same boot, PID and start time, and namespaces and underlay tables equal to the number of endpoints, in every sample;
+  - `--stop-file` ends the sampling;
+  - the summary adds `actual_duration`, `stopped_by` and `session_identity`.
+- **`scripts/soak/compare-resource-phases.py` (46D.4):**
+  - **Fails** unless the idle, active and drain phases came from the same session, or if a proxy worker is in the drain's last six samples.
+  - **Investigate:** descriptors or threads above the idle tail are listed for investigation, not failed. Memory is reported but not judged.
+- **Go (46D.5):**
+  - `proxy_capacity_bench_test.go`: `BenchmarkProxyCapacityScalable` for 1/2/4/8 slots;
+  - `multi_tunnel_bench_linux_test.go`: `TestScalableProxyChurn`. For 4 and 8 fake tunnels, it runs 10 rounds of 32 streams with 64 KiB echoed each, while the egress monitor runs. After every round, the capacity must be 0, every plane drained, and authorization still allowed.
+- **Checks:**
+  - **Python:** the guide's `python3 -m unittest discover -s scripts/soak -p 'test_*.py'`, 92 tests, passed on macOS.
+    - Covered: `parse_layout` (25:1 and 16:17 refused), `parse_download` (wrong transport, missing bytes), `percentile`, a helper restarted between two samples, and a changed identity between the three phases.
+    - 38 mutations of the new and changed scripts, each failed a test; Step 46D.1's 33 still do.
+  - **Go on macOS:** gofmt and vet for Linux, macOS and Windows; `go test -race ./...` passed.
+  - **Go in Lima:**
+    - `TestScalableProxyChurn` with `-race -count=10` passed;
+    - `-count=5 -v`: 320 streams per configuration in about 0.35 s. Opening 32 took a median of 5–6 ms (at most 30 ms), echoing about 2 ms, and draining about 22 ms;
+    - `BenchmarkProxyCapacityScalable`: 168–189 ns/op (one run 249) and 64 B/op (2 allocations) for every slot count, 0% refused. With 2 CPUs and 8× parallelism there are only 16 goroutines, which never exceed a share; on the Mac (8 CPUs) 2–35% were refused.
+    - **CPU profiles of the churn** (`-count=5`, then `-count=10`):
+      - Ed25519 verification: 31% and 23% of the samples. In the second profile, `Check` took 13.5% and the consumption 14.1%, each including its other checks.
+      - The intent's regexp validation: 13–16%.
+      - The relay (`io.Copy`): 8–11%.
+      - The profiles share out the whole test, including the fixture's own signing (about 7%), so they give no time per verification.
+- **Real run (macOS with Lima):**
+  - **Setup:**
+    - build `2404f88`, with the helper at `-experimental-tunnel-slots 2`;
+    - P3 (CA-FREE-29) and P4 (JP-FREE-20), both endpoints without `-recover`.
+  - **Download URL:** `https://speed.cloudflare.com/__down?bytes=262144` and `?bytes=65536`. This was the user's choice: Cloudflare's public speed test, not a server of their own.
+  - **Preflight:** one 1:1 round, which passed. So one stream per tunnel went through before the idle phase; the untouched idle baseline is Step 46D.1's.
+  - **Phases, in one session:**
+    - idle 300 s;
+    - active 960 s, ended by the stop file;
+    - drain 300 s.
+    - The helper and both endpoints were never restarted, the topology never changed, and the helper logged no fault.
+
+    | Layout (A:B) | OK | A TLS ready p50/p95 (s) | B TLS ready p50/p95 (s) | A total p50/p95 (s) | B total p50/p95 (s) | Peak established | Mbps per round |
+    |---|---|---|---|---|---|---|---|
+    | 1:1 | 6/6 | 2.42 / 10.23 | 0.50 / 1.12 | 7.75 / 12.00 | 7.77 / 7.77 | 2 | 0.54, 0.35, 0.54 |
+    | 4:4 | 24/24 | 1.28 / 9.54 | 0.68 / 0.76 | 7.72 / 12.01 | 7.64 / 7.80 | 8 | 2.15, 1.39, 2.09 |
+    | 8:8 | 48/48 | 8.32 / 11.03 | 0.88 / 8.76 | 9.73 / 12.53 | 7.73 / 9.27 | 8 | 2.62, 3.59, 2.93 |
+    | 12:12 | 72/72 | 3.02 / 13.17 | 1.11 / 4.87 | 7.70 / 14.68 | 7.64 / 7.76 | 24 | 3.23, 6.25, 6.43 |
+    | 16:16 | 96/96 | 2.10 / 2.76 | 8.80 / 10.32 | 7.63 / 7.91 | 9.33 / 10.81 | 32 | 6.11, 8.25, 5.84 |
+    | 24:8 | 85/96 | 4.66 / 10.12 | 1.42 / 2.26 | 7.66 / 11.60 | 7.66 / 7.84 | 32 | 6.79, 8.32, 3.50 |
+    | churn 16:16 | 626/640 | 3.79 / 11.55 | 2.39 / 10.18 | 5.36 / 14.48 | 2.78 / 10.55 | 20 | 0.79–2.88 |
+
+  - **Layouts:** 256 KiB each at 32 KiB/s, 3 rounds. **Churn:** 64 KiB unlimited, 20 rounds, 1 s apart.
+  - **Egress and transport:** before and after every run, both profiles' egress matched. No download used another listener, and the reservations and ownership were unchanged after every round.
+  - **24:8 failed:** 11 of A's 72 downloads failed, 6 and then 5 of 24 in two rounds. The helper's dial got `DESTINATION_UNREACHABLE` at the worker's 4 s timeout; the endpoint answered `RUNTIME_UNAVAILABLE`. This matches 2026-11-30's finding, a limit at Cloudflare on 24 connections at once from one address.
+    - The guide runs the churn only if every layout passes. The user decided to run it anyway.
+  - **Churn: 626 of 640, so no strict pass.**
+    - 12 streams were refused with `LAB_BUSY` at admission (8 on A, 4 on B).
+    - 2 failed their dial (`DESTINATION_UNREACHABLE`).
+    - **Streams left open:** 7 of the completed streams did not end when their download did. They had all their bytes, and the helper ended them 64–69 s later as "client gone".
+      - Every round with a refusal (2, 4, 11–14, 20) was while such streams were still open.
+      - Each round asks for the full 32, so one stream left over can make a new one too many.
+      - Why their close took about a minute is not determined; see NEXT_MILESTONES.
+  - **Helper's log against the clients:**
+    - **Layouts:** 331 streams of at least 256 KiB ended, the same as the 331 downloads that succeeded.
+    - **Churn:** 619 streams ended "closed by both sides" with at least 64 KiB, plus the 7 above, for 626, the same as the downloads that succeeded.
+  - **Resources (from `compare-resource-phases.py`, which passed):**
+
+    | Component | Idle tail | Active peak | Drain tail |
+    |---|---|---|---|
+    | Helper | 11.7 MiB, 8 fds, 9 threads | 13.0 MiB, 200 fds, 11 threads | 12.2 MiB, 8 fds, 11 threads |
+    | Endpoint A | 7.9 MiB, 7 fds, 13 threads | 23.2 MiB, 79 fds, 36 threads | 12.4 MiB, 7 fds, 36 threads |
+    | Endpoint B | 7.7 MiB, 7 fds, 13 threads | 21.7 MiB, 83 fds, 29 threads | 7.2 MiB, 7 fds, 29 threads |
+
+    - CPU while active: helper mean 1.9% (maximum 6.1%), endpoints about 1.1–1.3% (maximum 6.4%).
+    - Proxy workers: up to 16 at once while active, none in the drain. Each stream also had its own `egresslab-helperctl` in the runtime (558 seen).
+    - **Investigate:** the threads stayed at their peak. Go keeps the OS threads it has created; watch whether the count grows across repeated runs.
+  - **Limits of the numbers:**
+    - a 10 s sample misses most churn rounds;
+    - 8:8 peaked at 8 established, so its 16 streams were never all established at once;
+    - the Mac side covers only the two endpoint processes, not the per-stream `limactl` and ssh processes;
+    - "no proxy worker at the end of the drain" holds trivially, because the worker exits once it has dialed. The helper's descriptors returning to 8 is the drain's real measure.
+  - **Teardown:**
+    - endpoints stopped;
+    - both releases returned `generation_retired: true`;
+    - both labs deleted on the first attempt;
+    - 0 holds, then the helper was stopped.
+    - No namespace, `egresslab` table, `/dev/shm` entry or `import.conf` was left. P3's and P4's stages remain in the vault.
+- **Acceptance:**
+
+  | Criterion | Result |
+  |---|---|
+  | Two reservations unchanged | yes, after every round |
+  | Every requested layout measured | all 6 measured; 5 passed, **24:8 failed** (85 of 96) |
+  | No address mismatch | yes |
+  | No wrong listener | yes |
+  | Churn 640 of 640 (strict) | **no, 626** |
+  | No proxy worker at the end of the drain | yes (trivially, see above) |
+  | Fake 4 and 8 tunnels: 320 streams, capacity back to 0 | yes, 10 runs with `-race` and 5 without |
+  | Runtime restarts | 0 |
+  | CPU and memory baseline under load | recorded |
+  | Descriptor leak | none: back to idle; threads to watch |
+
 ### Resource benchmarking harness (Step 46D.1, 2026-12-02)
 
 Two scripts measure resource use apart from creating and managing tunnels. They add no dependency, open no VPN connection and change no capacity. Latency and throughput are Step 46D.2.

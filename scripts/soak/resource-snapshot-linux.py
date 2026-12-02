@@ -1,9 +1,9 @@
 """Print one JSON snapshot of EgressLab's processes and lab objects in this Linux runtime.
 
-Run as root in the runtime, for example through `sudo python3 -I -`. It reads only /proc (the stat
-file, the executable link and the descriptor directory of EgressLab's own binaries), /run/netns and
-the root namespace's nftables table list. It reads no command line, environment or key, enters no
-namespace, and prints counts rather than names or addresses.
+Run as root in the runtime, for example through `sudo python3 -I -`. It reads only /proc (the boot
+ID, and the stat file, the executable link and the descriptor directory of EgressLab's own
+binaries), /run/netns and the root namespace's nftables table list. It reads no command line,
+environment or key, enters no namespace, and prints counts rather than names or addresses.
 """
 
 import json
@@ -21,6 +21,7 @@ BINARIES = {
     "/usr/local/bin/egresslab-agent": "agent",
 }
 
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 LAB_NAMESPACE_PREFIX = "egresslab-lab-"
 UNDERLAY_TABLE_PREFIX = "table inet egresslab_ul_"
 DELETED = " (deleted)"
@@ -90,6 +91,7 @@ def snapshot():
                              check=True).stdout
 
     return {
+        "boot_id": BOOT_ID.read_text().strip(),
         "clock": time.monotonic(),
         "processes": read_processes(),
         "namespaces": count_lab_namespaces(),

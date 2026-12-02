@@ -123,21 +123,46 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
     - under a full pool, any client of that UID can reclaim another's handshake that takes longer than 500 ms. The Go clients write their request right after the dial, so none of theirs is expected to.
     - A guarantee needs a separate trust boundary or IPC endpoint for control requests.
   - **`LAB_BUSY` from a full pool.** A control request now gets it where a full pool used to close the connection. The controller's recovery already retries `LAB_BUSY` for up to 45 s as contention; it now does so for a full pool too. Every other operation reports it as a failure.
-  - **A stream's signature is verified twice** (`Check`, then the consumption), about 43 µs each on the Mac. To measure under load in Step 46D.
+  - **A stream's signature is verified twice** (`Check`, then the consumption), about 43 µs each on the Mac.
+    - Measured in Step 46D.5's CPU profiles of the fake churn in Lima.
+    - **Ed25519:** verification was 23–31% of the CPU samples in two profiles.
+    - **The two calls:** in the second profile (6,400 streams), `Check` was 13.5% and the consumption 14.1%, each including its other checks.
+    - **Also:**
+      - the intent's regexp validation (`validateIntent`): 13–16%;
+      - the relay (`io.Copy`): 8–11%.
+    - These shares include the test fixture's own signing (about 7%).
+    - Not changed.
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**
-  - resource use under load: the active and drain phases of `scripts/soak/resource-benchmark.py`, with latency and throughput (Step 46D.2).
-    - Step 46D.1 recorded only an idle baseline with two tunnels: helper 11.5–11.9 MiB, 8 descriptors, mean CPU 0.42%; no proxy worker; probe workers only during monitor checks.
-    - **Watch:** both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
+  - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, see below. Its refusals came while streams stayed open about a minute after their download.
+    - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
   - a release during downloads with the alpha.4 binaries;
   - four and eight real tunnels in one runtime (Steps 46C.4B and 46C.4C, with `scripts/soak/multi-tunnel-smoke.py`). One and two have run for real; four and eight only with fake tunnels. Eight waits until four meets the criteria.
     - **The first four-tunnel attempt (2026-12-02) did not pass,** before the smoke test. All four were reserved at different addresses. Then CA-29 and JP-25 (Proton Free) went silent from about when the third and fourth tunnels came up, and could not connect again while MX-17 and NL-126 were up. The cause is not determined. CA-29 brought up alone afterwards (one slot, about 7 minutes after the others stopped) also got no answer. So the other tunnels in the runtime are not what keeps it silent. A new key for the same CA-29 server then worked, together with a new JP-20 key: 20 of 20 each in `dual-tunnel-smoke.py`. So the old CA-29 key was no longer accepted. Why remains open; the account's limit on simultaneous connections is a likely trigger. The four configs come from one Proton Free account. See `docs/DEV-LINUX-VM.md`.
     - **Current limit (the user's decision, 2026-12-02):** with the Proton Free account now in use, real runs stay at two tunnels at the same time. Two have always worked; with four, keys stopped being accepted. Steps 46C.4B and 46C.4C wait for configs that allow four or eight connections, from a paid plan or from several accounts.
+- **Found in the Step 46D run (2026-12-02), not fixed:**
+  - **A few streams stay open about a minute after their download, and the churn's refusals line up with them.**
+    - In the churn, 7 of 626 completed streams did not end when curl had all its bytes. Each had its full 64 KiB (about 70.7 kB down). The helper ended them 64–69 s later as "client gone", not "closed by both sides".
+    - **Which rounds they spanned** (the helper logs whole seconds, so ±1 round):
+      - 2 from round 1 stayed into round 6;
+      - 1 from round 8 or 9 stayed into round 14;
+      - 3 from round 18 and 1 from round 19 stayed past the last round.
+    - **Refusals:**
+      - 12 of 640 streams got `LAB_BUSY` at admission (8 on A, 4 on B): 2 each in rounds 2 and 4, 1 each in rounds 11–14, and 4 in round 20.
+      - Each came while such streams were still open. No round without them had a refusal, though not every round with them had one.
+      - Every round asks for the full 32, and a stream's capacity is held until its handler returns. So a stream left over from an earlier round can make one of the 32 too many.
+      - Whether it does depends on how many of the round's own streams are still held when the last ones arrive. All 32 clients were in flight at once, but at most 20 had TLS ready at the same time.
+    - Why the close did not get through for about a minute (curl, the endpoint, the `limactl` bridge, or the helper's relay) is not determined. The rate-limited layouts had no such stream.
+    - 2 more failed their dial (`DESTINATION_UNREACHABLE`, rounds 16 and 19).
+  - **24 connections at once to `speed.cloudflare.com` through one VPN address fail in part.** In layout 24:8, 6 and then 5 of profile A's 24 dials failed with `DESTINATION_UNREACHABLE` at the worker's 4 s timeout. This is the same as 2026-11-30's finding, a limit at Cloudflare per address. Up to 16 per address passed.
+  - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. Not checked.
+  - **Threads do not return after the load.** Helper 9 → 11; endpoints 13 → 36 and 13 → 29. Descriptors did return: helper 8 → 200 → 8, endpoints 7 → about 80 → 7. Go keeps the OS threads it has created, so watch whether the count grows across repeated runs.
+  - **`egresslab-proxy-dial` exits once it has dialed,** so no proxy worker outlives the dial (up to 16 seen at once under load). "No proxy worker at the end of the drain" therefore says little; the helper's descriptors are the drain's measure. Each stream also has its own `egresslab-helperctl` in the runtime (558 seen while active).
 - **Found in the Step 46C.4B run (2026-12-02), not fixed:**
   - **Manual lifecycle commands answer `LAB_BUSY` while other tunnels are monitored.** With more than one tunnel slot, every exclusive lab operation (create, connect, disconnect, delete; `checkTopologyHealthLocked`) is refused with "another profile's monitor check must run first" while another profile's check is due or its health is close to running out. It was seen on `delete-lab`. `egresslab-controller-lab` does not retry, so with several tunnels an operator has to repeat the command; a second command about 20 s later went through at once.
   - **A firewall read-back that timed out is reported as drift.** P1's fault read "managed egress probe failed" and then "lab firewall drifted from the installed ruleset …: nft list in namespace …: context deadline exceeded" on an idle VM. The deadline was presumably the monitor's own, spent on the probe; the drift wording hides that nothing was compared.
 - **Soak scripts (found in Step 46C.4A, not fixed):**
   - `controller()` in `dual-tunnel-smoke.py` names its first argument when it fails. For a call with runtime flags, such as `verify_owner`'s `helper-info` and `list-labs`, that reads "Controller operation failed: -runtime".
-  - `Runtime.verify_owner` asks once, while `read_holds` asks again when the journal is busy. `multi-tunnel-smoke.py` now runs it after every round. Whether `helper-info` or `list-labs` can fail for a moment under real traffic is unknown; watch the first Step 46C.4B run.
+  - `Runtime.verify_owner` asks once, while `read_holds` asks again when the journal is busy. `multi-tunnel-smoke.py` now runs it after every round. In Step 46D it ran after every round of every layout and of the churn, under up to 32 streams, and never failed.

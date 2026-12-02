@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Load two prepared tunnels with concurrent HTTPS downloads through their SOCKS5 endpoints.
+
+Each round starts every requested client of both profiles at once, each with its own curl process
+and HTTPS connection, and waits for all of them. A few requests to the address echo services check
+each profile's egress before and after the load; the download URL never serves as one. The
+reservations, their ownership and the endpoints' credentials must be unchanged at the end. The CSV
+and summary hold no credentials, URL or public address. It starts, stops and changes nothing.
+"""
+
+import argparse
+import concurrent.futures
+import csv
+import ipaddress
+import json
+import math
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HERE = Path(__file__).parent
+
+multi = runpy.run_path(
+    str(HERE / "multi-tunnel-smoke.py")
+)
+
+smoke = multi["smoke"]
+SmokeFailure = multi["SmokeFailure"]
+require = multi["require"]
+controller = multi["controller"]
+read_holds = multi["read_holds"]
+read_hold = multi["read_hold"]
+check_credentials = multi["check_credentials"]
+check_ownership = multi["check_ownership"]
+verify_snapshot = multi["verify_snapshot"]
+common_overlap = multi["common_overlap"]
+
+MAX_STREAMS = 32
+MAX_PER_PROFILE = 24
+LABELS = ("A", "B")
+RESULTS = ("ok", "incomplete", "unexpected-transport", "failed")
+FIELDS = ("profile", "round", "client", "result", "curl_exit", "http_code", "bytes", "connect_s", "tls_ready_s",
+          "ttfb_s", "total_s", "started_mono", "ended_mono")
+WRITE_OUT = ("%{http_code}|%{remote_ip}|%{remote_port}|%{size_download}|%{time_connect}|%{time_appconnect}|"
+             "%{time_starttransfer}|%{time_total}")
+
+
+def parse_layout(value):
+    """A:B clients per round; at most 24 for one profile and 32 in all, the helper's two-slot shares."""
+    try:
+        a, b = (int(part) for part in value.split(":"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("Layout must be A:B")
+
+    if min(a, b) < 1 or max(a, b) > MAX_PER_PROFILE or a + b > MAX_STREAMS:
+        raise argparse.ArgumentTypeError(
+            f"Layout needs 1-{MAX_PER_PROFILE} clients per profile and at most {MAX_STREAMS} in all")
+
+    return a, b
+
+
+def validate_url(url):
+    try:
+        parts = urlsplit(url)
+        _ = parts.port
+    except ValueError:
+        raise SmokeFailure("Invalid download URL")
+
+    require(parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None and
+            not parts.fragment, "The download URL must be HTTPS, without credentials")
+
+    echo_hosts = {urlsplit(source).hostname for source in smoke["SOURCES"]}
+    require(parts.hostname not in echo_hosts, "An address echo service is not a download target")
+
+
+def parse_download(exit_code, output, port, expected_bytes):
+    result = {
+        "result": "failed",
+        "curl_exit": exit_code,
+        "http_code": "000",
+        "bytes": 0,
+        "connect_s": None,
+        "tls_ready_s": None,
+        "ttfb_s": None,
+        "total_s": None,
+    }
+
+    parts = output.strip().split("|")
+
+    if len(parts) != 8:
+        return result
+
+    http, remote, remote_port, size, *timings = parts
+    result["http_code"] = http
+
+    try:
+        size = int(size)
+        values = list(map(float, timings))
+
+        if size < 0 or any(
+            not math.isfinite(v) or v < 0
+            for v in values
+        ):
+            return result
+    except ValueError:
+        return result
+
+    result.update({
+        "bytes": size,
+        "connect_s": values[0],
+        "tls_ready_s": values[1],
+        "ttfb_s": values[2],
+        "total_s": values[3],
+    })
+
+    # Anything but the endpoint's own listener means curl did not go through it.
+    if remote and (remote != "127.0.0.1" or remote_port != port):
+        result["result"] = "unexpected-transport"
+    elif http == "200" and remote and size != expected_bytes:
+        result["result"] = "incomplete"
+    elif exit_code == 0 and http == "200" and remote:
+        result["result"] = "ok"
+
+    return result
+
+
+def proxy_config(credentials):
+    return (
+        f'proxy = "socks5h://{credentials["listen"]}"\n'
+        f'proxy-user = "{credentials["username"]}:{credentials["password"]}"\n'
+        'noproxy = ""\n'
+    )
+
+
+def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout):
+    # The credentials reach curl on stdin, never in its arguments; -q skips the user's .curlrc.
+    command = [curl, "-q", "--config", "-", "--ipv4", "--silent", "--proto", "=https", "--output", os.devnull,
+               "--max-time", str(timeout), "--write-out", WRITE_OUT]
+
+    if rate_kib:
+        command += ["--limit-rate", f"{rate_kib}k"]
+
+    try:
+        completed = subprocess.run([*command, url], input=proxy_config(credentials), capture_output=True, text=True,
+                                   timeout=timeout + 15, env=smoke["curl_env"]())
+    except subprocess.TimeoutExpired:
+        return parse_download(-1, "", port, expected_bytes)
+
+    return parse_download(completed.returncode, completed.stdout, port, expected_bytes)
+
+
+def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeout, barrier):
+    label, credentials, port = job
+
+    barrier.wait(timeout=30)
+
+    started = time.monotonic()
+    result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout)
+    ended = time.monotonic()
+
+    result.update({"profile": label, "round": round_number, "client": client, "started_mono": started,
+                   "ended_mono": ended})
+
+    return result
+
+
+def verify_egress(curl, credentials, ports, holds, timeout):
+    for i, hold in enumerate(holds):
+        expected = ipaddress.IPv4Address(hold["ipv4"])
+
+        for source in smoke["SOURCES"]:
+            try:
+                _, meta, body = smoke["request"](
+                    curl,
+                    credentials[i],
+                    source,
+                    timeout,
+                )
+            except subprocess.TimeoutExpired:
+                meta, body = None, None
+
+            result = smoke["classify"](
+                meta, body, ports[i], expected
+            )
+
+            require(
+                result == "match",
+                f"Profile {i + 1}: egress check {result}",
+            )
+
+
+def percentile(values, p):
+    if not values:
+        return None
+
+    ordered = sorted(values)
+
+    return round(
+        ordered[max(0, math.ceil(len(ordered) * p) - 1)],
+        4,
+    )
+
+
+def latency_stats(rows, field):
+    values = [
+        row[field]
+        for row in rows
+        if row[field] is not None
+    ]
+
+    return {
+        "p50": percentile(values, 0.50),
+        "p95": percentile(values, 0.95),
+        "max": max(values) if values else None,
+    }
+
+
+def peak_inflight(rows):
+    events = []
+
+    for row in rows:
+        events.append((row["started_mono"], 1))
+        events.append((row["ended_mono"], -1))
+
+    active = peak = 0
+
+    # At the same instant an end sorts before a start, so touching requests do not overlap.
+    for _, change in sorted(events):
+        active += change
+        peak = max(peak, active)
+
+    return peak
+
+
+def peak_established(rows):
+    """Requests at once from TLS ready to their end: streams the helper admitted, as the client saw them."""
+    established = [{"started_mono": row["started_mono"] + row["tls_ready_s"], "ended_mono": row["ended_mono"]}
+                   for row in rows if row["tls_ready_s"]]
+
+    return peak_inflight(established)
+
+
+def throughput_mbps(rows):
+    """All bytes of the rows over the time from the first start to the last end."""
+    if not rows:
+        return None
+
+    elapsed = max(row["ended_mono"] for row in rows) - min(row["started_mono"] for row in rows)
+
+    return round(sum(row["bytes"] for row in rows) * 8 / elapsed / 1e6, 3) if elapsed > 0 else None
+
+
+def count_results(rows):
+    return {k: sum(1 for row in rows if row["result"] == k) for k in RESULTS}
+
+
+def summarize(rows, layout, rounds):
+    profiles = {}
+
+    for label, clients in zip(LABELS, layout):
+        mine = [row for row in rows if row["profile"] == label]
+        ok = [row for row in mine if row["result"] == "ok"]
+
+        profiles[label] = {
+            "clients": clients,
+            "requests": len(mine),
+            "results": count_results(mine),
+            **{field: latency_stats(ok, field) for field in ("connect_s", "tls_ready_s", "ttfb_s", "total_s")},
+            "request_mbps": latency_stats([{"v": row["bytes"] * 8 / row["total_s"] / 1e6} for row in ok
+                                           if row["total_s"]], "v"),
+        }
+
+    by_round = []
+
+    for n in range(1, rounds + 1):
+        batch = [row for row in rows if row["round"] == n]
+        by_round.append({
+            "round": n,
+            "requested": len(batch),
+            "ok": sum(1 for row in batch if row["result"] == "ok"),
+            "all_in_flight_at_once": common_overlap(batch),
+            "peak_in_flight": peak_inflight(batch),
+            "peak_established": peak_established(batch),
+            "throughput_mbps": throughput_mbps([row for row in batch if row["result"] == "ok"]),
+        })
+
+    return {
+        "profiles": profiles,
+        "rounds": by_round,
+        "results": count_results(rows),
+        "peak_in_flight": max((r["peak_in_flight"] for r in by_round), default=0),
+        "peak_established": max((r["peak_established"] for r in by_round), default=0),
+    }
+
+
+def write_rows(writer, rows):
+    for row in rows:
+        writer.writerow({field: row[field] for field in FIELDS})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--controller", required=True)
+    parser.add_argument("--lima-instance", default="egresslab")
+    parser.add_argument(
+        "--target", nargs=2, action="append", required=True
+    )
+    parser.add_argument(
+        "--layout", type=parse_layout, required=True
+    )
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--bytes", type=int, default=262144)
+    parser.add_argument("--rate-kib", type=int, default=32)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--gap", type=float, default=1)
+    parser.add_argument("--timeout", type=int, default=90)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+
+    validate_url(args.url)
+
+    require(len(args.target) == 2, "Expected two targets")
+
+    profiles = [target[0] for target in args.target]
+    endpoints = [target[1] for target in args.target]
+
+    require(len(set(profiles)) == 2, "Duplicate profile")
+    require(len(set(endpoints)) == 2, "Duplicate endpoint")
+    require(1 <= args.rounds <= 100, "Invalid rounds")
+    require(0 <= args.gap <= 60, "Invalid gap")
+    require(10 <= args.timeout <= 120, "Invalid timeout")
+    require(
+        65536 <= args.bytes <= 8 * 1024 * 1024,
+        "Invalid byte count",
+    )
+    require(0 <= args.rate_kib <= 102400, "Invalid rate")
+
+    curl = shutil.which("curl")
+    require(curl is not None, "curl not found")
+
+    out = Path(args.out)
+
+    try:
+        out.mkdir(mode=0o700)
+    except FileExistsError:
+        raise SmokeFailure("The output directory already exists")
+
+    options = ["-runtime", "lima", "-lima-instance", args.lima_instance]
+    clients = dict(zip(LABELS, args.layout))
+
+    for label, profile, endpoint in zip(LABELS, profiles, endpoints):
+        print(f"  {label}: {profile} through {endpoint}, {clients[label]} client(s)")
+
+    print("Holds before:")
+    before = read_holds(args.controller)
+    holds = [read_hold(before, profile) for profile in profiles]
+    check_ownership(holds)
+    verify_snapshot(args.controller, options, before, holds)
+
+    credentials = [controller(args.controller, "endpoint-credentials", e) for e in endpoints]
+    require(len({c["listen"] for c in credentials}) == 2, "Endpoints share a listener")
+    ports = [check_credentials(c) for c in credentials]
+
+    check_timeout = min(args.timeout, 30)
+    verify_egress(curl, credentials, ports, holds, check_timeout)
+    print("  egress before the load: both match")
+
+    jobs = [(label, credentials[i], ports[i]) for i, label in enumerate(LABELS) for _ in range(clients[label])]
+    rows = []
+
+    print(f"Load: {args.rounds} round(s) of {len(jobs)} downloads of {args.bytes} bytes, "
+          f"{'unlimited' if not args.rate_kib else f'{args.rate_kib} KiB/s each'}")
+
+    def write_summary():
+        summary = {
+            "layout": list(args.layout),
+            "rounds": args.rounds,
+            "bytes": args.bytes,
+            "rate_kib": args.rate_kib,
+            **summarize(rows, args.layout, args.rounds),
+        }
+        (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+
+        return summary
+
+    with open(out / "requests.csv", "w", newline="") as f, \
+            concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+
+        try:
+            for n in range(1, args.rounds + 1):
+                barrier = threading.Barrier(len(jobs))
+                futures = [pool.submit(fetch, curl, job, n, i + 1, args.url, args.bytes, args.rate_kib, args.timeout,
+                                       barrier) for i, job in enumerate(jobs)]
+
+                try:
+                    batch = [future.result() for future in futures]
+                except threading.BrokenBarrierError:
+                    raise SmokeFailure(f"Round {n} could not start every download together")
+
+                rows.extend(batch)
+                write_rows(writer, batch)
+                f.flush()
+
+                counts = count_results(batch)
+                print(f"  round {n:3d}: " + ", ".join(f"{k} {v}" for k, v in counts.items() if v) +
+                      f"; peak in flight {peak_inflight(batch)}, established {peak_established(batch)}; "
+                      f"slowest {max(row['ended_mono'] - row['started_mono'] for row in batch):.2f} s", flush=True)
+
+                require(counts["unexpected-transport"] == 0, "A download did not go through its own endpoint")
+                verify_snapshot(args.controller, options, before, holds)
+
+                if n < args.rounds:
+                    time.sleep(args.gap)
+
+        finally:
+            summary = write_summary()
+
+    verify_egress(curl, credentials, ports, holds, check_timeout)
+    print("  egress after the load: both match")
+
+    require([controller(args.controller, "endpoint-credentials", e) for e in endpoints] == credentials,
+            "Endpoint credentials changed")
+    verify_snapshot(args.controller, options, before, holds)
+    print("  reservations, ownership and credentials unchanged: yes")
+
+    for label, entry in summary["profiles"].items():
+        print(f"  {label}: {entry['requests']} requests, " + ", ".join(f"{k} {v}" for k, v in entry["results"].items()) +
+              f"; tls ready p50 {entry['tls_ready_s']['p50']} s, p95 {entry['tls_ready_s']['p95']} s; "
+              f"total p50 {entry['total_s']['p50']} s, p95 {entry['total_s']['p95']} s")
+
+    print(f"  peak in flight {summary['peak_in_flight']}, peak established {summary['peak_established']}")
+    print(f"Results: {out}")
+
+    total = len(rows)
+    ok = summary["results"]["ok"]
+    require(ok == total, f"{total - ok} of {total} downloads did not complete")
+
+    print(f"PASS: {total} downloads, layout {args.layout[0]}:{args.layout[1]}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SmokeFailure as e:
+        print(f"FAIL: {e}", file=sys.stderr)
+        sys.exit(1)
