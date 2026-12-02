@@ -2226,6 +2226,56 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Independent fault and recovery (Step 45C, 2026-12-02)
+
+Profile A's tunnel is faulted on purpose; A must recover on its own while B keeps its reservation, generation and address. The setup is Step 45B.2's: one runtime, one helper with `-experimental-dual-tunnel`, two profiles with configs that give two different addresses, two holds and two SOCKS5 endpoints. On Windows the reservation authority is that machine's own: a journal is never copied between machines.
+
+- **Both endpoints run with recovery** (`-approve -recover -recover-ip same -recover-attempts 3 serve-endpoint <ID>`). B runs with recovery too, so that a supervisor which takes A's fault for its own would show.
+- **`scripts/soak/dual-tunnel-recovery.py`** reuses `dual-tunnel-smoke.py`'s functions through `runpy`.
+  - **Runtime commands:** run as root through `wsl.exe -d <distro> -u root --` (`--wsl-distro`), `limactl shell --workdir / <instance> sudo` (`--lima-instance`) or a prefix of one's own (`--root-command`, for example `sudo` on Linux). Only `ip netns list` and one `ip -n <ns> link set wg0 down` are run. The namespace must match `egresslab-lab-` and 16 hex digits.
+  - **Before the fault:**
+    - both holds, with the Step 45B.2 ownership checks;
+    - both endpoints' credentials;
+    - both namespaces present in the runtime;
+    - one matching request through each endpoint.
+  - Without `--approve-fault` it stops there and injects nothing.
+  - **The fault:** wg0 goes down in A's namespace, once. Both endpoints are then requested all along, one request at a time each (`--interval`, default 3 s).
+  - **While A recovers:**
+    - the holds are read every 2 s, and a busy journal is asked again;
+    - B's hold must stay identical at every read: ID, address, namespace, generation, helper epoch and runtime;
+    - B must not go more than `--max-b-gap` seconds (default 90) without a matching request;
+    - no request may ever be a mismatch or an unexpected transport.
+    - A's faulted hold disappears, and a new one must appear and be served within `--deadline` seconds (default 300) of the fault.
+  - **After:**
+    - each endpoint has `--settle` (default 3) matching requests;
+    - A: same profile, runtime, helper epoch (the helper was not restarted) and address; new reservation, namespace and generation;
+    - B: unchanged;
+    - both endpoints' credentials are unchanged;
+    - A's old namespace is gone, and A's new one and B's are present.
+  - It never releases, deletes or restarts anything. The CSV holds neither the addresses nor the credentials.
+  - **Tested offline** with a fake controller, a fake runtime and loopback SOCKS5 and echo servers:
+    - a normal recovery passes;
+    - B's hold changing fails;
+    - A coming back at another address fails;
+    - A never coming back fails at the deadline;
+    - without `--approve-fault`, nothing is injected.
+- **Run it:**
+  - On Windows:
+    ```powershell
+    python .\scripts\soak\dual-tunnel-recovery.py --controller .\services\controller\bin\egresslab-controller-lab.exe `
+      --profile-a <A> --profile-b <B> --endpoint-a <EA> --endpoint-b <EB> `
+      --wsl-distro Ubuntu-22.04 --approve-fault --deadline 300 --max-b-gap 90
+    ```
+  - On macOS:
+    ```sh
+    python3 scripts/soak/dual-tunnel-recovery.py --controller services/controller/bin/egresslab-controller-lab \
+      --profile-a <A> --profile-b <B> --endpoint-a <EA> --endpoint-b <EB> \
+      --lima-instance egresslab --approve-fault --deadline 300 --max-b-gap 90
+    ```
+  - Then `dual-tunnel-smoke.py --rounds 20`.
+  - Teardown is Step 45B.2's: stop both endpoints, release both holds and check `generation_retired: true`, then delete the labs and stop the helper.
+- **Results:** none yet, on either system.
+
 ### Real dual-tunnel runtime (Step 45B.2, 2026-12-02)
 
 This is the first real run of the multi-profile path: two profiles, two VPN configs and two holds, in one WSL2 runtime with one helper started with `-experimental-dual-tunnel`. It is not run through two copies of `windows-wsl.ps1`, since each of them starts and stops its own helper.
