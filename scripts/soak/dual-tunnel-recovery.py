@@ -38,8 +38,6 @@ classify = smoke["classify"]
 SOURCES = smoke["SOURCES"]
 
 NAMESPACE = re.compile(r"^egresslab-lab-[0-9a-f]{16}$")
-HOLD_FIELDS = ("id", "ipv4")
-OWNER_FIELDS = ("profile_id", "runtime_id", "helper_epoch", "namespace", "tunnel_generation")
 
 
 def require(condition, message):
@@ -52,10 +50,6 @@ def find_optional_hold(snapshot, profile_id):
     require(len(matches) <= 1, f"More than one reservation for {profile_id}")
 
     return matches[0] if matches else None
-
-
-def same_hold(a, b):
-    return all(a[k] == b[k] for k in HOLD_FIELDS) and all(a["owner"][k] == b["owner"][k] for k in OWNER_FIELDS)
 
 
 def read_holds(binary, attempts=15):
@@ -94,6 +88,55 @@ class Runtime:
         require(NAMESPACE.match(namespace) is not None, "Unexpected namespace name")
         self.run("ip", "-n", namespace, "link", "set", "wg0", "down")
 
+    @staticmethod
+    def controller_options(args, prefix):
+        """The controller's flags for the same runtime; None for an arbitrary root command."""
+        if args.lima_instance:
+            return ["-runtime", "lima", "-lima-instance", args.lima_instance]
+
+        if args.wsl_distro:
+            return ["-runtime", "wsl", "-wsl-distro", args.wsl_distro]
+
+        return ["-runtime", "native"] if prefix in (["sudo"], ["sudo", "-n"]) else None
+
+    @staticmethod
+    def verify_owner(binary, options, *holds):
+        """The runtime's helper must be the epoch that prepared each hold, its lab the hold's own."""
+        info = controller(binary, *options, "helper-info")
+        require(info.get("authorization_configured"), "Helper authorization unavailable")
+
+        labs = controller(binary, *options, "list-labs")["labs"]
+
+        for hold in holds:
+            owner = hold["owner"]
+            require(info.get("runtime_id") == owner["runtime_id"] and info.get("helper_id") == owner["helper_epoch"] and
+                    info.get("public_key_sha256") == hold["public_key_sha256"], "Helper ownership mismatch")
+
+            matches = [lab for lab in labs if lab["profile_id"] == owner["profile_id"]]
+            require(len(matches) == 1 and matches[0]["namespace"] == owner["namespace"] and
+                    matches[0]["state"] == "tunnel_configured", "Lab ownership mismatch")
+
+
+def maximum_match_gap(rows, started, now):
+    """The longest stretch on the monotonic clock without a match, ended or still running."""
+    matches = sorted(row["ended_mono"] for row in rows if row["result"] == "match" and started <= row["ended_mono"] <= now)
+    points = [started, *matches, now]
+
+    return max(right - left for left, right in zip(points, points[1:]))
+
+
+def write_report(out, probers):
+    rows = [row for prober in probers.values() for row in prober.snapshot()[0]]
+
+    with open(out, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["profile"])
+        writer.writeheader()
+
+        for row in rows:
+            writer.writerow({**row, "started": row["started"].isoformat(), "ended": row["ended"].isoformat()})
+
+    return rows
+
 
 class Prober(threading.Thread):
     """Sends one request at a time through one endpoint until stopped, recording each outcome."""
@@ -112,6 +155,7 @@ class Prober(threading.Thread):
             url = self.sources[i % len(self.sources)]
             started = datetime.now(timezone.utc)
             clock = time.monotonic()
+            request_phase = self.phase[0]
 
             try:
                 exit_code, meta, body = request(self.curl, self.credentials, url, self.timeout)
@@ -121,14 +165,17 @@ class Prober(threading.Thread):
             result = classify(meta, body, self.port, self.expected)
 
             with self.lock:
+                ended_mono = time.monotonic()
                 self.rows.append({
                     "profile": self.label,
-                    "phase": self.phase[0],
+                    "phase": request_phase,
                     "source": url,
                     "result": result,
                     "started": started,
                     "ended": datetime.now(timezone.utc),
-                    "seconds": round(time.monotonic() - clock, 3),
+                    "started_mono": clock,
+                    "ended_mono": ended_mono,
+                    "seconds": round(ended_mono - clock, 3),
                     "curl_exit": exit_code,
                 })
 
@@ -209,51 +256,64 @@ def main():
     first_match("B", curl, credentials_b, port_b, ip_b, sources, args.timeout)
     print("  A and B serve their own addresses: yes")
 
+    options = Runtime.controller_options(args, rt.prefix)
+    if options is not None:
+        Runtime.verify_owner(args.controller, options, a0, b0)
+        print("  the runtime's helper and labs own both holds: yes")
+
     if not args.approve_fault:
         print("Checks passed. Nothing was injected: rerun with --approve-fault.")
         return
+
+    # Read again right before the fault: an arbitrary root command never gets one.
+    require(options is not None, "Fault injection requires a known runtime target")
+
+    current = read_holds(args.controller)
+    require(current["authority"] == before["authority"], "Reservation authority changed")
+    require(read_hold(current, args.profile_a) == a0 and read_hold(current, args.profile_b) == b0,
+            "Reservation changed before injection")
+    Runtime.verify_owner(args.controller, options, a0, b0)
 
     phase, stop = ["fault"], threading.Event()
     probers = {
         "A": Prober("A", curl, credentials_a, port_a, ip_a, sources, args.interval, args.timeout, phase, stop),
         "B": Prober("B", curl, credentials_b, port_b, ip_b, sources, args.interval, args.timeout, phase, stop),
     }
-    for p in probers.values():
-        p.start()
-
-    timeline = []
-
-    def mark(event):
-        timeline.append((time.monotonic() - started, event))
-        print(f"  t+{timeline[-1][0]:6.1f}s {event}", flush=True)
 
     started = time.monotonic()
-    injected_at = datetime.now(timezone.utc)
-    rt.link_down(ns_a)
-    mark("wg0 down in A's namespace")
+
+    def mark(event):
+        print(f"  t+{time.monotonic() - started:6.1f}s {event}", flush=True)
 
     def check_probers():
         for p in probers.values():
             _, violation = p.snapshot()
             require(violation is None, f"Isolation violated: {violation}")
 
-        matches_b = [r["ended"] for r in probers["B"].snapshot()[0] if r["result"] == "match"]
-        last_b = max([injected_at, *matches_b])
-        require((datetime.now(timezone.utc) - last_b).total_seconds() <= args.max_b_gap,
-                f"B went more than {args.max_b_gap} s without a match")
+        gap = maximum_match_gap(probers["B"].snapshot()[0], started, time.monotonic())
+        require(gap <= args.max_b_gap, f"B observation gap exceeded: {gap:.2f}s")
 
-    a_new, released = None, False
+    def check_reservations():
+        snapshot = read_holds(args.controller)
+        require(snapshot["authority"] == before["authority"], "Authority changed")
+        require(find_optional_hold(snapshot, args.profile_b) == b0, "B reservation changed")
+
+        return find_optional_hold(snapshot, args.profile_a)
+
+    for p in probers.values():
+        p.start()
+
+    a_new, released, rows = None, False, []
 
     try:
+        rt.link_down(ns_a)
+        mark("wg0 down in A's namespace")
+
         while True:
             require(time.monotonic() - started < args.deadline, f"A did not recover within {args.deadline} s")
             check_probers()
 
-            snapshot = read_holds(args.controller)
-            b = find_optional_hold(snapshot, args.profile_b)
-            require(b is not None and same_hold(b, b0), "B's reservation changed: it must not be recovered")
-
-            a = find_optional_hold(snapshot, args.profile_a)
+            a = check_reservations()
             if a is None and not released:
                 released = True
                 mark("A's faulted hold released")
@@ -266,13 +326,13 @@ def main():
             time.sleep(2)
 
         # The endpoint serves the new route shortly after its hold is in the journal.
-        recovered_at = datetime.now(timezone.utc)
+        recovered_mono = time.monotonic()
         while True:
             require(time.monotonic() - started < args.deadline, f"A did not serve again within {args.deadline} s")
             check_probers()
+            require(check_reservations() == a_new, "Replacement reservation changed")
 
-            after = [r for r in probers["A"].snapshot()[0] if r["started"] >= recovered_at and r["result"] == "match"]
-            if after:
+            if any(r["started_mono"] >= recovered_mono and r["result"] == "match" for r in probers["A"].snapshot()[0]):
                 mark("A serves its address again")
                 break
 
@@ -280,18 +340,23 @@ def main():
 
         # A short stretch of normal service on both before the final reads.
         while True:
-            rows = {k: p.snapshot()[0] for k, p in probers.items()}
-            if all(sum(1 for r in rows[k] if r["phase"] == "recovered" and r["result"] == "match") >= args.settle
-                   for k in rows):
+            check_probers()
+            require(check_reservations() == a_new, "Replacement reservation changed")
+
+            recovered = {k: sum(1 for r in p.snapshot()[0] if r["phase"] == "recovered" and r["result"] == "match")
+                         for k, p in probers.items()}
+            if all(n >= args.settle for n in recovered.values()):
                 break
 
             require(time.monotonic() - started < args.deadline + 120, "The endpoints did not settle after the recovery")
-            check_probers()
             time.sleep(1)
     finally:
         stop.set()
         for p in probers.values():
             p.join(timeout=args.timeout + 20)
+
+        rows = write_report(out, probers)
+        print(f"Results: {out}")
 
     print("After the recovery:")
     after = read_holds(args.controller)
@@ -299,28 +364,23 @@ def main():
 
     checks = {
         "A: same profile": a1["owner"]["profile_id"] == a0["owner"]["profile_id"],
-        "A: new reservation": a1["id"] != a0["id"] and a1["id"] == a_new["id"],
+        "A: new reservation": a1["id"] != a0["id"] and a1 == a_new,
         "A: new namespace": a1["owner"]["namespace"] != ns_a,
         "A: new generation": a1["owner"]["tunnel_generation"] != a0["owner"]["tunnel_generation"],
         "A: same public address": ipaddress.ip_address(a1["ipv4"]) == ip_a,
         "A: same helper epoch (no restart)": a1["owner"]["helper_epoch"] == a0["owner"]["helper_epoch"],
         "A: same runtime": a1["owner"]["runtime_id"] == a0["owner"]["runtime_id"],
-        "B: reservation unchanged": same_hold(b1, b0),
+        "B: reservation unchanged": b1 == b0,
         "both: credentials unchanged":
             controller(args.controller, "endpoint-credentials", args.endpoint_a) == credentials_a and
             controller(args.controller, "endpoint-credentials", args.endpoint_b) == credentials_b,
+        "B: longest gap without a match within the limit":
+            maximum_match_gap(probers["B"].snapshot()[0], started, time.monotonic()) <= args.max_b_gap,
     }
 
     present = rt.namespaces()
     checks["kernel: A's old namespace gone"] = ns_a not in present
     checks["kernel: A's new namespace and B's present"] = a1["owner"]["namespace"] in present and ns_b in present
-
-    rows = [r for p in probers.values() for r in p.snapshot()[0]]
-    with open(out, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["profile"])
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({**row, "started": row["started"].isoformat(), "ended": row["ended"].isoformat()})
 
     for label in ("A", "B"):
         mine = [r for r in rows if r["profile"] == label]
@@ -332,7 +392,6 @@ def main():
     for name, ok in checks.items():
         print(f"  {name}: {'yes' if ok else 'NO'}")
 
-    print(f"Results: {out}")
     require(all(checks.values()), "Independent recovery validation failed")
     print("PASS: independent fault and recovery")
 

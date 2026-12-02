@@ -2274,7 +2274,68 @@ Profile A's tunnel is faulted on purpose; A must recover on its own while B keep
     ```
   - Then `dual-tunnel-smoke.py --rounds 20`.
   - Teardown is Step 45B.2's: stop both endpoints, release both holds and check `generation_retired: true`, then delete the labs and stop the helper.
-- **Results:** none yet, on either system.
+- **Step 45C.1 changes to the script:**
+  - **Identity before the fault:**
+    - `Runtime.verify_owner` reads the runtime's `helper-info` and `list-labs` through the controller, with the same runtime's flags.
+    - The helper must have authorization configured, and its runtime ID, helper ID and key fingerprint must be each hold's. Each profile's one lab must be the hold's namespace, in `tunnel_configured`.
+    - It runs in the checks-only mode too, and again right before the fault. By then the authority and both holds must be exactly as first read.
+    - A `--root-command` other than `sudo` or `sudo -n` (native) still reads, but never injects a fault.
+  - **Gaps on the monotonic clock:**
+    - Each request records its phase when it starts, and its monotonic start and end.
+    - `maximum_match_gap` is the longest stretch without a match since the fault, including one that already ended between two reads, and the one still running.
+    - B's limit is checked in every loop and once more at the end.
+  - **B at every read:**
+    - `check_reservations` requires the same authority and B's hold exactly as before at every read, in all three loops.
+    - Once A's new hold is seen, it must not change either.
+  - **The report:** the CSV is written in `finally`, so a failed run keeps its data, and the fault itself is inside the `try`.
+  - **Tests:**
+    - `scripts/soak/test_dual_tunnel_recovery.py` (`python3 -m unittest discover -s scripts/soak -p 'test_*.py'`) has 7 tests:
+      - a past gap not hidden by later matches;
+      - the current gap;
+      - no match at all;
+      - matches outside the window;
+      - unordered rows;
+      - the runtime targets, and no target for an arbitrary root command.
+    - The offline harness, now with a fake `limactl` on `PATH` and a fake controller answering `helper-info` and `list-labs`, covers:
+      - a recovery that passes;
+      - checks only;
+      - a wrong helper epoch, refused before anything is injected;
+      - B's hold changing;
+      - A at another address;
+      - B unreachable for longer than the limit, which fails with its CSV written;
+      - an arbitrary root command, refused before the fault.
+- **Results on macOS and Lima (2026-12-02):** the same build as Step 45B.2 (`services/` unchanged since `7e7ec02`, helper `b0302a95`), with both configs staged again. One helper ran with `-experimental-dual-tunnel`, and both endpoints with `-recover -recover-ip same -recover-attempts 3`.
+  - **Checks only:** passed, the helper and labs owning both holds included.
+  - **With `--approve-fault`:**
+    - wg0 went down in A's namespace at t+0.1 s;
+    - A's faulted hold was released at 4.3 s, its new hold committed at 10.5 s, and A served its address again at 15.8 s.
+    - A's own traffic window found the fault ("network configuration drifted: addresses"), not the monitor.
+  - **A:**
+    - A's supervisor logged one attempt of three: "route replaced … same address true".
+    - New reservation, namespace and generation; same profile, address, runtime and helper epoch.
+    - 3 matches and 4 failures while it recovered; the longest stretch without a match was 15.3 s.
+  - **B:**
+    - B's supervisor logged no recovery at all, and its hold stayed identical at every read.
+    - 6 of 6 matched; the longest stretch without a match was 10.1 s (limit 90 s).
+  - **Both:** credentials unchanged. A's old namespace was gone, and A's new namespace and B's were present. No mismatch and no direct connection.
+  - **Helper log:** one `Traffic window fault`; no monitor fault, uncertainty, containment or `LAB_BUSY`.
+  - **Smoke afterwards** (20 rounds): A matched 20 of 20 and B 20 of 20; the requests overlapped and the holds were unchanged. Median 1.7 s (A) and 1.4 s (B).
+  - **Teardown:**
+    - both endpoints stopped;
+    - A's new hold and B's hold released, both `generation_retired: true`, leaving no hold;
+    - both labs deleted and the helper stopped;
+    - after it: 0 namespaces, 0 tables, 0 probe and proxy processes, no socket;
+    - both stages revoked.
+- **Acceptance criteria on macOS: 10 of 10 met.**
+  - both worked before the fault;
+  - the fault touched A's namespace only;
+  - A recovered without a helper restart;
+  - A got a new reservation and generation, and kept its address;
+  - B's whole reservation was unchanged, and B did not recover;
+  - no mismatch or direct connection;
+  - both endpoints worked after the recovery;
+  - the teardown left nothing.
+  - Windows: not run yet.
 
 ### Real dual-tunnel runtime (Step 45B.2, 2026-12-02)
 
