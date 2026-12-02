@@ -2226,6 +2226,37 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Concurrent monitor and fault isolation with fake tunnels (Step 46C.2B, 2026-12-02)
+
+The egress monitor's scheduler already ran one check per profile, up to the slot limit; its concurrency tests used two profiles. These tests run four and eight. No production code changed.
+
+- **`newScalableMonitorFixture`** (`multi_tunnel_monitor_test.go`): `newScalableAdmittedProfiles` behind `blockingMonitorBackend`, every lease's check due.
+- **`TestScalableMonitorCapacityAndFaultIsolation`**, for 4 and 8 tunnels with no fault, half faulted and all faulted. A fault is a failed probe (even profiles) or a changed egress address (odd ones).
+  - Every check starts at once, each profile once. Two more dispatches start nothing, and an extra state beyond the slot limit is refused.
+  - Each profile reports once. The faulted ones report `errLabFaulted`; each was cleaned up once and its generation retired, with its lease dropped. The healthy ones renewed (a later `checkedAt`), were never cleaned up, and kept their generations and unretired records.
+  - Each tunnel was probed once, and the faults caused no global block.
+- **`TestScalableSlowMonitorIsolation`** (4 and 8): the first profile's probe hangs.
+  - Through three rounds, every other profile renews each time, and the hanging check is never started twice.
+  - Once released, it fails, and only that profile is faulted, cleaned up and retired. The others were each probed three times, kept their tunnels, leases and records, and open a traffic window.
+- **Mutations: 7 of 7 caught** (production code):
+  - the scheduler without its slot limit, or capped at two;
+  - a profile checked twice at once. Only the slow-monitor test catches this one: in the capacity test the slot limit already refuses the duplicate;
+  - a finished check left active;
+  - a dispatch that waits for each check;
+  - a monitor fault that also blocks the helper;
+  - a monitor fault that leaves the tunnel.
+- **Runs:**
+  - macOS:
+    - `TestScalableMonitor|TestScalableSlowMonitor` 100 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - `TestScalable|TestConcurrentMonitor` 30 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+
 ### Multi-tunnel lifecycle and isolation with fake tunnels (Step 46C.2A, 2026-12-02)
 
 Four and eight profiles at once, on the existing fake backends; no WireGuard and no network.

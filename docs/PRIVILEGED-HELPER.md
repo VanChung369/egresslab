@@ -118,7 +118,8 @@ design.
     `-experimental-tunnel-slots`, even with the same value, the start is refused.
   - Four and eight slots have run only in unit tests: since Step 46C.2A, four and eight fake
     tunnels at once (admission, concurrent traffic windows, one release beside the others, a global
-    block). Real tunnels wait for Step 46C.4.
+    block), and since Step 46C.2B their monitor checks at once (capacity, faults on some or all of
+    them, one hanging probe). Real tunnels wait for Step 46C.4.
 - Controller side (see "Controller and runtimes"):
   - an Ed25519 signer for `CreateLab`, `ConnectTunnel`, `PermitProbe`, `PermitMultiProbeV2`,
     `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`,
