@@ -2226,7 +2226,34 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
-### Multi-tunnel proxy through the IPC server with fake tunnels (Step 46C.2C, 2026-12-02)
+### IPC shutdown and pending connections (Step 46C.3A, 2026-12-02)
+
+Before this step a listener failure left `ServeWith` waiting on its running streams, whose context it never cancelled, and a connection that had sent nothing kept its pending slot until the 5 s deadline, shutdown or not. No capacity changed: 40 pending, 32 general and 8 reserved slots.
+
+- **`ServeWith`** (`server_linux.go`) derives its own context and cancels it before it waits for its workers, however the loop ends. Planes are created from that context and streams from their plane, so every stream closes.
+- **`handle`**: until the request is read, a `context.AfterFunc` closes the connection on shutdown, and a failed read then gets no `INVALID_REQUEST` answer. Once the request is read the hook is stopped; if it already ran, or the server is stopping, the handler returns. Admission, the signature checks and the slot handover are unchanged.
+- **Tests** (`server_shutdown_linux_test.go`):
+  - `TestPendingReadCanceledOnShutdown`, an idle peer and a partial frame (two of the four header bytes): `handle` is still reading after 100 ms with its pending slot taken; after the cancel it returns within 1 s, every pool is empty and the client sees the connection closed with no answer.
+  - `TestShutdownKeepsAdmittedRequest` (not in the guide): a recovery scan, already started when the server stops, still answers on its connection, and every slot is given back. It catches the hook left armed after the read.
+  - `TestServeListenerFailureCancelsStreams`: one profile, a stream echoing through `ServeWith`; the listener is closed. `ServeWith` returns `net.ErrClosed` within 2 s, the caller's context is not cancelled, the stream and its plane are closed, and its capacity is zero. The guide's abstract socket name became a socket in a temporary directory, as `serveWith` does, so that two runs cannot collide.
+- **Mutations: 5 of 6 caught** (in `egresslab`, the shutdown tests with `TestServe` and `TestConnectionSlots`, 3 runs each); the sixth survives (see below):
+  - the workers waited for before the cancel, the workers given the caller's context, or not waited for at all (`TestServeListenerFailureCancelsStreams`);
+  - no hook on the pending read (`TestPendingReadCanceledOnShutdown`);
+  - the hook left armed after the read (`TestShutdownKeepsAdmittedRequest`).
+- **Equivalent, not counted:** the hook's result ignored, keeping only `ctx.Err()` (the stop fails only once the context has ended), and no check of the context before the read (a failed read then gets no answer, and a completed one returns at the check after it).
+- **Not covered by a test:** the `INVALID_REQUEST` answer written during shutdown. The hook closes the connection as soon as the context ends, so it differs only if the read fails for another reason in the moment before the hook runs.
+- **Behaviour at shutdown:** a request read just as the shutdown begins gets no answer. A state-changing request not yet started is refused as `RUNTIME_UNAVAILABLE`; one already running finishes. A listener failure now cancels recovery scans and policy reads in progress, as a normal shutdown already did.
+- **Runs:**
+  - macOS:
+    - `go vet` for macOS, Linux and Windows;
+    - `go test -race ./...`;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - the three new tests 50 runs under `-race`;
+    - `TestServe|TestPending|TestConnectionSlots|TestScalableProxy|TestShutdown` 10 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
 
 Four and eight profiles relay real TCP through one IPC server, each to a local echo server of its own. The tunnels stay fake; nothing reaches the Internet. No production code changed.
 

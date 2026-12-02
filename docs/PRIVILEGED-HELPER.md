@@ -2391,6 +2391,10 @@ runs in the foreground until interrupted and changes no global readiness.
   - a control request (a release, a revocation, a recovery, any other operation) takes one of 8 reserved slots, and a general one only when those are full;
   - streams never take the reserve, and connections not yet read never hold it;
   - a request that was read but finds no slot is answered `LAB_BUSY`, with nothing done or consumed, still on its pending slot, as is every other refusal written before a slot is held. Only a full pending pool still closes a connection without an answer.
+- **Server shutdown (Step 46C.3A).**
+  - However the accept loop ends, by the caller's cancellation or a listener failure, `ServeWith` cancels the context it gives every connection before it waits for them. Planes and their streams derive from it, so a listener failure no longer waits on running streams. The error is returned once they are closed and their slots given back; the caller's context is left alone.
+  - A connection whose request is not read yet (an idle peer, or a partial frame) is closed by the shutdown at once, with no answer, instead of holding its pending slot until the 5 s deadline.
+  - Once the request is read, shutdown no longer closes the connection, and an admitted control request answers. A state-changing operation not yet started is refused as `RUNTIME_UNAVAILABLE` ("helper is shutting down") with nothing done; one already running finishes, on a context that the shutdown does not cancel. A recovery scan or a policy read is given the cancelled context. This was already so at a normal shutdown; a listener failure now does the same.
 - **Logs (since 2026-11-27).** Each stream logs one line when it ends, with its duration and the
   bytes each way: `proxy stream ended after 323s: download: connection reset (up 812 B, down 6524103 B)`.
   - The reason is the first cause only: an upload or download error by kind (`connection reset`,

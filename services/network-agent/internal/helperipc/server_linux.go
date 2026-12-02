@@ -98,6 +98,8 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 		return errors.New("invalid helper listener or client UID")
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+
 	done := make(chan struct{})
 	defer close(done)
 	defer listener.Close()
@@ -112,8 +114,10 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 
 	slots := newConnectionSlots(pendingConnections, maxProxyStreams, controlConnections)
 
+	// However the loop ends, the workers are canceled before they are waited for.
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	defer cancel()
 
 	for {
 		conn, err := listener.AcceptUnix()
@@ -184,6 +188,14 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 		return
 	}
 
+	// Shutdown interrupts an incomplete request.
+	stopPendingRead := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopPendingRead()
+
+	if ctx.Err() != nil {
+		return
+	}
+
 	if err := conn.SetDeadline(time.Now().Add(requestTimeout)); err != nil {
 		return
 	}
@@ -191,7 +203,15 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 	var req Request
 	if err := ReadFrame(conn, &req); err != nil {
 		// Do not echo anything from a frame that failed to parse.
-		_ = WriteFrame(conn, Response{Version: Version, Code: CodeInvalidRequest, Error: "invalid request frame"})
+		if ctx.Err() == nil {
+			_ = WriteFrame(conn, Response{Version: Version, Code: CodeInvalidRequest, Error: "invalid request frame"})
+		}
+
+		return
+	}
+
+	// The request is read: shutdown no longer closes the connection under an admitted operation.
+	if !stopPendingRead() || ctx.Err() != nil {
 		return
 	}
 
