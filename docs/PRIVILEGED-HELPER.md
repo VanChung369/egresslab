@@ -2355,24 +2355,29 @@ runs in the foreground until interrupted and changes no global readiness.
   left (later requests wait for the next window), and every dial ends 2 s before the window's
   deadline, so its worker's cleanup never runs the window past it; a late dial may hold the window
   past 6 s, never past its deadline. A stream's own failure never fails the window. The last stream
-  to end ends the windows. At most 32 streams per helper, admitted and waiting together: each
-  keeps one of the helper's 40 connections, which leaves 8 for a release and other operations, and a
+  to end ends the windows. At most 32 streams per helper, admitted and waiting together, and a
   33rd is refused with `LAB_BUSY` before its capability is consumed (eight streams and sixteen
-  connections until 2026-11-27). Since Step 46A one capacity manager counts the slots, the total and
-  each profile's under one mutex. A request's shape is checked before it takes a slot, and the slot
-  is held from admission until its handler returns, so a recovered profile's old streams still count
-  as its own until they end. Since Step 46B the 32 are split by the tunnel slot limit:
-  - with one slot, the profile has all 32;
-  - with more slots, each profile keeps a reserved share (8 with two slots), and the rest (16) is a
-    burst pool they share, so one profile reaches 24 at most and never takes another's reserved share;
-  - a request must pass every signature and replay check (`Check`, which consumes nothing) before it
-    is charged to its profile's share. A client that half-closes keeps its download as long as the
-  destination sends (the controller ends it after 60 s of silence, since 2026-11-28); while the download runs, one
-  whose connection to the helper is gone entirely (the socket reports a hang-up) ends its stream even
-  if the destination neither sends nor reads, so a stale stream never holds a slot. (Step 34 had one stream per helper, and a new one replaced it.) A stream lives at most
-  24 hours (30 minutes until 2026-11-27, which cut long-lived connections such as WebSockets), and
-  ends with the prepared lease: monitoring faults, disconnects, releases and new
-  tunnels close every stream before anything else.
+  connections until 2026-11-27). A client that half-closes keeps its download as long as the
+  destination sends (the controller ends it after 60 s of silence, since 2026-11-28); while the
+  download runs, one whose connection to the helper is gone entirely (the socket reports a hang-up)
+  ends its stream even if the destination neither sends nor reads, so a stale stream never holds a
+  slot. (Step 34 had one stream per helper, and a new one replaced it.) A stream lives at most 24
+  hours (30 minutes until 2026-11-27, which cut long-lived connections such as WebSockets), and ends
+  with the prepared lease: monitoring faults, disconnects, releases and new tunnels close every
+  stream before anything else.
+- **Stream capacity (Steps 46A and 46B).**
+  - **Counting.** One capacity manager counts the 32 slots: the total, and each profile's, under one mutex.
+  - **A slot's lifetime** is its handler's, from admission until the handler returns. A recovered profile's old streams therefore still count as its own until they close, which every release, fault and disconnect makes them do first.
+  - **Shares.** The 32 are split by the tunnel slot limit:
+    - with one slot, the profile has all 32;
+    - with more slots, each profile keeps a reserved share (8 with two slots), and the rest (16) is a burst pool they share. One profile reaches 24 at most and never takes another's reserved share.
+  - **Order.** A request's shape is checked first. It must then pass every signature and replay check (`Check`, which consumes nothing) before it is charged to any slot, and the consumption checks again.
+- **Connection pools (Step 46B review).** Until then the server's 40 connections were one pool, and the 8 beyond the streams were free for a release only in practice. Now:
+  - a connection holds one of 40 pending slots only while its peer is checked and its request read;
+  - a stream, once proven signed, takes one of 32 general slots;
+  - a control request (a release, a revocation, a recovery, any other operation) takes one of 8 reserved slots, and a general one only when those are full;
+  - streams never take the reserve, and connections not yet read never hold it;
+  - a request that was read but finds no slot is answered `LAB_BUSY`, with nothing done or consumed. Only a full pending pool still closes a connection without an answer.
 - **Logs (since 2026-11-27).** Each stream logs one line when it ends, with its duration and the
   bytes each way: `proxy stream ended after 323s: download: connection reset (up 812 B, down 6524103 B)`.
   - The reason is the first cause only: an upload or download error by kind (`connection reset`,

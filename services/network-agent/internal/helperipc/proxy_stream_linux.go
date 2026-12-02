@@ -515,6 +515,7 @@ func (l *LabLifecycle) serveProxyStream(
 	runtimeID string,
 	proxyUID uint32,
 	dial ProxyDialer,
+	takeConnection func() (func(), bool),
 ) {
 	reply := func(ok bool, code string, bound netip.AddrPort) error {
 		ack := ProxyStreamAck{Version: Version, Operation: helperauth.OpOpenProxyStream, OK: ok, Code: code}
@@ -542,6 +543,15 @@ func (l *LabLifecycle) serveProxyStream(
 		_ = reply(false, CodeAuthorizationDenied, netip.AddrPort{})
 		return
 	}
+
+	// The server's general connection slot, then the profile's share; the control plane's reserve is
+	// never a stream's.
+	releaseConnection, acquired := takeConnection()
+	if !acquired {
+		_ = reply(false, CodeLabBusy, netip.AddrPort{})
+		return
+	}
+	defer releaseConnection()
 
 	releaseSlot, acquired := l.proxySlots.tryAcquire(req.Intent.ProfileID, l.tunnelStates.slotLimit())
 	if !acquired {

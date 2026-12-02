@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	maxConnections   = maxProxyStreams + 8
-	maxRecoveryItems = 128
-	requestTimeout   = 5 * time.Second
-	scanTimeout      = 3 * time.Second
+	controlConnections = 8 // reserved for the control plane, beside maxProxyStreams general slots
+	pendingConnections = maxProxyStreams + controlConnections
+	maxRecoveryItems   = 128
+	requestTimeout     = 5 * time.Second
+	scanTimeout        = 3 * time.Second
 )
 
 // Only short, plain operation names are echoed back to the client.
@@ -109,7 +110,7 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 		}
 	}()
 
-	slots := make(chan struct{}, maxConnections)
+	slots := newConnectionSlots(pendingConnections, maxProxyStreams, controlConnections)
 
 	var workers sync.WaitGroup
 	defer workers.Wait()
@@ -123,20 +124,20 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 			return fmt.Errorf("accept helper IPC: %w", err)
 		}
 
-		select {
-		case slots <- struct{}{}:
-			workers.Add(1)
-
-			go func() {
-				defer workers.Done()
-				defer func() { <-slots }()
-
-				handle(ctx, conn, allowedUID, opts)
-			}()
-
-		default:
+		releasePending, admitted := slots.tryPending()
+		if !admitted {
 			conn.Close()
+			continue
 		}
+
+		workers.Add(1)
+
+		go func() {
+			defer workers.Done()
+			defer releasePending()
+
+			handle(ctx, conn, allowedUID, opts, slots, releasePending)
+		}()
 	}
 }
 
@@ -163,7 +164,8 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 	return uid, optErr
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts ServerOptions) {
+func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts ServerOptions, slots *connectionSlots,
+	releasePending func()) {
 	defer conn.Close()
 
 	// Authenticate the peer before reading or parsing anything from the socket.
@@ -184,6 +186,8 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 		return
 	}
 
+	releasePending()
+
 	// A proxy stream keeps the connection: an ack, then raw TCP bytes.
 	if req.Operation == helperauth.OpOpenProxyStream {
 		if opts.ProxyDial == nil || opts.Labs == nil || opts.Verifier == nil {
@@ -191,10 +195,26 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 			return
 		}
 
-		opts.Labs.serveProxyStream(ctx, conn, req, opts.Verifier, opts.RuntimeID, opts.ProxyUID, opts.ProxyDial)
+		// Its general slot is taken only once the request is proven signed.
+		opts.Labs.serveProxyStream(ctx, conn, req, opts.Verifier, opts.RuntimeID, opts.ProxyUID, opts.ProxyDial,
+			slots.tryStream)
 
 		return
 	}
+
+	// An explicit refusal: nothing was done, and the client may ask again.
+	releaseSlot, admitted := slots.tryControl()
+	if !admitted {
+		resp := Response{Version: Version, Code: CodeLabBusy, Error: "helper connections busy"}
+		if echoableOperation.MatchString(req.Operation) {
+			resp.Operation = req.Operation
+		}
+
+		_ = WriteFrame(conn, resp)
+
+		return
+	}
+	defer releaseSlot()
 
 	if duration := operationResponseTimeout(req.Operation); duration > 0 {
 		if err := conn.SetWriteDeadline(time.Now().Add(duration)); err != nil {

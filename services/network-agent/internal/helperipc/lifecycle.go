@@ -154,7 +154,7 @@ type LabLifecycle struct {
 
 	clockStable func(from, to time.Time) bool // nil: evidenceClockStable; tests stand in for a step
 
-	// Helper-wide even with several tunnels: each stream holds one of the server's maxConnections.
+	// Helper-wide even with several tunnels: each stream holds one of the server's general slots.
 	proxySlots    proxyStreamCapacity
 	proxyReleases proxyReleaseBarriers
 }

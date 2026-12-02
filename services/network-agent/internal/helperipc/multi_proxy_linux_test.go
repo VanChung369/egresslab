@@ -5,6 +5,7 @@ package helperipc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -338,6 +339,41 @@ func TestMultiProxyGlobalStreamLimit(t *testing.T) {
 }
 
 // A's monitor fault ends A's plane and streams and retires A's generation; B goes on.
+// faultByMonitor runs lease's monitor check with a failing probe, between two of its windows and
+// under its guard, as the monitor does; the tunnel is faulted and cleaned up.
+func (p *multiProxyFixture) faultByMonitor(t *testing.T, lease isolationLease) {
+	t.Helper()
+
+	tunnel := p.backend.byNamespace[lease.info.Namespace]
+	tunnel.probeErr = errors.New("synthetic probe failure")
+
+	var release func()
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		var ok bool
+		if release, ok = p.f.labs.tryLockProfileOperationMode(lease.info.ProfileID, profileOperationLease); ok {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the keeper never let go of its guard")
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	lease.state.preparedLease.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
+
+	_, err := p.f.labs.monitorProfilePreparedLocked(context.Background(), lease.state)
+	release()
+
+	if !errors.Is(err, errLabFaulted) || tunnel.cleanups != 1 {
+		t.Fatalf("%s was not faulted: %v", lease.info.ProfileID, err)
+	}
+}
+
 func TestMultiProxyMonitorFault(t *testing.T) {
 	p := newMultiProxyFixture(t)
 
@@ -346,35 +382,7 @@ func TestMultiProxyMonitorFault(t *testing.T) {
 
 	planeA, planeB := p.a.state.proxyPlane.Load(), p.b.state.proxyPlane.Load()
 
-	ka := p.backend.byNamespace[p.a.info.Namespace]
-	ka.probeErr = errors.New("synthetic probe failure")
-
-	// Between two of A's windows, under A's guard, as the monitor runs.
-	var release func()
-
-	deadline := time.Now().Add(10 * time.Second)
-
-	for {
-		var ok bool
-		if release, ok = p.f.labs.tryLockProfileOperationMode(p.a.info.ProfileID, profileOperationLease); ok {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatal("A's keeper never let go of its guard")
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	p.a.state.preparedLease.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
-
-	_, err := p.f.labs.monitorProfilePreparedLocked(context.Background(), p.a.state)
-	release()
-
-	if !errors.Is(err, errLabFaulted) || ka.cleanups != 1 {
-		t.Fatalf("A was not faulted: %v", err)
-	}
+	p.faultByMonitor(t, p.a)
 
 	requireStreamsClosed(t, a1, a2)
 
@@ -386,6 +394,26 @@ func TestMultiProxyMonitorFault(t *testing.T) {
 	}
 
 	p.requireRetired(t, true, false)
+}
+
+// describePlane is a diagnostic for a plane that outlived what should have ended it.
+func describePlane(plane *proxyPlane) string {
+	if plane == nil {
+		return "none"
+	}
+
+	plane.mu.Lock()
+	defer plane.mu.Unlock()
+
+	keeperDone := false
+	select {
+	case <-plane.keeperDone:
+		keeperDone = true
+	default:
+	}
+
+	return fmt.Sprintf("%p closing=%v cancelled=%v streams=%d queue=%d inflight=%d keeper_done=%v", plane, plane.closing,
+		plane.ctx.Err() != nil, len(plane.streams), len(plane.queue), plane.inflight, keeperDone)
 }
 
 // A helper-wide block closes both planes and every stream, and no new stream is admitted.
@@ -409,8 +437,8 @@ func TestMultiProxyGlobalBlock(t *testing.T) {
 		state *profileTunnelState
 	}{{"A", planeA, p.a.state}, {"B", planeB, p.b.state}} {
 		if plane.plane.ctx.Err() == nil {
-			t.Fatalf("%s's plane survived the block (still published: %v, streaming: %v)", plane.name,
-				plane.state.proxyPlane.Load() == plane.plane, plane.plane.streaming())
+			t.Fatalf("%s's plane survived the block: %s; published now: %s", plane.name, describePlane(plane.plane),
+				describePlane(plane.state.proxyPlane.Load()))
 		}
 	}
 
@@ -627,4 +655,108 @@ func TestMultiProxyProfileShare(t *testing.T) {
 	echoOnce(t, connsB[0], "B unaffected")
 
 	p.requireCapacity(t, reserved+burst, reserved)
+}
+
+// A profile's slots drain once its streams close, by a release or a fault, and a profile taking its
+// place then finds its reserved share. Nothing frees a slot by force: only the handlers' own return.
+func TestMultiProxyCapacityDrains(t *testing.T) {
+	for _, mode := range []string{"release", "monitor fault"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newMultiProxyFixture(t)
+
+			reserved, burst, ok := proxyCapacityShares(2)
+			if !ok {
+				t.Fatal("missing capacity policy")
+			}
+
+			for range reserved + burst {
+				echoOnce(t, p.openA(t), "A stream")
+			}
+
+			var connsB []*net.UnixConn
+			for range reserved {
+				conn := p.openB(t)
+				connsB = append(connsB, conn)
+				echoOnce(t, conn, "B stream")
+			}
+
+			p.requireCapacity(t, reserved+burst, reserved)
+
+			switch mode {
+			case "release":
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+
+				if resp, err := callRequest(ctx, p.socket, revokeRequest(t, p.f, p.b.preparation)); err != nil || !resp.OK {
+					t.Fatalf("B release failed: %+v %v", resp, err)
+				}
+			case "monitor fault":
+				p.faultByMonitor(t, p.b)
+			}
+
+			requireStreamsClosed(t, connsB...)
+			p.requireCapacity(t, reserved+burst, 0)
+
+			// A profile in B's place finds its whole reserved share, while A keeps its own.
+			const successor = "profile_00000000000000cc"
+
+			for range reserved {
+				release, ok := p.f.labs.proxySlots.tryAcquire(successor, 2)
+				if !ok {
+					t.Fatal("the successor's reserved share is still held")
+				}
+				defer release()
+			}
+
+			if release, ok := p.f.labs.proxySlots.tryAcquire(successor, 2); ok {
+				release()
+				t.Fatal("the successor got more than its share beside A's burst")
+			}
+		})
+	}
+}
+
+// With every general slot held by a stream and pending connections that send nothing, a control
+// request is still answered: streams and unread connections never take the control reserve.
+func TestMultiProxyControlReserve(t *testing.T) {
+	p := newMultiProxyFixture(t)
+
+	for i := range maxProxyStreams {
+		var conn *net.UnixConn
+		if i%2 == 0 {
+			conn = p.openA(t)
+		} else {
+			conn = p.openB(t)
+		}
+
+		echoOnce(t, conn, "stream")
+	}
+
+	p.requireCapacity(t, maxProxyStreams/2, maxProxyStreams/2)
+
+	// Connections that never send their request: they hold pending slots, not the reserve.
+	for range controlConnections {
+		idle, err := net.Dial("unix", p.socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = idle.Close() })
+	}
+
+	conn, _, err := p.tryOpen(p.capability(t, p.a, multiProxyDestinationA))
+	if conn != nil {
+		_ = conn.Close()
+	}
+
+	if ErrorCode(err) != CodeLabBusy {
+		t.Fatalf("a stream beyond the general pool: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resp, err := callRequest(ctx, p.socket, Request{Version: Version, Operation: OpHelperInfo})
+	if err != nil || !resp.OK {
+		t.Fatalf("control request refused beside full streams: %+v %v", resp, err)
+	}
 }

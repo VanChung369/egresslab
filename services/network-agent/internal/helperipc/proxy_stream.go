@@ -19,8 +19,8 @@ const (
 	// window, and a first stream for a short monitor check.
 	proxyPreemptWait = 5 * time.Second
 
-	// maxProxyStreams counts admitted and waiting streams together. Each keeps one server connection
-	// for its lifetime, so the rest of maxConnections stays free for a release.
+	// maxProxyStreams counts admitted and waiting streams together. Each keeps one of the server's
+	// general connection slots for its lifetime; the control plane has a reserve of its own.
 	maxProxyStreams = 32
 )
 

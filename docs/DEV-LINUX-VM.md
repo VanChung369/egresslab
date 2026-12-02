@@ -2226,6 +2226,62 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review of Step 46B (2026-12-02)
+
+A review of Step 46B raised two P2 items and one P3. The first stays by design, now with tests; the second is fixed; the third is measured only.
+
+- **P2-1: a removed profile's streams hold their slots until their handlers return.** Capacity is counted per handler. After a release, a fault or a monitor finding, a successor can meet `LAB_BUSY` until the old streams' handlers have returned. Every removal path closes the plane's streams first, and each handler then gives its slot back, so the wait is short. The counters are never released by force, which could let more than 32 streams relay at once.
+  - `TestMultiProxyCapacityDrains` (Linux), once for a release and once for a monitor fault:
+    - A holds 24 streams and B 8;
+    - B is released, or its monitor faults it;
+    - B's streams close, and the capacity drains to A's 24 and B's 0;
+    - a new profile then takes its 8 reserved slots, and a ninth is refused.
+- **P2-2: the control plane had no connection of its own.** The server's 40 connections were one pool. 32 streams and 8 idle connections left nothing for a release, and a full pool closed a connection without an answer. Now (`connection_slots.go`):
+  - 40 pending slots, held only while the peer is checked and the request read (at most 5 s);
+  - 32 general slots; a stream takes one in `serveProxyStream` only after `Verifier.Check`, so an unsigned request answers `AUTHORIZATION_DENIED` whatever the load;
+  - 8 slots reserved for control requests (a release, a revocation, a recovery, any other operation). A control request takes a general slot only once they are full; a stream never takes one;
+  - a request that was read but finds no slot answers `LAB_BUSY`, with its operation echoed, nothing done and no capability consumed. Only a full pending pool still closes a connection without an answer.
+  - Not solved: 40 connections from the allowed UID that send nothing still fill the pending pool, each for up to 5 s.
+- **P3: a stream's signature is verified twice** (`Check`, then the consumption). Not changed: one Ed25519 verification takes about 43 µs on the Mac. To measure under load in Step 46D.
+- **Tests:**
+  - `connection_slots_test.go` (macOS):
+    - streams never take the reserve;
+    - control takes the reserve first, then the general pool;
+    - a release runs once;
+    - the pending pool is separate.
+  - `TestServeAnswersBusyWhenFull` (Linux, `handle` on a socket pair):
+    - general and reserve full: a control request answers `LAB_BUSY` with its operation;
+    - general full, reserve free: a signed stream answers `LAB_BUSY`, its capability unconsumed and nothing dialed;
+    - in both, the pending slot is given back and no other slot is taken.
+  - `TestMultiProxyControlReserve` (Linux): 32 streams and 8 idle connections; a 33rd stream answers `LAB_BUSY`, and `helper-info` is still answered.
+  - `TestMultiProxyGlobalBlock` now describes the plane that survived the block (see the open finding in `docs/NEXT_MILESTONES.md`).
+- **Mutations: 11 of 11 caught.**
+  - Pools (macOS):
+    - control takes the general pool first;
+    - streams fall back to the reserve;
+    - a release runs every time;
+    - control never overflows into the general pool;
+    - pending slots come from the general pool.
+  - Handler (in `egresslab`):
+    - the pending slot kept through the request;
+    - a busy control request closed without an answer;
+    - streams taking the reserve;
+    - control only from the general pool;
+    - the connection slot taken before the signature check;
+    - a stream's slot never given back.
+- **Runs:**
+  - macOS:
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - the new tests 20 runs under `-race`;
+    - `TestMultiProxy|TestProxy|TestServe` 5 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+  - An earlier run, before the final tree, failed twice: `TestMultiProxyGlobalBlock` once (its cause is now found, see above), and `TestManagedMultiProbeNoAnswer` once with `WALL_CLOCK_STEPPED`, the VM's clock.
+
 ### Per-profile fairness (Step 46B, 2026-12-02)
 
 The helper keeps 32 streams in all. They are not split evenly: one profile may serve more applications than another. Each profile keeps a reserved share, and the rest is a burst pool they share.
