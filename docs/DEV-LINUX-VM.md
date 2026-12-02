@@ -2226,6 +2226,38 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Multi-tunnel lifecycle and isolation with fake tunnels (Step 46C.2A, 2026-12-02)
+
+Four and eight profiles at once, on the existing fake backends; no WireGuard and no network.
+
+- **`newScalableAdmittedProfiles(t, slots)`** (`multi_tunnel_scalability_test.go`): `slots` profiles, each with its own lab, namespace, fake tunnel, generation, reservation and egress IPv4 (8.8.4.10 upwards, data only). Each is connected, probed, reserved and prepared. It reuses the fixtures of `newTwoAdmittedProfiles`.
+- **`TestScalableLifecycleAdmission`** (1, 2, 4 and 8 slots):
+  - every profile's state is published, holds its lease, and has an unretired record;
+  - one more `CreateLab` answers `errTunnelSlotBusy`, reaches no backend, and consumes no capability.
+- **`TestScalableConcurrentWindowsAndRelease`** (4 and 8):
+  - every profile holds a traffic window at the same time;
+  - the first ends its window and is released (`GenerationRetired`) while the others' windows stay open;
+  - the released tunnel was cleaned up once and its generation retired; every other tunnel kept its generation, lease and unretired record, was never cleaned up, and opens a new window.
+- **`TestScalableGlobalBlock`** (4 and 8): every plane is cancelled and closed, and no record is retired. The concurrent case, a block beside another profile's cleanup, stays in `TestInvalidationUnpublishesOnlyAClosedPlane`.
+- **Mutations: 6 of 6 caught** (production code; this step adds tests only):
+  - `CreateLab`'s slot check off by one;
+  - `CreateLab` without its slot check. Only the single-slot case catches it: with more slots, the topology admission's precheck (`precheckTopologyBuild`) refuses the same request first;
+  - traffic windows taken exclusively, so that they cannot overlap;
+  - a cleanup dropping every profile's authorization;
+  - a block closing the first plane only;
+  - a release that also blocks the helper.
+- **Runs:**
+  - macOS:
+    - `^TestScalable` 100 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `gofmt` and `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - `TestScalable|TestMultiProfile` 30 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+
 ### Review: plane close order and connection slot handover (2026-12-02)
 
 A review rated two findings P1 and P2. Both are fixed.
@@ -2261,7 +2293,7 @@ A review rated two findings P1 and P2. Both are fixed.
   - `egresslab`, as a normal user:
     - `go vet ./...`;
     - the new and changed tests, with the containment and drain tests, 20 runs under `-race`;
-    - `TestMultiProxyGlobalBlock` alone 200 runs under `-race`;
+    - `TestMultiProxyGlobalBlock` alone 100 runs under `-race` on the final tree, and 200 before the slot release moved after the close;
     - `TestMultiProxy|TestProxy|TestServe` 5 runs under `-race`;
     - `go test -race ./...`.
   - All passed.

@@ -116,8 +116,9 @@ design.
   `EXPERIMENTAL: multi-tunnel runtime enabled; maximum N tunnels`. No launcher or service passes it.
   - `-experimental-dual-tunnel` (Step 45B.1) still works and means 2. Given together with
     `-experimental-tunnel-slots`, even with the same value, the start is refused.
-  - Four and eight slots have run only in unit tests (Step 46C.2 adds lifecycle tests, Step 46C.4
-    real tunnels).
+  - Four and eight slots have run only in unit tests: since Step 46C.2A, four and eight fake
+    tunnels at once (admission, concurrent traffic windows, one release beside the others, a global
+    block). Real tunnels wait for Step 46C.4.
 - Controller side (see "Controller and runtimes"):
   - an Ed25519 signer for `CreateLab`, `ConnectTunnel`, `PermitProbe`, `PermitMultiProbeV2`,
     `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`,
@@ -1066,7 +1067,7 @@ Known gaps:
 
 - One tunnel per helper by default; 2, 4 or 8 with `-experimental-tunnel-slots` (Step 46C.1), and 2
   with `-experimental-dual-tunnel` (Step 45B.1). Two real tunnels ran in Step 45B.2; four and eight
-  only in unit tests (see "Signed tunnel lifecycle"). The backend registry and its preflight
+  only in unit tests with fake tunnels (Step 46C.2A; see "Signed tunnel lifecycle"). The backend registry and its preflight
   exist (Step 39.1). Still missing:
   - the lifecycle's state per profile. Since Step 40.1.1 the tunnel's owner, evidence, candidate,
     lease (with its monitor), candidate generation and proxy plane form one `profileTunnelState`.
