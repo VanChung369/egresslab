@@ -5,6 +5,8 @@ import datetime
 import io
 import json
 import math
+import os
+import re
 import runpy
 import subprocess
 import sys
@@ -23,6 +25,9 @@ parse_download = load["parse_download"]
 percentile = load["percentile"]
 
 URL = "https://speed.example.net/__down?bytes=262144"
+TOKEN = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+ORIGIN = "https://origin.example.net:8443"
+CONTROLLED_URL = ORIGIN + "/close/262144"
 CREDENTIALS = [
     {"endpoint_id": "proxy_a", "protocol": "socks5", "listen": "127.0.0.1:1082", "username": "aa11", "password": "bb22"},
     {"endpoint_id": "proxy_b", "protocol": "socks5", "listen": "127.0.0.1:1083", "username": "cc33", "password": "dd44"},
@@ -234,6 +239,86 @@ class CurlTest(unittest.TestCase):
         self.assertEqual((result["result"], result["curl_exit"]), ("failed", -1))
 
 
+class ControlledTest(unittest.TestCase):
+    # The same vector is in controlled-origin/main_test.go.
+    def test_peer_fingerprint_vector(self):
+        self.assertEqual(load["peer_fingerprint"](TOKEN, "203.0.113.7"),
+                         "b3378fbbbc358caa9763f534a333c7a579f7d2f9b5fb03e8c6593308b16c6d5c")
+
+        with self.assertRaises(ValueError):
+            load["peer_fingerprint"](TOKEN, "2001:db8::1")
+
+    def test_controlled_mode(self):
+        for url, size, mode in ((ORIGIN + "/close/65536", 65536, "close"), (ORIGIN + "/hold/262144", 262144, "hold"),
+                                (ORIGIN + "/delay/65536", 65536, "delay")):
+            with self.subTest(url):
+                self.assertEqual(load["controlled_mode"](ORIGIN, url, size), mode)
+
+        for origin, url, size in (("http://origin.example.net", "http://origin.example.net/close/65536", 65536),
+                                  (ORIGIN, "https://other.example.net/close/65536", 65536),
+                                  (ORIGIN, ORIGIN + ".evil.net/close/65536", 65536),
+                                  (ORIGIN, ORIGIN + "/close/65536", 262144),
+                                  (ORIGIN, ORIGIN + "/close/131072", 131072),
+                                  (ORIGIN, ORIGIN + "/stream/65536", 65536),
+                                  (ORIGIN, ORIGIN + "/close/65536?x=1", 65536),
+                                  (ORIGIN, ORIGIN + "/close/065536", 65536),
+                                  ("", "/close/65536", 65536),
+                                  (ORIGIN + "/base", ORIGIN + "/base/close/65536", 65536),
+                                  (ORIGIN + "?x=1", ORIGIN + "?x=1/close/65536", 65536),
+                                  ("https://u:p@origin.example.net", "https://u:p@origin.example.net/close/65536", 65536)):
+            with self.subTest(url=url, size=size), self.assertRaises(SmokeFailure):
+                load["controlled_mode"](origin, url, size)
+
+    def test_the_token_only_on_stdin_and_never_in_the_environment(self):
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=output()))
+
+        with mock.patch.object(scope["subprocess"], "run", run), \
+                mock.patch.dict(os.environ, {"EGRESSLAB_BENCH_TOKEN": TOKEN}):
+            result = load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", CONTROLLED_URL, 262144, 0, 90, False,
+                                      TOKEN, "0123456789abcdef0123456789abcdef")
+
+        argv, kwargs = run.call_args.args[0], run.call_args.kwargs
+
+        self.assertEqual(result["result"], "ok")
+        self.assertEqual(argv[-2:], ["--url", CONTROLLED_URL])
+        self.assertIn("--http1.1", argv)
+        self.assertNotIn(TOKEN, " ".join(argv))
+        self.assertIn(f'header = "X-EgressLab-Benchmark-Token: {TOKEN}"', kwargs["input"])
+        self.assertIn('header = "X-EgressLab-Benchmark-ID: 0123456789abcdef0123456789abcdef"', kwargs["input"])
+        self.assertNotIn("EGRESSLAB_BENCH_TOKEN", kwargs["env"])
+
+    def test_no_token_no_header(self):
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=output()))
+
+        with mock.patch.object(scope["subprocess"], "run", run):
+            load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", URL, 262144, 0, 90)
+
+        self.assertNotIn("X-EgressLab", run.call_args.kwargs["input"])
+        self.assertNotIn("--http1.1", run.call_args.args[0])
+
+    def test_fetch_gives_each_controlled_request_an_id(self):
+        calls = []
+
+        def download(*args):
+            calls.append(args)
+            return parse_download(0, output(), "1082", 262144)
+
+        barrier = mock.Mock()
+
+        with mock.patch.dict(scope, {"download": download}):
+            plain = load["fetch"]("curl", ("A", CREDENTIALS[0], "1082"), 1, 1, URL, 262144, 0, 90, barrier, False)
+            first = load["fetch"]("curl", ("A", CREDENTIALS[0], "1082"), 1, 1, CONTROLLED_URL, 262144, 0, 90, barrier,
+                                  False, TOKEN)
+            second = load["fetch"]("curl", ("A", CREDENTIALS[0], "1082"), 1, 2, CONTROLLED_URL, 262144, 0, 90, barrier,
+                                   False, TOKEN)
+
+        self.assertEqual(plain["request_id"], "")
+        self.assertEqual(len(calls[0]), 8)
+        self.assertRegex(first["request_id"], r"^[0-9a-f]{32}$")
+        self.assertNotEqual(first["request_id"], second["request_id"])
+        self.assertEqual(calls[1][-2:], (TOKEN, first["request_id"]))
+
+
 class EgressTest(unittest.TestCase):
     def test_every_source_must_match(self):
         answers = iter([(0, ["200", "127.0.0.1", "1082"], "8.8.4.10"), (0, ["200", "127.0.0.1", "1082"], "8.8.4.10"),
@@ -264,6 +349,8 @@ class MainTest(unittest.TestCase):
         self.egress = 0
         self.results = None
         self.modes = set()
+        self.tokens = []
+        self.expected_options = ["-runtime", "lima", "-lima-instance", "egresslab"]
 
     def tearDown(self):
         self.dir.cleanup()
@@ -272,8 +359,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(args[0], "endpoint-credentials")
         return dict(CREDENTIALS[0] if args[1] == "proxy_a" else CREDENTIALS[1])
 
-    def download(self, curl, credentials, port, url, expected, rate, timeout, connection_close):
+    def download(self, curl, credentials, port, url, expected, rate, timeout, connection_close, token=None,
+                 request_id=None):
         self.modes.add(connection_close)
+        self.tokens.append((token, request_id))
         result = self.results(port) if self.results else "ok"
         return parse_download(0, output(port=port, size="262144" if result == "ok" else "1000"), port, expected)
 
@@ -281,7 +370,7 @@ class MainTest(unittest.TestCase):
         holds = {"authority": "a", "reservations": [hold(0), hold(1)]}
 
         def verify_snapshot(binary, options, before, current):
-            self.assertEqual(options, ["-runtime", "lima", "-lima-instance", "egresslab"])
+            self.assertEqual(options, self.expected_options)
             self.snapshots += 1
 
         def verify_egress(*a):
@@ -374,6 +463,92 @@ class MainTest(unittest.TestCase):
                                 "plans 36 MiB, over the 35 MiB budget")):
             with self.subTest(message), self.assertRaisesRegex(SmokeFailure, message):
                 self.run_main(*extra)
+
+            self.assertFalse(self.out.exists())
+
+    def test_wsl_runtime(self):
+        self.expected_options = ["-runtime", "wsl", "-wsl-distro", "Ubuntu-22.04"]
+
+        self.assertIn("PASS: 6 downloads", self.run_main("--wsl-distro", "Ubuntu-22.04"))
+
+    def test_lima_instance(self):
+        self.expected_options = ["-runtime", "lima", "-lima-instance", "other"]
+
+        self.assertIn("PASS: 6 downloads", self.run_main("--lima-instance", "other"))
+
+    def test_an_empty_runtime_name(self):
+        for extra in (["--wsl-distro", ""], ["--lima-instance", ""]):
+            with self.subTest(extra), self.assertRaisesRegex(SmokeFailure, "Empty runtime name"):
+                self.run_main(*extra)
+
+            self.assertFalse(self.out.exists())
+
+    def test_no_key_log_for_curl(self):
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=output()))
+
+        with mock.patch.object(scope["subprocess"], "run", run),                 mock.patch.dict(os.environ, {"SSLKEYLOGFILE": "keys.log"}):
+            load["download"]("/usr/bin/curl", CREDENTIALS[0], "1082", URL, 262144, 0, 90)
+
+        self.assertNotIn("SSLKEYLOGFILE", run.call_args.kwargs["env"])
+
+    def test_one_runtime_only(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_main("--lima-instance", "egresslab", "--wsl-distro", "Ubuntu-22.04")
+
+        self.assertFalse(self.out.exists())
+
+    def run_controlled(self, token=TOKEN, origin=ORIGIN, url=CONTROLLED_URL, *extra):
+        env = {"EGRESSLAB_BENCH_TOKEN": token, "EGRESSLAB_BENCH_ORIGIN": origin}
+
+        with mock.patch.dict(os.environ, env):
+            text = self.run_main("--controlled", "--url", url, *extra)
+            left = os.environ.get("EGRESSLAB_BENCH_TOKEN")
+
+        return text, left
+
+    def test_a_controlled_run(self):
+        text, left = self.run_controlled()
+
+        with open(self.out / "requests.csv") as f:
+            rows = list(csv.DictReader(f))
+        summary = json.loads((self.out / "summary.json").read_text())
+        written = (self.out / "requests.csv").read_text() + (self.out / "summary.json").read_text()
+
+        self.assertIsNone(left, "the token stayed in the environment")
+        self.assertEqual(summary["controlled_mode"], "close")
+        self.assertEqual(summary["expected_peer_tags"], {"A": load["peer_fingerprint"](TOKEN, "8.8.4.10"),
+                                                         "B": load["peer_fingerprint"](TOKEN, "8.8.4.11")})
+        self.assertEqual(len({r["request_id"] for r in rows}), 6)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{32}", r["request_id"]) for r in rows))
+        self.assertEqual({token for token, _ in self.tokens}, {TOKEN})
+        self.assertEqual(sorted(request_id for _, request_id in self.tokens), sorted(r["request_id"] for r in rows))
+
+        for secret in (TOKEN, "origin.example.net", "8.8.4.", "aa11", "bb22"):
+            self.assertNotIn(secret, written + text)
+
+        self.assertIn("controlled origin, mode close", text)
+
+    def test_a_plain_run_sends_no_token(self):
+        with mock.patch.dict(os.environ, {"EGRESSLAB_BENCH_TOKEN": TOKEN}):
+            self.run_main()
+            self.assertNotIn("EGRESSLAB_BENCH_TOKEN", os.environ)
+
+        summary = json.loads((self.out / "summary.json").read_text())
+
+        self.assertEqual({token for token, _ in self.tokens}, {None})
+        self.assertNotIn("expected_peer_tags", summary)
+        self.assertIsNone(summary["controlled_mode"])
+
+    def test_controlled_refusals(self):
+        for token, origin, url, message in (
+                ("", ORIGIN, CONTROLLED_URL, "Invalid benchmark token"),
+                (TOKEN.upper(), ORIGIN, CONTROLLED_URL, "Invalid benchmark token"),
+                (TOKEN[:-1], ORIGIN, CONTROLLED_URL, "Invalid benchmark token"),
+                (TOKEN, "", CONTROLLED_URL, "benchmark origin must be"),
+                (TOKEN, "https://other.example.net", CONTROLLED_URL, "not the approved benchmark origin"),
+                (TOKEN, ORIGIN, ORIGIN + "/close/65536", "must be /close, /hold or /delay")):
+            with self.subTest(message=message, url=url), self.assertRaisesRegex(SmokeFailure, message):
+                self.run_controlled(token, origin, url)
 
             self.assertFalse(self.out.exists())
 

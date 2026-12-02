@@ -11,22 +11,31 @@ No response may exceed the expected size (curl's --max-filesize), and the planne
 --budget-mib. Each row keeps curl's local port, which an endpoint's EGRESSLAB_TRACE_CLOSE=1 trace
 names, and its UTC start and end. --connection-close is a diagnostic mode: HTTP/1.1 with
 "Connection: close", so the destination closes after the response.
+
+--controlled targets the controlled origin (controlled-origin/main.go) at EGRESSLAB_BENCH_ORIGIN,
+with the token from EGRESSLAB_BENCH_TOKEN. The token reaches curl on stdin only, and is removed from
+this process's environment at start. Each row gets a request ID, and the summary the HMAC peer tag
+each profile's reserved address must show at the origin (verify-controlled-origin.py).
 """
 
 import argparse
 import concurrent.futures
 import csv
 import datetime
+import hashlib
+import hmac
 import ipaddress
 import json
 import math
 import os
+import re
 import runpy
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -52,10 +61,12 @@ MAX_PER_PROFILE = 24
 LABELS = ("A", "B")
 RESULTS = ("ok", "incomplete", "unexpected-transport", "failed")
 FIELDS = ("profile", "round", "client", "local_port", "http_version", "result", "curl_exit", "http_code", "bytes",
-          "connect_s", "tls_ready_s", "ttfb_s", "total_s", "started_mono", "ended_mono", "started_utc", "ended_utc")
+          "connect_s", "tls_ready_s", "ttfb_s", "total_s", "started_mono", "ended_mono", "started_utc", "ended_utc",
+          "request_id")
 WRITE_OUT = ("%{http_code}|%{remote_ip}|%{remote_port}|%{size_download}|%{time_connect}|%{time_appconnect}|"
              "%{time_starttransfer}|%{time_total}|%{local_port}|%{http_version}")
 MIB = 1024 * 1024
+CONTROLLED_SIZES = (65536, 262144)
 
 
 def parse_layout(value):
@@ -84,6 +95,32 @@ def validate_url(url):
 
     echo_hosts = {urlsplit(source).hostname for source in smoke["SOURCES"]}
     require(parts.hostname not in echo_hosts, "An address echo service is not a download target")
+
+
+def controlled_mode(origin, url, expected_bytes):
+    """The mode of a controlled-origin URL, which must be origin/{mode}/{expected_bytes} and nothing else."""
+    try:
+        parts = urlsplit(origin)
+        _ = parts.port
+    except ValueError:
+        raise SmokeFailure("Invalid benchmark origin")
+
+    require(parts.scheme == "https" and parts.hostname and not parts.path and not parts.query and
+            not parts.fragment and parts.username is None, "The benchmark origin must be https://host[:port] only")
+    require(url.startswith(origin + "/"), "URL is not the approved benchmark origin")
+
+    match = re.fullmatch(r"/(close|hold|delay)/(\d+)", url[len(origin):])
+    require(match is not None and int(match.group(2)) in CONTROLLED_SIZES and match.group(2) == str(expected_bytes),
+            "The controlled URL must be /close, /hold or /delay with --bytes 65536 or 262144")
+
+    return match.group(1)
+
+
+def peer_fingerprint(token, address):
+    """Must match peerFingerprint in controlled-origin/main.go."""
+    message = ("egresslab-origin-peer-v1:" + str(ipaddress.IPv4Address(address))).encode()
+
+    return hmac.new(token.encode(), message, hashlib.sha256).hexdigest()
 
 
 def parse_download(exit_code, output, port, expected_bytes):
@@ -153,8 +190,9 @@ def proxy_config(credentials):
     )
 
 
-def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close=False):
-    # The credentials reach curl on stdin, never in its arguments; -q skips the user's .curlrc.
+def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close=False, token=None,
+             request_id=None):
+    # The credentials and the token reach curl on stdin, never in its arguments; -q skips the user's .curlrc.
     command = [curl, "-q", "--config", "-", "--ipv4", "--silent", "--proto", "=https", "--output", os.devnull,
                "--max-time", str(timeout), "--max-filesize", str(expected_bytes), "--write-out", WRITE_OUT]
 
@@ -164,9 +202,19 @@ def download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, co
     if connection_close:
         command += ["--http1.1", "--header", "Connection: close"]
 
+    config = proxy_config(credentials)
+    env = smoke["curl_env"]()
+    env.pop("EGRESSLAB_BENCH_TOKEN", None)
+    env.pop("SSLKEYLOGFILE", None)  # it would write the session keys to disk
+
+    if token is not None:
+        command += ["--http1.1"]
+        config += (f'header = "X-EgressLab-Benchmark-Token: {token}"\n'
+                   f'header = "X-EgressLab-Benchmark-ID: {request_id}"\n')
+
     try:
-        completed = subprocess.run([*command, url], input=proxy_config(credentials), capture_output=True, text=True,
-                                   timeout=timeout + 15, env=smoke["curl_env"]())
+        completed = subprocess.run([*command, "--url", url], input=config, capture_output=True, text=True,
+                                   timeout=timeout + 15, env=env)
     except subprocess.TimeoutExpired:
         return parse_download(-1, "", port, expected_bytes)
 
@@ -177,14 +225,25 @@ def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
 
 
-def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeout, barrier, connection_close=False):
+def fetch(curl, job, round_number, client, url, expected_bytes, rate_kib, timeout, barrier, connection_close=False,
+          token=None):
     label, credentials, port = job
+
+    request_id = uuid.uuid4().hex if token else ""
 
     barrier.wait(timeout=30)
 
     started_utc, started = utc_now(), time.monotonic()
-    result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close)
+
+    if token:
+        result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close, token,
+                          request_id)
+    else:
+        result = download(curl, credentials, port, url, expected_bytes, rate_kib, timeout, connection_close)
+
     ended, ended_utc = time.monotonic(), utc_now()
+
+    result["request_id"] = request_id
 
     result.update({"profile": label, "round": round_number, "client": client, "started_mono": started,
                    "ended_mono": ended, "started_utc": started_utc, "ended_utc": ended_utc})
@@ -329,7 +388,9 @@ def write_rows(writer, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--controller", required=True)
-    parser.add_argument("--lima-instance", default="egresslab")
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument("--lima-instance", help="Lima instance (macOS); egresslab by default")
+    runtime.add_argument("--wsl-distro", help="WSL2 distribution (Windows)")
     parser.add_argument(
         "--target", nargs=2, action="append", required=True
     )
@@ -344,10 +405,22 @@ def main():
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--budget-mib", type=int, default=64)
     parser.add_argument("--connection-close", action="store_true")
+    parser.add_argument("--controlled", action="store_true", help="the controlled origin at EGRESSLAB_BENCH_ORIGIN")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
+    # Out of this process's environment at once, so no child inherits it.
+    token = os.environ.pop("EGRESSLAB_BENCH_TOKEN", "")
+
     validate_url(args.url)
+
+    mode = None
+
+    if args.controlled:
+        require(re.fullmatch(r"[0-9a-f]{64}", token) is not None, "Invalid benchmark token")
+        mode = controlled_mode(os.environ.get("EGRESSLAB_BENCH_ORIGIN", "").rstrip("/"), args.url, args.bytes)
+    else:
+        token = None
 
     require(len(args.target) == 2, "Expected two targets")
 
@@ -365,6 +438,7 @@ def main():
     )
     require(0 <= args.rate_kib <= 102400, "Invalid rate")
     require(1 <= args.budget_mib <= 4096, "Invalid budget")
+    require(args.wsl_distro != "" and args.lima_instance != "", "Empty runtime name")
 
     planned = args.rounds * sum(args.layout) * args.bytes
     require(planned <= args.budget_mib * MIB,
@@ -380,7 +454,11 @@ def main():
     except FileExistsError:
         raise SmokeFailure("The output directory already exists")
 
-    options = ["-runtime", "lima", "-lima-instance", args.lima_instance]
+    if args.wsl_distro is not None:
+        options = ["-runtime", "wsl", "-wsl-distro", args.wsl_distro]
+    else:
+        options = ["-runtime", "lima", "-lima-instance", args.lima_instance or "egresslab"]
+
     clients = dict(zip(LABELS, args.layout))
 
     for label, profile, endpoint in zip(LABELS, profiles, endpoints):
@@ -405,7 +483,8 @@ def main():
 
     print(f"Load: {args.rounds} round(s) of {len(jobs)} downloads of {args.bytes} bytes, "
           f"{'unlimited' if not args.rate_kib else f'{args.rate_kib} KiB/s each'}, at most {planned / MIB:g} MiB"
-          f"{', HTTP/1.1 with Connection: close' if args.connection_close else ''}")
+          f"{', HTTP/1.1 with Connection: close' if args.connection_close else ''}"
+          f"{f', controlled origin, mode {mode}' if mode else ''}")
 
     def write_summary():
         summary = {
@@ -416,8 +495,13 @@ def main():
             "connection_close": args.connection_close,
             "budget_mib": args.budget_mib,
             "planned_bytes": planned,
+            "controlled_mode": mode,
             **summarize(rows, args.layout, args.rounds),
         }
+
+        if token:
+            summary["expected_peer_tags"] = {label: peer_fingerprint(token, hold["ipv4"])
+                                             for label, hold in zip(LABELS, holds)}
         (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
         return summary
@@ -431,7 +515,7 @@ def main():
             for n in range(1, args.rounds + 1):
                 barrier = threading.Barrier(len(jobs))
                 futures = [pool.submit(fetch, curl, job, n, i + 1, args.url, args.bytes, args.rate_kib, args.timeout,
-                                       barrier, args.connection_close) for i, job in enumerate(jobs)]
+                                       barrier, args.connection_close, token) for i, job in enumerate(jobs)]
 
                 try:
                     batch = [future.result() for future in futures]

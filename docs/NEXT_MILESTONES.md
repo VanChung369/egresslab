@@ -140,6 +140,21 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**
+  - **Step 46D.6B, to test later (status on 2026-12-02):**
+    - **Done:** the controlled origin, the load script's `--controlled` and `--wsl-distro` modes, and the verifier, built and tested (121 soak tests, the origin's Go tests, 37 of 37 mutations). The capacity phases also ran against Cloudflare on Windows and WSL2: 12:12 passed 72 of 72, 24:8 got 78 of 96 and the churn 632 of 640.
+    - **T1–T3 (close, delay, hold) and the per-request egress check:** waiting for an origin of our own.
+      - **What it needs:** a public IPv4 with an inbound TCP port, a valid certificate (a DuckDNS name with a Let's Encrypt DNS challenge would do), the token on both sides, and two new holds.
+      - **Candidate:** the user's free Altare sandbox (console.altare.gg). Its own address looks private. It works only if it has a public `IP:port` allocation NATed straight in, and can run our Linux binary. Not checked yet.
+      - **Otherwise:** a free VPS (Oracle Cloud Always Free, Google Cloud e2-micro), or the home connection with a forwarded port if it is not behind CGNAT.
+    - **T4–T6 again, with `--controlled`:** to check each download's egress at the destination, and to see whether the dial losses follow Cloudflare.
+    - **The dial losses:**
+      - 24:8 lost 18 of A's 72, 9 in each of rounds 2 and 3, on WSL2 as on Lima;
+      - the churn lost 8, spread out;
+      - each was curl 97 with `RUNTIME_UNAVAILABLE`, the helper's dial not finishing.
+      - **Next:** the dialer, the VPN's path, or a limit per address at the destination. Look at the helper's dial timing for those requests.
+    - **Half-close holds with Cloudflare:** 9 more were traced on Windows. Their cause stays with the destination until the controlled `hold` reproduces the policy.
+    - **The orchestration scripts** used for the Windows runs (`dual-run.ps1`, `dual-load.ps1`, `dual.sh`) are in the session's scratch directory, not in the repository. Bring them into `scripts/soak` if the Windows runs are to be repeated.
+  - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
   - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);

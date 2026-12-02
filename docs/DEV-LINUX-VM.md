@@ -2226,6 +2226,160 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Controlled destination validation (Step 46D.6B, 2026-12-02): built; capacity phases run against Cloudflare; T1–T3 waiting for an origin
+
+The real run needs a public origin of the user's own; everything else is built and tested. The aim is to reproduce Step 46D.6A's 60 s half-close on purpose, with an origin that holds after its response, and to check each download's egress at the destination, not only before and after the load.
+
+- **`scripts/soak/controlled-origin/main.go`:** a TLS origin, standard library only.
+  - `GET /{close|hold|delay}/{65536|262144}` over HTTP/1.1, with exactly one `X-EgressLab-Benchmark-Token` (64 hex) and one `X-EgressLab-Benchmark-ID` (32 hex). Anything else is closed without an answer and charged nothing.
+  - After the body:
+    - `close` closes at once;
+    - `delay` reads the client's end and closes 2 s after the body;
+    - `hold` reads the client's end (10 s at most), then stays silent 75 s.
+  - **Why `delay` reads first:** an unread TLS close_notify would turn its close into a reset.
+  - **How the client's end is named**, by counting the raw bytes under TLS (both read as `io.EOF` through `tls.Conn`):
+    - `client-close-notify`: a TLS close_notify;
+    - `client-fin`: a bare FIN;
+    - `client-end-timeout`;
+    - `client-read-error`;
+    - `client-extra-data`.
+  - **Connection pools:**
+    - **64 pending:** connections still in their handshake or request, each with a 10 s deadline.
+    - **64 served:** requests at once, taken only after the token is checked. Unauthenticated connections cannot take a served request's place.
+    - **What is logged:**
+      - a connection dropped because the pending pool is full: `refused-pending`, with its peer tag;
+      - an authenticated request refused for capacity or budget: `refused-capacity` or `refused-budget`, with its ID and tag.
+  - **Budget:** 256 MiB of bodies per start, charged only after every check passed and never given back. One shared payload per size.
+  - **Robustness:**
+    - an `Accept` error other than a closed listener is retried, so it does not end the holds in progress;
+    - stdout should go to a file, since a broken pipe would stop the origin.
+  - **Events:** one JSON line per event on stdout, with the request ID, the mode and `peer_tag`, an HMAC-SHA256 of the peer's address under the token. The address itself is never written.
+  - **Build and test**, alone and outside any module, which CI does not cover; Go 1.21 to build, 1.25 for the tests:
+    - `go build -o /tmp/egresslab-controlled-origin scripts/soak/controlled-origin/main.go`;
+    - `go test scripts/soak/controlled-origin/main.go scripts/soak/controlled-origin/main_test.go`.
+- **`dual-tunnel-load.py`:**
+  - **Runtime:** `--wsl-distro` beside `--lima-instance`; only one of them, Lima `egresslab` by default, and an empty name is refused.
+  - **`--controlled`:**
+    - **Token:** taken from `EGRESSLAB_BENCH_TOKEN`, which is removed from the process's environment at start, so no child inherits it. curl gets it in the config on stdin, never in its arguments; neither the token nor `SSLKEYLOGFILE` reaches curl's environment.
+    - **Origin:** `EGRESSLAB_BENCH_ORIGIN` must be `https://host[:port]` only.
+    - **URL:** must be `{origin}/{mode}/{--bytes}`, with `--bytes` 65536 or 262144, all checked before anything is created.
+    - curl is forced to `--http1.1`.
+    - **Rows and summary:** each row gets its own `request_id`. The summary gets `controlled_mode` and `expected_peer_tags`, each profile's reserved address tagged as the origin tags it.
+    - **Kept out of the outputs:** the CSV, the summary and the output hold neither the token, the URL nor an address.
+  - **Not stored with the results:** the token. Anyone holding it could reverse a peer tag by trying addresses.
+- **`verify-controlled-origin.py RUN_DIRECTORY ORIGIN_LOG`:** the guide's version was cut off; this one classifies each row.
+  - **The classes:**
+    - `verified`: accepted once, with its own profile's tag;
+    - `cross-route`: the other profile's tag;
+    - `unknown-egress`: neither tag;
+    - `duplicate`: accepted more than once;
+    - `wrong-mode`: its own tag under another mode;
+    - `origin-refused`: refused after the token check, which voids the run;
+    - `missing-evidence`: never logged, although the row downloaded, has an HTTP status or finished its TLS handshake;
+    - `not-reached`: failed with no status and no handshake, a dial failure for one, which is not an egress fault.
+  - **Exit code:** 1 on any of the six faults, or when no row is verified.
+  - **Log handling:**
+    - origin requests of other runs in the same log are only counted;
+    - so are `refused-pending` connections carrying one of the run's tags, reported as a warning;
+    - a cut last line is skipped, and a bad line before it fails;
+    - a BOM is accepted.
+  - **Timestamps:** Go's 9-digit form is parsed by hand, since Python 3.9 and 3.10 cannot read it with `fromisoformat`. Ubuntu 22.04 (the WSL distribution) has 3.10, and macOS's own `python3` 3.9.
+  - **Output:** `origin-verification.json`, with the origin-side time from body to close by mode, on the origin's clock only, and how the origin saw each client end.
+- **Tests:**
+  - **Go (origin):**
+    - every refusal before the token check, including an oversized request and the request deadline;
+    - the capacity and budget refusals, logged and uncharged;
+    - the pending place and the served slot each given back once;
+    - each mode's event order, with the delay and the hold;
+    - over TLS: a close_notify and a bare FIN told apart, and a delayed close after a close_notify that ends cleanly, not with a reset;
+    - the client-end timeout;
+    - the budget, also under 8192 concurrent reservations;
+    - the peer-tag vector.
+  - **Not covered by a test:** the pools' wiring in `main()`, which are covered only by reading.
+  - **Python:**
+    - the route and origin checks;
+    - the token: only on stdin, gone from the environment, absent from every output;
+    - per-row request IDs, the expected tags, and the WSL and Lima options;
+    - every verifier class, nanosecond timestamps, the cut, corrupt and BOM logs, and the warnings.
+  - **Shared vector:** both languages check the same peer-tag vector, so their HMACs agree.
+  - **Results:**
+    - Windows: 121 soak tests, 9 skipped; the origin's Go tests.
+    - WSL (Python 3.10.12): 121 soak tests, and the origin's tests under `-race` ×5.
+- **Mutations: 37 of 37 caught:** 12 in the load script, 10 in the verifier, 14 in the origin, plus one more in the load script whose pattern needed a fix before it ran. (A first set of 24, before the review, was also all caught.)
+- **Review** (a separate agent; Codex's configured model is not available to the account). Found by running:
+  - **The `delay` reset:** `delay` ended with a reset after the client's close_notify (confirmed on Windows loopback), so T2 would have tested the reset path.
+  - **Bare FIN:** it was logged as the same event as a close_notify. The earlier claim that both Windows curls send close_notify rested on that event.
+  - **Python below 3.11:** dropped the close timings without an error.
+  - **`not-reached`:** hid the origin's own refusals, and a run with no verified row passed.
+  - **Unauthenticated slots:** connections could take every slot.
+  - **`log.Fatal`:** any `Accept` error stopped the origin.
+  - **Nits:** the classes' order, an empty runtime name, an origin with a path, a BOM, `SSLKEYLOGFILE`, and one payload per request.
+  - All are fixed above.
+  - It found no path that classes a wrong-egress download as verified, and no token leak.
+- **Checked locally on Windows,** with a throwaway self-signed certificate passed to curl with `--cacert` (the scripts never do that):
+  - the config on stdin with CRLF line ends, as Python writes it on Windows, carries both headers;
+  - a wrong token gets no answer (curl exit 52);
+  - each mode's events come in order.
+  - **Close_notify, measured from the raw bytes:** both Windows curls send a TLS close_notify, Git's (OpenSSL) and System32's (Schannel 8.22), in `hold` and in `delay`.
+  - **Which curl runs:** the script takes whichever is first on `PATH`, Git's when started from Git Bash and System32's from PowerShell.
+- **Before the real run:**
+  - **Origin:** the hostname or public IPv4 and port, a valid certificate, who deploys and runs it, and how the token reaches both sides unprinted. No reverse proxy or CDN in front, since the origin must see the egress address.
+  - **Ports:** any TCP port but 0, 53 and 853 may be dialed (`ValidLabProxyDestination` and the helper's `ValidProxyDestination`), so 8443 works.
+  - **Approval:** a new OK for two holds, with the Mac's helper stopped, since the same keys serve both.
+  - **Build:** the runtime and controller rebuilt from one commit with Step 46D.6A's renamed trace events, and reinstalled.
+  - **Endpoints:** serve with `EGRESSLAB_TRACE_CLOSE=1` and keep their stderr. T2 and T3 are judged from the trace and the origin log, since curl ends at the end of the body in every mode:
+    - in `hold`, expect `download-idle-timeout` about 60 s after `client-fin`, and no `target-fin-frame`;
+    - in `delay`, `target-fin-frame` about 2 s after the body, with `client-close-notify` at the origin.
+    - helperctl turns any end of its helper socket into a FIN frame, so `target-fin-frame` alone does not prove a clean close; the origin's events do.
+  - **Three clocks** (origin, Windows, guest): correlate by `request_id` and `local_port`, never by subtracting across clocks.
+  - **Windows concurrency:** WSL2 runs one `wsl.exe` per stream and has not run more than eight before. On Windows, T4–T6 test that path as much as the destination: ramp up (4:4, 8:8) first, or run them on the Mac, and say which.
+  - **Draining:** provision once for the whole matrix, and wait at least 90 s after the hold test: up to 10 s of end read plus 75 s of hold, and the origin's served slots until then.
+
+#### Capacity phases against a public server, on Windows and WSL2 (2026-12-02)
+
+With no origin of our own yet, the user chose to run the capacity part first against Cloudflare's speed test, as in the macOS runs. It used the same parameters, so the two can be compared. There was no `--controlled` mode, so no egress check per request and no close test.
+
+- **Setup:**
+  - runtime and controller from `708436e` (helper `058adbff`), installed with the `91a958b` set backed up;
+  - the helper at `-experimental-tunnel-slots 2`;
+  - profiles A (CA-FREE-29) and B (JP-FREE-20), as in the dual-tunnel run;
+  - fresh endpoints on 1080 and 1081, serving with `EGRESSLAB_TRACE_CLOSE=1` and without `-recover`;
+  - `dual-tunnel-load.py --wsl-distro Ubuntu-22.04`, with Windows' own curl (Schannel).
+- **Layouts:** 262144 bytes at 32 KiB/s each, a 1 s gap and 65 s between phases. The churn: 65536 bytes, unlimited, 20 rounds, 1 s gap.
+
+  | Layout (A:B) | Rounds | OK | A TLS ready p50/p95 (s) | B TLS ready p50/p95 (s) | A total p50/p95 (s) | B total p50/p95 (s) | Peak established | Mbps per round |
+  |---|---|---|---|---|---|---|---|---|
+  | 4:4 | 1 | 8/8 | 11.96 / 11.97 | 1.23 / 1.28 | 20.23 / 20.30 | 9.32 / 9.35 | 4 | 0.83 |
+  | 8:8 | 1 | 16/16 | 1.57 / 1.72 | 1.10 / 2.23 | 9.96 / 10.01 | 9.19 / 10.27 | 16 | 3.25 |
+  | 12:12 (T4) | 3 | 72/72 | 2.95 / 6.80 | 1.57 / 9.06 | 11.22 / 15.06 | 9.65 / 17.13 | 24 | 4.35, 2.92, 3.27 |
+  | 24:8 (T6) | 3 | **78/96** | 10.95 / 13.68 | 1.87 / 10.79 | 19.21 / 22.29 | 9.94 / 18.86 | 32 | 4.93, 2.23, 2.01 |
+  | churn 16:16 (T5) | 20 | **632/640** | 3.94 / 13.49 | 2.58 / 10.55 | 5.09 / 14.85 | 2.95 / 10.95 | 31 | — |
+
+- **WSL2 concurrency:** 16 and then 32 streams at once worked. That is past the eight seen before, and each stream has its own `wsl.exe`.
+- **24:8 failed as on macOS (85 of 96 there):**
+  - all 18 failures were A's, 9 in round 2 and 9 in round 3; round 1 had all 32;
+  - each was curl exit 97, with no HTTP status and no TLS handshake, after 13–14 s;
+  - endpoint A logged `RUNTIME_UNAVAILABLE: helper refused the proxy stream` 18 times, the helper's dial not finishing in time.
+  - **Platform:** the same pattern on Lima and on WSL2, with different machines and runtimes, points away from the runtime platform. What remains is the dialer, the VPN's path, or a limit at the destination per address.
+- **The churn reached 632 of 640:**
+  - 8 failures, 5 of A's and 3 of B's, spread over 6 rounds;
+  - every one was the same dial failure (curl 97, `RUNTIME_UNAVAILABLE`);
+  - none was `LAB_BUSY`, and no stream was held 60 s in this run.
+  - On macOS, 638 lost 2 to `LAB_BUSY` behind held streams; here the losses are dials.
+- **Half-close holds still happen with Cloudflare:** the trace shows `download-idle-timeout` 9 times across the layout phases, 6 on A and 3 on B, each without a `target-fin-frame`, as in Step 46D.6A.
+- **Two provisions:**
+  - The first run stopped after 24:8. This was the orchestrator's fault, not the product's: Windows PowerShell wrapped the script's `FAIL` line, which goes to stderr, so a check of the last two lines missed "did not complete" and took it for a stop.
+  - The churn then ran alone on a second provision.
+  - Both teardowns were clean:
+    - releases with `generation_retired: true`, labs deleted on the first attempt;
+    - 0 holds, no leftovers;
+    - the authority unchanged, and the journal 38,676 → 42,026 → 45,374 bytes.
+  - The helper logged no fault.
+- **Against the guide's decision table:**
+  - **close at 640 of 640:** not reached (632), and the losses are dials, not held streams.
+  - **24:8 still loses dials:** yes, so the dialer, the VPN and the network timing come next.
+  - **T1–T3, and the per-request egress check:** still need the controlled origin.
+
 ### Tests on Windows and WSL2 at `91a958b` (2026-12-02)
 
 The automated suites on the Windows host and its WSL2 guest at the merge of Step 46D.6A, then the first real dual-tunnel run on Windows (Step 45B.2's procedure), with the user's approval.
