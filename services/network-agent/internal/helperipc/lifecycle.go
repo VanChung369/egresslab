@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
@@ -156,7 +155,7 @@ type LabLifecycle struct {
 	clockStable func(from, to time.Time) bool // nil: evidenceClockStable; tests stand in for a step
 
 	// Helper-wide even with several tunnels: each stream holds one of the server's maxConnections.
-	proxyCount    atomic.Int32
+	proxySlots    proxyStreamCapacity
 	proxyReleases proxyReleaseBarriers
 }
 

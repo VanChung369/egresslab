@@ -109,6 +109,10 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - **No path MTU discovery inside the lab.** The lab firewall accepts established TCP only, so ICMP "fragmentation needed" from a smaller hop past the VPN server would be dropped, and full-size packets lost. It did not happen in the WSL2 capture, where no such ICMP came back. Options: accept that ICMP on `wg0` for marked connections (`ct state related`), or clamp the MSS.
   - **Unexplained:** before the fix, a 3 KB request header and a Go ML-KEM hello went through the proxy to `api4.ipify.org` and `ifconfig.co`, while the probe's hello to 1.1.1.1 never did. A capture of a proxied flow needs a hold.
   - **A learnt path MTU counts.** `ip route get` reports an unexpired PMTU exception for the endpoint as the route's MTU, as wg-quick reads it too. A forged ICMP "fragmentation needed" could lower it to the kernel's 552, which the 576 floor then refuses for up to 10 minutes.
+- **`TestMultiProxyGlobalBlock` failed once** (Step 46A runs, 2026-12-02): "a plane survived the block", once in 20 runs of the whole IPC set under `-race` in `egresslab`.
+  - Alone, it passed 400 of 400 runs, on the Step 46A tree and on `fa0d3e4` alike.
+  - Every path found that unpublishes a plane (`stopKeeper`, `retireIfIdle`) cancels it first, and the block closes every published plane. The cause is unknown.
+  - The assertion now says which plane, and whether it was still published and streaming.
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**

@@ -258,6 +258,8 @@ func TestProxyStreamAbandonedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	p.waitStreams(t, 1)
+
 	time.Sleep(500 * time.Millisecond)
 	_ = conn.Close()
 	time.Sleep(500 * time.Millisecond)
@@ -268,6 +270,7 @@ func TestProxyStreamAbandonedRequest(t *testing.T) {
 
 	time.Sleep(time.Second)
 	p.waitPlaneGone(t)
+	p.waitStreams(t, 0)
 
 	p.dials.mu.Lock()
 	defer p.dials.mu.Unlock()
@@ -308,8 +311,9 @@ func TestProxyStreamRefusals(t *testing.T) {
 				t.Fatalf("unexpected result: %+v %v", ack, err)
 			}
 
-			// A refused stream never faults the tunnel.
+			// A refused stream never faults the tunnel, and frees its slot.
 			p.waitPlaneGone(t)
+			p.waitStreams(t, 0)
 
 			p.f.labs.mu.Lock()
 			defer p.f.labs.mu.Unlock()
@@ -529,9 +533,9 @@ func (p *proxyFixture) waitStreams(t *testing.T, want int32) {
 
 	deadline := time.Now().Add(5 * time.Second)
 
-	for p.f.labs.proxyCount.Load() != want {
+	for p.f.labs.proxySlots.count() != want {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d streams, want %d", p.f.labs.proxyCount.Load(), want)
+			t.Fatalf("%d streams, want %d", p.f.labs.proxySlots.count(), want)
 		}
 
 		time.Sleep(20 * time.Millisecond)
@@ -556,7 +560,7 @@ func TestProxyStreamPeerHangup(t *testing.T) {
 
 	time.Sleep(time.Second)
 
-	if n := p.f.labs.proxyCount.Load(); n != 1 {
+	if n := p.f.labs.proxySlots.count(); n != 1 {
 		t.Fatalf("a half-close ended the stream: %d", n)
 	}
 
@@ -722,7 +726,7 @@ func TestProxyStreamLimit(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 
-	for p.f.labs.proxyCount.Load() >= maxProxyStreams {
+	for p.f.labs.proxySlots.count() >= maxProxyStreams {
 		if time.Now().After(deadline) {
 			t.Fatal("an ended stream still counts")
 		}

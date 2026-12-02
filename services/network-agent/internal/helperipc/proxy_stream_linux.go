@@ -53,7 +53,7 @@ type proxyKeeper struct {
 
 // consumeProxyRequest validates the request and consumes its capability on arrival, so the wait for
 // a window cannot outlast it. Binding it to the prepared lease waits for the window.
-func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
+func validateProxyRequest(req Request, v *helperauth.Verifier) error {
 	if req.Version != Version || req.Operation != helperauth.OpOpenProxyStream || req.Intent == nil ||
 		req.Capability == nil || v == nil || !helperauth.ValidOpenProxyStreamIntent(*req.Intent) {
 		return errLabInvalid
@@ -61,6 +61,14 @@ func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
 
 	if _, ok := req.Intent.ProxyDestination(); !ok {
 		return errLabInvalid
+	}
+
+	return nil
+}
+
+func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
+	if err := validateProxyRequest(req, v); err != nil {
+		return err
 	}
 
 	if v.VerifyAndConsume(*req.Capability, *req.Intent) != nil {
@@ -522,14 +530,18 @@ func (l *LabLifecycle) serveProxyStream(
 		return err
 	}
 
-	// Refused before anything is consumed.
-	if l.proxyCount.Add(1) > maxProxyStreams {
-		l.proxyCount.Add(-1)
-		_ = reply(false, CodeLabBusy, netip.AddrPort{})
-
+	// The shape is checked before a slot is taken, and a refusal for capacity consumes nothing.
+	if err := validateProxyRequest(req, v); err != nil {
+		_ = reply(false, labCode(err), netip.AddrPort{})
 		return
 	}
-	defer l.proxyCount.Add(-1)
+
+	releaseSlot, acquired := l.proxySlots.tryAcquire(req.Intent.ProfileID)
+	if !acquired {
+		_ = reply(false, CodeLabBusy, netip.AddrPort{})
+		return
+	}
+	defer releaseSlot()
 
 	if err := consumeProxyRequest(req, v); err != nil {
 		_ = reply(false, labCode(err), netip.AddrPort{})

@@ -2226,6 +2226,58 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Stream capacity accounting (Step 46A, 2026-12-02)
+
+The helper's 32 proxy streams (queued, dialing and relaying together) were one atomic counter. They are now counted by profile too, which is the base for Step 46B's fairness. The limit stays 32 for the helper; there is no quota per profile yet.
+
+- **`proxyStreamCapacity`** (`proxy_capacity.go`):
+  - The total and a count per profile, under one mutex. `LabLifecycle.proxyCount` (an `atomic.Int32`) becomes `proxySlots`.
+  - `tryAcquire(profileID)` refuses an invalid profile ID and a full helper.
+  - Its release runs once: a handler that releases twice never frees a later handler's slot. A profile's entry is removed at zero.
+  - `snapshot` returns a copy.
+- **The slot's lifetime** is the IPC handler's, from admission until `serveProxyStream` returns. A recovered profile's old streams therefore keep its slots until they end.
+- **Order in `serveProxyStream`:**
+  - `validateProxyRequest` (split out of `consumeProxyRequest`) checks the request's shape first, without a slot.
+  - Then the slot is taken. A full helper answers `LAB_BUSY`, and the capability stays unconsumed.
+  - Then the capability is consumed.
+  - Every return after that releases the slot (`defer`).
+- **Tests:**
+  - `proxy_capacity_test.go` (runs on macOS too):
+    - 128 concurrent requests for two profiles admit exactly 32, with matching counts per profile, and leave nothing after release;
+    - a stale release does not free a replacement's slot;
+    - a snapshot is a copy;
+    - invalid profile IDs take nothing.
+  - Linux IPC tests:
+    - `TestMultiProxyIndependentPlanes`: A 2 and B 2 with four streams; A 0 and B 2 after A's release.
+    - `TestMultiProxyGlobalStreamLimit`: A 16 and B 16 when full; A 15 and B 17 once B takes A's freed slot, with the capability the full helper refused.
+    - `TestProxyStreamAbandonedRequest`: one slot while the request waits, none once it ends.
+    - `TestProxyStreamRefusals`: no slot left after each refusal.
+- **Mutations: 9 of 9 caught.**
+  - Capacity manager (on macOS):
+    - no global limit;
+    - the profile not counted;
+    - a release not run once;
+    - a zero entry kept;
+    - a snapshot sharing the map;
+    - invalid profiles accepted.
+  - Handler (in `egresslab`):
+    - the slot never released;
+    - the capability consumed before the slot was taken: the reused capability then fails;
+    - every slot charged to one fixed profile.
+- **Runs:**
+  - macOS:
+    - `TestProxyCapacity` 100 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...` and `go test -race ./...`;
+    - `TestProxyCapacity|TestMultiProxy|TestProxyStream` 10 runs under `-race`, twice. The second time all passed. The first time, `TestMultiProxyGlobalBlock` (Step 43) failed once, with "a plane survived the block".
+- **That failure** (logged in `docs/NEXT_MILESTONES.md`):
+  - Alone, the test passed 200 of 200 runs on the Step 46A tree, and 200 of 200 on `fa0d3e4` without it, interleaved.
+  - No path found unpublishes a plane without cancelling it first, so the cause is unknown.
+  - The assertion now names the plane, and says whether it was still published and streaming.
+
 ### Independent fault and recovery (Step 45C, 2026-12-02)
 
 Profile A's tunnel is faulted on purpose; A must recover on its own while B keeps its reservation, generation and address. The setup is Step 45B.2's: one runtime, one helper with `-experimental-dual-tunnel`, two profiles with configs that give two different addresses, two holds and two SOCKS5 endpoints. On Windows the reservation authority is that machine's own: a journal is never copied between machines.

@@ -2358,7 +2358,10 @@ runs in the foreground until interrupted and changes no global readiness.
   to end ends the windows. At most 32 streams per helper, admitted and waiting together: each
   keeps one of the helper's 40 connections, which leaves 8 for a release and other operations, and a
   33rd is refused with `LAB_BUSY` before its capability is consumed (eight streams and sixteen
-  connections until 2026-11-27). A client that half-closes keeps its download as long as the
+  connections until 2026-11-27). Since Step 46A one capacity manager counts the slots, the total and
+  each profile's under one mutex. A request's shape is checked before it takes a slot, and the slot
+  is held from admission until its handler returns, so a recovered profile's old streams still count
+  as its own until they end. There is no quota per profile yet. A client that half-closes keeps its download as long as the
   destination sends (the controller ends it after 60 s of silence, since 2026-11-28); while the download runs, one
   whose connection to the helper is gone entirely (the socket reports a hang-up) ends its stream even
   if the destination neither sends nor reads, so a stale stream never holds a slot. (Step 34 had one stream per helper, and a new one replaced it.) A stream lives at most

@@ -197,6 +197,29 @@ func (p *multiProxyFixture) preparedLeases() (*preparedEgressLease, *preparedEgr
 	return p.a.state.preparedLease, p.b.state.preparedLease
 }
 
+// requireCapacity waits for the helper's slot counts: the total and each profile's.
+func (p *multiProxyFixture) requireCapacity(t *testing.T, wantA, wantB int32) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		snapshot := p.f.labs.proxySlots.snapshot()
+
+		if snapshot.total == wantA+wantB && snapshot.byProfile[p.a.info.ProfileID] == wantA &&
+			snapshot.byProfile[p.b.info.ProfileID] == wantB {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("capacity: total=%d, A=%d, B=%d", snapshot.total, snapshot.byProfile[p.a.info.ProfileID],
+				snapshot.byProfile[p.b.info.ProfileID])
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // waitLabsQuiet waits until no keeper holds the lifecycle lock, after its planes ended.
 func (p *multiProxyFixture) waitLabsQuiet(t *testing.T) {
 	t.Helper()
@@ -240,9 +263,7 @@ func TestMultiProxyIndependentPlanes(t *testing.T) {
 		t.Fatal("planes are not running together")
 	}
 
-	if p.f.labs.proxyCount.Load() != 4 {
-		t.Fatal("incorrect global stream count")
-	}
+	p.requireCapacity(t, 2, 2)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -253,6 +274,7 @@ func TestMultiProxyIndependentPlanes(t *testing.T) {
 	}
 
 	requireStreamsClosed(t, a1, a2)
+	p.requireCapacity(t, 0, 2)
 
 	echoOnce(t, b1, "B survived A release")
 	echoOnce(t, b2, "B still running")
@@ -281,9 +303,7 @@ func TestMultiProxyGlobalStreamLimit(t *testing.T) {
 		echoOnce(t, conn, "admitted")
 	}
 
-	if p.f.labs.proxyCount.Load() != maxProxyStreams {
-		t.Fatal("incorrect global capacity")
-	}
+	p.requireCapacity(t, maxProxyStreams/2, maxProxyStreams/2)
 
 	over := p.capability(t, p.b, multiProxyDestinationB)
 
@@ -301,7 +321,7 @@ func TestMultiProxyGlobalStreamLimit(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 
-	for p.f.labs.proxyCount.Load() >= maxProxyStreams {
+	for p.f.labs.proxySlots.count() >= maxProxyStreams {
 		if time.Now().After(deadline) {
 			t.Fatal("stream slot leaked")
 		}
@@ -310,6 +330,7 @@ func TestMultiProxyGlobalStreamLimit(t *testing.T) {
 	}
 
 	replacement := p.open(t, over)
+	p.requireCapacity(t, maxProxyStreams/2-1, maxProxyStreams/2+1)
 
 	echoOnce(t, replacement, "reused capacity")
 	echoOnce(t, conns[1], "B still alive")
@@ -382,8 +403,15 @@ func TestMultiProxyGlobalBlock(t *testing.T) {
 	p.f.labs.blockNewAuthorizationLocked()
 	release()
 
-	if planeA.ctx.Err() == nil || planeB.ctx.Err() == nil {
-		t.Fatal("a plane survived the block")
+	for _, plane := range []struct {
+		name  string
+		plane *proxyPlane
+		state *profileTunnelState
+	}{{"A", planeA, p.a.state}, {"B", planeB, p.b.state}} {
+		if plane.plane.ctx.Err() == nil {
+			t.Fatalf("%s's plane survived the block (still published: %v, streaming: %v)", plane.name,
+				plane.state.proxyPlane.Load() == plane.plane, plane.plane.streaming())
+		}
 	}
 
 	requireStreamsClosed(t, a1, b1)
