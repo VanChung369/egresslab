@@ -2361,7 +2361,12 @@ runs in the foreground until interrupted and changes no global readiness.
   connections until 2026-11-27). Since Step 46A one capacity manager counts the slots, the total and
   each profile's under one mutex. A request's shape is checked before it takes a slot, and the slot
   is held from admission until its handler returns, so a recovered profile's old streams still count
-  as its own until they end. There is no quota per profile yet. A client that half-closes keeps its download as long as the
+  as its own until they end. Since Step 46B the 32 are split by the tunnel slot limit:
+  - with one slot, the profile has all 32;
+  - with more slots, each profile keeps a reserved share (8 with two slots), and the rest (16) is a
+    burst pool they share, so one profile reaches 24 at most and never takes another's reserved share;
+  - a request must pass every signature and replay check (`Check`, which consumes nothing) before it
+    is charged to its profile's share. A client that half-closes keeps its download as long as the
   destination sends (the controller ends it after 60 s of silence, since 2026-11-28); while the download runs, one
   whose connection to the helper is gone entirely (the socket reports a hang-up) ends its stream even
   if the destination neither sends nor reads, so a stale stream never holds a slot. (Step 34 had one stream per helper, and a new one replaced it.) A stream lives at most

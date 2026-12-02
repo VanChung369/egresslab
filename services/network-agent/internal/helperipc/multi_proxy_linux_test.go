@@ -560,3 +560,71 @@ func TestProxyAdmissionRefusesOwner(t *testing.T) {
 		})
 	}
 }
+
+// With two tunnel slots one profile reaches its reserved share and the burst pool, no more; the other
+// still has its reserved share; an unsigned request takes no slot; a refusal for capacity consumes
+// nothing.
+func TestMultiProxyProfileShare(t *testing.T) {
+	p := newMultiProxyFixture(t)
+
+	reserved, burst, ok := proxyCapacityShares(2)
+	if !ok {
+		t.Fatal("missing capacity policy")
+	}
+
+	var connsA, connsB []*net.UnixConn
+
+	for range reserved + burst {
+		conn := p.openA(t)
+		connsA = append(connsA, conn)
+		echoOnce(t, conn, "A stream")
+	}
+
+	p.requireCapacity(t, reserved+burst, 0)
+
+	over := p.capability(t, p.a, multiProxyDestinationA)
+
+	conn, _, err := p.tryOpen(over)
+	if conn != nil {
+		_ = conn.Close()
+	}
+
+	if ErrorCode(err) != CodeLabBusy {
+		t.Fatalf("profile exceeded its share: %v", err)
+	}
+
+	// B connects although A used up the burst pool.
+	for range reserved {
+		conn := p.openB(t)
+		connsB = append(connsB, conn)
+		echoOnce(t, conn, "B reserved stream")
+	}
+
+	p.requireCapacity(t, reserved+burst, reserved)
+
+	invalid := p.capability(t, p.b, multiProxyDestinationB)
+	invalid.Signature = ""
+
+	conn, _, err = p.tryOpen(invalid)
+	if conn != nil {
+		_ = conn.Close()
+	}
+
+	if ErrorCode(err) != CodeAuthorizationDenied {
+		t.Fatalf("invalid signature accepted: %v", err)
+	}
+
+	p.requireCapacity(t, reserved+burst, reserved)
+
+	// One of A's slots is freed: the capability refused before is still usable.
+	_ = connsA[0].Close()
+
+	p.requireCapacity(t, reserved+burst-1, reserved)
+
+	replacement := p.open(t, over)
+
+	echoOnce(t, replacement, "A reused capacity")
+	echoOnce(t, connsB[0], "B unaffected")
+
+	p.requireCapacity(t, reserved+burst, reserved)
+}

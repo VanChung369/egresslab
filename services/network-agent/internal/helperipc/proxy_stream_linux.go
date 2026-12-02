@@ -536,7 +536,14 @@ func (l *LabLifecycle) serveProxyStream(
 		return
 	}
 
-	releaseSlot, acquired := l.proxySlots.tryAcquire(req.Intent.ProfileID)
+	// Signed for this profile before it is charged to its share; Check consumes nothing, and the
+	// consumption below checks again.
+	if v.Check(*req.Capability, *req.Intent) != nil {
+		_ = reply(false, CodeAuthorizationDenied, netip.AddrPort{})
+		return
+	}
+
+	releaseSlot, acquired := l.proxySlots.tryAcquire(req.Intent.ProfileID, l.tunnelStates.slotLimit())
 	if !acquired {
 		_ = reply(false, CodeLabBusy, netip.AddrPort{})
 		return

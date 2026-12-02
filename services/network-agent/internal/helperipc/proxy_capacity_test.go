@@ -30,7 +30,7 @@ func TestProxyCapacityConcurrentAdmission(t *testing.T) {
 		go func(profileID string) {
 			<-start
 
-			release, ok := capacity.tryAcquire(profileID)
+			release, ok := capacity.tryAcquire(profileID, 2)
 			results <- result{profile: profileID, release: release, ok: ok}
 		}(profile)
 	}
@@ -81,14 +81,14 @@ func TestProxyCapacityConcurrentAdmission(t *testing.T) {
 func TestProxyCapacityReleaseOnce(t *testing.T) {
 	var capacity proxyStreamCapacity
 
-	first, ok := capacity.tryAcquire(capacityProfileA)
+	first, ok := capacity.tryAcquire(capacityProfileA, 1)
 	if !ok {
 		t.Fatal("first slot refused")
 	}
 
 	first()
 
-	second, ok := capacity.tryAcquire(capacityProfileA)
+	second, ok := capacity.tryAcquire(capacityProfileA, 1)
 	if !ok {
 		t.Fatal("replacement slot refused")
 	}
@@ -106,7 +106,7 @@ func TestProxyCapacityReleaseOnce(t *testing.T) {
 func TestProxyCapacitySnapshotIsIndependent(t *testing.T) {
 	var capacity proxyStreamCapacity
 
-	release, ok := capacity.tryAcquire(capacityProfileA)
+	release, ok := capacity.tryAcquire(capacityProfileA, 1)
 	if !ok {
 		t.Fatal("slot refused")
 	}
@@ -126,7 +126,7 @@ func TestProxyCapacityRejectsInvalidProfile(t *testing.T) {
 	var capacity proxyStreamCapacity
 
 	for _, profile := range []string{"", "invalid", "../../foreign"} {
-		if release, ok := capacity.tryAcquire(profile); ok {
+		if release, ok := capacity.tryAcquire(profile, 1); ok {
 			release()
 			t.Fatal("invalid profile admitted")
 		}

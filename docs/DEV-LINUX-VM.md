@@ -2226,6 +2226,70 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Per-profile fairness (Step 46B, 2026-12-02)
+
+The helper keeps 32 streams in all. They are not split evenly: one profile may serve more applications than another. Each profile keeps a reserved share, and the rest is a burst pool they share.
+
+| Tunnel slots | Reserved each | Shared pool | Most for one profile |
+|---|---|---|---|
+| 1 | 32 | 0 | 32 |
+| 2 | 8 | 16 | 24 |
+| 4 | 4 | 16 | 20 |
+| 8 | 2 | 16 | 18 |
+
+Only one and two slots exist today (`-experimental-dual-tunnel`); four and eight only illustrate the policy.
+
+- **`proxyCapacityShares(tunnelSlots)`:**
+  - one slot gives everything;
+  - more slots give each profile `32 / (2 × slots)` reserved, and the remaining 16 shared;
+  - fewer than 1 or more than `maxManagedLabs` slots is refused.
+- **`tryAcquire(profileID, tunnelSlots)`:**
+  - The total stays at most 32.
+  - Below its reserved share, a profile takes nothing from the pool.
+  - At or above its share, it takes a slot only while the pool's use is below the pool. The pool's use is summed from the counts per profile under the same mutex, with no second counter that could drift from them.
+  - So one profile reaches its share plus the pool (24 with two slots). Every other profile still finds its reserved share free.
+- **`serveProxyStream`:**
+  - After the shape check, `Verifier.Check` runs every signature and replay check without consuming. A request that fails it answers `AUTHORIZATION_DENIED` and is never charged to a share.
+  - Then a slot is taken with the lifecycle's tunnel slot limit, and the capability is consumed, checked again.
+- **Tests:**
+  - `proxy_capacity_fairness_test.go` (the guide's, on macOS):
+    - shares for 1, 2, 4 and 8 slots;
+    - a shared pool used up, where a profile is refused while reserved slots remain free for another;
+    - invalid slot limits.
+  - Added: `TestProxyCapacityShares`, the exact values of the table. With one slot the guide's test passes even without the single-slot case, because the total stops it at 32.
+  - The existing capacity tests now pass the slot count; the concurrent admission uses two slots.
+  - `TestMultiProxyProfileShare` (Linux, through the IPC server):
+    - A opens 24 streams, and the 25th answers `LAB_BUSY`;
+    - B still opens its 8;
+    - an unsigned request for B answers `AUTHORIZATION_DENIED` and takes no slot;
+    - once one of A's streams closes, the capability refused earlier opens a stream;
+    - B is unaffected throughout.
+  - `TestMultiProxyGlobalStreamLimit`'s 16/16 and 15/17 hold under the new policy.
+- **Mutations: 9 of 9 caught.**
+  - Policy (on macOS):
+    - no pool limit;
+    - the pool checked only above the share;
+    - the pool counting whole shares;
+    - the share not halved;
+    - no single-slot case;
+    - the slot range unchecked;
+    - the pool limit off by one.
+  - Handler (in `egresslab`):
+    - no signature check before the slot: the unsigned request then answers `LAB_BUSY`;
+    - shares computed as for one tunnel.
+- **Runs:**
+  - macOS:
+    - `TestProxyCapacity` 100 runs under `-race`;
+    - `go test -race ./...`;
+    - `go vet` for macOS, Linux and Windows;
+    - `git diff --check`.
+  - `egresslab`, as a normal user:
+    - `go vet ./...`;
+    - `TestMultiProxyProfileShare|TestMultiProxyGlobalStreamLimit` 30 runs under `-race`;
+    - `TestMultiProxy|TestProxyStream|TestProxyCapacity` 10 runs under `-race`;
+    - `go test -race ./...`.
+  - All passed.
+
 ### Stream capacity accounting (Step 46A, 2026-12-02)
 
 The helper's 32 proxy streams (queued, dialing and relaying together) were one atomic counter. They are now counted by profile too, which is the base for Step 46B's fairness. The limit stays 32 for the helper; there is no quota per profile yet.
