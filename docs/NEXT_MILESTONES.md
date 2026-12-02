@@ -127,6 +127,9 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
 - **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
 - **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
 - **Not checked yet:**
+  - resource use under load: the active and drain phases of `scripts/soak/resource-benchmark.py`, with latency and throughput (Step 46D.2).
+    - Step 46D.1 recorded only an idle baseline with two tunnels: helper 11.5–11.9 MiB, 8 descriptors, mean CPU 0.42%; no proxy worker; probe workers only during monitor checks.
+    - **Watch:** both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
   - a release during downloads with the alpha.4 binaries;
   - four and eight real tunnels in one runtime (Steps 46C.4B and 46C.4C, with `scripts/soak/multi-tunnel-smoke.py`). One and two have run for real; four and eight only with fake tunnels. Eight waits until four meets the criteria.

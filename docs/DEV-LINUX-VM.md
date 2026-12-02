@@ -2226,6 +2226,74 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Resource benchmarking harness (Step 46D.1, 2026-12-02)
+
+Two scripts measure resource use apart from creating and managing tunnels. They add no dependency, open no VPN connection and change no capacity. Latency and throughput are Step 46D.2.
+
+- **`scripts/soak/resource-snapshot-linux.py`** prints one JSON snapshot, run as root inside the runtime (`sudo python3 -I -`).
+  - **Processes:** each one whose `/proc/<pid>/exe` is one of EgressLab's binaries (helper, helperctl, proxy-dial, probe, agent), also when the binary was replaced (` (deleted)`). For each:
+    - CPU time and start time from `stat`, read after the last `)`, because the name may contain any character;
+    - resident memory, threads, and the count of open descriptors.
+  - **Counts:** `egresslab-lab-*` entries in `/run/netns`, and `inet egresslab_ul_*` tables in the root namespace's `nft list tables`.
+  - **Clock:** the runtime's monotonic clock.
+  - **What it does not read:** command lines, environment or keys. It enters no namespace, prints no name or address, and refuses to run unless root. A process that ends while being read is skipped; a permission error is not.
+- **`scripts/soak/resource-benchmark.py`** (macOS with Lima) samples one phase (`--phase idle|active|drain`). The guide fixed the flags and their bounds:
+  - one or two `--endpoint-pid` (no duplicates);
+  - `--interval` 5–60 s, default 10;
+  - `--duration` 30–3600 s, default 300;
+  - `--out`, a directory that must not exist yet.
+- **What each sample reads:**
+  - **Every `serve-endpoint` process on the Mac:** `ps` for resident memory, CPU time, start time and executable name; `ps -M` for threads; `lsof -F f` for numeric descriptors. No arguments are read.
+  - **The runtime:** the collector, piped through `limactl shell … sudo -n python3 -I -`.
+- **CPU:** the change in CPU time between two samples of the same process (PID and start time) over the time between them, on the clock of the side that read it. 100% is one core.
+  - It leaves out the kernel's WireGuard work, any worker seen in only one sample, and every process on the Mac other than the given endpoints.
+  - At a 10 s interval, one clock tick is 0.1%, which is the smallest step it can show.
+- **Output:**
+  - `processes.csv`, one row per process and sample;
+  - `resources.csv`, with helpers, proxy and probe workers, namespaces and underlay tables;
+  - `summary.json`, with first, last, minimum and maximum of memory, descriptors and threads per component, mean and maximum CPU, the range of each count, and for workers the samples they were seen in and one process's longest run.
+- **Failures:** an endpoint PID that is gone, was replaced, or is not `egresslab-controller-lab`, or a failed runtime snapshot, stops the run. The CSVs are written as it goes.
+- **Thresholds:** none yet; they wait for a baseline.
+- **Checks:**
+  - `scripts/soak/test_resource_benchmark.py`, 24 tests, passed on macOS;
+  - 33 mutations, each failed a test;
+  - the other soak tests still pass.
+  - In the VM, the collector compiled and ran under Python 3.12. It refuses to run without root (exit 2).
+- **Against independent reads, with two tunnels up:** the helper's PID, threads (8), descriptors (8) and memory (to within 4 KiB), 2 namespaces and 2 underlay tables all matched `pgrep`, `/proc`, `ip netns list` and `nft list tables`.
+- **Real idle run (macOS with Lima, two tunnels):**
+  - **Setup:**
+    - build `2404f88`;
+    - helper started with `-experimental-tunnel-slots 2`;
+    - P3 (CA-FREE-29, new key) and P4 (JP-FREE-20), with both endpoints and no `-recover`;
+    - started after at least 5 healthy monitor checks.
+  - **Measurement:** 300 s, every 10 s (31 samples), under `caffeinate -i`. No request went through either proxy, and nothing else ran against the runtime.
+  - **Results:**
+
+    | Resource | Result | Expected |
+    |---|---|---|
+    | Helper | 1 process in every sample | 1 |
+    | Namespaces, underlay tables | 2 and 2 in every sample | 2 and 2 |
+    | Proxy workers | none in any sample | none persisting while idle |
+    | Probe workers | in 4 of 31 samples (5 processes, up to 2 at once), never in two samples in a row; 6–10 MiB, 6 descriptors and 4 threads each | only during monitor checks |
+    | Helper memory | 11.5–11.9 MiB, 11.7 MiB at the start and 11.6 MiB at the end | no steady rise |
+    | Helper descriptors | 8, and 11–14 while probe workers ran | no steady rise |
+    | Helper threads | 8, then 9 from minute 3 on | — |
+    | Helper CPU | mean 0.42%, maximum 1.1% | low, short rises at monitor checks |
+    | Endpoints (each) | 7 descriptors and 9 threads throughout; CPU mean ≤ 0.01%, maximum 0.1% | — |
+    | Endpoint memory | 5.0 MiB at the start and 5.1 MiB at the end, but both jumped together to about 9.2 MiB for some samples | no steady rise |
+
+  - The endpoints' memory moved in step in both processes. The cause is not determined: macOS's accounting, or the same timers in two processes started in the same second.
+  - Each of the 4 samples with a probe worker was within 2 s of a healthy monitor check in the helper's log. There were 27 checks during the run.
+  - The helper logged 36 healthy monitor checks over the whole session, and no fault.
+  - **Teardown:**
+    - endpoints stopped;
+    - both releases returned `generation_retired: true`;
+    - both labs deleted on the first attempt;
+    - 0 holds, then the helper was stopped.
+    - Nothing was left in the runtime: no namespace, `egresslab` table, `/dev/shm` entry or `import.conf`.
+    - P3's and P4's stages remain in the vault.
+  - **Not run:** active and drain. The guide wants all three phases from one helper and controller session, so Step 46D.2 starts again with its own idle phase.
+
 ### Real four-tunnel run (Step 46C.4B, 2026-12-02): not passed
 
 Four tunnels came up and were reserved at four different addresses, but two of them stopped carrying traffic within two minutes, before the smoke test could start. The smoke test was never run.
