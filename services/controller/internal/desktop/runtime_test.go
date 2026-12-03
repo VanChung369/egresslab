@@ -24,15 +24,35 @@ func TestObserverInspectsTrustedRuntimesOutsideOperations(t *testing.T) {
 		return RuntimeObservation{ID: rt.ID, Status: "online"}
 	}
 
+	// The route refresh runs after the runtimes, under the same gate.
+	refreshed := 0
+	o.after = func(_ context.Context, runtimes RuntimeSnapshot) {
+		if len(runtimes.Runtimes) != 1 || runtimes.Runtimes[0].Status != "online" {
+			t.Errorf("refresh given %+v", runtimes)
+		}
+		if gate.TryLock() {
+			gate.Unlock()
+			t.Error("route refresh outside the gate")
+		}
+		if len(inspected) != 1 {
+			t.Error("route refresh before the runtimes")
+		}
+		refreshed++
+	}
+
 	gate.Lock()
 	o.observe(context.Background())
 	gate.Unlock()
 
-	if len(inspected) != 0 || o.Snapshot().ObservedAt != nil {
+	if len(inspected) != 0 || refreshed != 0 || o.Snapshot().ObservedAt != nil {
 		t.Fatalf("observed during an operation: %v", inspected)
 	}
 
 	o.observe(context.Background())
+
+	if refreshed != 1 {
+		t.Fatalf("routes refreshed %d times", refreshed)
+	}
 
 	snapshot := o.Snapshot()
 	if len(inspected) != 1 || inspected[0] != testRuntime || snapshot.ObservedAt == nil || snapshot.Runtimes[0].Status != "online" {

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,14 +44,18 @@ func errorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 }
 
 func TestOperationRoutes(t *testing.T) {
-	release := make(chan struct{})
+	blocked, release := blocker()
 	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
-		<-release
+		<-blocked
 		return "", nil
 	}}
 
 	gate := &sync.Mutex{}
 	m := NewManager(t.TempDir(), engine, gate, time.Now, nil)
+	t.Cleanup(func() {
+		release()
+		m.Wait()
+	})
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), http.NotFoundHandler())
 
 	connect := `{"kind":"connect_profile","profile_id":"` + testProfile + `","runtime_id":"` + testRuntime + `"}`
@@ -89,7 +95,8 @@ func TestOperationRoutes(t *testing.T) {
 
 	// The engine is still blocked: reads answer from memory.
 	start := time.Now()
-	for _, path := range []string{"/operations", "/operations/" + op.ID, "/snapshot", "/runtime-status"} {
+	for _, path := range []string{"/operations", "/operations/" + op.ID, "/managed-tunnels", "/reservations", "/lease-status",
+		"/runtime-status"} {
 		if rec := serve(t, h, http.MethodGet, path, ""); rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d", path, rec.Code)
 		}
@@ -105,7 +112,7 @@ func TestOperationRoutes(t *testing.T) {
 		}
 	}
 
-	close(release)
+	release()
 	m.Wait()
 
 	rec = serve(t, h, http.MethodGet, "/operations/"+op.ID, "")
@@ -147,6 +154,67 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 
 		if reply.Status != status {
 			t.Errorf("%s: %d", lines[i], reply.Status)
+		}
+	}
+}
+
+func TestReadRoutesShowOnlyMetadata(t *testing.T) {
+	at := time.Unix(100, 0).UTC()
+	engine := &fakeEngine{snapshot: Snapshot{
+		ReconciledAt: &at, ObservedAt: &at,
+		Routes: []ProfileRoute{{ProfileID: testProfile, RuntimeID: testRuntime, Namespace: testNamespace,
+			LabState: control.LabTunnelConfigured, Generation: testGeneration, ReservationID: testHold, EgressIPv4: "192.0.2.10",
+			LeasePrepared: true, MonitorHealthy: true, State: RouteReady, holdNamespace: testNamespace}},
+		Reservations: []ReservedIP{{ID: testHold, ProfileID: testProfile, RuntimeID: testRuntime, Namespace: testNamespace,
+			Generation: testGeneration, EgressIPv4: "192.0.2.10", ReservedAt: at}},
+	}}
+
+	reconciling, endReconcile := blocker()
+	engine.reconcile = func() { <-reconciling }
+
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), engine, gate, time.Now, nil)
+	t.Cleanup(func() {
+		endReconcile()
+		m.Wait()
+	})
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), http.NotFoundHandler())
+
+	want := map[string][]string{
+		"/managed-tunnels": {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},
+		"/reservations":    {"egress_ipv4", "generation", "id", "namespace", "profile_id", "reserved_at", "runtime_id"},
+		"/lease-status":    {"monitor_healthy", "prepared", "profile_id", "reservation_id"},
+	}
+
+	for path := range want {
+		if rec := serve(t, h, http.MethodGet, path, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
+			t.Fatalf("%s before the reconcile: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+
+	endReconcile()
+	m.Wait()
+
+	for path, keys := range want {
+		rec := serve(t, h, http.MethodGet, path, "")
+
+		var reply map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %v", path, rec.Code, err)
+		}
+
+		if got := slices.Sorted(maps.Keys(reply)); !slices.Equal(got, []string{"items", "observed_at"}) {
+			t.Fatalf("%s: %v", path, got)
+		}
+
+		var items []map[string]any
+		if err := json.Unmarshal(reply["items"], &items); err != nil || len(items) != 1 {
+			t.Fatalf("%s items: %s", path, reply["items"])
+		}
+
+		if got := slices.Sorted(maps.Keys(items[0])); !slices.Equal(got, keys) {
+			t.Fatalf("%s keys: %v", path, got)
 		}
 	}
 }

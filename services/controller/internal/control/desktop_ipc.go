@@ -69,7 +69,7 @@ func desktopRouteAllowed(method, path string) bool {
 
 		switch path {
 		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config",
-			"/runtime-status", "/snapshot", "/operations":
+			"/runtime-status", "/managed-tunnels", "/reservations", "/lease-status", "/operations":
 			return true
 		}
 
@@ -79,6 +79,11 @@ func desktopRouteAllowed(method, path string) bool {
 
 	case http.MethodPost:
 		return path == "/profiles" || path == "/endpoints" || path == "/operations"
+
+	case http.MethodPatch:
+		if id, ok := strings.CutPrefix(path, "/profiles/"); ok {
+			return profileIDPattern.MatchString(id)
+		}
 
 	case http.MethodDelete:
 		if id, ok := strings.CutPrefix(path, "/profiles/"); ok {
@@ -103,7 +108,7 @@ func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopRespo
 		req := httptest.NewRequest(request.Method, "http://127.0.0.1/api/v1"+request.Path,
 			bytes.NewReader(request.Body))
 
-		if request.Method == http.MethodPost {
+		if request.Method == http.MethodPost || request.Method == http.MethodPatch {
 			req.Header.Set("Content-Type", "application/json")
 		}
 

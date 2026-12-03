@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -174,6 +175,38 @@ func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
 	}
 
 	return profile, nil
+}
+
+// RenameProfile changes the name only: the ID, which bindings, stages and holds name, stays.
+func (s *Store) RenameProfile(id, name string) (RoutingProfile, error) {
+	name, err := validateName(name)
+	if err != nil {
+		return RoutingProfile{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	index := slices.IndexFunc(s.profiles, func(p RoutingProfile) bool { return p.ID == id })
+	if index < 0 {
+		return RoutingProfile{}, ErrNotFound
+	}
+
+	for i, p := range s.profiles {
+		if i != index && nameKey(p.Name) == nameKey(name) {
+			return RoutingProfile{}, fmt.Errorf("%w: profile name already exists", ErrConflict)
+		}
+	}
+
+	previous := s.profiles[index]
+	s.profiles[index].Name = name
+
+	if err := s.saveLocked(); err != nil {
+		s.profiles[index] = previous
+		return RoutingProfile{}, err
+	}
+
+	return s.profiles[index], nil
 }
 
 func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (ProxyEndpoint, error) {

@@ -5,5 +5,7 @@ export const apiConfig = {
   httpTimeoutMs: 15_000,
   pageSize: 200,
   healthIntervalMs: 10_000,
-  refreshIntervalMs: 15_000
+  refreshIntervalMs: 15_000,
+  operationPollMs: 1_500,
+  settleTimeoutMs: 150_000
 } as const;

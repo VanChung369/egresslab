@@ -31,6 +31,7 @@ func Start(ctx context.Context, dataDir string, base http.Handler) http.Handler 
 	})
 
 	manager := NewManager(dataDir, engine, gate, time.Now, observer.Refresh)
+	observer.after = manager.RefreshRoutes
 
 	go observer.run(ctx)
 
@@ -44,8 +45,16 @@ func newHandler(manager *Manager, observer *runtimeObserver, base http.Handler) 
 		respond(w, http.StatusOK, observer.Snapshot())
 	})
 
-	mux.HandleFunc("GET /api/v1/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, manager.Snapshot())
+	mux.HandleFunc("GET /api/v1/managed-tunnels", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, manager.Snapshot().Tunnels())
+	})
+
+	mux.HandleFunc("GET /api/v1/reservations", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, manager.Snapshot().ReservedIPs())
+	})
+
+	mux.HandleFunc("GET /api/v1/lease-status", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, manager.Snapshot().Leases())
 	})
 
 	mux.HandleFunc("GET /api/v1/operations", func(w http.ResponseWriter, r *http.Request) {

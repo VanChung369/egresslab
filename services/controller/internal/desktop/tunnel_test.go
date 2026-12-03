@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	testRuntime   = "runtime_00000000000000000000000000000001"
-	testKey       = "1111111111111111111111111111111111111111111111111111111111111111"
-	testHelper    = "helper_00000000000000000000000000000001"
-	testNamespace = "egresslab-lab-0000000000000001"
-	testStage     = "wgstage_00000000000000000000000000000001"
-	testHold      = "reservation_00000000000000000000000000000001"
-	testAuthority = "authority_00000000000000000000000000000001"
+	testRuntime    = "runtime_00000000000000000000000000000001"
+	testKey        = "1111111111111111111111111111111111111111111111111111111111111111"
+	testHelper     = "helper_00000000000000000000000000000001"
+	testNamespace  = "egresslab-lab-0000000000000001"
+	testStage      = "wgstage_00000000000000000000000000000001"
+	testHold       = "reservation_00000000000000000000000000000001"
+	testAuthority  = "authority_00000000000000000000000000000001"
+	testGeneration = "tunnelgen_00000000000000000000000000000001"
 )
 
 type fakeProvider struct{ kind, target string }
@@ -163,10 +164,14 @@ func (f *engineFixture) lease(healthy bool) control.LabLeaseInfo {
 
 func (f *engineFixture) hold(namespace string) control.EgressReservation {
 	return control.EgressReservation{
-		ID:              testHold,
-		Owner:           control.LeaseOwner{ProfileID: f.profileID, RuntimeID: testRuntime, HelperEpoch: testHelper, Namespace: namespace},
-		IPv4:            netip.MustParseAddr("192.0.2.10"),
-		PublicKeySHA256: testKey,
+		ID: testHold,
+		Owner: control.LeaseOwner{ProfileID: f.profileID, RuntimeID: testRuntime, HelperEpoch: testHelper, Namespace: namespace,
+			TunnelGeneration: testGeneration},
+		IPv4:             netip.MustParseAddr("192.0.2.10"),
+		PublicKeySHA256:  testKey,
+		EvidenceNonce:    "evidence-nonce",
+		ReservationNonce: "reservation-nonce",
+		ReservedAt:       time.Unix(100, 0).UTC(),
 	}
 }
 
@@ -602,8 +607,25 @@ func TestReconcileReadsResources(t *testing.T) {
 	f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
 
 	snapshot := f.engine.Reconcile(context.Background())
-	if len(snapshot.Routes) != 1 || snapshot.Routes[0].State != RouteReady || snapshot.Routes[0].EgressIPv4 != "192.0.2.10" {
-		t.Fatalf("snapshot %+v", snapshot)
+
+	tunnels := snapshot.Tunnels()
+	if len(tunnels.Items) != 1 || tunnels.ObservedAt == nil || tunnels.Items[0] != (ManagedTunnel{ProfileID: f.profileID,
+		RuntimeID: testRuntime, Namespace: testNamespace, LabState: control.LabTunnelConfigured, Generation: testGeneration,
+		State: RouteReady}) {
+		t.Fatalf("tunnels %+v", tunnels)
+	}
+
+	holds := snapshot.ReservedIPs()
+	if len(holds.Items) != 1 || holds.ObservedAt == nil || holds.Items[0] != (ReservedIP{ID: testHold, ProfileID: f.profileID,
+		RuntimeID: testRuntime, Namespace: testNamespace, Generation: testGeneration, EgressIPv4: "192.0.2.10",
+		ReservedAt: time.Unix(100, 0).UTC()}) {
+		t.Fatalf("reservations %+v", holds)
+	}
+
+	leases := snapshot.Leases()
+	if len(leases.Items) != 1 || leases.Items[0] != (LeaseStatus{ProfileID: f.profileID, ReservationID: testHold, Prepared: true,
+		MonitorHealthy: true}) {
+		t.Fatalf("leases %+v", leases)
 	}
 
 	f.ops.leases = []control.LabLeaseInfo{f.lease(false)}
@@ -611,14 +633,80 @@ func TestReconcileReadsResources(t *testing.T) {
 		t.Fatalf("unhealthy: %+v", snapshot)
 	}
 
+	// A lease prepared for another hold is not this hold's.
+	other := f.lease(true)
+	other.ReservationID = "reservation_00000000000000000000000000000002"
+	f.ops.leases = []control.LabLeaseInfo{other}
+	if snapshot := f.engine.Reconcile(context.Background()); snapshot.Routes[0].State != RouteAttention ||
+		snapshot.Leases().Items[0].Prepared || snapshot.Leases().Items[0].MonitorHealthy || snapshot.Routes[0].Generation != "" {
+		t.Fatalf("another hold's lease: %+v", snapshot)
+	}
+
 	f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationJournalCorrupt, "x")}
 	if snapshot := f.engine.Reconcile(context.Background()); snapshot.Routes[0].State != RouteUnknown ||
-		snapshot.ErrorCode != labops.CodeReservationJournalCorrupt {
+		snapshot.Tunnels().ErrorCode != labops.CodeReservationJournalCorrupt || len(snapshot.ReservedIPs().Items) != 0 ||
+		snapshot.ReservedIPs().ErrorCode != labops.CodeReservationJournalCorrupt {
 		t.Fatalf("journal unreadable: %+v", snapshot)
 	}
+
+	// A lab whose hold names another namespace shows no generation, even with that hold's lease.
+	f.ops.labs[0].Namespace = "egresslab-lab-0000000000000002"
+	f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
+	if tunnel := f.engine.Reconcile(context.Background()).Tunnels().Items[0]; tunnel.Generation != "" || tunnel.State != RouteAttention {
+		t.Fatalf("another lab: %+v", tunnel)
+	}
+	f.ops.labs[0].Namespace = testNamespace
 
 	f.ops.labs, f.ops.holds = nil, [][]control.EgressReservation{nil}
 	if snapshot := f.engine.Reconcile(context.Background()); snapshot.Routes[0].State != RouteDisconnected {
 		t.Fatalf("nothing left: %+v", snapshot)
+	}
+}
+
+func TestRefreshReadsOnlyTheHelpers(t *testing.T) {
+	f := newEngineFixture(t, testNamespace)
+	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}, nil}
+	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
+	f.ops.leases = []control.LabLeaseInfo{f.lease(true), f.lease(false)}
+
+	if refreshed := f.engine.Refresh(context.Background(), Snapshot{}, nil); refreshed.ObservedAt != nil || len(f.ops.calls) != 0 {
+		t.Fatalf("refreshed before any reconcile: %+v, calls %v", refreshed, f.ops.calls)
+	}
+
+	last := f.engine.Reconcile(context.Background())
+	refreshed := f.engine.Refresh(context.Background(), last, nil)
+
+	if f.ops.count("ListReservations") != 1 || f.ops.count("LeaseInfo") != 2 {
+		t.Fatalf("calls %v", f.ops.calls)
+	}
+
+	if refreshed.ReconciledAt != last.ReconciledAt || len(refreshed.ReservedIPs().Items) != 1 ||
+		refreshed.Leases().Items[0].MonitorHealthy || refreshed.Routes[0].State != RouteAttention {
+		t.Fatalf("refreshed %+v", refreshed)
+	}
+
+	// A runtime the observer found down is not called.
+	calls := len(f.ops.calls)
+	down := f.engine.Refresh(context.Background(), last, map[string]string{testRuntime: labruntime.CodeRuntimeUnavailable})
+	if len(f.ops.calls) != calls || down.Routes[0].State != RouteUnknown || down.Routes[0].ErrorCode != labruntime.CodeRuntimeUnavailable {
+		t.Fatalf("down: %+v, calls %v", down.Routes, f.ops.calls[calls:])
+	}
+}
+
+func TestRefreshRetriesAnUnreadableJournal(t *testing.T) {
+	f := newEngineFixture(t, testNamespace)
+	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}}
+	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
+	f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
+	f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationBusy, "x")}
+
+	last := f.engine.Reconcile(context.Background())
+	if last.JournalErrorCode != labops.CodeReservationBusy || last.Routes[0].State != RouteUnknown {
+		t.Fatalf("first read: %+v", last)
+	}
+
+	refreshed := f.engine.Refresh(context.Background(), last, nil)
+	if f.ops.count("ListReservations") != 2 || refreshed.JournalErrorCode != "" || refreshed.Routes[0].State != RouteReady {
+		t.Fatalf("refreshed %+v, calls %v", refreshed, f.ops.calls)
 	}
 }

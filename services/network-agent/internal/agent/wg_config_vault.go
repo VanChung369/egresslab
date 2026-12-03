@@ -108,6 +108,19 @@ func (*WireGuardConfigVault) MarshalJSON() ([]byte, error) {
 }
 
 func (v *WireGuardConfigVault) StageFile(profileID, path string) (WireGuardStageStatus, error) {
+	return v.stageFile(profileID, path, nil)
+}
+
+// StageManagedFile stages only a config the managed tunnel can use, checked before anything is
+// encrypted or saved: an incompatible file never replaces the profile's current stage.
+func (v *WireGuardConfigVault) StageManagedFile(profileID, path string) (WireGuardStageStatus, error) {
+	return v.stageFile(profileID, path, func(cfg *ImportedWireGuardConfig) error {
+		_, err := planManagedVPNTunnel(cfg)
+		return err
+	})
+}
+
+func (v *WireGuardConfigVault) stageFile(profileID, path string, check func(*ImportedWireGuardConfig) error) (WireGuardStageStatus, error) {
 	if v == nil {
 		return WireGuardStageStatus{}, errors.New("nil WireGuard vault")
 	}
@@ -127,6 +140,13 @@ func (v *WireGuardConfigVault) StageFile(profileID, path string) (WireGuardStage
 	cfg, err := LoadWireGuardConfig(path)
 	if err != nil {
 		return WireGuardStageStatus{}, err
+	}
+
+	if check != nil {
+		if err := check(cfg); err != nil {
+			releaseWireGuardConfig(cfg)
+			return WireGuardStageStatus{}, err
+		}
 	}
 
 	var randomID [16]byte

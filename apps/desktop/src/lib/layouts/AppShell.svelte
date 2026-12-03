@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { page } from '$app/state';
   import { controllerHealth, startHealthMonitor } from '$lib/health/index.svelte';
   import Toaster from '$lib/components/feedback/Toaster.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
@@ -10,25 +11,55 @@
   import Sidebar from '$lib/components/navigation/Sidebar.svelte';
   import TopBar from '$lib/components/navigation/TopBar.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
-  import { t } from '$lib/i18n/index.svelte';
+  import { t, type MessageKey } from '$lib/i18n/index.svelte';
+  import { activeOperation, refreshOperations } from '$lib/state/operations.svelte';
+  import { startPolling } from '$lib/state/polling';
+  import { refreshProfiles } from '$lib/state/profiles.svelte';
+  import { refreshRuntimes } from '$lib/state/runtime.svelte';
+  import type { IconName } from '$lib/components/icons';
 
   let { children }: { children: Snippet } = $props();
 
   const controller = controllerHealth();
 
-  onMount(startHealthMonitor);
+  const sections: { href: string; icon: IconName; label: MessageKey }[] = [
+    { href: '/', icon: 'server', label: 'runtimes.title' },
+    { href: '/profiles', icon: 'route', label: 'profiles.title' },
+    { href: '/tunnels', icon: 'network', label: 'tunnels.title' },
+    { href: '/operations', icon: 'list', label: 'operations.title' }
+  ];
+
+  const current = $derived(sections.find((section) => section.href === page.url.pathname));
+
+  onMount(() => {
+    const stops = [
+      startHealthMonitor(),
+      startPolling(refreshRuntimes),
+      startPolling(refreshProfiles),
+      startPolling(refreshOperations)
+    ];
+    return () => stops.forEach((stop) => stop());
+  });
 </script>
 
 <div class="app">
   <Sidebar>
     <NavGroup>
-      <NavItem icon="server" label={t('runtimes.title')} href="/" active />
+      {#each sections as section (section.href)}
+        <NavItem
+          icon={section.icon}
+          label={t(section.label)}
+          href={section.href}
+          active={section === current}
+          count={section.href === '/operations' && activeOperation() ? 1 : undefined}
+        />
+      {/each}
     </NavGroup>
   </Sidebar>
 
   <div class="main">
     <TopBar>
-      <Breadcrumbs items={[{ label: t('runtimes.title') }]} />
+      <Breadcrumbs items={current ? [{ label: t(current.label) }] : []} />
       {#snippet actions()}
         <p class="controller" role="status">
           {#if controller.health}

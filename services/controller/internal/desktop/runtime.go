@@ -88,6 +88,7 @@ type runtimeObserver struct {
 	timeout  time.Duration // per runtime
 	now      func() time.Time
 	kick     chan struct{}
+	after    func(context.Context, RuntimeSnapshot) // more reads under the same gate, such as lease health
 
 	mu   sync.RWMutex
 	last RuntimeSnapshot
@@ -160,7 +161,12 @@ func (o *runtimeObserver) observe(ctx context.Context) {
 		cancel()
 	}
 
-	o.store(RuntimeSnapshot{Runtimes: out})
+	snapshot := RuntimeSnapshot{Runtimes: out}
+	o.store(snapshot)
+
+	if o.after != nil {
+		o.after(ctx, snapshot)
+	}
 }
 
 func (o *runtimeObserver) store(snapshot RuntimeSnapshot) {

@@ -170,18 +170,18 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
     - `Tabs` is a `tablist` moved with the arrow keys, Home and End, with one tab in the Tab order.
     - Toasts are announced politely. At most four show at once, and each closes after 5 s.
     - Components take their text from the caller. Their own words (close, copy, copied, dismiss, notifications, loading, navigation) are i18n keys.
-  - **In use.** The app shell is `Sidebar`, `NavItem`, `TopBar`, `Breadcrumbs`, `StatusDot` and `LanguageSwitcher`. The Runtimes view uses `Card`, `Table`, `Tag`, `Button`, `Skeleton`, `EmptyState` and `ErrorBanner`.
+  - **In use.** The app shell is `Sidebar`, `NavItem`, `TopBar`, `Breadcrumbs`, `StatusDot` and `LanguageSwitcher`. The four screens of Batch 2 (below) also use `Badge`, `Banner`, `Field`, `Select`, `TextInput`, `Modal`, `Tabs`, `KeyValueList`, `Guarantees` and `Lifecycle`.
   - **Gallery.** `src/routes/dev/components/` shows every component and icon with sample data from the design. It opens with the design's foundations:
     - **Color** lists every `--color-*` token, read from the `:root` rules of `tokens.css`, with its dark and light values. Text and status colors show their WCAG contrast on the surface, and `--color-on-accent` on the accent. The top bar's theme button switches what the swatches show, and the contrasts are recomputed.
     - **Spacing & shape** shows the spacing scale, the radii, the layout sizes and the two elevations. Every value is read from the tokens.
     - The token reading is in `src/routes/dev/components/tokens.ts`.
   - Its Typography section reads each role's size, line height, weight and tracking from the rendered text, and shows the font in use, so it follows the tokens and the language. Its `load()` answers 404 outside `yarn dev`, but its code is still in the production bundle. The sample text is English only and lives in `samples.ts`, so the i18n check passes. Deleting that folder removes the gallery.
-  - **Not built,** because they are whole screens rather than parts: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows, settings rows and the window chrome mock. Nothing yet maps `RuntimeStatus`, `TunnelStatus` or `EndpointStatus` to a tone; that waits for the live status routes.
-- **Not yet built:** listener status, and the frontend for the routes of Batch 2 below. Batch 2 built live runtime, tunnel, reservation and lease status, the asynchronous operations and the shared engine.
+  - **Not built,** because they are whole screens rather than parts: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows, settings rows and the window chrome mock. The observed runtime, route and operation states map to tones in `src/lib/features/presentation.ts`; `TunnelStatus` and `EndpointStatus` still have none.
+- **Not yet built:** listener status, and active proxies, which the plan leaves out of this stage.
 
 ### Shared engine and desktop operations (Batch 2, 2026-12-03)
 
-From the user's pasted plan (sections 2 to 6). The desktop controller can now trust a runtime, connect a profile and disconnect it, through the code the lab CLI runs. The frontend does not call these routes yet.
+From the user's pasted plan (sections 2 to 11). The desktop controller can trust a runtime, connect a profile and disconnect it, through the code the lab CLI runs, and the app's screens drive it (see "App screens" below).
 
 - **`internal/labops`** holds the lab CLI's use cases, moved there unchanged: `RuntimeStatus`, `TrustRuntime`, `UntrustRuntime`, `ListLabs`, `CreateLab` (and `CreateLabForRecovery`), `VerifyLab`, `DeleteLab`, `Disconnect`, `UnbindProfile`, `StageInfo`, `ConnectTunnel`, `ProbeEgress`, `ProbeEgressMulti`, `InitReservations`, `ListReservations`, `ReserveEgress`, `ReleaseEgress` and `RecoverEgress`.
   - A `Session` carries the data directory, the runtime provider, the context and the injected key store, clock and reservation root.
@@ -190,17 +190,21 @@ From the user's pasted plan (sections 2 to 6). The desktop controller can now tr
   - Orchestration stays out of `control`, which `labruntime` imports.
 - **`internal/desktop`** is wired only in the `-desktop` controller (`desktop.Start`). The HTTP API serves none of its routes.
   - `GET /runtime-status`: the runtime observer's last snapshot.
-  - `GET /snapshot`: the last reconciliation.
+  - `GET /managed-tunnels`: one item per bound or held profile: runtime, namespace, lab state, tunnel generation, route state (`ready`, `disconnected`, `attention`, `unknown`) and an error code.
+  - `GET /reservations`: every hold in the journal: ID, owner (profile, runtime, namespace, generation), the reserved IPv4 and when it was reserved.
+  - `GET /lease-status`: one item per held profile: whether the helper holds a prepared lease for that hold, and whether its monitor is healthy.
   - `POST /operations`: answers `202` with the operation.
   - `GET /operations`: newest first.
   - `GET /operations/{id}`.
 
-  The IPC allowlist admits these routes. An operation ID must match `op_` followed by 32 hex digits (`control.ValidDesktopOperationID`).
+  The three reads are views of one cached reconcile, as `{observed_at, items, error_code}`. Before the first reconcile they answer `{"items": []}`. They carry IDs, states and the reserved address only: never a nonce, a key, its hash, a capability or a WireGuard config (`TestReadRoutesShowOnlyMetadata` pins each item's keys). The IPC allowlist admits each route with its method; there is no wildcard. An operation ID must match `op_` followed by 32 hex digits (`control.ValidDesktopOperationID`).
+  - **Profile rename.** `PATCH /api/v1/profiles/{id}` with `{"name"}` changes the name only (`Store.RenameProfile`); the ID, which bindings, stages and holds name, stays. Only the desktop serves it (`control.DesktopProfileHandler`, in front of the base API); the HTTP API refuses it. The IPC allows it for a valid profile ID.
 - **Runtime observer** (`runtime.go`). `InspectRuntime` is the plan's code. It checks the helper's identity and reachability only. Every mutation still checks the controller key and its own authorization.
   - A background goroutine inspects each trusted runtime every 30 s, and again after each operation, with 20 s per runtime. IPC reads only the cached snapshot.
-  - A round is skipped while an operation runs: the operation's steps do not retry a busy helper.
+  - After the runtimes, the same round reads the labs and leases of the last reconcile's routes again (`Manager.RefreshRoutes`), so lease health stays current. It keeps the holds that reconcile read. A runtime the round found not online is not called again; its routes read `unknown` with `RUNTIME_UNAVAILABLE` or `RUNTIME_UNTRUSTED`.
+  - A round is skipped while an operation runs: the operation's steps do not retry a busy helper. The operation kicks the observer once the shared lock is free, so the round it asks for is not skipped.
   - On WSL each round starts `wsl.exe`, which keeps the distribution running while the app is open.
-  - It never opens the reservation journal.
+  - It opens the reservation journal only while the last read of it failed, so a busy or unavailable journal at startup does not leave every route `unknown` until the next operation.
 - **Operations** (`operations.go`, `operation_store.go`). The `Operation` type and its kinds and statuses are the plan's contract.
   - **Request.** The desktop sends only a kind and IDs:
     - `trust_runtime`: provider and target;
@@ -223,8 +227,10 @@ From the user's pasted plan (sections 2 to 6). The desktop controller can now tr
     - `RUNTIME_UNAVAILABLE`, which is also what a killed `helperctl` returns, is `uncertain`, as are `INTERNAL` and uncoded errors, `STATE_UNCERTAIN`, every `*_UNCONFIRMED` code, a corrupt or unavailable journal and a deadline.
     - On a read step, any error is `failed`.
     - A record lost after a committed step does not turn the outcome into a failure.
-  - **Restart.** The Rust supervisor kills the controller when the app exits and after any request that failed or timed out. When it starts again, whatever was queued or running becomes `interrupted` and is never replayed, and the state is reconciled once.
-  - **After each operation** it reconciles: bindings from `runtimes.json`, labs and leases from each runtime's trusted helper, holds from the journal. The operation history is never the source of truth for a hold.
+  - **Restart.** The Rust supervisor kills the controller when the app exits and after any request that failed or timed out. When it starts again, whatever was queued or running becomes `interrupted` and is never replayed.
+  - **Reconcile** reads bindings from `runtimes.json`, labs and leases from each runtime's trusted helper, and holds from the journal (a shared lock, read only). It runs once at every start and after each operation, and on the observer's timer only while the journal could not be read. The operation history is never the source of truth for a hold. A route shows its hold's tunnel generation only while the helper holds that hold's lease, since a reconnect in the same lab makes a new generation.
+    - At a clean start it runs in the background and operations are admitted meanwhile; an admitted one waits for it.
+    - After interrupted operations, or with an unreadable history, nothing is admitted until it ends.
 - **Connect** (`tunnel.go`) runs these steps:
   1. **Validate.** The profile, the trusted runtime and its helper (`CurrentRuntime`, `RequireSigningRuntime`), and no hold for the profile. A hold would refuse the reserve after the lab and tunnel exist.
   2. **Read the stage.** A stage the user confirmed must still be the current one; without one, the current stage is used and recorded. An incompatible stage stops here.
@@ -242,6 +248,17 @@ From the user's pasted plan (sections 2 to 6). The desktop controller can now tr
   3. **`ReleaseEgress`.** Retried on `RESERVATION_BUSY` only. Any other error stops the workflow. The release must report a retired generation, otherwise `EGRESS_REVOCATION_UNCONFIRMED`; the lab is never deleted past an unconfirmed release.
   4. **Holds read again** right before the delete, as recovery's `dropLeftover` does. A new hold leaves the lab.
   5. **`DeleteLab`**, for the lab the trusted helper lists for the profile. With a current record, that lab must be the one it names.
+- **App screens** (`apps/desktop/src`, sections 7 to 9 of the plan). Four pages in the sidebar:
+  - **Runtimes** (`/`): each trusted runtime with its connectivity and helper epoch from `/runtime-status`, its ID and helper key, and a form that trusts a runtime (provider and target) as an operation. The profile bindings follow.
+  - **Routing profiles** (`/profiles`): create and rename, and for each profile its runtime, route state, reserved IP, lease and monitor, the stage of its last connect and its last operation. Connect picks a trusted runtime; disconnect asks first. An `uncertain` or `interrupted` last operation shows a warning, and the app never retries it. Connect is offered again only while the reconcile reads the route `disconnected`, with no lab and no hold; the connect still refuses a hold it finds before any change, and the helper refuses a second lab for the profile (`LAB_EXISTS`).
+  - **VPN tunnels** (`/tunnels`): each managed lab with its route lifecycle (lab, tunnel, IP reserved, lease prepared, monitor healthy), namespace, generation, lab state, reserved IP and monitor, then every reserved IP in the journal.
+  - **Operations** (`/operations`): the history, filtered by running, completed, failed, interrupted or uncertain.
+  - **State.** `src/lib/state/{runtime,profiles,operations}.svelte.ts` hold what the screens show. The app shell polls the reads every 15 s. While an operation is queued or running, `operations.svelte.ts` reads it every 1.5 s, and every button that would start an operation is disabled. Profile create and rename stay available: they change no runtime.
+    - The controller records an operation's end before it reconciles. So when one ends, the app keeps the buttons disabled and reads the tunnels again until their `observed_at` is no earlier than the operation's `completed_at` (at most 150 s). A toast says how it ended.
+    - A `409 OPERATION_ACTIVE` reloads the operations, so an operation started elsewhere shows up.
+    - A profile with no route item reads `disconnected` only once the tunnels were read without an error code. Before the first reconcile, or with an unreadable journal or runtime state, it reads `unknown` and offers no action.
+  - **API.** `src/lib/api/services/` and `schemas/` add `runtime-status`, `tunnels`, `reservations` (holds and leases), `operations` and the profile create and rename. Every reply goes through a decoder. The new services call `request()` directly, since the IPC refuses a query string on these routes.
+  - **Not shown:** a stage before the first connect (the app reads none; a missing one fails the connect with `STAGE_NOT_FOUND`), active proxies, and profile deletion.
 - **Limits:**
   - **Listeners.** The check sees stored endpoints and `-recover` supervisors only. An ad-hoc `serve-socks` on another port is invisible to it, and a `serve-endpoint` started after the check still fails at its first CONNECT, because the lease is revoked.
   - **Helper restarted.** After a helper restart, for example a WSL distribution restart, the hold needs `recover-egress`, which is a separate approval in the CLI. The desktop does not fall back to it, and the release fails.

@@ -66,7 +66,7 @@ func main() {
 	}
 
 	if *desktopIPC {
-		handler := desktop.Start(context.Background(), root, control.DesktopRuntimeHandler(root, api.Handler()))
+		handler := desktop.Start(context.Background(), root, control.DesktopProfileHandler(api.Store, control.DesktopRuntimeHandler(root, api.Handler())))
 
 		if err := control.ServeDesktopIPC(os.Stdin, os.Stdout, handler); err != nil {
 			log.Fatal("Desktop IPC: ", err)

@@ -154,6 +154,24 @@ func TestVaultInitStageRevoke(t *testing.T) {
 		t.Fatal("failed import removed")
 	}
 
+	// A config that parses but that the managed tunnel cannot use never replaces the stage.
+	private = writeImport(t, l)
+	compatible, err := os.ReadFile(l.importPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeMode(t, l.importPath(), strings.Replace(string(compatible), "0.0.0.0/0, ::/0", "10.0.0.0/8", 1), 0o600)
+
+	err = l.admin([]string{"vault-stage", vaultTestProfile}, &out)
+	if err == nil || !strings.Contains(err.Error(), "0.0.0.0/0") || strings.Contains(err.Error(), private) {
+		t.Fatalf("incompatible config staged: %v", err)
+	}
+
+	if _, err := os.Lstat(l.importPath()); err != nil {
+		t.Fatal("refused import removed")
+	}
+
 	vault, err := l.open()
 	if err != nil {
 		t.Fatal(err)

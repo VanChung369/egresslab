@@ -1,91 +1,66 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import Button from '$lib/components/buttons/Button.svelte';
   import Card from '$lib/components/data/Card.svelte';
   import Table from '$lib/components/data/Table.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Field from '$lib/components/inputs/Field.svelte';
+  import Select from '$lib/components/inputs/Select.svelte';
+  import TextInput from '$lib/components/inputs/TextInput.svelte';
+  import Badge from '$lib/components/status/Badge.svelte';
   import Tag from '$lib/components/status/Tag.svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
-  import { getProfiles } from '$lib/api/services/profiles';
-  import { apiConfig } from '$lib/api/config';
-  import { getRuntimeConfig } from '$lib/api/services/runtime-config';
-  import { createRefreshGate } from '$lib/refresh';
+  import PageHeader from '$lib/features/PageHeader.svelte';
+  import { codeText, observedTone, shortId } from '$lib/features/presentation';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
-  import type { RoutingProfile } from '$lib/types/profile';
-  import type { RuntimeConfig } from '$lib/types/runtime-config';
+  import { mutationsLocked, submit } from '$lib/state/operations.svelte';
+  import { profileName, profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
+  import {
+    observation,
+    refreshRuntimes,
+    runtimeLabel,
+    runtimeState
+  } from '$lib/state/runtime.svelte';
+  import { trustableProviders } from '$lib/types/operations';
 
-  let config = $state<RuntimeConfig | null>(null);
-  let profiles = $state<RoutingProfile[]>([]);
-  let error = $state<ApiError | null>(null);
-  let profileError = $state<ApiError | null>(null);
-  let loading = $state(true);
+  const runtimes = runtimeState();
+  const profiles = profilesState();
 
-  const refreshes = createRefreshGate();
+  let provider = $state<(typeof trustableProviders)[number]>('wsl');
+  let target = $state('');
+  let trustError = $state<ApiError | null>(null);
 
-  async function refresh(quiet = false): Promise<void> {
-    const ticket = refreshes.start(quiet);
-    if (ticket === undefined) return;
+  const providerOptions = trustableProviders.map((value) => ({ value, label: value }));
+  const canTrust = $derived(target.trim() !== '' && !mutationsLocked());
 
+  async function trust(): Promise<void> {
+    trustError = null;
     try {
-      const [saved, named] = await Promise.allSettled([getRuntimeConfig(), getProfiles()]);
-      if (!refreshes.isLatest(ticket)) return;
-
-      if (saved.status === 'fulfilled') {
-        config = saved.value;
-        error = null;
-      } else {
-        config = null;
-        error = toApiError(saved.reason);
-      }
-
-      if (named.status === 'fulfilled') {
-        profiles = named.value;
-        profileError = null;
-      } else {
-        profileError = toApiError(named.reason);
-      }
-    } finally {
-      if (refreshes.isLatest(ticket)) loading = false;
-      refreshes.finish();
+      await submit({ kind: 'trust_runtime', provider, target: target.trim() });
+      target = '';
+    } catch (error) {
+      trustError = toApiError(error);
     }
   }
 
-  onMount(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(true), apiConfig.refreshIntervalMs);
-    return () => window.clearInterval(timer);
-  });
-
-  function profileName(id: string): string {
-    return profiles.find((p) => p.id === id)?.name ?? id;
-  }
-
-  function runtimeName(id: string): string {
-    const runtime = config?.runtimes.find((r) => r.id === id);
-    if (!runtime) return id;
-    return runtime.target ? `${runtime.provider} · ${runtime.target}` : runtime.provider;
-  }
-
-  function short(value: string): string {
-    return value.length > 16 ? `${value.slice(0, 16)}…` : value;
+  function refresh(): void {
+    void refreshRuntimes();
+    void refreshProfiles();
   }
 </script>
 
-<header class="page-header">
-  <div class="heading">
-    <h1>{t('runtimes.title')}</h1>
-    <p class="text-secondary">{t('runtimes.description')}</p>
-  </div>
-  <Button icon="refresh" onclick={() => void refresh()}>{t('common.refresh')}</Button>
-</header>
+<PageHeader title={t('runtimes.title')} description={t('runtimes.description')}>
+  {#snippet actions()}
+    <Button icon="refresh" onclick={refresh}>{t('common.refresh')}</Button>
+  {/snippet}
+</PageHeader>
 
-{#if error}
-  <ErrorBanner {error} title={t('runtimes.loadFailed')} />
+{#if runtimes.configError}
+  <ErrorBanner error={runtimes.configError} title={t('runtimes.loadFailed')} />
 {/if}
 
-{#if loading}
+{#if !runtimes.loaded}
   <Card>
     <div class="loading" role="status" aria-label={t('runtimes.loading')}>
       <Skeleton width="40%" />
@@ -93,9 +68,23 @@
       <Skeleton width="70%" />
     </div>
   </Card>
-{:else if config}
-  <Card title={t('runtimes.trusted.title')} count={config.runtimes.length} flush>
-    {#if config.runtimes.length === 0}
+{:else if runtimes.config}
+  <Card title={t('runtimes.trusted.title')} count={runtimes.config.runtimes.length} flush>
+    <div class="card-note">
+      <p class="text-secondary">
+        {#if runtimes.status?.observed_at}
+          {t('runtimes.observedAt', { time: formatDateTime(runtimes.status.observed_at) })}
+        {:else}
+          {t('runtimes.notObserved')}
+        {/if}
+      </p>
+      {#if runtimes.statusError}
+        <ErrorBanner error={runtimes.statusError} title={t('runtimes.statusFailed')} />
+      {:else if runtimes.status?.error_code}
+        <p class="text-secondary">{codeText(runtimes.status.error_code)}</p>
+      {/if}
+    </div>
+    {#if runtimes.config.runtimes.length === 0}
       <EmptyState icon="server" title={t('runtimes.trusted.empty')} />
     {:else}
       <Table label={t('runtimes.trusted.title')}>
@@ -103,19 +92,30 @@
           <tr>
             <th>{t('runtimes.trusted.provider')}</th>
             <th>{t('runtimes.trusted.target')}</th>
+            <th>{t('runtimes.trusted.connectivity')}</th>
+            <th>{t('runtimes.trusted.helperEpoch')}</th>
             <th>{t('runtimes.trusted.id')}</th>
             <th>{t('runtimes.trusted.helperKey')}</th>
             <th>{t('runtimes.trusted.trustedAt')}</th>
           </tr>
         </thead>
         <tbody>
-          {#each config.runtimes as runtime (runtime.id)}
+          {#each runtimes.config.runtimes as runtime (runtime.id)}
+            {@const seen = observation(runtime.id)}
             <tr>
               <td><Tag>{runtime.provider}</Tag></td>
               <td class="text-code">{runtime.target ?? t('common.empty')}</td>
-              <td class="text-code" title={runtime.id}>{short(runtime.id)}</td>
+              <td>
+                <Badge tone={seen ? observedTone[seen.status] : 'neutral'}>
+                  {t(`runtimes.status.${seen?.status ?? 'unknown'}`)}
+                </Badge>
+              </td>
+              <td class="text-code" title={seen?.helper_epoch}
+                >{seen?.helper_epoch ? shortId(seen.helper_epoch) : t('common.empty')}</td
+              >
+              <td class="text-code" title={runtime.id}>{shortId(runtime.id)}</td>
               <td class="text-code" title={runtime.public_key_sha256}
-                >{short(runtime.public_key_sha256)}</td
+                >{shortId(runtime.public_key_sha256)}</td
               >
               <td
                 ><time datetime={runtime.trusted_at}>{formatDateTime(runtime.trusted_at)}</time></td
@@ -127,14 +127,55 @@
     {/if}
   </Card>
 
-  <Card title={t('runtimes.bindings.title')} count={config.bindings.length} flush>
+  <Card title={t('runtimes.trust.title')}>
+    <form
+      class="trust"
+      onsubmit={(event) => {
+        event.preventDefault();
+        if (canTrust) void trust();
+      }}
+    >
+      <p class="text-secondary">{t('runtimes.trust.note')}</p>
+      <div class="fields">
+        <Field label={t('runtimes.trust.provider')} for="trust-provider">
+          <Select id="trust-provider" bind:value={provider} options={providerOptions} />
+        </Field>
+        <Field
+          label={t('runtimes.trust.target')}
+          for="trust-target"
+          hint={t('runtimes.trust.targetHint')}
+        >
+          <TextInput
+            id="trust-target"
+            bind:value={target}
+            mono
+            autocomplete="off"
+            spellcheck={false}
+          />
+        </Field>
+      </div>
+      {#if trustError}
+        <ErrorBanner error={trustError} title={t('runtimes.trust.failed')} />
+      {/if}
+      <div>
+        <Button type="submit" variant="primary" icon="shield-check" disabled={!canTrust}>
+          {t('runtimes.trust.submit')}
+        </Button>
+      </div>
+    </form>
+  </Card>
+
+  <Card title={t('runtimes.bindings.title')} count={runtimes.config.bindings.length} flush>
     <div class="card-note">
       <p class="text-secondary">{t('runtimes.bindings.note')}</p>
-      {#if profileError}
-        <ErrorBanner error={profileError} title={t('runtimes.bindings.namesUnavailable')} />
+      {#if profiles.profilesError}
+        <ErrorBanner
+          error={profiles.profilesError}
+          title={t('runtimes.bindings.namesUnavailable')}
+        />
       {/if}
     </div>
-    {#if config.bindings.length === 0}
+    {#if runtimes.config.bindings.length === 0}
       <EmptyState icon="link" title={t('runtimes.bindings.empty')} />
     {:else}
       <Table label={t('runtimes.bindings.title')}>
@@ -148,13 +189,13 @@
           </tr>
         </thead>
         <tbody>
-          {#each config.bindings as binding (binding.profile_id)}
+          {#each runtimes.config.bindings as binding (binding.profile_id)}
             <tr>
               <td title={binding.profile_id}>{profileName(binding.profile_id)}</td>
-              <td title={binding.runtime_id}>{runtimeName(binding.runtime_id)}</td>
+              <td title={binding.runtime_id}>{runtimeLabel(binding.runtime_id)}</td>
               <td class="text-code">{binding.namespace ?? t('common.empty')}</td>
               <td class="text-code" title={binding.helper_epoch}
-                >{binding.helper_epoch ? short(binding.helper_epoch) : t('common.empty')}</td
+                >{binding.helper_epoch ? shortId(binding.helper_epoch) : t('common.empty')}</td
               >
               <td
                 ><time datetime={binding.updated_at}>{formatDateTime(binding.updated_at)}</time></td
@@ -168,21 +209,6 @@
 {/if}
 
 <style>
-  .page-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--space-lg);
-  }
-
-  .heading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-xs);
-    max-width: 720px;
-  }
-
   .loading {
     display: flex;
     flex-direction: column;
@@ -195,5 +221,17 @@
     gap: var(--space-md);
     padding: var(--space-md) var(--space-lg);
     border-bottom: 1px solid var(--color-border);
+  }
+
+  .trust {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+  }
+
+  .fields {
+    display: grid;
+    grid-template-columns: minmax(140px, 200px) minmax(220px, 360px);
+    gap: var(--space-md);
   }
 </style>

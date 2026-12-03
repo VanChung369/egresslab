@@ -8,7 +8,7 @@
   let { items }: { items: readonly Guarantee[] } = $props();
 </script>
 
-<dl class="guarantees">
+<dl class="guarantees" style:--columns={items.length}>
   {#each items as item (item.label)}
     <div class="cell">
       <dt class="text-caption">{item.label}</dt>
@@ -26,7 +26,7 @@
 <style>
   .guarantees {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--columns, 4), minmax(0, 1fr));
     gap: 1px;
     margin: 0;
     overflow: hidden;
@@ -90,6 +90,10 @@
   @media (max-width: 1100px) {
     .guarantees {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .cell:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
     }
   }
 </style>

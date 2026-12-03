@@ -52,21 +52,39 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
   - **From the same review, left for later:**
     - `Menu` places itself once, under its trigger, when it opens. It does not flip or shift when it would leave the window, and it does not follow a resize. To fix when real context menus are built.
     - The gallery at `/dev/components` stays for UI work. Its route still ships in the production build and answers 404 there; it should be left out of the production bundle instead.
-    - The lease, reservation and operation routes need their decoders in `src/lib/api/schemas/` when the frontend starts using them.
     - Restarting a dead controller happens only when the UI sends a request; health probes stop while the window is hidden. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar itself and report its exit as an event (needs the user's go-ahead, since it changes the Rust supervisor).
-  - **Not done in Batch 1:** the shared engine and the operation manager, both done in Batch 2 below. Of the target read routes, `/runtime-status` exists, and `/snapshot` covers what `/managed-tunnels`, `/reservations` and `/lease-status` were for; `/endpoint-status` waits for app-managed listeners.
+  - **Not done in Batch 1:** the shared engine, the operation manager and the read routes `/runtime-status`, `/managed-tunnels`, `/reservations` and `/lease-status`, all done in Batch 2 below. `/endpoint-status` waits for app-managed listeners.
   - [x] **Batch 2, from the user's pasted plan, sections 2 to 6 (2026-12-03).** See "Shared engine and desktop operations" in `docs/ARCHITECTURE.md`.
     - Delivered:
       - `internal/labops`, the lab CLI's use cases moved unchanged, with the CLI as thin wrappers;
       - `internal/desktop`: runtime observer, operation manager and store, the connect and disconnect workflows, the reconciled snapshot;
-      - the desktop routes `/runtime-status`, `/snapshot` and `/operations`, wired in `-desktop` only.
+      - the desktop routes `/runtime-status` and `/operations`, wired in `-desktop` only (`/snapshot` was replaced by the three reads of sections 7 to 11).
     - The CLI's tests stay in the CLI, unchanged. They run the moved code through the wrappers, and mutants in `labops` showed they reach it. New tests were added for `labops`'s wait defaults, the desktop package and the IPC allowlist.
     - `Operation` has exactly the plan's fields. A trust intent's provider and target live in the store only.
-    - **Not run:** a real connect or disconnect, with a real hold. That needs the user's explicit go-ahead. The frontend, which does not call the new routes yet. The Rust supervisor is unchanged.
+    - **Not run:** a real connect or disconnect, with a real hold. That needs the user's explicit go-ahead. The Rust supervisor is unchanged.
     - **Left for the user to decide:**
       - whether disconnect should stop listeners once the app manages them, and how to find an ad-hoc `serve-socks`;
       - whether disconnect should offer `recover-egress` after a helper restart, and whether to clear a stale binding record with `unbind-profile`;
       - the observer's interval (30 s), which keeps a WSL distribution awake while the app is open.
+  - [ ] **Batch 2, sections 7 to 11 (2026-12-03): implemented; acceptance open** (four items below need a real run). See "App screens" in `docs/ARCHITECTURE.md`.
+    - Delivered:
+      - the reads `/managed-tunnels`, `/reservations` and `/lease-status`, views of one reconcile, with exact allowlist entries;
+      - a reconcile at every start, and lease health read again with each observer round;
+      - profile rename (`PATCH /profiles/{id}`), served by the desktop only;
+      - the screens Runtimes, Routing profiles, VPN tunnels and Operations, with state modules, decoders and English and Vietnamese text;
+      - the WireGuard fix of section 10: `vault-stage` checks compatibility before it encrypts or saves (16b below).
+    - Acceptance checklist (section 11):
+      - [x] CLI regression: the CLI's tests pass on Windows and in WSL with the race detector.
+      - [x] Runtime identity and trust shown, and a runtime can be trusted from the app.
+      - [x] The operation manager does not block IPC (reads answer from memory while the engine is blocked; tested).
+      - [x] An interrupted operation is never replayed (tested).
+      - [x] Create and manage profiles from the app: create and rename. Deletion is not offered: the store does not check a profile's binding or hold.
+      - [ ] Connect two staged WireGuard profiles, with two different reserved IPs: not run, needs the user's go-ahead for real holds.
+      - [x] Lease health shown, refreshed with each observer round.
+      - [ ] Safe disconnect and cleanup on a real runtime: not run, same go-ahead.
+      - [ ] A real run in Tauri on macOS: not possible from this Windows machine.
+      - [ ] A real run on Windows and WSL: the `-desktop` binary was driven over its IPC with a temporary data directory, and the screens were rendered in a browser against a stub API, and the user opened the Tauri app on Windows: with no helper running in WSL, the runtime read `unreachable` and both profiles `unknown`, as designed. Nothing real was connected.
+    - **Not done:** WireGuard import from the app (section 10 leaves it for later, with a native file picker). Showing a stage before the first connect.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - Not run: the Tauri window itself. The new view was checked in a browser against a stubbed `invoke`. The route was checked through the built controller's IPC and the supervisor's Rust tests.
 - Handle app/window lifecycle and system tray
@@ -274,7 +292,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
     - **A lost controller key (9).** No rotation, as recorded. The key-replacement steps (`PRIVILEGED-HELPER.md`, near line 344) do not warn that the authority and every hold become unusable.
     - **Recovery cleanup against a manual reserve (11).** Partly true. Only a failed attempt's lab is at risk, not the faulted one: `reserve-egress` takes no binding lock, and `dropLeftover` reads the holds before it locks and deletes. Not recorded.
     - **`untrust-runtime` (15).** It touches only `runtimes.json`. New streams stop, but open ones go on, and `release-egress` and `recover-egress` refuse until the runtime is trusted again. Not recorded.
-    - **An incompatible WireGuard file replaces the stage (16b).** `vault-stage` saves first and reports compatibility after, so a file that parses but cannot be a managed tunnel replaces a working stage. Not recorded. Checking before saving would fix it, and loses nothing.
+    - **An incompatible WireGuard file replaces the stage (16b).** Fixed in Batch 2: `vault-stage` now reads, parses and checks compatibility before it encrypts and saves (`StageManagedFile`). A refused file stays in the import slot and the current stage stays.
     - **Probe sources (17).** Partly true.
       - Both sources must answer, as recorded, and new streams already stall from the first unanswered check, about 20 s in, not at the 60 s expiry.
       - The ident.me pin is read only at start, so a new pin means a new epoch, and its holds need a reboot. The docs do not link the two.
@@ -298,7 +316,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
       - **`Get-Verdict`.** It counts only the run's own holds, not `holds_after_all`. Since a run starts only with an empty journal, any other hold at the end came from someone else.
     - **Not in the reviewer's classification:**
       - **A failed connect blocks the other profiles (5).** The faulted tunnel cannot roll back. Another profile's `create-lab` then gets `RECOVERY_REQUIRED`, and its `connect-tunnel` faults its lab.
-      - **Staging a WireGuard config stops every tunnel (second review, P1.2).** The import screen has to release every hold first, which the user decided to keep. It goes with 16b.
+      - **Staging a WireGuard config stops every tunnel (second review, P1.2).** The import screen has to release every hold first, which the user decided to keep. 16b is fixed; the import screen is not built.
       - **A crash while creating a key file blocks every later create (26).** This hits the first run on Windows and Linux.
       - **A replaced controller key leaves the authority unusable, with no warning (9).**
       - Also left out:

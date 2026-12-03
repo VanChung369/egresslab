@@ -2226,6 +2226,56 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop Batch 2: shared engine, operations and the app screens (2026-12-03)
+
+Batch 2 of the desktop rebuild, from the user's pasted plan (sections 2 to 11), on `79a9aa4` with the uncommitted work. The design is in `docs/ARCHITECTURE.md`, under "Shared engine and desktop operations". Nothing here touched a real runtime, hold or the reservation authority.
+
+- **`79a9aa4` holds a mutant.** That commit was taken while a mutation run had `operations.go` changed: `Submit` checks `if false {` where it should check `if m.active {`, so HEAD admits a second operation while one runs. The working tree has the right line.
+- **Section 10 first.** `vault-stage` now reads, parses and checks compatibility before it encrypts and saves (`WireGuardConfigVault.StageManagedFile`). `TestVaultInitStageRevoke` stages a config with `AllowedIPs = 10.0.0.0/8`: it is refused, naming `0.0.0.0/0` and not the key, the import stays, and the earlier stage is kept. The mutant that calls `StageFile` instead fails it.
+- **Smoke run of the `-desktop` binary**, driven over its stdin IPC with a temporary data directory and `APPDATA` pointed at an empty temporary folder (so the reservation root is not the real authority):
+  - before the startup reconcile, `/managed-tunnels`, `/reservations` and `/lease-status` answered `{"items": []}`; after it, they also carried `observed_at` and an error code for the missing authority;
+  - `PATCH /profiles/{id}` renamed, a taken name got `409 CONFLICT`, an unknown field `400`, and an invalid ID `IPC_OPERATION_DENIED`;
+  - `/snapshot` got `IPC_OPERATION_DENIED`;
+  - operations were refused as expected (`INVALID_REQUEST`, `PROFILE_NOT_BOUND`, `RUNTIME_UNTRUSTED`), each in under 50 ms;
+  - nothing was created in the temporary `APPDATA`, and the data directory held only `state.json` and the writer lock.
+- **Screens in a browser.** `vite dev` against a stub API with made-up data (documentation IPs only), in headless Edge through Playwright, at 1440 px (the window's default) and 960 px (its minimum). Two connected profiles, one ready and one with an unhealthy monitor, a profile not bound, and an operation of each finished status; the same with a connect running; every read empty and without `observed_at`; and the first case in Vietnamese.
+  - All four screens rendered with no console error. With empty reads, every profile reads `unknown` and offers no action. With a connect running, the page shows it, the disconnect buttons are disabled (create and rename stay), the sidebar counts it, and its route's lifecycle marks the current step.
+  - Not seen: the create, rename and disconnect dialogs.
+  - Fixed: the profile card's guarantees row kept an empty fourth cell for its three items (and an empty half cell below 1100 px), and the operations table pushed its last column out at 1440 px; error messages now wrap.
+- **First open of the Tauri app on Windows, by the user** (2026-12-03, 23:39), on the real data directory. No helper was running in WSL (the distribution had restarted 22 minutes before), so:
+  - the runtime read `unreachable` with no helper epoch, both staged profiles read `unknown` with `RUNTIME_UNAVAILABLE` and offered no action, and no IP was reserved;
+  - a trust from the app failed at reading the helper identity with `RUNTIME_UNAVAILABLE`.
+  - Fixed: the VPN tunnels page marked an `unknown` route's first step failed. Only an `attention` route marks a step failed now; an unread one shows every unreached step pending.
+- **Review.** A separate general-purpose agent reviewed the change, since Codex was unavailable. It found no way to admit two operations, no read that waits on one, and no secret in the reads. Checked here and fixed:
+  - The app saw an operation end before the controller's reconcile, and showed the old state. It now waits for tunnels observed after the operation ended.
+  - A profile with no route item read as disconnected before the first reconcile. It now reads unknown until the tunnels are read cleanly.
+  - A journal that could not be read at startup left every route unknown until the next operation. The observer's refresh now reads it again while it fails.
+  - The refresh called a runtime the same round had just found unreachable. It now skips it.
+  - A hold's generation was shown for a lab whose lease it no longer held. It is now shown only while the lease is held.
+  - The disconnect confirmation was not disabled during an operation.
+  - A rename of an unknown ID to a taken name answered `409` before `404`.
+  - `/dev/components` highlighted Runtimes in the sidebar.
+  - The profile rename was on the base API, so the HTTP API served it and its CORS allowed `PATCH`. It now lives in a desktop-only handler (`DesktopProfileHandler`), and `TestHTTPAPIHasNoDesktopOperations` checks the HTTP API refuses it.
+- **Tests:**
+  - **Go, Windows:** gofmt, `go vet` for linux, darwin and windows on amd64 and arm64, and `go test ./...` in the controller; `go vet` for linux, darwin and windows in the network agent.
+  - **Go, WSL:** `go vet` and `go test -race ./...` in both modules, after the review fixes too.
+  - **New Go tests:**
+    - startup reconcile with one operation at a time (`TestStartupReconcileKeepsOneOperationAtATime`), and nothing admitted before it after an interruption (`TestStartupAfterAnInterruptionAdmitsNothingUntilReconciled`);
+    - the observer kicked only once the gate is free (`TestObserverKickedWithTheGateFree`);
+    - the route refresh runs after the runtimes under the gate, skips down runtimes, keeps the journal's holds, and reads the journal again while it fails (`TestRefreshRoutesKeepsTheReconcile`, `TestRefreshReadsOnlyTheHelpers`, `TestRefreshRetriesAnUnreadableJournal`);
+    - the three reads' exact keys and `{"items": []}` before the first reconcile (`TestReadRoutesShowOnlyMetadata`);
+    - rename over the IPC (`TestDesktopIPCRename`), and the new denied forms in `TestDesktopIPCDeniedRoutes`.
+  - Tests that block an engine now release it on failure, so a failed assertion no longer hangs `go test`.
+  - **Mutations:** every mutant of the batch was run again against the final tree, on a scratch copy of the module: 47 compilable mutants in the controller, each failed a test, and the vault one in the network agent. Four early forms that no longer compiled were dropped for their compiling versions; four that no longer matched the code, and one that no longer compiled, were rewritten for it. They cover admission, recording, outcomes, the connect and disconnect steps, the observer gate and kick, the startup reconcile, the refresh, the read views, the rename and the allowlist. Three survived at first, and tests were added for each:
+    - a lease of another hold counted as prepared;
+    - the observer never refreshing routes;
+    - a hold's generation shown for a lab in another namespace, when the helper reports that hold's lease there (the test had used another hold's lease, so the namespace check was never reached).
+  - **Desktop:** `yarn run check` (svelte-check 0 errors and 0 warnings; 223 i18n keys in both languages), `yarn build` and the format check.
+- **Not run:**
+  - a real connect or disconnect, which holds a real IP and needs the user's go-ahead;
+  - the Tauri window, on Windows or macOS, and the screens against the real controller;
+  - `cargo test` in `src-tauri` (no MSVC linker here); the Rust supervisor did not change.
+
 ### Review of the new code on Windows (2026-12-03, `40ec337..829df47`)
 
 The 13 commits after `40ec337`: the lease check, the start gates, the `/runtime-config` IPC, `serve-socks`, the runner lock and the desktop rebuild. They were reviewed by a separate general-purpose agent, since Codex was unavailable. Each finding was checked here, then fixed:

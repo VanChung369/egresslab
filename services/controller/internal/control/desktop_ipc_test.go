@@ -95,6 +95,67 @@ func TestDesktopIPCDelete(t *testing.T) {
 	}
 }
 
+func TestDesktopIPCRename(t *testing.T) {
+	api := desktopTestAPI(t)
+
+	profile, err := api.Store.CreateProfile("Desktop Rename")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := api.Store.CreateProfile("Taken"); err != nil {
+		t.Fatal(err)
+	}
+
+	path := `"path":"/profiles/` + profile.ID + `"`
+	input := strings.NewReader(
+		`{"version":1,"method":"PATCH",` + path + `,"body":{"name":"Renamed"}}` + "\n" +
+			`{"version":1,"method":"PATCH",` + path + `,"body":{"name":"taken"}}` + "\n" +
+			`{"version":1,"method":"PATCH",` + path + `,"body":{"name":"Again","id":"profile_0123456789abcdef"}}` + "\n" +
+			`{"version":1,"method":"PATCH","path":"/profiles/profile_0123456789abcdef","body":{"name":"Missing"}}` + "\n",
+	)
+
+	var output bytes.Buffer
+	if err := ServeDesktopIPC(input, &output, DesktopProfileHandler(api.Store, api.Handler())); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, want := range []int{200, 409, 400, 404} {
+		if reply := desktopReplies(t, output.Bytes(), 4)[i]; reply.Status != want {
+			t.Fatalf("reply %d: %d %s", i, reply.Status, reply.Body)
+		}
+	}
+
+	reloaded, err := NewStore(api.Store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	for _, p := range reloaded.Profiles() {
+		if p.ID == profile.ID {
+			found = true
+			if p.Name != "Renamed" || !p.CreatedAt.Equal(profile.CreatedAt) || p.Status != profile.Status {
+				t.Fatalf("renamed profile: %+v", p)
+			}
+		}
+	}
+
+	if !found {
+		t.Fatal("renamed profile missing")
+	}
+
+	// A profile may keep its own name, in another case.
+	if renamed, err := api.Store.RenameProfile(profile.ID, "RENAMED"); err != nil || renamed.Name != "RENAMED" {
+		t.Fatalf("own name: %+v %v", renamed, err)
+	}
+
+	// An unknown ID is not found, whatever the name.
+	if _, err := api.Store.RenameProfile("profile_0123456789abcdef", "Taken"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown profile: %v", err)
+	}
+}
+
 func TestDesktopIPCDeniedRoutes(t *testing.T) {
 	api := desktopTestAPI(t)
 
@@ -110,7 +171,10 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/api/v1/profiles"},
 		{"GET", ""},
 		{"PUT", "/profiles"},
-		{"PATCH", "/profiles/" + profile.ID},
+		{"PATCH", "/profiles/profile_xyz"},
+		{"PATCH", "/profiles"},
+		{"PATCH", "/profiles/" + profile.ID + "/"},
+		{"PATCH", "/endpoints/proxy_0123456789abcdef"},
 		{"DELETE", "/profiles/profile_xyz"},
 		{"DELETE", "/profiles/../endpoints"},
 		{"DELETE", "/profiles/" + profile.ID + "/"},
@@ -135,8 +199,12 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"POST", "/operations/op_00000000000000000000000000000000"},
 		{"DELETE", "/operations/op_00000000000000000000000000000000"},
 		{"PUT", "/operations"},
-		{"POST", "/snapshot"},
+		{"GET", "/snapshot"},
 		{"POST", "/runtime-status"},
+		{"POST", "/managed-tunnels"},
+		{"DELETE", "/reservations"},
+		{"GET", "/reservations/reservation_00000000000000000000000000000001"},
+		{"GET", "/lease-status?profile_id=x"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
@@ -326,9 +394,15 @@ func TestListPageRefusals(t *testing.T) {
 func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 	api := desktopTestAPI(t)
 
+	profile, err := api.Store.CreateProfile("Kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, route := range [][2]string{
 		{"GET", "/operations"}, {"POST", "/operations"}, {"GET", "/operations/op_00000000000000000000000000000000"},
-		{"GET", "/snapshot"}, {"GET", "/runtime-status"},
+		{"GET", "/runtime-status"}, {"GET", "/managed-tunnels"}, {"GET", "/reservations"}, {"GET", "/lease-status"},
+		{"PATCH", "/profiles/" + profile.ID},
 	} {
 		req := httptest.NewRequest(route[0], "http://127.0.0.1/api/v1"+route[1], strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")

@@ -809,9 +809,11 @@ The helper can hold one encrypted WireGuard config per profile, inside the Linux
   link. The paths are fixed; no client can make the helper open a path.
 - The offline commands `egresslab-helper vault-init`, `vault-stage PROFILE_ID` and
   `vault-revoke PROFILE_ID` run as root and are never reachable through the socket. `vault-init`
-  never replaces a key. `vault-stage` reads `import.conf`, prints only the stage metadata, and
-  removes the plaintext file on success (kept on failure, for the operator to fix). Staging again
-  gives a new stage ID and replaces the old stage.
+  never replaces a key. `vault-stage` reads `import.conf`, parses it and checks that the managed
+  tunnel can use it, and only then encrypts and saves it. It prints only the stage metadata, and
+  removes the plaintext file on success (kept on failure, for the operator to fix). A config that
+  parses but is incompatible is refused before anything is saved, so the current stage stays.
+  Staging again gives a new stage ID and replaces the old stage.
 - A helper started with `-enable-vault` (it requires `-enable-lab-lifecycle` and a public key)
   holds the vault lock for its lifetime, so the offline commands refuse with "vault is in use".
   The kernel releases the lock when the helper exits, crash included; never delete

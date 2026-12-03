@@ -242,8 +242,9 @@ func (l vaultLayout) admin(args []string, stdout io.Writer) error {
 		return fmt.Errorf("%s is missing", l.importPath())
 	}
 
-	// Importer errors name a line and a cause, never config content.
-	if _, err := vault.StageFile(profileID, l.importPath()); err != nil {
+	// Importer errors name a line and a cause, never config content. An incompatible file is refused
+	// before it is saved, and stays in the import slot.
+	if _, err := vault.StageManagedFile(profileID, l.importPath()); err != nil {
 		return fmt.Errorf("WireGuard config staging failed: %w", err)
 	}
 

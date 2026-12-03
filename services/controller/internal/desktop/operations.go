@@ -99,6 +99,7 @@ type Engine interface {
 	Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (usedStageID string, err error)
 	Disconnect(ctx context.Context, profileID string, step Step) error
 	Reconcile(ctx context.Context) Snapshot
+	Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot
 }
 
 // Desktop codes, next to the engine's own.
@@ -170,7 +171,7 @@ type Manager struct {
 	gate *sync.Mutex
 
 	reconcileTimeout time.Duration
-	done             func() // after each operation and its reconcile
+	done             func() // after each operation or startup reconcile, once the gate is free
 
 	mu       sync.Mutex
 	store    *operationStore // nil when it could not be read
@@ -181,7 +182,8 @@ type Manager struct {
 }
 
 // NewManager marks the operations a stopped controller left queued or running as interrupted, never
-// to run again, and reconciles once in the background if there were any.
+// to run again, and reconciles once in the background; if there were any, nothing is admitted
+// before that reconcile ends.
 func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func()) *Manager {
 	m := &Manager{engine: engine, now: now, gate: gate, reconcileTimeout: 2 * time.Minute, done: done}
 
@@ -193,15 +195,20 @@ func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time
 	m.store = store
 
 	// Unreadable history may hide an interrupted operation too.
-	if interrupted > 0 || err != nil {
-		m.active = true
+	blocking := interrupted > 0 || err != nil
+	m.active = blocking
 
-		m.wg.Go(func() {
-			m.gate.Lock()
-			defer m.gate.Unlock()
+	m.wg.Go(func() {
+		defer m.notify()
+		m.gate.Lock()
+		defer m.gate.Unlock()
+
+		if blocking {
 			m.finish()
-		})
-	}
+		} else {
+			m.reconcile()
+		}
+	})
 
 	return m
 }
@@ -223,7 +230,7 @@ func (m *Manager) Submit(r OperationRequest) (Operation, error) {
 		return Operation{}, errStoreFailed
 	}
 
-	if false {
+	if m.active {
 		return Operation{}, errOperationActive
 	}
 
@@ -298,6 +305,7 @@ func (m *Manager) save(op storedOperation) error {
 }
 
 func (m *Manager) run(op storedOperation) {
+	defer m.notify()
 	m.gate.Lock()
 	defer m.gate.Unlock()
 
@@ -360,18 +368,54 @@ func (m *Manager) run(op storedOperation) {
 	m.finish()
 }
 
-// finish reconciles from the helpers and the journal, never from the operation history, and then
-// admits the next operation.
-func (m *Manager) finish() {
+// RefreshRoutes reads the helpers again for the last reconcile's routes, except on the runtimes the
+// observer just found down. The caller holds the gate.
+func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
+	down := map[string]string{}
+
+	for _, rt := range runtimes.Runtimes {
+		switch rt.Status {
+		case "online":
+		case "untrusted":
+			down[rt.ID] = labruntime.CodeRuntimeUntrusted
+		default:
+			down[rt.ID] = labruntime.CodeRuntimeUnavailable
+		}
+	}
+
+	m.mu.Lock()
+	last := m.snapshot
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, m.reconcileTimeout)
+	snapshot := m.engine.Refresh(ctx, last, down)
+	cancel()
+
+	m.mu.Lock()
+	m.snapshot = snapshot
+	m.mu.Unlock()
+}
+
+// reconcile reads the helpers and the journal, never the operation history. The caller holds the gate.
+func (m *Manager) reconcile() {
 	ctx, cancel := context.WithTimeout(context.Background(), m.reconcileTimeout)
 	snapshot := m.engine.Reconcile(ctx)
 	cancel()
 
 	m.mu.Lock()
 	m.snapshot = snapshot
+	m.mu.Unlock()
+}
+
+func (m *Manager) finish() {
+	m.reconcile()
+
+	m.mu.Lock()
 	m.active = false
 	m.mu.Unlock()
+}
 
+func (m *Manager) notify() {
 	if m.done != nil {
 		m.done()
 	}

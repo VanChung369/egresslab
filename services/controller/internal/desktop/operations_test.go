@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,9 @@ type fakeEngine struct {
 
 	connect    func(ctx context.Context, step Step) (string, error)
 	disconnect func(ctx context.Context, step Step) error
+	reconcile  func()
+	snapshot   Snapshot
+	down       map[string]string
 }
 
 func (f *fakeEngine) record(call string) {
@@ -67,14 +71,47 @@ func (f *fakeEngine) Disconnect(ctx context.Context, profileID string, step Step
 
 func (f *fakeEngine) Reconcile(ctx context.Context) Snapshot {
 	f.record("reconcile")
-	return Snapshot{Routes: []ProfileRoute{}}
+	if f.reconcile != nil {
+		f.reconcile()
+	}
+	return f.snapshot
 }
 
-func newTestManager(t *testing.T, dir string, engine Engine) *Manager {
+func (f *fakeEngine) Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot {
+	f.record("refresh")
+	f.mu.Lock()
+	f.down = down
+	f.mu.Unlock()
+	return last
+}
+
+// newTestManager runs releases before waiting for the manager, so a failed test cannot hang on a
+// blocked engine.
+func newTestManager(t *testing.T, dir string, engine Engine, releases ...func()) *Manager {
 	t.Helper()
 	m := NewManager(dir, engine, &sync.Mutex{}, time.Now, nil)
-	t.Cleanup(m.Wait)
+	t.Cleanup(func() {
+		for _, release := range releases {
+			release()
+		}
+		m.Wait()
+	})
 	return m
+}
+
+// blocker returns a channel to block on and its release, safe to call twice.
+func blocker() (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	return ch, sync.OnceFunc(func() { close(ch) })
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for ", what)
+		}
+	}
 }
 
 func readStored(t *testing.T, dir string) []storedOperation {
@@ -117,13 +154,13 @@ var connectRequest = OperationRequest{Kind: OpConnect, ProfileID: testProfile, R
 
 func TestSubmitRecordsTheIntentFirst(t *testing.T) {
 	dir := t.TempDir()
-	release := make(chan struct{})
+	blocked, release := blocker()
 	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
-		<-release
+		<-blocked
 		return "", nil
 	}}
 
-	m := newTestManager(t, dir, engine)
+	m := newTestManager(t, dir, engine, release)
 
 	op, err := m.Submit(connectRequest)
 	if err != nil {
@@ -135,7 +172,7 @@ func TestSubmitRecordsTheIntentFirst(t *testing.T) {
 		t.Fatalf("stored %+v for %+v", stored, op)
 	}
 
-	close(release)
+	release()
 	m.Wait()
 
 	if got, _, _ := m.Operation(op.ID); got.Status != OpSucceeded || got.CompletedAt == nil {
@@ -220,13 +257,13 @@ func TestRestartInterruptsWithoutReplay(t *testing.T) {
 }
 
 func TestOneOperationAtATime(t *testing.T) {
-	release := make(chan struct{})
+	blocked, release := blocker()
 	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
-		<-release
+		<-blocked
 		return "", nil
 	}}
 
-	m := newTestManager(t, t.TempDir(), engine)
+	m := newTestManager(t, t.TempDir(), engine, release)
 
 	if _, err := m.Submit(connectRequest); err != nil {
 		t.Fatal(err)
@@ -236,11 +273,126 @@ func TestOneOperationAtATime(t *testing.T) {
 		t.Fatalf("second submit: %v", err)
 	}
 
-	close(release)
+	release()
 	m.Wait()
 
 	if _, err := m.Submit(OperationRequest{Kind: OpDisconnect, ProfileID: testProfile}); err != nil {
 		t.Fatalf("after the first: %v", err)
+	}
+}
+
+// A clean start reconciles in the background and admits meanwhile; the admitted operation runs
+// after the reconcile and stays the only one.
+func TestStartupReconcileKeepsOneOperationAtATime(t *testing.T) {
+	reconciling, endReconcile := blocker()
+	connecting, endConnect := blocker()
+
+	engine := &fakeEngine{
+		reconcile: func() { <-reconciling },
+		connect: func(ctx context.Context, step Step) (string, error) {
+			<-connecting
+			return "", nil
+		},
+	}
+
+	m := newTestManager(t, t.TempDir(), engine, endReconcile, endConnect)
+	waitFor(t, "the startup reconcile", func() bool { return slices.Contains(engine.Calls(), "reconcile") })
+
+	if _, err := m.Submit(connectRequest); err != nil {
+		t.Fatalf("submit during the startup reconcile: %v", err)
+	}
+
+	if slices.Contains(engine.Calls(), "connect") {
+		t.Fatal("ran alongside the reconcile")
+	}
+
+	endReconcile()
+	waitFor(t, "the connect", func() bool { return slices.Contains(engine.Calls(), "connect") })
+
+	if _, err := m.Submit(OperationRequest{Kind: OpDisconnect, ProfileID: testProfile}); labruntime.ErrorCode(err) != CodeOperationActive {
+		t.Fatalf("second submit: %v", err)
+	}
+}
+
+// The observer is kicked once the gate is free; with it held, its round would be skipped.
+func TestObserverKickedWithTheGateFree(t *testing.T) {
+	gate := &sync.Mutex{}
+	free := make(chan bool, 4)
+
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, func() {
+		ok := gate.TryLock()
+		if ok {
+			gate.Unlock()
+		}
+		free <- ok
+	})
+	t.Cleanup(m.Wait)
+
+	if !<-free {
+		t.Fatal("startup reconcile kicked with the gate held")
+	}
+
+	if _, err := m.Submit(connectRequest); err != nil {
+		t.Fatal(err)
+	}
+
+	if !<-free {
+		t.Fatal("operation kicked with the gate held")
+	}
+}
+
+func TestRefreshRoutesKeepsTheReconcile(t *testing.T) {
+	engine := &fakeEngine{}
+	m := newTestManager(t, t.TempDir(), engine)
+	m.Wait()
+
+	m.RefreshRoutes(context.Background(), RuntimeSnapshot{Runtimes: []RuntimeObservation{
+		{ID: "runtime_a", Status: "online"},
+		{ID: "runtime_b", Status: "unreachable"},
+		{ID: "runtime_c", Status: "untrusted"},
+		{ID: "runtime_d", Status: "unknown"},
+	}})
+
+	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "refresh"}) {
+		t.Fatalf("calls %v", calls)
+	}
+
+	want := map[string]string{"runtime_b": labruntime.CodeRuntimeUnavailable, "runtime_c": labruntime.CodeRuntimeUntrusted,
+		"runtime_d": labruntime.CodeRuntimeUnavailable}
+	if !maps.Equal(engine.down, want) {
+		t.Fatalf("down %v", engine.down)
+	}
+}
+
+func TestStartupAfterAnInterruptionAdmitsNothingUntilReconciled(t *testing.T) {
+	dir := t.TempDir()
+	op := storedOperation{Operation: Operation{ID: "op_00000000000000000000000000000001", Kind: OpConnect, Status: OpRunning,
+		Step: "create_lab", ProfileID: testProfile, CreatedAt: time.Unix(100, 0).UTC()}}
+
+	data, err := json.Marshal(operationFile{Version: 1, Operations: []storedOperation{op}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, operationsFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reconciling, endReconcile := blocker()
+	engine := &fakeEngine{reconcile: func() { <-reconciling }}
+
+	m := newTestManager(t, dir, engine, endReconcile)
+	waitFor(t, "the startup reconcile", func() bool { return slices.Contains(engine.Calls(), "reconcile") })
+
+	if _, err := m.Submit(connectRequest); labruntime.ErrorCode(err) != CodeOperationActive {
+		t.Fatalf("submit during the reconcile: %v", err)
+	}
+
+	endReconcile()
+	m.Wait()
+
+	if _, err := m.Submit(connectRequest); err != nil {
+		t.Fatalf("submit after the reconcile: %v", err)
 	}
 }
 
