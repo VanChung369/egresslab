@@ -116,7 +116,9 @@
               <td class="text-code" title={runtime.public_key_sha256}
                 >{short(runtime.public_key_sha256)}</td
               >
-              <td>{formatDateTime(runtime.trusted_at)}</td>
+              <td
+                ><time datetime={runtime.trusted_at}>{formatDateTime(runtime.trusted_at)}</time></td
+              >
             </tr>
           {/each}
         </tbody>
@@ -153,7 +155,9 @@
               <td class="text-code" title={binding.helper_epoch}
                 >{binding.helper_epoch ? short(binding.helper_epoch) : t('common.empty')}</td
               >
-              <td>{formatDateTime(binding.updated_at)}</td>
+              <td
+                ><time datetime={binding.updated_at}>{formatDateTime(binding.updated_at)}</time></td
+              >
             </tr>
           {/each}
         </tbody>

@@ -124,35 +124,51 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
     - monospace `code`, the focus ring, the scrollbar and reduced motion;
     - the type utility classes `.text-page-title`, `.text-label`, `.text-caption`, `.text-overline`, `.text-metric`, `.text-code`, `.text-muted`, `.text-secondary`, `.text-success`, `.text-critical`, `.text-truncate` and so on.
   - **`motion.css`** holds the shared keyframes: `spin`, `pulse`, `fade-in`, `pop-in`, `rise-in`, `slide-in`, `shimmer` and `indeterminate`. Svelte scopes component styles, so keyframes used by several components live here.
-  - **Not done yet:** nothing sets `data-theme`, so the app is always dark.
+  - **Theme (2026-12-03).** The user chose a button in the top bar.
+    - `src/lib/theme/index.svelte.ts` holds the theme, `dark` or `light`. It sets `<html data-theme>` when the app starts and whenever the theme changes, and saves the choice in `localStorage` under `egresslab.theme`. With nothing saved, the theme is dark.
+    - `ThemeToggle` shows a sun in dark and a moon in light. Its label, which is also its tooltip, is the action ("Switch to light theme"), translated.
+    - Following the OS setting was not built.
 - **Components (2026-12-03).** Built from the components in `design/DesignSystem.html`, on the tokens above, with descriptive names.
+  - **Logo (2026-12-03).** At the user's request the logo was redrawn as one source node fanning out to three distinct exits: one machine, isolated routes, each with its own exit IP. It replaces both the sidebar's "exit bracket" and the hexagon of the favicon and app icon.
+    - The master is `src/lib/assets/brand/egresslab-logo.svg`. It is a flat 1024 px tile with no gradients or ids, so it can be inlined more than once.
+    - `components/brand/Logo.svelte` draws it inline, through `{@html}` like `Icon`, at any `size`. It is decorative unless given a `label`. The sidebar uses it at 28 px.
+    - `yarn brand:icons` (`scripts/brand-icons.mjs`) regenerates `static/favicon.svg` and `src-tauri/icons/icon.png` (1024 px), `icon.ico` and `icon.icns` from the master with `tauri icon`. Tauri's Android, iOS and Windows Store icons are left out.
+    - The monochrome `egresslab-logo` icon is the same shape for 24 px strokes.
   - **Icons.** At the user's request each icon is its own file in `src/lib/assets/icons/`, the folder SvelteKit uses for assets that code imports. They are named in kebab-case: `layout-dashboard.svg`, `shield-check.svg`, `alert-triangle.svg`, `more-horizontal.svg` and so on. There are 66, from the design. The design's `tunnel` icon was the same drawing as `shieldOk`, so it became `shield-check`.
     - Each file is a complete 24×24 SVG with `stroke="currentColor"`, so it also opens on its own.
     - `src/lib/components/icons/index.ts` imports each file as text (`?raw`) and gives `IconName`. A misspelled name fails svelte-check, and a missing file fails the build. Adding an icon means adding its file and one import line.
-    - `components/icons/Icon.svelte` takes the file's `viewBox` and inner markup and draws them in its own `<svg>`, with the `size`, a stroke width that follows the size as in the design, and the accessibility attributes. Without a `label` it is `aria-hidden`. The markup is inserted with `{@html}`, which is safe only because the files come from the repository; never pass other text to it.
+    - `components/icons/Icon.svelte` takes the file's `viewBox` (through `svgParts` in `components/icons/svg.ts`, shared with `Logo`) and inner markup and draws them in its own `<svg>`, with the `size`, a stroke width that follows the size as in the design, and the accessibility attributes. Without a `label` it is `aria-hidden`. The markup is inserted with `{@html}`, which is safe only because the files come from the repository; never pass other text to it.
   - **Groups** in `src/lib/components/`:
     - `typography/`: `Text`, the one way to set text in a role. `variant` picks the type role (`page-title`, `section-title`, `card-title`, `body`, `default`, `label`, `caption`, `overline`, `metric`, `code` or `code-small`). `tone` picks the color, and `truncate` and `tabular` are flags. Each variant has its own default element, for example `h1` for `page-title` and `code` for `code`; `as` overrides it. It applies the `.text-*` classes of `base.css`, so the values stay in `tokens.css`. The roles, tones and default elements are listed in `typography/text.ts`.
     - `buttons/`: `Button` (secondary, primary, ghost and danger; four sizes; icon-only needs a `label`; `busy`) and `TextButton`.
-    - `inputs/`: `Field` (label, hint and error), `TextInput`, `Textarea`, `Select`, `SearchInput`, `Checkbox`, `Switch`, `SegmentedControl`, `Chip` and `OptionCard`.
+    - `inputs/`: `Field` (label, hint and error), `Fieldset` (a `fieldset` with its `legend`, which `hideLegend` keeps for screen readers only), `TextInput`, `Textarea`, `Select`, `SearchInput`, `Checkbox`, `Switch`, `SegmentedControl`, `Chip` and `OptionCard`. `OptionCard` is a native radio: options that share a `name` and `bind:group` move with the arrow keys.
     - `status/`: `Badge`, `Tag`, `CountryFlag`, `Kbd`, `StatusDot` and `CopyButton`.
     - `feedback/`: `Banner`, `ErrorBanner` (rebuilt on `Banner`), `Toaster` with `showToast()`, `EmptyState`, `Skeleton` and `ProgressBar`.
     - `data/`: `Card`, `MetricTiles` and `MetricTile`, `KeyValueList`, `Table`, `SortButton`, `CellTitle`, `BulkActionBar`, `CodeBlock` and `Tabs`.
     - `overlays/`: `Modal`, `Drawer`, `Menu` with `MenuItem`, `MenuSeparator` and `MenuLabel`, `Popover` and `Tooltip`. A `MenuItem` given `checked` becomes a `menuitemradio` with `aria-checked` and a check mark; the menu's arrow keys move over both kinds.
-    - `navigation/`: `Sidebar`, `NavGroup`, `NavItem`, `TopBar`, `Breadcrumbs`, `HealthButton` and `LanguageSwitcher`. `LanguageSwitcher` is a ghost button with the globe icon and the current language's own name, opening a menu of the languages in `locales`. Each name is marked with its `lang`, and choosing one calls `setLocale`.
+    - `navigation/`: `Sidebar`, `NavGroup`, `NavItem`, `TopBar`, `Breadcrumbs`, `HealthButton`, `LanguageSwitcher` and `ThemeToggle`. `LanguageSwitcher` is a ghost button with the globe icon and the current language's own name, opening a menu of the languages in `locales`. Each name is marked with its `lang`, and choosing one calls `setLocale`.
     - `patterns/`: `Lifecycle`, `StageStrip`, `StatusStrip`, `Guarantees` and `RoutePath`.
     - `charts/`: `ShareBar`, `Sparkline` and `ChartLegend`, colored by series (download, upload).
+  - **Elements.** Components use the HTML element that means what they show, and ARIA roles only where HTML has none:
+    - `Modal`, `Drawer` and `Popover` are `<dialog>`, opened with `show()`, not `showModal()`. `showModal()` would put the dialog in the browser's top layer, above the toasts, and make the toasts' live region inert. The backdrop, the focus trap and the Escape stack stay our own.
+    - `ProgressBar` is `<progress>`; without a value it is indeterminate. `MenuSeparator` is `<hr>`. `CodeBlock` is `<pre><code>`. `SearchInput` is wrapped in `<search>`.
+    - `Switch` is `<input type="checkbox" role="switch">`; a `locked` switch stays focusable and cancels the click. `SegmentedControl` is a `fieldset` of native radios behind its pills. `OptionCard` is a `label` holding a native radio. Their checked and focused looks come from `:has(:checked)` and `:has(:focus-visible)`.
+    - `MetricTiles`, `KeyValueList` and `Guarantees` are `<dl>`. In `MetricTiles` and `Guarantees` each item is a `div` with a `dt` for the label and `dd` for the value; `KeyValueList` lays its `dt`/`dd` pairs straight on a grid. A clickable `MetricTile` puts its `button` in the `dt` and stretches it over the tile.
+    - `Sidebar` is `<aside>` with a `header` for the brand, `nav` for the groups and an optional `footer`. `NavGroup` is a `ul` (labelled by its `h2` when it has a label), and each `NavItem` is an `li`.
+    - `Card` is a `section` labelled by its title. `Toaster` is an `ol` of `li`. A `Banner`'s title is `strong`. Dates in `RuntimesView` are `<time datetime>`, and the controller status in the top bar is a `p` with `role="status"`.
+    - `Menu` keeps `role="menu"` with `menuitem` buttons, and `Tabs` keeps `tablist` and `tab`: HTML has no element for either pattern.
   - **Tone.** `tone.ts` defines one `Tone`: success, warning, critical, info, accent or neutral. Each tone has a default icon, so status never relies on color alone.
   - **Behaviour:**
     - A focused tab or clickable metric tile shows `--focus-ring-inset`, because the outer ring would be clipped there.
     - Escape closes the top-most layer only (`overlays/layers.ts`). With a drawer and a modal open, the first Escape closes the modal and the second the drawer.
-    - `Modal` is `aria-modal`. It moves focus inside, keeps Tab inside and returns focus to the opener when it closes. `Drawer` is non-modal.
+    - `Modal` is `aria-modal`. It moves focus inside, keeps Tab inside and returns focus to the opener when it closes. `Drawer` is non-modal; opening it moves focus to its close button, and closing it returns focus to the opener when focus was still in the drawer. Toasts stay above an open modal.
     - `Menu` moves with the arrow keys, Home and End. It closes on Escape, Tab or a click outside, and focus returns to its trigger.
     - `Tabs` is a `tablist` moved with the arrow keys, Home and End, with one tab in the Tab order.
     - Toasts are announced politely. At most four show at once, and each closes after 5 s.
     - Components take their text from the caller. Their own words (close, copy, copied, dismiss, notifications, loading, navigation) are i18n keys.
   - **In use.** The app shell is `Sidebar`, `NavItem`, `TopBar`, `Breadcrumbs`, `StatusDot` and `LanguageSwitcher`. The Runtimes view uses `Card`, `Table`, `Tag`, `Button`, `Skeleton`, `EmptyState` and `ErrorBanner`.
   - **Gallery.** `src/routes/dev/components/` shows every component and icon with sample data from the design. It opens with the design's foundations:
-    - **Color** lists every `--color-*` token, read from the `:root` rules of `tokens.css`, with its dark and light values. Text and status colors show their WCAG contrast on the surface, and `--color-on-accent` on the accent. A Dark/Light switch sets `data-theme` while the gallery is open and clears it on leaving.
+    - **Color** lists every `--color-*` token, read from the `:root` rules of `tokens.css`, with its dark and light values. Text and status colors show their WCAG contrast on the surface, and `--color-on-accent` on the accent. The top bar's theme button switches what the swatches show, and the contrasts are recomputed.
     - **Spacing & shape** shows the spacing scale, the radii, the layout sizes and the two elevations. Every value is read from the tokens.
     - The token reading is in `src/routes/dev/components/tokens.ts`.
   - Its Typography section reads each role's size, line height, weight and tracking from the rendered text, and shows the font in use, so it follows the tokens and the language. Its `load()` answers 404 outside `yarn dev`, but its code is still in the production bundle. The sample text is English only and lives in `samples.ts`, so the i18n check passes. Deleting that folder removes the gallery.

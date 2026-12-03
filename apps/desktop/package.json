@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite dev --host 127.0.0.1 --port 5173 --strictPort",
     "build:sidecar": "node scripts/build-sidecar.mjs",
+    "brand:icons": "node scripts/brand-icons.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node scripts/check-i18n.mjs",

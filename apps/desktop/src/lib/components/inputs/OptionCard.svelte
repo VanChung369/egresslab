@@ -1,24 +1,25 @@
-<script lang="ts">
-  import type { HTMLButtonAttributes } from 'svelte/elements';
+<script lang="ts" generics="T extends string">
+  import type { HTMLInputAttributes } from 'svelte/elements';
 
-  type Props = Omit<HTMLButtonAttributes, 'role'> & {
-    selected?: boolean;
+  type Props = Omit<HTMLInputAttributes, 'type' | 'value' | 'title'> & {
+    group?: T;
+    value: T;
     title: string;
     description?: string;
   };
 
-  let { selected = false, title, description, type = 'button', ...rest }: Props = $props();
+  let { group = $bindable(), value, title, description, ...rest }: Props = $props();
 </script>
 
-<button {...rest} {type} role="radio" class="option" class:on={selected} aria-checked={selected}>
-  <span class="dot" class:on={selected}></span>
+<label class="option">
+  <input {...rest} type="radio" class="radio" {value} bind:group />
   <span class="text">
     <span class="title">{title}</span>
     {#if description}
       <span class="text-caption">{description}</span>
     {/if}
   </span>
-</button>
+</label>
 
 <style>
   .option {
@@ -31,7 +32,6 @@
     border-radius: var(--radius-node);
     background: var(--color-surface);
     color: var(--color-text);
-    text-align: left;
     cursor: pointer;
     transition:
       border-color var(--duration-fast),
@@ -42,37 +42,39 @@
     border-color: var(--color-text-muted);
   }
 
-  .option.on {
+  .option:has(.radio:checked) {
     border-color: var(--color-accent);
     background: var(--color-accent-background);
   }
 
-  .option:disabled {
+  .option:has(.radio:focus-visible) {
+    box-shadow: var(--focus-ring);
+  }
+
+  .option:has(.radio:disabled) {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  .dot {
+  .radio {
     flex: none;
-    display: grid;
-    place-items: center;
     width: 16px;
     height: 16px;
-    margin-top: 2px;
+    margin: 2px 0 0;
     border-radius: 50%;
     border: 1.5px solid var(--color-border-strong);
+    background: transparent;
+    appearance: none;
+    cursor: inherit;
   }
 
-  .dot.on {
+  .radio:focus-visible {
+    box-shadow: none;
+  }
+
+  .radio:checked {
     border-color: var(--color-accent);
-  }
-
-  .dot.on::after {
-    content: '';
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--color-accent);
+    background: radial-gradient(circle, var(--color-accent) 0 4px, transparent 4.5px);
   }
 
   .text {

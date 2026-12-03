@@ -6,6 +6,8 @@
   import Toaster from '$lib/components/feedback/Toaster.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
   import LanguageSwitcher from '$lib/components/navigation/LanguageSwitcher.svelte';
+  import NavGroup from '$lib/components/navigation/NavGroup.svelte';
+  import ThemeToggle from '$lib/components/navigation/ThemeToggle.svelte';
   import NavItem from '$lib/components/navigation/NavItem.svelte';
   import Sidebar from '$lib/components/navigation/Sidebar.svelte';
   import TopBar from '$lib/components/navigation/TopBar.svelte';
@@ -27,14 +29,16 @@
 
 <div class="app">
   <Sidebar>
-    <NavItem icon="server" label={t('runtimes.title')} href="/" active />
+    <NavGroup>
+      <NavItem icon="server" label={t('runtimes.title')} href="/" active />
+    </NavGroup>
   </Sidebar>
 
   <div class="main">
     <TopBar>
       <Breadcrumbs items={[{ label: t('runtimes.title') }]} />
       {#snippet actions()}
-        <span class="controller">
+        <p class="controller" role="status">
           {#if health}
             <StatusDot tone="success" />
             {t('app.controller', {
@@ -49,8 +53,9 @@
             <StatusDot tone="neutral" pulse />
             {t('app.connecting')}
           {/if}
-        </span>
+        </p>
         <LanguageSwitcher />
+        <ThemeToggle />
       {/snippet}
     </TopBar>
 

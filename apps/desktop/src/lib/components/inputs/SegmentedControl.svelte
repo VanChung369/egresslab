@@ -16,48 +16,50 @@
     onchange?: (value: T) => void;
   } = $props();
 
-  function select(next: T): void {
-    value = next;
-    onchange?.(next);
-  }
+  const name = $props.id();
 </script>
 
-<div class="segmented" role="group" aria-label={label}>
+<fieldset class="segmented">
+  <legend class="visually-hidden">{label}</legend>
   {#each options as option (option.value)}
-    <button
-      type="button"
-      class:on={option.value === value}
-      aria-pressed={option.value === value}
-      onclick={() => select(option.value)}
-    >
+    <label class="segment">
+      <input
+        type="radio"
+        class="visually-hidden"
+        {name}
+        value={option.value}
+        bind:group={value}
+        onchange={() => onchange?.(option.value)}
+      />
       {#if option.icon}
         <Icon name={option.icon} size={14} />
       {/if}
       {option.label}
-    </button>
+    </label>
   {/each}
-</div>
+</fieldset>
 
 <style>
   .segmented {
     display: inline-flex;
     flex-wrap: wrap;
     gap: 2px;
+    min-width: 0;
+    margin: 0;
     padding: 2px;
     border-radius: 8px;
     background: var(--color-surface-sunken);
     border: 1px solid var(--color-border);
   }
 
-  button {
+  .segment {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     height: 26px;
     padding: 0 10px;
-    border: 0;
     border-radius: 6px;
-    background: transparent;
     color: var(--color-text-secondary);
     font-size: 12px;
     font-weight: 500;
@@ -65,13 +67,17 @@
     cursor: pointer;
   }
 
-  button:hover {
+  .segment:hover {
     color: var(--color-text);
   }
 
-  .on {
+  .segment:has(:checked) {
     background: var(--color-surface-raised);
     color: var(--color-text);
     box-shadow: 0 0 0 1px var(--color-border-strong);
+  }
+
+  .segment:has(:focus-visible) {
+    box-shadow: var(--focus-ring);
   }
 </style>

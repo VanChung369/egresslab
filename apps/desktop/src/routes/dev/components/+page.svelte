@@ -22,6 +22,7 @@
   import Checkbox from '$lib/components/inputs/Checkbox.svelte';
   import Chip from '$lib/components/inputs/Chip.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
+  import Fieldset from '$lib/components/inputs/Fieldset.svelte';
   import OptionCard from '$lib/components/inputs/OptionCard.svelte';
   import SearchInput from '$lib/components/inputs/SearchInput.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
@@ -31,6 +32,7 @@
   import Textarea from '$lib/components/inputs/Textarea.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
   import LanguageSwitcher from '$lib/components/navigation/LanguageSwitcher.svelte';
+  import ThemeToggle from '$lib/components/navigation/ThemeToggle.svelte';
   import HealthButton from '$lib/components/navigation/HealthButton.svelte';
   import NavGroup from '$lib/components/navigation/NavGroup.svelte';
   import NavItem from '$lib/components/navigation/NavItem.svelte';
@@ -53,11 +55,13 @@
   import Kbd from '$lib/components/status/Kbd.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import Tag from '$lib/components/status/Tag.svelte';
+  import Logo from '$lib/components/brand/Logo.svelte';
   import Icon from '$lib/components/icons/Icon.svelte';
   import { icons, type IconName } from '$lib/components/icons';
   import Text from '$lib/components/typography/Text.svelte';
   import { onMount } from 'svelte';
   import { locale } from '$lib/i18n/index.svelte';
+  import { theme } from '$lib/theme/index.svelte';
   import { sample } from './samples';
   import { colorGroups, contrast, readColorTokens, tokenValue, type ColorToken } from './tokens';
 
@@ -81,7 +85,6 @@
 
   let colorTokens = $state<ColorToken[]>([]);
   let contrasts = $state<Record<string, string>>({});
-  let theme = $state<'dark' | 'light'>('dark');
   let tokenValues = $state<Record<string, string>>({});
   const layoutItems = $derived(
     sample.spacing.layouts.map((layout) => ({
@@ -98,8 +101,7 @@
   });
 
   $effect(() => {
-    if (theme === 'light') document.documentElement.dataset.theme = 'light';
-    else delete document.documentElement.dataset.theme;
+    theme();
     contrasts = Object.fromEntries(
       colorTokens.flatMap((token) => {
         if (!token.contrastWith) return [];
@@ -107,9 +109,6 @@
         return ratio ? [[token.name, ratio]] : [];
       })
     );
-    return () => {
-      delete document.documentElement.dataset.theme;
-    };
   });
 
   let typeElements = $state<HTMLElement[]>([]);
@@ -141,9 +140,6 @@
 </header>
 
 <Card title={sample.sections.color}>
-  {#snippet actions()}
-    <SegmentedControl label={sample.color.theme} options={sample.color.themes} bind:value={theme} />
-  {/snippet}
   <div class="stack">
     <p class="text-secondary">{sample.color.description}</p>
     {#each colorGroups as group (group)}
@@ -254,6 +250,12 @@
 </Card>
 
 <Card title={sample.sections.icons} count={iconNames.length}>
+  <div class="row brand-row">
+    <Logo size={64} />
+    <Logo size={32} />
+    <Logo size={16} />
+    <Text variant="caption">{sample.brand}</Text>
+  </div>
   <div class="icons">
     {#each iconNames as icon (icon)}
       <div class="icon-cell">
@@ -328,20 +330,24 @@
           {sample.inputs.warnings}
         </Chip>
       </div>
-      <div class="grid-2" role="radiogroup" aria-label={sample.inputs.range}>
-        <OptionCard
-          selected={protocol === 'socks'}
-          title={sample.inputs.socks.title}
-          description={sample.inputs.socks.description}
-          onclick={() => (protocol = 'socks')}
-        />
-        <OptionCard
-          selected={protocol === 'http'}
-          title={sample.inputs.http.title}
-          description={sample.inputs.http.description}
-          onclick={() => (protocol = 'http')}
-        />
-      </div>
+      <Fieldset legend={sample.inputs.protocol}>
+        <div class="grid-2">
+          <OptionCard
+            name="g-protocol"
+            value="socks"
+            title={sample.inputs.socks.title}
+            description={sample.inputs.socks.description}
+            bind:group={protocol}
+          />
+          <OptionCard
+            name="g-protocol"
+            value="http"
+            title={sample.inputs.http.title}
+            description={sample.inputs.http.description}
+            bind:group={protocol}
+          />
+        </div>
+      </Fieldset>
     </div>
   </Card>
 </div>
@@ -560,6 +566,7 @@
         <HealthButton tone="critical" label={sample.navigation.degraded} />
         <HealthButton tone="success" label={sample.navigation.healthy} />
         <LanguageSwitcher align="start" />
+        <ThemeToggle />
       </div>
     </div>
   </Card>
@@ -738,6 +745,11 @@
 
   .floating {
     box-shadow: var(--shadow-floating);
+  }
+
+  .brand-row {
+    gap: var(--space-lg);
+    margin-bottom: var(--space-lg);
   }
 
   .type-scale {

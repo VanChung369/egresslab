@@ -8,26 +8,27 @@
   let { items }: { items: readonly Guarantee[] } = $props();
 </script>
 
-<div class="guarantees">
+<dl class="guarantees">
   {#each items as item (item.label)}
     <div class="cell">
-      <span class="text-caption">{item.label}</span>
-      <span class="value {item.tone}">
+      <dt class="text-caption">{item.label}</dt>
+      <dd class="value {item.tone}">
         <Icon name={item.icon ?? toneIcon[item.tone]} size={14} />
         <span class="text">{item.value}</span>
-      </span>
+      </dd>
       {#if item.detail}
-        <span class="text-caption">{item.detail}</span>
+        <dd class="text-caption">{item.detail}</dd>
       {/if}
     </div>
   {/each}
-</div>
+</dl>
 
 <style>
   .guarantees {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 1px;
+    margin: 0;
     overflow: hidden;
     border-radius: 9px;
     border: 1px solid var(--color-border);
@@ -41,6 +42,10 @@
     min-width: 0;
     padding: 10px 12px;
     background: var(--color-surface);
+  }
+
+  dd {
+    margin: 0;
   }
 
   .value {

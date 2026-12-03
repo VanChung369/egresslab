@@ -20,15 +20,17 @@
     footer?: Snippet;
     children: Snippet;
   } = $props();
+
+  const id = $props.id();
 </script>
 
-<section class="card">
+<section class="card" aria-labelledby={title && !header ? `${id}-title` : undefined}>
   {#if title || header || actions}
     <header class="card-header" class:plain={plainHeader}>
       {#if header}
         {@render header()}
       {:else if title}
-        <h2 class="card-title">
+        <h2 class="card-title" id="{id}-title">
           {title}
           {#if count !== undefined}
             <span class="count">{count}</span>

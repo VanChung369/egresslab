@@ -2226,6 +2226,63 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop components on semantic HTML (2026-12-03)
+
+On `7d0788b`, with the theme button and the new logo (both uncommitted). Frontend only; nothing was run in Lima.
+
+- **Request.** The user asked that the components use the proper semantic HTML elements.
+- **Changes** (all in `apps/desktop/src/lib/components/` unless noted):
+  - `overlays/Modal`, `Drawer` and `Popover` are `<dialog>` opened with `show()`. `showModal()` was not used, because the top layer would cover the toasts and make their live region inert. The Popover anchor is now a `div`, since a `dialog` cannot sit in a `span`.
+  - `dialog.show()` moves focus into the dialog, which the old `div` drawer did not. `Drawer` now returns focus to its opener on close, as `Modal` and `Popover` already did.
+  - `feedback/ProgressBar` is `<progress>`, `overlays/MenuSeparator` is `<hr>`, `data/CodeBlock` is `<pre><code>`, and `inputs/SearchInput` is wrapped in `<search>`.
+  - `inputs/Switch` is a checkbox with `role="switch"`. `inputs/SegmentedControl` and `inputs/OptionCard` use native radios. The new `inputs/Fieldset` gives a group its `legend`.
+  - `data/MetricTiles`, `data/MetricTile` and `patterns/Guarantees` are `dl`/`dt`/`dd`.
+  - `navigation/Sidebar` is `aside`/`header`/`nav`/`footer`; `NavGroup` is a `ul` and `NavItem` an `li`. `AppShell` puts its one nav item in a `NavGroup`.
+  - `data/Card` is labelled by its title, `feedback/Toaster` is an `ol`, and a `feedback/Banner` title is `strong`.
+  - `features/runtimes/RuntimesView` wraps dates in `<time datetime>`, and `layouts/AppShell` shows the controller status as `<p role="status">`.
+  - The gallery's protocol cards are now a `Fieldset` with `bind:group`, with one sample text added.
+  - `Menu` (`role="menu"`) and `Tabs` (`tablist`) keep their ARIA roles, since HTML has no element for them.
+  - Already semantic and left as they were: `Breadcrumbs` (`nav` > `ol`), `Lifecycle` and `RoutePath` (`ol`), `ChartLegend` (`ul`), `Kbd` (`kbd`), `Checkbox` (label and input), `Chip`, `SortButton` and `HealthButton` (`button`), `Select` (`select`), `KeyValueList` (`dl`), `Table` (`table`), and `main` in `AppShell`.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings, i18n 45 keys), `yarn build` and `git diff --check` passed.
+  - **In the browser** (Vite on 5199, the gallery):
+    - Progress: the 62 % bar and the indeterminate bar are both `<progress>`, 4 px high. In screenshots, dark and light, the first filled about 62 % and the second showed one moving segment.
+    - Switch: clicking toggled it and back; the locked kill-switch stayed on.
+    - Radios: a click picked HTTP CONNECT; ArrowLeft moved the protocol back to SOCKS5 and the range from 24 hours to 1 hour, with the focus ring shown.
+    - Modal: an open `dialog`, `aria-modal`, named by its title, focus on Cancel, centred. Escape closed it and focus returned to "Open modal". A toast shown over it stayed on top.
+    - Drawer: a fixed `dialog`, 540 px wide and full height. Opening it from a focused "Open drawer" put focus on Close; Escape, and separately the Close button, returned focus to "Open drawer". With the drawer and the modal open, the first Escape closed the modal and the second the drawer.
+    - Popover: opened under its trigger with focus inside; Escape closed it and focus went back to the trigger.
+    - Menu: the `hr` separator was 1 px; Escape closed it.
+    - Sidebar: `aside > header`, one `li` in the nav.
+    - The console, tracked from a reload through the dialog, switch and theme checks, had no errors or warnings. The saved theme was removed afterwards.
+- **Not run:** the Tauri window (WebKit). This pass relies on `<dialog>`, `<search>`, `:has()` and the `::-webkit-progress-*` styles there. Also not run: the Runtimes table dates with live data, because the HTTP controller allows only port 5173.
+
+### Desktop theme button and new logo (2026-12-03)
+
+On `7d0788b`. Frontend and icon files only; nothing was run in Lima.
+
+- **Requests.** The user asked for a light/dark button in the top bar, then for a new logo, self-made and in use, different from the current one.
+- **Theme changes:**
+  - `src/lib/theme/index.svelte.ts` and `navigation/ThemeToggle.svelte`, next to `LanguageSwitcher`.
+  - Two i18n keys, so 45 in all.
+  - The gallery's own Dark/Light switch was removed, so the theme has one control.
+- **Logo changes:**
+  - The master is `src/lib/assets/brand/egresslab-logo.svg`, drawn with `components/brand/Logo.svelte` in the sidebar.
+  - The monochrome `egresslab-logo` icon was redrawn.
+  - `svgParts` is now shared by `Icon` and `Logo`.
+  - `scripts/brand-icons.mjs` was added as `yarn brand:icons`, and run.
+  - It overwrote `static/favicon.svg` and `src-tauri/icons/icon.png`, `icon.ico` and `icon.icns`; the old ones are in git from `3727e7f`. `icon.png` stays 1024×1024, and `icon.ico` now holds 6 sizes instead of 7.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings, i18n 45 keys) and `yarn build` passed. No `data:image` appears in the build.
+  - **Theme, in the browser:**
+    - The button read "Switch to light theme". Clicking it set `data-theme="light"`, `color-scheme: light` and the light background, and saved `egresslab.theme`.
+    - After a reload the theme was still light. Clicking it again restored dark with focus kept on the button. In Vietnamese the label read "Chuyển sang giao diện sáng".
+    - The saved theme and locale were removed afterwards.
+  - **Logo:**
+    - A preview rendered by `tauri icon` read clearly at 1024 and 32 px.
+    - In the browser the sidebar showed the new logo at 28 px, `aria-hidden`. `/favicon.svg` served the new mark, and the gallery showed it at 64, 32 and 16 px. The console had no errors.
+- **Not run:** the Tauri window and a bundle, so the Dock and Finder icons were not seen.
+
 ### Desktop foundations in the gallery and the language switcher (2026-12-03)
 
 On `5dd18a8`. Frontend only; nothing was run in Lima.

@@ -23,13 +23,15 @@
   } = $props();
 
   let open = $state(false);
-  let anchor = $state<HTMLSpanElement>();
-  let panel = $state<HTMLDivElement>();
+  let anchor = $state<HTMLDivElement>();
+  let panel = $state<HTMLDialogElement>();
 
   async function show(): Promise<void> {
     open = true;
     await tick();
-    if (panel) (focusableIn(panel)[0] ?? panel).focus();
+    if (!panel) return;
+    panel.show();
+    (focusableIn(panel)[0] ?? panel).focus();
   }
 
   function close(): void {
@@ -53,25 +55,24 @@
   });
 </script>
 
-<span class="anchor" bind:this={anchor}>
+<div class="anchor" bind:this={anchor}>
   {@render trigger({
     'aria-haspopup': 'dialog',
     'aria-expanded': open,
     onclick: () => (open ? close() : void show())
   })}
   {#if open}
-    <div
+    <dialog
       class="popover"
       class:end={align === 'end'}
-      role="dialog"
       aria-label={label}
       tabindex="-1"
       bind:this={panel}
     >
       {@render children()}
-    </div>
+    </dialog>
   {/if}
-</span>
+</div>
 
 <style>
   .anchor {
@@ -81,11 +82,13 @@
 
   .popover {
     position: absolute;
-    top: calc(100% + 6px);
-    left: 0;
+    inset: calc(100% + 6px) auto auto 0;
     z-index: var(--layer-popover);
+    width: max-content;
     min-width: 240px;
+    margin: 0;
     padding: 12px;
+    color: inherit;
     border-radius: var(--radius-node);
     border: 1px solid var(--color-border-strong);
     background: var(--color-surface-raised);
@@ -94,7 +97,6 @@
   }
 
   .end {
-    left: auto;
-    right: 0;
+    inset: calc(100% + 6px) 0 auto auto;
   }
 </style>

@@ -8,12 +8,12 @@
   let { value = $bindable(''), ...rest }: Props = $props();
 </script>
 
-<span class="search">
+<search class="search">
   <span class="icon">
     <Icon name="search" />
   </span>
   <TextInput {...rest} type="search" leadingIcon bind:value />
-</span>
+</search>
 
 <style>
   .search {

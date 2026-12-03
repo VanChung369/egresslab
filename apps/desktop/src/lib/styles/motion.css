@@ -73,10 +73,10 @@
 
 @keyframes indeterminate {
   from {
-    left: -35%;
+    background-position: -40% 0;
   }
 
   to {
-    left: 100%;
+    background-position: 140% 0;
   }
 }

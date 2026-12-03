@@ -4,13 +4,14 @@
   let { children }: { children: Snippet } = $props();
 </script>
 
-<div class="tiles">{@render children()}</div>
+<dl class="tiles">{@render children()}</dl>
 
 <style>
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
     gap: 1px;
+    margin: 0;
     overflow: hidden;
     border-radius: var(--radius-card);
     border: 1px solid var(--color-border);

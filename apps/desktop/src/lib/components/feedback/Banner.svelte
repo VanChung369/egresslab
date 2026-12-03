@@ -26,7 +26,7 @@
     <Icon name={icon ?? toneIcon[tone]} size={18} />
   </span>
   <div class="content">
-    <span class="title">{title}</span>
+    <strong class="title">{title}</strong>
     {#if children}
       <div class="body">{@render children()}</div>
     {/if}

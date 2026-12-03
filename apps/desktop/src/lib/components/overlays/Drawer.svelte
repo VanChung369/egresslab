@@ -23,6 +23,7 @@
   } = $props();
 
   const id = $props.id();
+  let dialog = $state<HTMLDialogElement>();
 
   function close(): void {
     open = false;
@@ -30,13 +31,21 @@
   }
 
   $effect(() => {
-    if (!open) return;
-    return pushLayer(close);
+    if (!open || !dialog) return;
+    const panel = dialog;
+    const previous = document.activeElement as HTMLElement | null;
+    const releaseLayer = pushLayer(close);
+    panel.show();
+    return () => {
+      releaseLayer();
+      const active = document.activeElement;
+      if (!active || active === document.body || panel.contains(active)) previous?.focus();
+    };
   });
 </script>
 
 {#if open}
-  <div class="drawer" role="dialog" aria-modal="false" aria-labelledby="{id}-title">
+  <dialog class="drawer" aria-labelledby="{id}-title" bind:this={dialog}>
     <header class="drawer-header">
       <div class="title-row">
         <div class="heading">
@@ -53,19 +62,23 @@
     {#if footer}
       <footer class="drawer-footer">{@render footer()}</footer>
     {/if}
-  </div>
+  </dialog>
 {/if}
 
 <style>
   .drawer {
     position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
+    inset: 0 0 0 auto;
     z-index: var(--layer-drawer);
     display: flex;
     flex-direction: column;
     width: min(var(--layout-drawer-width), 92vw);
+    height: auto;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    color: inherit;
+    border: 0;
     border-left: 1px solid var(--color-border-strong);
     background: var(--color-surface);
     box-shadow: var(--shadow-floating);

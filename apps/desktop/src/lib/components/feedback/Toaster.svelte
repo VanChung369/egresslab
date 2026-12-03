@@ -6,27 +6,29 @@
 </script>
 
 <section class="toaster" aria-label={t('common.notifications')} aria-live="polite">
-  {#each toasts as toast (toast.id)}
-    <div class="toast">
-      <span class="icon {toast.tone}">
-        <Icon name={toneIcon[toast.tone]} />
-      </span>
-      <div class="content">
-        <strong>{toast.title}</strong>
-        {#if toast.body}
-          <span class="text-secondary">{toast.body}</span>
-        {/if}
-      </div>
-      <button
-        type="button"
-        class="dismiss"
-        aria-label={t('common.dismiss')}
-        onclick={() => dismissToast(toast.id)}
-      >
-        <Icon name="close" size={14} />
-      </button>
-    </div>
-  {/each}
+  <ol class="toasts">
+    {#each toasts as toast (toast.id)}
+      <li class="toast">
+        <span class="icon {toast.tone}">
+          <Icon name={toneIcon[toast.tone]} />
+        </span>
+        <div class="content">
+          <p class="title">{toast.title}</p>
+          {#if toast.body}
+            <p class="text-secondary">{toast.body}</p>
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="dismiss"
+          aria-label={t('common.dismiss')}
+          onclick={() => dismissToast(toast.id)}
+        >
+          <Icon name="close" size={14} />
+        </button>
+      </li>
+    {/each}
+  </ol>
 </section>
 
 <style>
@@ -35,11 +37,17 @@
     right: 20px;
     bottom: 20px;
     z-index: var(--layer-toast);
+    width: min(380px, calc(100vw - 40px));
+    pointer-events: none;
+  }
+
+  .toasts {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    width: min(380px, calc(100vw - 40px));
-    pointer-events: none;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
   .toast {
@@ -91,7 +99,7 @@
     min-width: 0;
   }
 
-  .content strong {
+  .title {
     font-weight: 600;
   }
 

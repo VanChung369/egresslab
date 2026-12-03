@@ -27,7 +27,7 @@
 
   const id = $props.id();
   let backdrop = $state<HTMLDivElement>();
-  let dialog = $state<HTMLDivElement>();
+  let dialog = $state<HTMLDialogElement>();
 
   function close(): void {
     open = false;
@@ -45,6 +45,7 @@
     const onKeydown = (event: KeyboardEvent) => trapFocus(event, panel);
     backdrop.addEventListener('click', onBackdropClick);
     panel.addEventListener('keydown', onKeydown);
+    panel.show();
     (focusableIn(panel)[0] ?? panel).focus();
     return () => {
       releaseLayer();
@@ -57,9 +58,8 @@
 
 {#if open}
   <div class="backdrop" bind:this={backdrop}>
-    <div
+    <dialog
       class="modal"
-      role="dialog"
       aria-modal="true"
       aria-labelledby="{id}-title"
       aria-describedby={description ? `${id}-description` : undefined}
@@ -85,7 +85,7 @@
       {#if footer}
         <footer class="modal-footer">{@render footer()}</footer>
       {/if}
-    </div>
+    </dialog>
   </div>
 {/if}
 
@@ -103,11 +103,15 @@
   }
 
   .modal {
+    position: static;
     display: flex;
     flex-direction: column;
     width: min(560px, 100%);
     max-height: calc(100vh - 48px);
+    margin: 0;
+    padding: 0;
     overflow: auto;
+    color: inherit;
     border-radius: var(--radius-card);
     border: 1px solid var(--color-border-strong);
     background: var(--color-surface);

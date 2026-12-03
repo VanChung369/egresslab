@@ -14,6 +14,9 @@ export const en = {
   'common.notifications': 'Notifications',
   'common.loading': 'Loading…',
 
+  'theme.switchToLight': 'Switch to light theme',
+  'theme.switchToDark': 'Switch to dark theme',
+
   'nav.main': 'Main navigation',
   'nav.breadcrumbs': 'Breadcrumb',
 

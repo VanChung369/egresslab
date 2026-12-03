@@ -4,7 +4,7 @@
   let { children }: { children: Snippet } = $props();
 </script>
 
-<pre class="code">{@render children()}</pre>
+<pre class="code"><code>{@render children()}</code></pre>
 
 <style>
   .code {
@@ -20,6 +20,10 @@
     line-height: 19px;
     font-variant-ligatures: none;
     white-space: pre;
+  }
+
+  code {
+    font: inherit;
   }
 
   .code :global(b) {

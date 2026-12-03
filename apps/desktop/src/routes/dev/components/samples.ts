@@ -18,13 +18,8 @@ export const sample = {
   },
   color: {
     description:
-      'Values are dark / light, read from tokens.css. Swatches show the active theme. Text and status colors show their contrast on the color behind them.',
-    theme: 'Theme',
+      'Values are dark / light, read from tokens.css. Swatches show the active theme; switch it with the theme button in the top bar. Text and status colors show their contrast on the color behind them.',
     contrast: 'Contrast',
-    themes: [
-      { value: 'dark', label: 'Dark' },
-      { value: 'light', label: 'Light' }
-    ],
     groups: {
       surface: 'Surfaces, borders & overlays',
       text: 'Text',
@@ -64,6 +59,8 @@ export const sample = {
     flat: 'Card · 1 px border',
     floating: 'Floating layer · shadow'
   },
+  brand:
+    'Logo: one source fanning out to three distinct exits. Master file src/lib/assets/brand/egresslab-logo.svg; yarn brand:icons regenerates the favicon and the app icons.',
   typography: {
     fonts:
       'Inter for English, Be Vietnam Pro for Vietnamese, the system monospace font for technical values. Font now:',
@@ -131,6 +128,7 @@ export const sample = {
     killSwitch: 'Kill-switch',
     redact: 'Redact secrets in exports',
     range: 'Range',
+    protocol: 'Protocol',
     ranges: [
       { value: 'live', label: 'Live' },
       { value: '1h', label: '1 hour' },

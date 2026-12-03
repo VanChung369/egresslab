@@ -16,6 +16,9 @@ export const vi: Record<MessageKey, string> = {
   'common.notifications': 'Thông báo',
   'common.loading': 'Đang tải…',
 
+  'theme.switchToLight': 'Chuyển sang giao diện sáng',
+  'theme.switchToDark': 'Chuyển sang giao diện tối',
+
   'nav.main': 'Điều hướng chính',
   'nav.breadcrumbs': 'Đường dẫn',
 

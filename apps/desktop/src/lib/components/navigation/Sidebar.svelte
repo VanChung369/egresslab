@@ -1,28 +1,26 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import Icon from '$lib/components/icons/Icon.svelte';
+  import Logo from '$lib/components/brand/Logo.svelte';
   import { t } from '$lib/i18n/index.svelte';
 
   let { children, footer }: { children: Snippet; footer?: Snippet } = $props();
 </script>
 
-<div class="sidebar">
-  <div class="brand">
-    <span class="mark">
-      <Icon name="egresslab-logo" />
-    </span>
-    <span class="brand-text">
-      <span class="name">EgressLab</span>
-      <span class="text-caption">{t('app.tagline')}</span>
-    </span>
-  </div>
+<aside class="sidebar">
+  <header class="brand">
+    <Logo size={28} />
+    <div class="brand-text">
+      <p class="name">EgressLab</p>
+      <p class="text-caption">{t('app.tagline')}</p>
+    </div>
+  </header>
   <nav class="nav" aria-label={t('nav.main')}>
     {@render children()}
   </nav>
   {#if footer}
-    <div class="footer">{@render footer()}</div>
+    <footer class="footer">{@render footer()}</footer>
   {/if}
-</div>
+</aside>
 
 <style>
   .sidebar {
@@ -40,18 +38,6 @@
     align-items: center;
     gap: 10px;
     padding: 16px 16px 12px;
-  }
-
-  .mark {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    border: 1px solid var(--color-border-strong);
-    background: var(--color-surface-raised);
-    color: var(--color-accent);
   }
 
   .brand-text {

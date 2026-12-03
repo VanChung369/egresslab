@@ -29,21 +29,23 @@
   {/if}
 {/snippet}
 
-{#if href}
-  <a class="item" class:active {href} aria-current={active ? 'page' : undefined}>
-    {@render content()}
-  </a>
-{:else}
-  <button
-    type="button"
-    class="item"
-    class:active
-    aria-current={active ? 'page' : undefined}
-    {onclick}
-  >
-    {@render content()}
-  </button>
-{/if}
+<li class="entry">
+  {#if href}
+    <a class="item" class:active {href} aria-current={active ? 'page' : undefined}>
+      {@render content()}
+    </a>
+  {:else}
+    <button
+      type="button"
+      class="item"
+      class:active
+      aria-current={active ? 'page' : undefined}
+      {onclick}
+    >
+      {@render content()}
+    </button>
+  {/if}
+</li>
 
 <style>
   .item {
