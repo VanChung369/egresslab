@@ -42,6 +42,9 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
       - a new frontend layout with a Runtimes view of the saved configuration.
     - The plan asked to move the old screens; they had been deleted the same day, so nothing was moved.
   - [x] **i18n (2026-12-03).** English and Vietnamese, chosen in the header, with no hardcoded text; `yarn run check` enforces it. See "Text and languages" in `docs/ARCHITECTURE.md`. A new screen adds its keys to `messages/en.ts` and `messages/vi.ts`.
+  - [x] **Style base from `design/DesignSystem.html` (2026-12-03).** It has tokens and base styles only, in `src/lib/styles/`, under descriptive names. The fonts are bundled: Inter for English and Be Vietnam Pro for Vietnamese. See "Styles" in `docs/ARCHITECTURE.md`. Next, for the user to decide:
+    - the components (buttons, tables, cards, badges, inputs) built from the design;
+    - how the theme is chosen: a toggle, the OS setting, or both.
   - **Not done in Batch 1, for the user to decide:**
     - Moving the lab CLI's use cases into shared packages (`internal/labops`, `internal/desktop`). Nothing uses them until the operations exist, and the move touches the security-critical CLI code (about 8,100 lines with its tests). It waits for the user's go-ahead.
     - The operation manager. It is designed only: `POST /operations` answers 202 with an ID, `GET /operations/{id}` reports progress, and nothing is replayed after a controller restart.

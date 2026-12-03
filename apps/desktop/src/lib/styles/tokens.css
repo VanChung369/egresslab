@@ -1,0 +1,148 @@
+:root {
+  color-scheme: dark;
+
+  --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --color-background: #0b1018;
+  --color-sidebar: #101722;
+  --color-surface: #151e2b;
+  --color-surface-raised: #1b2736;
+  --color-surface-sunken: #0e141e;
+  --color-border: #293749;
+  --color-border-strong: #34465c;
+  --color-hover: rgba(148, 163, 184, 0.07);
+  --color-pressed: rgba(148, 163, 184, 0.13);
+
+  --color-text: #eaf0f7;
+  --color-text-secondary: #94a3b8;
+  --color-text-muted: #7c8ba1;
+
+  --color-accent: #4da8ff;
+  --color-on-accent: #06121f;
+  --color-accent-background: rgba(77, 168, 255, 0.12);
+  --color-accent-border: rgba(77, 168, 255, 0.42);
+
+  --color-success: #35c995;
+  --color-success-background: rgba(53, 201, 149, 0.11);
+  --color-success-border: rgba(53, 201, 149, 0.34);
+  --color-warning: #f3b75e;
+  --color-warning-background: rgba(243, 183, 94, 0.11);
+  --color-warning-border: rgba(243, 183, 94, 0.36);
+  --color-critical: #ef6973;
+  --color-critical-background: rgba(239, 105, 115, 0.11);
+  --color-critical-border: rgba(239, 105, 115, 0.4);
+  --color-info: #a49bff;
+  --color-info-background: rgba(164, 155, 255, 0.12);
+  --color-info-border: rgba(164, 155, 255, 0.38);
+  --color-neutral-background: rgba(124, 139, 161, 0.12);
+
+  --color-chart-download: #3d8fea;
+  --color-chart-upload: #cc6496;
+  --color-chart-grid: rgba(148, 163, 184, 0.1);
+
+  --color-backdrop: rgba(4, 8, 14, 0.62);
+  --shadow-floating: 0 1px 0 rgba(0, 0, 0, 0.25), 0 16px 40px rgba(0, 0, 0, 0.42);
+  --focus-ring: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-accent);
+
+  --type-page-title: 600 26px / 32px var(--font-sans);
+  --type-section-title: 600 18px / 26px var(--font-sans);
+  --type-card-title: 600 15px / 22px var(--font-sans);
+  --type-body: 400 14px / 22px var(--font-sans);
+  --type-default: 400 13px / 20px var(--font-sans);
+  --type-label: 500 12px / 16px var(--font-sans);
+  --type-caption: 400 11.5px / 16px var(--font-sans);
+  --type-overline: 600 11px / 16px var(--font-sans);
+  --type-metric: 600 30px / 36px var(--font-sans);
+  --type-code: 400 12.5px / 20px var(--font-mono);
+  --type-code-small: 400 11.5px / 16px var(--font-mono);
+
+  --letter-spacing-page-title: -0.018em;
+  --letter-spacing-section-title: -0.01em;
+  --letter-spacing-overline: 0.07em;
+  --letter-spacing-metric: -0.025em;
+
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+
+  --radius-tag: 5px;
+  --radius-control: 7px;
+  --radius-node: 10px;
+  --radius-card: 12px;
+  --radius-pill: 999px;
+
+  --layout-sidebar-width: 248px;
+  --layout-topbar-height: 56px;
+  --layout-table-row-height: 48px;
+  --layout-table-row-height-compact: 40px;
+  --layout-drawer-width: 540px;
+
+  --duration-fast: 0.12s;
+  --duration-enter: 0.18s;
+  --easing-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --layer-drawer: 30;
+  --layer-popover: 45;
+  --layer-modal: 50;
+  --layer-menu: 70;
+  --layer-toast: 80;
+  --layer-tooltip: 90;
+}
+
+:root:lang(vi) {
+  --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --color-background: #f3f5f8;
+  --color-sidebar: #eaeef3;
+  --color-surface: #ffffff;
+  --color-surface-raised: #f6f8fb;
+  --color-surface-sunken: #eef1f5;
+  --color-border: #d9e0e8;
+  --color-border-strong: #c6d0db;
+  --color-hover: rgba(30, 52, 82, 0.05);
+  --color-pressed: rgba(30, 52, 82, 0.09);
+
+  --color-text: #0e1621;
+  --color-text-secondary: #44536a;
+  --color-text-muted: #5e6d82;
+
+  --color-accent: #1f6fd1;
+  --color-on-accent: #ffffff;
+  --color-accent-background: rgba(31, 111, 209, 0.09);
+  --color-accent-border: rgba(31, 111, 209, 0.38);
+
+  --color-success: #0b7f59;
+  --color-success-background: rgba(11, 127, 89, 0.08);
+  --color-success-border: rgba(11, 127, 89, 0.32);
+  --color-warning: #9a5b00;
+  --color-warning-background: rgba(196, 124, 0, 0.1);
+  --color-warning-border: rgba(154, 91, 0, 0.32);
+  --color-critical: #c23543;
+  --color-critical-background: rgba(194, 53, 67, 0.08);
+  --color-critical-border: rgba(194, 53, 67, 0.34);
+  --color-info: #5e4fd0;
+  --color-info-background: rgba(94, 79, 208, 0.08);
+  --color-info-border: rgba(94, 79, 208, 0.32);
+  --color-neutral-background: rgba(68, 83, 106, 0.08);
+
+  --color-chart-download: #2a78d6;
+  --color-chart-upload: #c2477f;
+  --color-chart-grid: rgba(30, 52, 82, 0.08);
+
+  --color-backdrop: rgba(14, 22, 33, 0.38);
+  --shadow-floating: 0 1px 0 rgba(15, 23, 34, 0.04), 0 16px 40px rgba(15, 23, 34, 0.14);
+}
+
+@media (max-width: 1240px) {
+  :root {
+    --layout-sidebar-width: 216px;
+  }
+}

@@ -64,8 +64,8 @@
     justify-content: space-between;
     gap: 16px;
     padding: 12px 24px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface);
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-surface);
   }
 
   .status {
@@ -75,22 +75,22 @@
   }
 
   .controller {
-    color: var(--muted);
+    color: var(--color-text-muted);
     font-size: 12px;
   }
 
   select {
     font: inherit;
     font-size: 12px;
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
+    color: var(--color-text);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
     border-radius: 6px;
     padding: 4px 6px;
   }
 
   .bad {
-    color: var(--crit);
+    color: var(--color-critical);
   }
 
   main {

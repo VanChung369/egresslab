@@ -24,19 +24,19 @@
     gap: 8px;
     align-items: baseline;
     padding: 10px 14px;
-    border: 1px solid var(--crit-border);
-    background: var(--crit-bg);
+    border: 1px solid var(--color-critical-border);
+    background: var(--color-critical-background);
     border-radius: 8px;
     margin-bottom: 16px;
   }
 
   code {
-    color: var(--crit);
+    color: var(--color-critical);
   }
 
   .detail {
     flex-basis: 100%;
-    color: var(--muted);
+    color: var(--color-text-muted);
     font-size: 12px;
   }
 </style>

@@ -2226,6 +2226,33 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop style base from the design system (2026-12-03)
+
+On `3ed90cb`. Frontend only: no Go, Rust or runtime change, so nothing was run in Lima. The design is under "Styles" in `docs/ARCHITECTURE.md`.
+
+- **Source.** The values came from the stylesheet embedded in `design/DesignSystem.html`:
+  - the `.e-root` and `.e-light` blocks;
+  - the type rules;
+  - the page's lists of spacing, radius and layout values.
+- **Names.** At the user's request every token and class got a descriptive name, for example `--bg` → `--color-background`, `--elev` → `--color-surface-raised`, `--crit-line` → `--color-critical-border` and `.e-m` → `.text-muted`.
+- **Fonts.** The user asked for one easy-to-read font for English and one for Vietnamese.
+  - English uses Inter Variable; Vietnamese uses Be Vietnam Pro, through `:root:lang(vi)`. Both come from npm (`@fontsource-variable/inter` 5.3.0 and `@fontsource/be-vietnam-pro` 5.3.0, SIL OFL).
+  - The design's Geist and JetBrains Mono were not used. Code uses the system monospace font.
+- **Changes:**
+  - `src/lib/styles/fonts.css`, `tokens.css` and `base.css` were added, and `src/app.css` was deleted.
+  - The error banner, the app shell and the Runtimes view use the new names.
+  - Every `var(--…)` used in `src` is defined in `tokens.css`; this was checked with a script.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings, i18n 34 keys) and `yarn build` passed.
+  - The build contains the woff2 subsets of both fonts, about 0.5 MB.
+- **Browser check,** with `yarn dev`, the HTTP controller on scratch data and a stubbed `invoke`:
+  - In English, `h1` and body text rendered in Inter Variable. Only Inter's Latin and Vietnamese subsets loaded.
+  - After switching to Tiếng Việt, `<html lang="vi">` and the same text rendered in Be Vietnam Pro at 400, 600 and 700. Vietnamese diacritics drew correctly.
+  - Switching back to English restored Inter. The saved locale key was removed afterwards.
+  - Earlier, before the rename, `data-theme="light"` switched to the light set; the light values did not change.
+  - Tables and buttons used the browser's defaults, as expected before the components exist.
+- **Not run:** the Tauri window.
+
 ### Desktop i18n: English and Vietnamese (2026-12-03)
 
 On `5cfa3a4`. Frontend only: no Go, Rust or runtime change, so nothing was run in Lima. The design is under "Text and languages" in `docs/ARCHITECTURE.md`.

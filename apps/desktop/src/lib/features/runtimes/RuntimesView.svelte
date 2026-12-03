@@ -77,12 +77,14 @@
 {/if}
 
 {#if loading}
-  <p class="muted">{t('runtimes.loading')}</p>
+  <p class="text-muted">{t('runtimes.loading')}</p>
 {:else if config}
   <section>
-    <h2>{t('runtimes.trusted.title')} <span class="muted">({config.runtimes.length})</span></h2>
+    <h2>
+      {t('runtimes.trusted.title')} <span class="text-muted">({config.runtimes.length})</span>
+    </h2>
     {#if config.runtimes.length === 0}
-      <p class="muted">{t('runtimes.trusted.empty')}</p>
+      <p class="text-muted">{t('runtimes.trusted.empty')}</p>
     {:else}
       <table>
         <thead>
@@ -98,9 +100,9 @@
           {#each config.runtimes as runtime (runtime.id)}
             <tr>
               <td>{runtime.provider}</td>
-              <td class="mono">{runtime.target ?? t('common.empty')}</td>
-              <td class="mono" title={runtime.id}>{short(runtime.id)}</td>
-              <td class="mono" title={runtime.public_key_sha256}
+              <td class="text-code">{runtime.target ?? t('common.empty')}</td>
+              <td class="text-code" title={runtime.id}>{short(runtime.id)}</td>
+              <td class="text-code" title={runtime.public_key_sha256}
                 >{short(runtime.public_key_sha256)}</td
               >
               <td>{formatDateTime(runtime.trusted_at)}</td>
@@ -112,13 +114,15 @@
   </section>
 
   <section>
-    <h2>{t('runtimes.bindings.title')} <span class="muted">({config.bindings.length})</span></h2>
-    <p class="muted">{t('runtimes.bindings.note')}</p>
+    <h2>
+      {t('runtimes.bindings.title')} <span class="text-muted">({config.bindings.length})</span>
+    </h2>
+    <p class="text-muted">{t('runtimes.bindings.note')}</p>
     {#if profileError}
       <ErrorBanner error={profileError} title={t('runtimes.bindings.namesUnavailable')} />
     {/if}
     {#if config.bindings.length === 0}
-      <p class="muted">{t('runtimes.bindings.empty')}</p>
+      <p class="text-muted">{t('runtimes.bindings.empty')}</p>
     {:else}
       <table>
         <thead>
@@ -135,8 +139,8 @@
             <tr>
               <td title={binding.profile_id}>{profileName(binding.profile_id)}</td>
               <td title={binding.runtime_id}>{runtimeName(binding.runtime_id)}</td>
-              <td class="mono">{binding.namespace ?? t('common.empty')}</td>
-              <td class="mono" title={binding.helper_epoch}
+              <td class="text-code">{binding.namespace ?? t('common.empty')}</td>
+              <td class="text-code" title={binding.helper_epoch}
                 >{binding.helper_epoch ? short(binding.helper_epoch) : t('common.empty')}</td
               >
               <td>{formatDateTime(binding.updated_at)}</td>

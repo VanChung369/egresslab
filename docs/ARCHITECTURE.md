@@ -89,6 +89,7 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
   - `src/lib/api/` holds the client, errors, runtime and profiles modules.
   - `src/lib/types/runtime.ts` holds the separate runtime, tunnel and endpoint status types. They are for routes still to come.
   - `src/lib/i18n/` holds the translations; see "Text and languages" below.
+  - `src/lib/styles/` holds the design tokens and base styles; see "Styles" below.
   - The rest are `components/`, `layouts/` and `features/runtimes/`.
 - **Text and languages (2026-12-03).** The UI has no hardcoded text. It uses a small in-house module with no new dependency.
   - `src/lib/i18n/messages/en.ts` is the source of truth. `messages/vi.ts` is typed `Record<MessageKey, string>`, so svelte-check fails on a missing key.
@@ -96,6 +97,27 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
   - The locale is chosen in the header. It is saved in `localStorage` under `egresslab.locale`; with nothing saved, a `vi*` browser language picks Vietnamese and anything else English. The locale also sets `<html lang>` and the date format.
   - An error is shown from its `errors.<CODE>` key. For a code with no key, the banner shows the backend's message, and otherwise "Unexpected error". The code itself is always shown, untranslated.
   - `scripts/check-i18n.mjs` runs in `yarn run check`. It fails on a missing, empty or unknown key, on placeholders that differ from `en`, and on letters in markup text or in a literal `title`, `aria-label`, `placeholder` or `alt`. Only the brand name "EgressLab" is allowed.
+- **Styles (2026-12-03).** The values follow the Egress Design Language in `design/DesignSystem.html`. The names were made descriptive at the user's request, and the fonts were chosen per language. The root layout imports three files from `src/lib/styles/`, which replace the old `src/app.css`.
+  - **`fonts.css`** bundles two fonts from npm, both under SIL OFL, so nothing is fetched at run time. The Tauri CSP allows fonts only from the app itself.
+    - Inter Variable (`@fontsource-variable/inter`) is used for English.
+    - Be Vietnam Pro, weights 400 to 700 (`@fontsource/be-vietnam-pro`), is used for Vietnamese.
+    - Each `@font-face` is split by Unicode range, so a page loads only the subsets it shows.
+  - **`tokens.css`** defines CSS variables only:
+    - `--font-sans` is Inter; `:root:lang(vi)` switches it to Be Vietnam Pro. The i18n module sets `<html lang>`, so changing the language changes the font. `--font-mono` is the system monospace font: SF Mono, Menlo or Consolas.
+    - Colors: `--color-*`, for example `--color-background`, `--color-surface-raised`, `--color-text-secondary`, `--color-critical-border` and `--color-chart-download`. The dark set is on `:root` and the light set on `:root[data-theme='light']`.
+    - Type roles as `font` shorthands: `--type-page-title`, `--type-section-title`, `--type-card-title`, `--type-body`, `--type-default`, `--type-label`, `--type-caption`, `--type-overline`, `--type-metric`, `--type-code` and `--type-code-small`. Their tracking is in `--letter-spacing-*`.
+    - Spacing: `--space-xs` to `--space-2xl` (4, 8, 12, 16, 24 and 32 px).
+    - Radii: `--radius-tag`, `-control`, `-node`, `-card` and `-pill`.
+    - Sizes: `--layout-*` for the sidebar, top bar, table rows and drawer.
+    - Also `--shadow-floating`, `--color-backdrop`, `--focus-ring`, `--duration-*`, `--easing-standard` and the z-index layers `--layer-*`.
+  - **`base.css`** holds:
+    - the reset and the body text (13/20);
+    - `h1` to `h3` as the page, section and card titles;
+    - monospace `code`, the focus ring, the scrollbar and reduced motion;
+    - the type utility classes `.text-page-title`, `.text-label`, `.text-caption`, `.text-overline`, `.text-metric`, `.text-code`, `.text-muted`, `.text-secondary`, `.text-success`, `.text-critical`, `.text-truncate` and so on.
+  - **Not done yet:**
+    - Components such as buttons, tables, cards and badges are still to be built from the design, so tables and buttons now render with the browser's defaults.
+    - Nothing sets `data-theme`, so the app is always dark.
 - **Not yet built:**
   - live runtime, tunnel, reservation, lease and listener status;
   - asynchronous operations: `POST /operations` answering 202 with an ID, then `GET /operations/{id}`, so no IPC request waits past 15 s;
