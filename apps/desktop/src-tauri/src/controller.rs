@@ -53,7 +53,6 @@ impl DesktopRequest {
 }
 
 struct ControllerSession {
-
     child: Arc<Mutex<Child>>,
     sender: mpsc::Sender<Job>,
 }
@@ -230,9 +229,7 @@ impl ControllerSupervisor {
         start: impl FnOnce() -> Result<ControllerSession, String>,
         request: DesktopRequest,
     ) -> Reply {
-
         let request = request.encode()?;
-
 
         let deadline = Instant::now() + self.timeout;
 
@@ -269,7 +266,6 @@ impl ControllerSupervisor {
             *session = Some(started);
         }
 
-
         if Instant::now() >= deadline {
             return Err("Controller busy; the request expired before it was sent".into());
         }
@@ -280,7 +276,6 @@ impl ControllerSupervisor {
             .send(request, deadline);
 
         if let Err(error) = result {
-
             let reason = session.as_ref().and_then(|s| exit_reason(&s.child));
             session.take();
 
@@ -514,7 +509,6 @@ mod tests {
     fn shutdown_does_not_wait_for_a_request() {
         let supervisor = Arc::new(ControllerSupervisor::default());
         let busy = Arc::clone(&supervisor);
-
 
         let request = thread::spawn(move || {
             busy.request_with(
