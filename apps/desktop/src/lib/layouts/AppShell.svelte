@@ -4,20 +4,18 @@
   import { getHealth } from '$lib/api/services/health';
   import type { Health } from '$lib/types/health';
   import Toaster from '$lib/components/feedback/Toaster.svelte';
-  import Select from '$lib/components/inputs/Select.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
+  import LanguageSwitcher from '$lib/components/navigation/LanguageSwitcher.svelte';
   import NavItem from '$lib/components/navigation/NavItem.svelte';
   import Sidebar from '$lib/components/navigation/Sidebar.svelte';
   import TopBar from '$lib/components/navigation/TopBar.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
-  import { locale, locales, setLocale, t, type Locale } from '$lib/i18n/index.svelte';
+  import { t } from '$lib/i18n/index.svelte';
 
   let { children }: { children: Snippet } = $props();
 
   let health = $state<Health | null>(null);
   let error = $state<ApiError | null>(null);
-
-  const languageOptions = locales.map((option) => ({ value: option.code, label: option.name }));
 
   onMount(() => {
     getHealth().then(
@@ -52,13 +50,7 @@
             {t('app.connecting')}
           {/if}
         </span>
-        <Select
-          compact
-          aria-label={t('app.language')}
-          options={languageOptions}
-          value={locale()}
-          onchange={(event) => setLocale(event.currentTarget.value as Locale)}
-        />
+        <LanguageSwitcher />
       {/snippet}
     </TopBar>
 

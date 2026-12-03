@@ -2226,6 +2226,42 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop foundations in the gallery and the language switcher (2026-12-03)
+
+On `5dd18a8`. Frontend only; nothing was run in Lima.
+
+- **Requests.** The user asked to add Color and Spacing to the gallery, then for a language-picker component.
+- **Changes:**
+  - The gallery gained Color, with a Dark/Light switch, and Spacing & shape sections; see "Components" in `docs/ARCHITECTURE.md`. Their values are read from `tokens.css`, not copied.
+  - `navigation/LanguageSwitcher.svelte` replaced the top bar's `Select`.
+  - `MenuItem` gained `checked`, which makes it a `menuitemradio`. `Menu` now moves over every `menuitem*` role.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings) and `yarn build` passed.
+  - **Color, in the browser:**
+    - It listed 33 tokens in four groups. The contrast of `--color-text-muted` on the surface was 4.8:1 in dark, as the design states, and 5.3:1 in light. Every text and status color was at least 4.5:1 in both themes.
+    - The light switch set `data-theme="light"`. Leaving the gallery for `/` removed it.
+  - **Spacing, in the browser:** the bars were 24 to 192 px (six times each step). The radii rendered at 5, 7, 10, 12 and 999 px, and the layout values matched `tokens.css`. The first layout was cramped, so it became two columns.
+  - **Language switcher, in the browser:**
+    - The trigger showed "English" with the title "Language". The menu offered English (checked) and Tiếng Việt, each with its `lang`.
+    - The arrow keys moved focus, and choosing Tiếng Việt set `<html lang="vi">`, translated the page, closed the menu and returned focus to the trigger. The trigger then read "Tiếng Việt", and the check moved. Escape closed the menu.
+    - English was restored and the saved locale removed afterwards. The console had no errors.
+
+### Desktop typography component (2026-12-03)
+
+On `5dd18a8`. Frontend only; nothing was run in Lima.
+
+- **Why.** The user asked where Typography was. The type tokens and `.text-*` classes existed, but there was no component and no gallery section.
+- **Changes:**
+  - `src/lib/components/typography/Text.svelte` and `text.ts`; see "Components" in `docs/ARCHITECTURE.md`.
+  - `.text-default` was added to `base.css`, so the `default` role can be set explicitly.
+  - The gallery has a Typography section first: the type scale with live specs, the tones, truncation and a Vietnamese sample.
+  - Existing components still use the `.text-*` classes directly; they were not moved to `Text`.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings) and `yarn build` passed.
+  - In the browser, the specs read from the page matched the design's table: 26/32 at 600, 18/26 at 600, 15/22 at 600, 14/22, 13/20, 12/16 at 500, 11.5/16, 11/16 at 600 with +7%, 30/36 at 600 tabular, and mono 12.5/20.
+  - The font shown was Inter Variable in English and Be Vietnam Pro after switching to Vietnamese. The saved locale was removed afterwards.
+  - The page had one `h1`, because the samples render as `div`. Truncation cut the long sample. The console had no errors.
+
 ### Desktop API layer split (2026-12-03)
 
 On `5dd18a8`. Frontend only; nothing was run in Lima. The layout is under "Frontend layout" in `docs/ARCHITECTURE.md`.

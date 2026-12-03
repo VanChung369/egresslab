@@ -107,6 +107,10 @@ a:hover {
   font: var(--type-body);
 }
 
+.text-default {
+  font: var(--type-default);
+}
+
 .text-label {
   font: var(--type-label);
   color: var(--color-text-secondary);

@@ -29,7 +29,7 @@
 
   function items(): HTMLButtonElement[] {
     return [
-      ...(panel?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])
+      ...(panel?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)') ?? [])
     ];
   }
 

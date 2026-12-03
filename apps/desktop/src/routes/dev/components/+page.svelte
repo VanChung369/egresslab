@@ -30,6 +30,7 @@
   import TextInput from '$lib/components/inputs/TextInput.svelte';
   import Textarea from '$lib/components/inputs/Textarea.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
+  import LanguageSwitcher from '$lib/components/navigation/LanguageSwitcher.svelte';
   import HealthButton from '$lib/components/navigation/HealthButton.svelte';
   import NavGroup from '$lib/components/navigation/NavGroup.svelte';
   import NavItem from '$lib/components/navigation/NavItem.svelte';
@@ -54,7 +55,11 @@
   import Tag from '$lib/components/status/Tag.svelte';
   import Icon from '$lib/components/icons/Icon.svelte';
   import { icons, type IconName } from '$lib/components/icons';
+  import Text from '$lib/components/typography/Text.svelte';
+  import { onMount } from 'svelte';
+  import { locale } from '$lib/i18n/index.svelte';
   import { sample } from './samples';
+  import { colorGroups, contrast, readColorTokens, tokenValue, type ColorToken } from './tokens';
 
   const iconNames = Object.keys(icons) as IconName[];
   const traffic = Array.from({ length: 30 }, (_, i) => 3.4 * (1 + 0.22 * Math.sin(i / 3.5)));
@@ -73,12 +78,180 @@
   const selected = 'px-03';
   let modalOpen = $state(false);
   let drawerOpen = $state(false);
+
+  let colorTokens = $state<ColorToken[]>([]);
+  let contrasts = $state<Record<string, string>>({});
+  let theme = $state<'dark' | 'light'>('dark');
+  let tokenValues = $state<Record<string, string>>({});
+  const layoutItems = $derived(
+    sample.spacing.layouts.map((layout) => ({
+      label: layout.use,
+      value: `${layout.token} · ${tokenValues[layout.token] ?? ''}`,
+      mono: true
+    }))
+  );
+
+  onMount(() => {
+    colorTokens = readColorTokens();
+    const tokens = [...sample.spacing.steps, ...sample.spacing.radii, ...sample.spacing.layouts];
+    tokenValues = Object.fromEntries(tokens.map(({ token }) => [token, tokenValue(token)]));
+  });
+
+  $effect(() => {
+    if (theme === 'light') document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    contrasts = Object.fromEntries(
+      colorTokens.flatMap((token) => {
+        if (!token.contrastWith) return [];
+        const ratio = contrast(tokenValue(token.name), tokenValue(token.contrastWith));
+        return ratio ? [[token.name, ratio]] : [];
+      })
+    );
+    return () => {
+      delete document.documentElement.dataset.theme;
+    };
+  });
+
+  let typeElements = $state<HTMLElement[]>([]);
+  let typeSpecs = $state<string[]>([]);
+  let fontNow = $state('');
+
+  function describe(element: HTMLElement): string {
+    const style = getComputedStyle(element);
+    const size = parseFloat(style.fontSize);
+    const parts = [`${size} / ${parseFloat(style.lineHeight)}`, style.fontWeight];
+    const tracking = parseFloat(style.letterSpacing);
+    if (tracking)
+      parts.push(`${tracking > 0 ? '+' : ''}${Math.round((tracking / size) * 1000) / 10}%`);
+    if (style.fontVariantNumeric.includes('tabular-nums')) parts.push('tabular');
+    return parts.join(' · ');
+  }
+
+  $effect(() => {
+    locale();
+    typeSpecs = typeElements.map((element) => (element ? describe(element) : ''));
+    const first = typeElements[0];
+    fontNow = first ? getComputedStyle(first).fontFamily.split(',')[0].replace(/['"]/g, '') : '';
+  });
 </script>
 
 <header class="intro">
   <h1>{sample.title}</h1>
   <p class="text-secondary">{sample.description}</p>
 </header>
+
+<Card title={sample.sections.color}>
+  {#snippet actions()}
+    <SegmentedControl label={sample.color.theme} options={sample.color.themes} bind:value={theme} />
+  {/snippet}
+  <div class="stack">
+    <p class="text-secondary">{sample.color.description}</p>
+    {#each colorGroups as group (group)}
+      <div class="stack tight">
+        <Text variant="overline">{sample.color.groups[group]}</Text>
+        <div class="swatches">
+          {#each colorTokens.filter((token) => token.group === group) as token (token.name)}
+            <div class="swatch">
+              <span class="swatch-color" style:background={`var(${token.name})`}></span>
+              <div class="swatch-text">
+                <Text variant="code-small" tone="accent" truncate>{token.name}</Text>
+                <Text variant="caption">{token.dark} / {token.light}</Text>
+                {#if contrasts[token.name]}
+                  <Text variant="caption">{sample.color.contrast} {contrasts[token.name]}</Text>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/each}
+  </div>
+</Card>
+
+<Card title={sample.sections.typography}>
+  <div class="stack">
+    <p class="text-secondary">
+      {sample.typography.fonts}
+      <Text variant="code-small" tone="accent">{fontNow}</Text>
+    </p>
+
+    <div class="stack tight">
+      <Text variant="overline">{sample.typography.scale}</Text>
+      <div class="type-scale">
+        {#each sample.typography.roles as role, index (role.variant)}
+          <div class="type-row">
+            <Text variant="code-small" tone="muted">{role.variant}</Text>
+            <Text variant={role.variant} as="div" truncate bind:element={typeElements[index]}>
+              {role.sample}
+            </Text>
+            <Text variant="code-small" tone="muted">{typeSpecs[index] ?? ''}</Text>
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="stack tight">
+        <Text variant="overline">{sample.typography.tones}</Text>
+        <div class="row">
+          {#each sample.typography.toneSamples as item (item.tone)}
+            <Text tone={item.tone}>{item.sample}</Text>
+          {/each}
+        </div>
+      </div>
+      <div class="stack tight">
+        <Text variant="overline">{sample.typography.truncate}</Text>
+        <Text as="div" truncate>{sample.typography.truncateSample}</Text>
+      </div>
+      <div class="stack tight">
+        <Text variant="overline">{sample.typography.vietnamese}</Text>
+        <Text variant="body" lang="vi">{sample.typography.vietnameseSample}</Text>
+      </div>
+    </div>
+  </div>
+</Card>
+
+<Card title={sample.sections.spacing}>
+  <div class="foundation-grid">
+    <div class="stack tight">
+      <Text variant="overline">{sample.spacing.scale}</Text>
+      {#each sample.spacing.steps as step (step.token)}
+        <div class="space-row">
+          <Text variant="code-small" tone="accent">{step.token}</Text>
+          <span class="space-bar" style:width={`calc(var(${step.token}) * 6)`}></span>
+          <Text variant="caption">{tokenValues[step.token]} · {step.use}</Text>
+        </div>
+      {/each}
+    </div>
+
+    <div class="stack tight">
+      <Text variant="overline">{sample.spacing.radius}</Text>
+      <div class="radii">
+        {#each sample.spacing.radii as radius (radius.token)}
+          <div class="radius-cell">
+            <span class="radius-box" style:border-radius={`var(${radius.token})`}></span>
+            <Text variant="code-small" tone="accent">{radius.token}</Text>
+            <Text variant="caption">{tokenValues[radius.token]} · {radius.use}</Text>
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <div class="stack tight">
+      <Text variant="overline">{sample.spacing.layout}</Text>
+      <KeyValueList items={layoutItems} />
+    </div>
+
+    <div class="stack tight">
+      <Text variant="overline">{sample.spacing.elevation}</Text>
+      <Text variant="caption">{sample.spacing.elevationNote}</Text>
+      <div class="row">
+        <div class="elevation flat"><Text variant="label">{sample.spacing.flat}</Text></div>
+        <div class="elevation floating"><Text variant="label">{sample.spacing.floating}</Text></div>
+      </div>
+    </div>
+  </div>
+</Card>
 
 <Card title={sample.sections.icons} count={iconNames.length}>
   <div class="icons">
@@ -386,6 +559,7 @@
       <div class="row">
         <HealthButton tone="critical" label={sample.navigation.degraded} />
         <HealthButton tone="success" label={sample.navigation.healthy} />
+        <LanguageSwitcher align="start" />
       </div>
     </div>
   </Card>
@@ -482,6 +656,103 @@
 
   .padded {
     padding: var(--space-lg);
+  }
+
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+    gap: var(--space-md);
+  }
+
+  .swatch {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .swatch-color {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-control);
+  }
+
+  .swatch-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .foundation-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr));
+    gap: var(--space-xl);
+    align-items: start;
+  }
+
+  .space-row {
+    display: grid;
+    grid-template-columns: 110px 192px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-md);
+  }
+
+  .space-bar {
+    height: 10px;
+    border-radius: 3px;
+    background: var(--color-accent-background);
+    border: 1px solid var(--color-accent-border);
+  }
+
+  .radii {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-lg);
+  }
+
+  .radius-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .radius-box {
+    width: 64px;
+    height: 44px;
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface-raised);
+  }
+
+  .elevation {
+    display: grid;
+    place-items: center;
+    width: 180px;
+    height: 72px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    background: var(--color-surface-raised);
+  }
+
+  .floating {
+    box-shadow: var(--shadow-floating);
+  }
+
+  .type-scale {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--color-border);
+  }
+
+  .type-row {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr) 220px;
+    align-items: center;
+    gap: var(--space-lg);
+    padding: 10px 0;
+    border-bottom: 1px solid var(--color-border);
   }
 
   .icons {

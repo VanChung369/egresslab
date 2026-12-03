@@ -3,6 +3,9 @@ export const sample = {
   description:
     'Every component built from design/DesignSystem.html, with sample data. Dev builds only.',
   sections: {
+    color: 'Color',
+    typography: 'Typography',
+    spacing: 'Spacing & shape',
     icons: 'Icons',
     buttons: 'Buttons',
     inputs: 'Inputs & selection',
@@ -12,6 +15,88 @@ export const sample = {
     overlays: 'Menus, tooltips, modals & drawers',
     navigation: 'Navigation',
     patterns: 'Network patterns & charts'
+  },
+  color: {
+    description:
+      'Values are dark / light, read from tokens.css. Swatches show the active theme. Text and status colors show their contrast on the color behind them.',
+    theme: 'Theme',
+    contrast: 'Contrast',
+    themes: [
+      { value: 'dark', label: 'Dark' },
+      { value: 'light', label: 'Light' }
+    ],
+    groups: {
+      surface: 'Surfaces, borders & overlays',
+      text: 'Text',
+      status: 'Accent & status',
+      chart: 'Data series'
+    }
+  },
+  spacing: {
+    scale: 'Spacing scale',
+    steps: [
+      { token: '--space-xs', use: 'icon gaps, tag padding' },
+      { token: '--space-sm', use: 'control gaps, row rhythm' },
+      { token: '--space-md', use: 'toolbar gaps, field spacing' },
+      { token: '--space-lg', use: 'card padding, grid gaps' },
+      { token: '--space-xl', use: 'section spacing' },
+      { token: '--space-2xl', use: 'page-level separation' }
+    ],
+    radius: 'Radius',
+    radii: [
+      { token: '--radius-tag', use: 'tag' },
+      { token: '--radius-control', use: 'control' },
+      { token: '--radius-node', use: 'node' },
+      { token: '--radius-card', use: 'card' },
+      { token: '--radius-pill', use: 'pill · exit IP' }
+    ],
+    layout: 'Layout',
+    layouts: [
+      { token: '--layout-sidebar-width', use: 'Sidebar · narrower under 1240 px' },
+      { token: '--layout-topbar-height', use: 'Top bar' },
+      { token: '--layout-table-row-height', use: 'Table row' },
+      { token: '--layout-table-row-height-compact', use: 'Compact table row' },
+      { token: '--layout-drawer-width', use: 'Inspector drawer · non-modal' }
+    ],
+    elevation: 'Elevation',
+    elevationNote:
+      '1 px borders by default; a shadow only on floating layers: menus, drawers, modals and toasts.',
+    flat: 'Card · 1 px border',
+    floating: 'Floating layer · shadow'
+  },
+  typography: {
+    fonts:
+      'Inter for English, Be Vietnam Pro for Vietnamese, the system monospace font for technical values. Font now:',
+    scale: 'Type scale',
+    roles: [
+      { variant: 'page-title', sample: 'Page title' },
+      { variant: 'section-title', sample: 'Section title' },
+      { variant: 'card-title', sample: 'Card title' },
+      { variant: 'body', sample: 'Body · routes are verified before use' },
+      { variant: 'default', sample: 'Table and UI text' },
+      { variant: 'label', sample: 'Label' },
+      { variant: 'caption', sample: 'Caption and helper text' },
+      { variant: 'overline', sample: 'Overline' },
+      { variant: 'metric', sample: '6.9 MB/s' },
+      { variant: 'code', sample: '198.51.100.24 · 127.0.0.1:1080 · wg-use1' },
+      { variant: 'code-small', sample: 'rp-tokyo · ns-tokyo · table 105' }
+    ],
+    tones: 'Tones',
+    toneSamples: [
+      { tone: 'default', sample: 'Default' },
+      { tone: 'secondary', sample: 'Secondary' },
+      { tone: 'muted', sample: 'Muted' },
+      { tone: 'success', sample: 'Verified' },
+      { tone: 'warning', sample: 'Degraded' },
+      { tone: 'critical', sample: 'Blocked' },
+      { tone: 'info', sample: 'Informational' },
+      { tone: 'accent', sample: 'Accent' }
+    ],
+    truncate: 'Truncate',
+    truncateSample:
+      'US Research Proxy through Frankfurt Web on Germany Frankfurt, a name too long for its column',
+    vietnamese: 'Vietnamese diacritics',
+    vietnameseSample: 'Định tuyến đã được xác minh trước khi dùng · Ứng dụng · Tiếng Việt'
   },
   buttons: {
     create: 'Create proxy',

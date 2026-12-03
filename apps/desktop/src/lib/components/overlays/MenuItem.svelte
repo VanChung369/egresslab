@@ -9,6 +9,7 @@
     shortcut,
     danger = false,
     disabled = false,
+    checked,
     onselect,
     children
   }: {
@@ -16,6 +17,7 @@
     shortcut?: string;
     danger?: boolean;
     disabled?: boolean;
+    checked?: boolean;
     onselect?: () => void;
     children: Snippet;
   } = $props();
@@ -28,13 +30,24 @@
   }
 </script>
 
-<button type="button" role="menuitem" class="item" class:danger {disabled} onclick={select}>
+<button
+  type="button"
+  role={checked === undefined ? 'menuitem' : 'menuitemradio'}
+  aria-checked={checked}
+  class="item"
+  class:danger
+  {disabled}
+  onclick={select}
+>
   {#if icon}
     <span class="icon"><Icon name={icon} /></span>
   {/if}
   <span class="label">{@render children()}</span>
   {#if shortcut}
     <Kbd>{shortcut}</Kbd>
+  {/if}
+  {#if checked !== undefined}
+    <span class="check" class:visible={checked}><Icon name="check" size={14} /></span>
   {/if}
 </button>
 
@@ -69,6 +82,16 @@
 
   .label {
     flex: 1 1 auto;
+  }
+
+  .check {
+    display: inline-grid;
+    color: var(--color-accent);
+    visibility: hidden;
+  }
+
+  .check.visible {
+    visibility: visible;
   }
 
   .danger,

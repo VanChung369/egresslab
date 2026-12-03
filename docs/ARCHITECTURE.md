@@ -102,7 +102,7 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
 - **Text and languages (2026-12-03).** The UI has no hardcoded text. It uses a small in-house module with no new dependency.
   - `src/lib/i18n/messages/en.ts` is the source of truth. `messages/vi.ts` is typed `Record<MessageKey, string>`, so svelte-check fails on a missing key.
   - Components call `t(key, params)`. `{name}` placeholders are filled from `params`.
-  - The locale is chosen in the header. It is saved in `localStorage` under `egresslab.locale`; with nothing saved, a `vi*` browser language picks Vietnamese and anything else English. The locale also sets `<html lang>` and the date format.
+  - The locale is chosen in the header with `LanguageSwitcher`. It is saved in `localStorage` under `egresslab.locale`; with nothing saved, a `vi*` browser language picks Vietnamese and anything else English. The locale also sets `<html lang>` and the date format.
   - An error is shown from its `errors.<CODE>` key. For a code with no key, the banner shows the backend's message, and otherwise "Unexpected error". The code itself is always shown, untranslated.
   - `scripts/check-i18n.mjs` runs in `yarn run check`. It fails on a missing, empty or unknown key, on placeholders that differ from `en`, and on letters in markup text or in a literal `title`, `aria-label`, `placeholder` or `alt`. Only the brand name "EgressLab" is allowed.
 - **Styles (2026-12-03).** The values follow the Egress Design Language in `design/DesignSystem.html`. The names were made descriptive at the user's request, and the fonts were chosen per language. The root layout imports four files from `src/lib/styles/`, which replace the old `src/app.css`.
@@ -131,13 +131,14 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
     - `src/lib/components/icons/index.ts` imports each file as text (`?raw`) and gives `IconName`. A misspelled name fails svelte-check, and a missing file fails the build. Adding an icon means adding its file and one import line.
     - `components/icons/Icon.svelte` takes the file's `viewBox` and inner markup and draws them in its own `<svg>`, with the `size`, a stroke width that follows the size as in the design, and the accessibility attributes. Without a `label` it is `aria-hidden`. The markup is inserted with `{@html}`, which is safe only because the files come from the repository; never pass other text to it.
   - **Groups** in `src/lib/components/`:
+    - `typography/`: `Text`, the one way to set text in a role. `variant` picks the type role (`page-title`, `section-title`, `card-title`, `body`, `default`, `label`, `caption`, `overline`, `metric`, `code` or `code-small`). `tone` picks the color, and `truncate` and `tabular` are flags. Each variant has its own default element, for example `h1` for `page-title` and `code` for `code`; `as` overrides it. It applies the `.text-*` classes of `base.css`, so the values stay in `tokens.css`. The roles, tones and default elements are listed in `typography/text.ts`.
     - `buttons/`: `Button` (secondary, primary, ghost and danger; four sizes; icon-only needs a `label`; `busy`) and `TextButton`.
     - `inputs/`: `Field` (label, hint and error), `TextInput`, `Textarea`, `Select`, `SearchInput`, `Checkbox`, `Switch`, `SegmentedControl`, `Chip` and `OptionCard`.
     - `status/`: `Badge`, `Tag`, `CountryFlag`, `Kbd`, `StatusDot` and `CopyButton`.
     - `feedback/`: `Banner`, `ErrorBanner` (rebuilt on `Banner`), `Toaster` with `showToast()`, `EmptyState`, `Skeleton` and `ProgressBar`.
     - `data/`: `Card`, `MetricTiles` and `MetricTile`, `KeyValueList`, `Table`, `SortButton`, `CellTitle`, `BulkActionBar`, `CodeBlock` and `Tabs`.
-    - `overlays/`: `Modal`, `Drawer`, `Menu` with `MenuItem`, `MenuSeparator` and `MenuLabel`, `Popover` and `Tooltip`.
-    - `navigation/`: `Sidebar`, `NavGroup`, `NavItem`, `TopBar`, `Breadcrumbs` and `HealthButton`.
+    - `overlays/`: `Modal`, `Drawer`, `Menu` with `MenuItem`, `MenuSeparator` and `MenuLabel`, `Popover` and `Tooltip`. A `MenuItem` given `checked` becomes a `menuitemradio` with `aria-checked` and a check mark; the menu's arrow keys move over both kinds.
+    - `navigation/`: `Sidebar`, `NavGroup`, `NavItem`, `TopBar`, `Breadcrumbs`, `HealthButton` and `LanguageSwitcher`. `LanguageSwitcher` is a ghost button with the globe icon and the current language's own name, opening a menu of the languages in `locales`. Each name is marked with its `lang`, and choosing one calls `setLocale`.
     - `patterns/`: `Lifecycle`, `StageStrip`, `StatusStrip`, `Guarantees` and `RoutePath`.
     - `charts/`: `ShareBar`, `Sparkline` and `ChartLegend`, colored by series (download, upload).
   - **Tone.** `tone.ts` defines one `Tone`: success, warning, critical, info, accent or neutral. Each tone has a default icon, so status never relies on color alone.
@@ -149,8 +150,12 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
     - `Tabs` is a `tablist` moved with the arrow keys, Home and End, with one tab in the Tab order.
     - Toasts are announced politely. At most four show at once, and each closes after 5 s.
     - Components take their text from the caller. Their own words (close, copy, copied, dismiss, notifications, loading, navigation) are i18n keys.
-  - **In use.** The app shell is `Sidebar`, `NavItem`, `TopBar`, `Breadcrumbs`, `StatusDot` and a compact `Select` for the language. The Runtimes view uses `Card`, `Table`, `Tag`, `Button`, `Skeleton`, `EmptyState` and `ErrorBanner`.
-  - **Gallery.** `src/routes/dev/components/` shows every component and icon with sample data from the design. Its `load()` answers 404 outside `yarn dev`, but its code is still in the production bundle. The sample text is English only and lives in `samples.ts`, so the i18n check passes. Deleting that folder removes the gallery.
+  - **In use.** The app shell is `Sidebar`, `NavItem`, `TopBar`, `Breadcrumbs`, `StatusDot` and `LanguageSwitcher`. The Runtimes view uses `Card`, `Table`, `Tag`, `Button`, `Skeleton`, `EmptyState` and `ErrorBanner`.
+  - **Gallery.** `src/routes/dev/components/` shows every component and icon with sample data from the design. It opens with the design's foundations:
+    - **Color** lists every `--color-*` token, read from the `:root` rules of `tokens.css`, with its dark and light values. Text and status colors show their WCAG contrast on the surface, and `--color-on-accent` on the accent. A Dark/Light switch sets `data-theme` while the gallery is open and clears it on leaving.
+    - **Spacing & shape** shows the spacing scale, the radii, the layout sizes and the two elevations. Every value is read from the tokens.
+    - The token reading is in `src/routes/dev/components/tokens.ts`.
+  - Its Typography section reads each role's size, line height, weight and tracking from the rendered text, and shows the font in use, so it follows the tokens and the language. Its `load()` answers 404 outside `yarn dev`, but its code is still in the production bundle. The sample text is English only and lives in `samples.ts`, so the i18n check passes. Deleting that folder removes the gallery.
   - **Not built,** because they are whole screens rather than parts: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows, settings rows and the window chrome mock. Nothing yet maps `RuntimeStatus`, `TunnelStatus` or `EndpointStatus` to a tone; that waits for the live status routes.
 - **Not yet built:**
   - live runtime, tunnel, reservation, lease and listener status;
