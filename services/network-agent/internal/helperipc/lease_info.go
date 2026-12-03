@@ -113,13 +113,13 @@ func (l *LabLifecycle) readLeaseInfo(ctx context.Context, intent *helperauth.Int
 		return LeaseInfo{}, errLabFaulted
 	}
 
-	state, exists := l.tunnelStates.getLocked(lab.ProfileID)
-	if !exists || state == nil || state.namespace != lab.Namespace {
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil || state == nil {
 		return LeaseInfo{}, errLabUncertain
 	}
 
 	if p := state.preparedLease; p != nil {
-		if p.info.ProfileID != lab.ProfileID || p.info.Namespace != lab.Namespace {
+		if _, err := l.preparedOwnerLocked(state, p); err != nil || state.candidateGenerationContradicted {
 			return LeaseInfo{}, errLabUncertain
 		}
 

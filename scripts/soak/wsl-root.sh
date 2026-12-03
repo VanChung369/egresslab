@@ -8,10 +8,13 @@ SOCK=/run/egresslab/helper.sock
 BINS="egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent"
 IMPORT=/var/lib/egresslab/vault/import.conf
 # One run at a time: lock RUN_ID makes this directory, and only unlock RUN_ID removes it. A run that
-# ended without unlocking keeps it until a person checks the runtime and unlocks with its ID.
-LOCK=/run/egresslab-runner.lock
-# The helper start-helper started, as "PID STARTTIME": stop-helper stops only that process.
+# ended without unlocking keeps it until a person checks the runtime and unlocks with its ID. On disk,
+# not under /run: WSL stops an idle VM, and a lock on tmpfs would vanish with it.
+LOCK=/var/lib/egresslab/runner.lock
+# The helper start-helper started, as "PID STARTTIME BOOT_ID": stop-helper stops only that process. A
+# PID and start time recorded in another boot name nothing now, however alike.
 RUNNER_PID=$LOCK/helper.pid
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 RUN_ID='^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$'
 
 lock_holder() { cat "$LOCK/run" 2>/dev/null; }
@@ -72,6 +75,8 @@ lock)
   # lock RUN_ID: refused while any run holds the lock.
   run=${2:-}
   [[ $run =~ $RUN_ID ]] || { echo "invalid RUN_ID" >&2; exit 2; }
+  # The helper's vault check refuses a /var/lib/egresslab that group or others can write.
+  mkdir -p -m 0755 "${LOCK%/*}" || exit 1
   if ! mkdir -m 0700 "$LOCK" 2>/dev/null; then
     holder=$(lock_holder)
     echo "refused: run ${holder:-unknown} holds the runner lock"
@@ -86,9 +91,12 @@ unlock)
   run=${2:-}
   require_lock "$run"
   if [ -e "$RUNNER_PID" ]; then
-    read -r pid start < "$RUNNER_PID"
+    read -r pid start boot < "$RUNNER_PID"
     if [ -z "${start:-}" ]; then echo "refused: $RUNNER_PID has no start time"; exit 1; fi
-    if [ "$(live_start "$pid")" = "$start" ]; then echo "refused: the helper run $run started still runs"; exit 1; fi
+    if [ -z "${boot:-}" ] || [ -z "$BOOT_ID" ]; then echo "refused: no boot ID to compare"; exit 1; fi
+    if [ "$boot" = "$BOOT_ID" ] && [ "$(live_start "$pid")" = "$start" ]; then
+      echo "refused: the helper run $run started still runs"; exit 1
+    fi
   fi
   rm -f "$RUNNER_PID" "$LOCK/run" && rmdir "$LOCK" || exit 1
   echo "unlocked" ;;
@@ -117,7 +125,8 @@ start-helper)
     proxy_uid=$(id -u egresslab-proxy) && proxy_gid=$(id -g egresslab-proxy) ||
     { echo "the egresslab-probe or egresslab-proxy user is missing" >&2; exit 1; }
   start=$(proc_start $$) || exit 1
-  (set -C; echo "$$ $start" > "$RUNNER_PID") 2>/dev/null || { echo "refused: run $2 already started a helper" >&2; exit 1; }
+  [ -n "$BOOT_ID" ] || { echo "the boot ID is unreadable" >&2; exit 1; }
+  (set -C; echo "$$ $start $BOOT_ID" > "$RUNNER_PID") 2>/dev/null || { echo "refused: run $2 already started a helper" >&2; exit 1; }
   exec /usr/local/bin/egresslab-helper -uid "$uid" -gid "$gid" \
     -auth-public-key-file /etc/egresslab/helper-auth.pub -enable-lab-lifecycle -enable-vault -enable-tunnel \
     -enable-multi-probe -probe-uid "$probe_uid" -probe-gid "$probe_gid" \
@@ -219,8 +228,13 @@ stop-helper)
     if pidof egresslab-helper >/dev/null; then echo "refused: a helper this script did not start is running"; exit 1; fi
     echo "no helper"; exit 0
   fi
-  read -r pid start < "$RUNNER_PID"
+  read -r pid start boot < "$RUNNER_PID"
   if [ -z "$start" ]; then echo "refused: $RUNNER_PID has no start time"; exit 1; fi
+  if [ -z "${boot:-}" ] || [ -z "$BOOT_ID" ]; then echo "refused: no boot ID to compare"; exit 1; fi
+  if [ "$boot" != "$BOOT_ID" ]; then
+    if pidof egresslab-helper >/dev/null; then echo "refused: the running helper is not the one started"; exit 1; fi
+    rm -f "$RUNNER_PID"; echo "already stopped (started before a restart)"; exit 0
+  fi
   for _ in $(seq 1 25); do
     [ "$(live_start "$pid")" = "$start" ] && [ "$(helper_start "$pid")" != "$start" ] || break
     sleep 0.2

@@ -17,8 +17,10 @@ for want in "$T/egresslab-helper" "^LOCK=$T/runner.lock\$" "^SOCK=$T/helper.sock
     '^RUNNER_PID=\$LOCK/helper.pid$'; do
   grep -q "$want" "$T/wsl-root.sh" || { echo "sed failed: $want"; exit 1; }
 done
-grep -q '/run/egresslab-runner' "$T/wsl-root.sh" && { echo "the real runner lock path left"; exit 1; }
+grep -q '/var/lib/egresslab/runner' "$T/wsl-root.sh" && { echo "the real runner lock path left"; exit 1; }
 PIDFILE=$T/runner.lock/helper.pid
+BOOT=$(cat /proc/sys/kernel/random/boot_id)
+OTHER_BOOT=00000000-0000-0000-0000-000000000000
 RUN=run-one-20261203
 OTHER=run-two-20261203
 # A helper that runs until killed; asked to stage, it fails at once instead of staging.
@@ -80,10 +82,10 @@ check "start-helper by a run without the lock: refused, no helper, no pidfile ($
 
 setsid bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2 trace < /dev/null > /dev/null 2>&1 &
 sleep 0.5
-read -r pid start < "$PIDFILE"
+read -r pid start boot < "$PIDFILE"
 real_start=$(awk '{print $22}' /proc/$pid/stat)
-check "start-helper: the pidfile in the lock names the helper's PID and start time" \
-  $([ "$(readlink /proc/$pid/exe)" = "$T/egresslab-helper" ] && [ "$start" = "$real_start" ] && echo 1)
+check "start-helper: the pidfile in the lock names the helper's PID, start time and boot" \
+  $([ "$(readlink /proc/$pid/exe)" = "$T/egresslab-helper" ] && [ "$start" = "$real_start" ] && [ "$boot" = "$BOOT" ] && echo 1)
 s=$(R soak-sample)
 check "soak-sample: eight fields, tables, identity PID:START ($(echo "$s" | cut -d, -f1,5-))" \
   $([ "$(echo "$s" | awk -F, '{print NF}')" = 8 ] && [ "${s##*,}" = "$pid:$start" ] && [ "${s%%,*}" = 1 ] &&
@@ -91,7 +93,7 @@ check "soak-sample: eight fields, tables, identity PID:START ($(echo "$s" | cut 
 out=$(R unlock $RUN); code=$?
 check "unlock while its helper runs: refused, lock kept ($out)" $([ $code = 1 ] && [ -d "$T/runner.lock" ] && alive $pid && echo 1)
 
-echo "$pid $((start + 1))" > "$PIDFILE"
+echo "$pid $((start + 1)) $BOOT" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, wrong start time: refused, still running ($out)" $([ $code = 1 ] && alive $pid && echo 1)
 sleep 300 & other=$!
@@ -106,19 +108,38 @@ out=$(R unlock $RUN); code=$?
 check "unlock, its live helper's PID without a start time: refused ($out)" \
   $([ $code = 1 ] && [ "$out" = "refused: $PIDFILE has no start time" ] && [ -d "$T/runner.lock" ] && echo 1)
 kill $other; wait $other 2>/dev/null
+echo "$pid $start $OTHER_BOOT" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, its helper's PID and start time but another boot: refused, not signalled ($out)" \
+  $([ $code = 1 ] && alive $pid && [ -e "$PIDFILE" ] && echo 1)
 echo "$pid $start" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, a pidfile without a boot ID: refused, not signalled ($out)" \
+  $([ $code = 1 ] && [ "$out" = "refused: no boot ID to compare" ] && alive $pid && echo 1)
+out=$(R unlock $RUN); code=$?
+check "unlock, a pidfile without a boot ID: refused ($out)" \
+  $([ $code = 1 ] && [ "$out" = "refused: no boot ID to compare" ] && [ -d "$T/runner.lock" ] && echo 1)
+echo "$pid $start $BOOT" > "$PIDFILE"
 out=$(R stop-helper $OTHER); code=$?
 check "stop-helper by a run without the lock: refused, still running ($out)" $([ $code = 1 ] && alive $pid && echo 1)
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, its own helper: stopped, pidfile removed ($out)" $([ $code = 0 ] && ! alive $pid && [ ! -e "$PIDFILE" ] && echo 1)
 
-echo "$pid $start" > "$PIDFILE"
+echo "$pid $start $BOOT" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, its helper already gone: exit 0, pidfile removed ($out)" $([ $code = 0 ] && [ ! -e "$PIDFILE" ] && echo 1)
 
+# A live PID and start time recorded before a restart: another process now, never signalled.
+sleep 300 & other=$!
+echo "$other $(awk '{print $22}' /proc/$other/stat) $OTHER_BOOT" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, a PID and start time of another boot, no helper: not signalled, pidfile removed ($out)" \
+  $([ $code = 0 ] && alive $other && [ ! -e "$PIDFILE" ] && echo 1)
+kill $other; wait $other 2>/dev/null
+
 # Its PID and start time, but not yet the helper: start-helper between its pidfile and its exec.
 sleep 300 & other=$!
-echo "$other $(awk '{print $22}' /proc/$other/stat)" > "$PIDFILE"
+echo "$other $(awk '{print $22}' /proc/$other/stat) $BOOT" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, its PID before the exec: refused, not signalled, pidfile kept ($out)" \
   $([ $code = 1 ] && [ "$out" = "refused: the helper run $RUN started has not started yet" ] && alive $other &&
@@ -128,14 +149,15 @@ check "unlock, its PID before the exec: refused, lock kept ($out)" $([ $code = 1
 kill $other; wait $other 2>/dev/null
 
 bash -c "sleep 1; exec '$T/egresslab-helper'" & late=$!
-echo "$late $(awk '{print $22}' /proc/$late/stat)" > "$PIDFILE"
+echo "$late $(awk '{print $22}' /proc/$late/stat) $BOOT" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, its PID becomes the helper while it waits: stopped, pidfile removed ($out)" \
   $([ $code = 0 ] && [ "$out" = stopped ] && ! alive $late && [ ! -e "$PIDFILE" ] && echo 1)
-wait $late 2>/dev/null
+# Killed too, or a stop-helper that refused would leave this wait hanging instead of failing.
+kill -KILL $late 2>/dev/null; wait $late 2>/dev/null
 
 sleep 300 & other=$!
-echo "$other 1" > "$PIDFILE"
+echo "$other 1 $BOOT" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, the PID is another program: not signalled ($out)" $([ $code = 0 ] && alive $other && echo 1)
 kill $other; wait $other 2>/dev/null
@@ -145,17 +167,25 @@ python3 -c "import subprocess,time; p=subprocess.Popen(['$T/egresslab-helper']);
 parent=$!
 sleep 0.5; z=$(cat "$T/z.pid"); zstart=$(awk '{print $22}' /proc/$z/stat)
 kill -TERM $z; sleep 0.3
-echo "$z $zstart" > "$PIDFILE"
+echo "$z $zstart $BOOT" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, a zombie helper: not taken for a live one (exit $code, $out, state $(awk '{print $3}' /proc/$z/stat))" $([ $code != 1 ] || [ "$out" != "${out#refused}" ] && echo 1)
 s=$(R soak-sample)
 check "soak-sample, only a zombie: not an identity (${s##*,})" $([ "${s##*,}" != "$z:$zstart" ] && echo 1)
 kill $parent; wait $parent 2>/dev/null
 
-echo "999999 1" > "$PIDFILE"
+echo "999999 1 $BOOT" > "$PIDFILE"
 out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2>&1); code=$?
 check "start-helper a second time in one run: refused, pidfile kept ($out)" \
-  $([ $code = 1 ] && [ "$(cat "$PIDFILE")" = "999999 1" ] && ! pidof egresslab-helper >/dev/null && echo 1)
+  $([ $code = 1 ] && [ "$(cat "$PIDFILE")" = "999999 1 $BOOT" ] && ! pidof egresslab-helper >/dev/null && echo 1)
+sleep 300 & other=$!
+echo "$other $(awk '{print $22}' /proc/$other/stat) $OTHER_BOOT" > "$PIDFILE"
+out=$(R unlock $RUN); code=$?
+check "unlock, a live PID and start time recorded in another boot: unlocked ($out)" \
+  $([ $code = 0 ] && [ ! -e "$T/runner.lock" ] && echo 1)
+kill $other; wait $other 2>/dev/null
+R lock $RUN > /dev/null
+echo "999999 1 $BOOT" > "$PIDFILE"
 out=$(R unlock $RUN); code=$?
 check "unlock once its helper is gone: unlocked, lock removed ($out)" $([ $code = 0 ] && [ ! -e "$T/runner.lock" ] && echo 1)
 out=$(R unlock $RUN); code=$?

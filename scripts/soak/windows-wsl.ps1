@@ -65,14 +65,18 @@ $summary = [ordered]@{ started = (Get-Date).ToString('o'); hours = $Hours; fault
 $helper = $null; $serve = $null; $download = $null; $clock = $null; $endpointId = $null; $apiProc = $null; $curlrc = $null
 $exitReason = 'completed'
 
-# Before the try: a run refused the runtime's lock touches nothing.
+# Before the try: a run refused the runtime's lock or its precheck touches nothing, since the teardown
+# acts on whatever the profile has, which a refused precheck says is not this run's.
 $lock = Invoke-Root @('lock', $runId)
-if ($lock.code -ne 0) { throw "runner lock: $($lock.out)" }
+if ($lock.code -ne 0) { Write-Event "refused: runner lock: $($lock.out)"; throw "runner lock: $($lock.out)" }
+$check = Invoke-Root @('precheck', $runId)
+if ($check.code -ne 0) {
+    $unlock = Invoke-Root @('unlock', $runId)
+    Write-Event "refused: precheck: $($check.out); runner lock: $($unlock.code) $($unlock.out)"
+    throw "precheck: $($check.out)"
+}
 
 try {
-    $check = Invoke-Root @('precheck', $runId)
-    if ($check.code -ne 0) { throw "precheck: $($check.out)" }
-
     $uid = (wsl.exe -d $Distro -- id -u).Trim(); $gid = (wsl.exe -d $Distro -- id -g).Trim()
     $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -- bash `"$rootScript`" start-helper $runId $helperLog $uid $gid" -WindowStyle Hidden -PassThru
     if ((Invoke-Root @('wait-helper')).code -ne 0) { throw 'helper did not start' }
@@ -214,8 +218,15 @@ try {
     }
 
     if ($null -ne $helper) {
-        Write-Event "helper stop: $((Invoke-Root @('stop-helper', $runId)).code)"
-        $helper.WaitForExit(30000) | Out-Null
+        # Stopped only once the profile has no hold left, as macos-lima.sh does.
+        $after = Invoke-Lab @('list-reservations') -Local
+        $left = if ($after.ok -and $null -ne $after.json) { @($after.json.reservations | Where-Object { $_.owner.profile_id -eq $ProfileId }).Count } else { $null }
+        if ($left -eq 0) {
+            Write-Event "helper stop: $((Invoke-Root @('stop-helper', $runId)).code)"
+            $helper.WaitForExit(30000) | Out-Null
+        } else {
+            Write-Event "helper left running: $(if ($null -eq $left) { 'unknown' } else { $left }) holds remain; once checked, run wsl-root.sh stop-helper $runId, then unlock $runId"
+        }
     }
     # Refused while the helper still runs, which keeps the lock for a person to check.
     $unlock = Invoke-Root @('unlock', $runId)

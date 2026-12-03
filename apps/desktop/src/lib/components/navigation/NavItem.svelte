@@ -78,6 +78,10 @@
     box-shadow: inset 0 0 0 1px var(--color-border);
   }
 
+  .item:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
   .icon {
     display: inline-grid;
   }

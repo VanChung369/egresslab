@@ -10,7 +10,7 @@ requests (no answer) are allowed up to --max-failed in all, but never two rounds
 profile, and each profile needs a match. A round late by a whole interval on the monotonic clock, or a
 wall clock that ran a whole interval away from it (a host that slept, or a clock step), stops the run.
 After the last round it waits out the whole --hours, with the same samples and stop file, then checks
-the wall clock and the ownership once more; a run that ends sooner is no pass.
+its lateness, the wall clock and the ownership once more; a run that ends sooner is no pass.
 With --root-script it also samples the helper's memory, descriptors, threads and process identity, and
 the lab namespaces and underlay tables, every --sample-every seconds; with --endpoint-pid, both serving
 endpoints' memory, descriptors (handles on Windows), threads and start time too. A helper or endpoint
@@ -296,10 +296,13 @@ class Soak:
             self.check()
 
         # The rounds end an interval or more before the duration does; the run lasts all of it.
-        t = self.wait_until(start + a.hours * 3600, start)
+        end = start + a.hours * 3600
+        t = self.wait_until(end, start)
         drift = (self.wall() - wall_start) - (t - start)
         self.report.summary["max_wall_drift_seconds"] = max(self.report.summary["max_wall_drift_seconds"],
                                                             round(abs(drift), 3))
+        # A Windows host that slept moves both clocks, so only the lateness shows it, as in a round.
+        require(t - end < a.interval, f"The end came {t - end:.0f} s late")
         require(abs(drift) < a.interval,
                 f"At the end: the wall clock is {drift:.0f} s off the schedule (the host slept or its clock stepped)")
         self.check()

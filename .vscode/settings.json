@@ -4,6 +4,9 @@
 
   // Prettier config lives in apps/desktop; README/docs/design are excluded via the root .prettierignore.
   "prettier.requireConfig": true,
+  // The extension only learns the svelte plugin's languages if the first file opened is under
+  // apps/desktop; register *.svelte explicitly so format-on-save works regardless.
+  "prettier.documentSelectors": ["**/*.svelte"],
 
   "[javascript]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
   "[typescript]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },

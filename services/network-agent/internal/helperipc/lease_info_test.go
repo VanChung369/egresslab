@@ -81,6 +81,7 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 	intent := leaseInfoIntent(f.lab)
 	state := f.labs.tunnelStates.current()
 	lease := state.preparedLease
+	generation := lease.info.TunnelGeneration
 	calls := backend.calls
 
 	cancelled, cancel := context.WithCancel(ctx)
@@ -142,6 +143,12 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 		"lease of another namespace": {
 			setup: edit(func(_ *profileTunnelState, p *PreparedLeaseInfo) { p.Namespace = "egresslab-lab-ffffffffffffffff" }),
 			undo:  edit(func(_ *profileTunnelState, p *PreparedLeaseInfo) { p.Namespace = f.lab.Namespace }), code: CodeStateUncertain},
+		// What a CONNECT refuses is not reported as prepared.
+		"lease of another generation": {
+			setup: edit(func(_ *profileTunnelState, p *PreparedLeaseInfo) { p.TunnelGeneration = generation + "0" }),
+			undo:  edit(func(_ *profileTunnelState, p *PreparedLeaseInfo) { p.TunnelGeneration = generation }), code: CodeStateUncertain},
+		"contradicted generation": {setup: func() { state.candidateGenerationContradicted = true },
+			undo: func() { state.candidateGenerationContradicted = false }, code: CodeStateUncertain},
 		"malformed reservation": {setup: edit(func(_ *profileTunnelState, p *PreparedLeaseInfo) { p.ReservationID = "reservation_x" }),
 			undo: edit(func(_ *profileTunnelState, p *PreparedLeaseInfo) { p.ReservationID = testLeaseReservation }),
 			code: CodeStateUncertain},
@@ -194,7 +201,8 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 		}
 	}
 
-	if state.preparedLease != lease || backend.calls != calls || f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured {
+	if state.preparedLease != lease || backend.calls != calls || f.labs.labs.peek(f.lab.ProfileID).State != LabTunnelConfigured ||
+		!f.labs.safety.allowsAuthorization() {
 		t.Fatal("a refused lease read changed the helper")
 	}
 

@@ -216,7 +216,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
       - [x] Traffic window optimization tested: unit tests, and in the real runs the longest window wait fell from 7.6–10.4 s to under 3.9 s
       - [x] Cleanup ownership safety
       - [ ] Final performance validation: 24:8 and the 16:16 churn are not strict passes
-      - [ ] 24-hour continuous soak: started 2026-12-03 08:03 with the user's OK, `--max-failed 3` (the user's choice; a wrong address or transport, or one profile failing two rounds in a row, still ends it)
+      - [ ] 24-hour continuous soak: the run of 2026-12-03 (`--max-failed 3`, the user's choice) matched 640 of 640 over 10 h 39 min with no fault, then ended when a `git pull` changed its scripts under it; the user stopped there, so this is not a 24-hour pass
       - [ ] Release build and provenance
     - Real four and eight tunnels still need VPN configs that keep that many connections; fake tunnels do not count. macOS was not run in this batch.
     - **Checked on macOS and Lima afterwards (2026-12-03):** gofmt, `go vet` for three systems, `-race` for both modules on both, the soak tests and `check-wsl-root.sh` as root all passed. One mutation survived: `needsTrafficWindow` without `p.ctx.Err() == nil`. It is not equivalent, since `plane.cancel()` in the revocation path and the parent's cancel do not set `closing`; no test covers a canceled plane without `closing`.
@@ -328,6 +328,21 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
           - the older scripts log an unreadable sample and write six empty fields.
       - **Not confirmed: a kept runner lock on WSL.** `/run` is tmpfs. `dual-wsl-run.ps1` stops the helper even when it keeps the lock, so if WSL idles the distro out, the lock disappears before a person checks.
         - **Documented, with no code change.** `precheck` and the empty-journal check still refuse the next run while runtime state or a hold remains. Only state that the controller alone keeps (an endpoint) goes unchecked. A host-side marker would close that gap, but it needs testing on Windows.
+        - **Confirmed on Windows (2026-12-03), and changed:** WSL stopped the idle distribution within minutes (an uptime of 6.9 s on the next call), which also clears the namespaces and tables `precheck` looks for. The lock is now `/var/lib/egresslab/runner.lock` on disk, and its pidfile carries the boot ID, so a PID and start time from before a restart name nothing.
+  - **Review of `40ec337..829df47` on Windows (2026-12-03; `DEV-LINUX-VM.md`, "Review of the new code on Windows").** A separate agent reviewed it, since Codex was unavailable. Each finding was checked, and fixed:
+    - `LeaseInfo` reported a lease that every CONNECT refuses (another generation, or a contradicted one). It now makes the admission's read-only owner check.
+    - The runner lock on tmpfs, above.
+    - `windows-wsl.ps1` ran its profile-wide teardown after a refused `precheck`, and stopped its helper even with a hold left, so its `unlock` always went through. Now `precheck` comes before any teardown, also in `macos-lima.sh`, and the helper stops only once the profile has no hold.
+    - `Get-LastRecovery` threw in Windows PowerShell 5.1 for a missing `serve-X.err`.
+    - The soak's end did not see a Windows sleep.
+    - `test_linux` failed without the symlink privilege.
+    - Desktop: the focus ring disappeared in forced-colours mode and under `NavItem`'s `.active`; `brand-icons.mjs` started a `.cmd` without a shell; the macOS minimum is now 15.0 (the user's choice), so `Object.hasOwn` is safe.
+    - **Left open:**
+      - the i18n check misses `label=` props;
+      - desktop pagination when `next_offset` does not advance;
+      - unchecked timestamp format and ID uniqueness;
+      - `health.status` unread;
+      - no journal check at the start of `windows-wsl.ps1`.
   - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
   - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures. Against the controlled origin in Step 46D.7 (2026-12-03), the 16:16 churn got 626, all lost SYNs; the 8:8 churn's 640 does not stand in for it.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.

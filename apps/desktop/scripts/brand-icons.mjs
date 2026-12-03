@@ -7,8 +7,12 @@ const logo = 'src/lib/assets/brand/egresslab-logo.svg';
 const icons = 'src-tauri/icons';
 const output = mkdtempSync(join(tmpdir(), 'egresslab-icons-'));
 
+// The CLI's own entry point through node: Windows has no `yarn` executable, only yarn.cmd, which
+// execFileSync cannot start without a shell.
+const tauriCli = join('node_modules', '@tauri-apps', 'cli', 'tauri.js');
+
 function tauriIcon(...extra) {
-  execFileSync('yarn', ['-s', 'tauri', 'icon', logo, '--output', output, ...extra], {
+  execFileSync(process.execPath, [tauriCli, 'icon', logo, '--output', output, ...extra], {
     stdio: 'ignore'
   });
 }

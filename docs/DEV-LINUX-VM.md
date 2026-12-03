@@ -2226,6 +2226,63 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review of the new code on Windows (2026-12-03, `40ec337..829df47`)
+
+The 13 commits after `40ec337`: the lease check, the start gates, the `/runtime-config` IPC, `serve-socks`, the runner lock and the desktop rebuild. They were reviewed by a separate general-purpose agent, since Codex was unavailable. Each finding was checked here, then fixed:
+
+- **`LeaseInfo` could report a lease that every CONNECT refuses.**
+  - It checked that the tunnel held a prepared lease, but not the rest of a stream's admission: the candidate generation and its contradiction.
+  - It now runs the same read-only owner check (`preparedOwnerLocked`) and the contradiction flag, and answers `STATE_UNCERTAIN` otherwise. It does not call `refusePreparedOwnerLocked`, which changes state.
+  - `lease_info_test.go` adds a lease of another generation and a contradicted generation. A read must also leave authorization allowed.
+- **The runner lock vanished when WSL went idle.** `/run` is tmpfs, and WSL stops an idle distribution within minutes: the reviewer found an uptime of 6.9 s on its next call. So a lock kept after a failed cleanup went before anyone checked. The final review had called this "not confirmed"; on Windows it is.
+  - The lock is now `/var/lib/egresslab/runner.lock`, and its `helper.pid` holds `PID STARTTIME BOOT_ID`.
+  - `start-helper` refuses when the boot ID cannot be read.
+  - `stop-helper` refuses a pidfile with no boot ID. For a pidfile from another boot it signals nothing: it refuses while any helper runs, and otherwise removes the pidfile ("already stopped (started before a restart)").
+  - `unlock` refuses a pidfile with no boot ID, and takes a live PID and start time from another boot for gone.
+- **`windows-wsl.ps1` acted on state that was not its own.**
+  - A refused `precheck` (a helper already running, for one) ran the teardown, which releases and deletes by profile. `precheck` now runs before the `try`, as the lock does, and a refusal gives the lock back and touches nothing. `macos-lima.sh` now does the same, before its teardown trap.
+  - It stopped the helper whatever was left, so its `unlock` always went through. It now stops the helper only when the profile has no hold left, as `macos-lima.sh` does. Otherwise it logs "helper left running: N holds remain", and `unlock` refuses, which keeps the lock.
+  - Its teardown still goes by profile.
+- **`Get-LastRecovery` in `dual-wsl-run.ps1` threw when `serve-X.err` was missing.** In Windows PowerShell 5.1, `Select-String -Path` throws for a missing file whatever `-ErrorAction` says. A run failed closed, but `check-dual-wsl-run.ps1` stopped after 23 of its 47 checks. It now tests the path first and uses `-LiteralPath`.
+- **The soak's end missed a Windows sleep.** On Windows, Python's monotonic clock counts through sleep, so a host that slept moves both clocks and the drift check sees nothing. The end now also needs a lateness under one interval, as each round does ("The end came N s late").
+- **`test_linux`** failed on Windows for an account without the symlink privilege. It now skips.
+- **Desktop:**
+  - The focus ring was only a `box-shadow`, which forced-colours mode drops. `:focus-visible` now adds a 2 px transparent outline, which that mode draws in a system colour.
+  - In `NavItem`, the `.active` inset shadow replaced the focus ring. `.item:focus-visible` now comes after it.
+  - `brand-icons.mjs` ran the Tauri CLI's `.cmd`, which Node 20.12 and later will not start without a shell. It now runs `tauri.js` with `process.execPath`.
+  - `Object.hasOwn` needs Safari 15.4 (macOS 12.3), and Vite adds no polyfill. At the user's choice the bundle's `minimumSystemVersion` is now 15.0, up from 12.0, so `decode.ts` and the i18n module keep `Object.hasOwn`.
+
+**Left open:**
+- The i18n check does not see keys passed through `label=` props. None is missing today.
+- Desktop hardening:
+  - pagination when `next_offset` does not advance;
+  - the timestamp format is not checked;
+  - ID uniqueness is not checked;
+  - `health.status` is not read.
+- `windows-wsl.ps1` has no journal check at the start, unlike `dual-wsl-run.ps1`. Its lock now stays while a hold remains, so the next run is refused until a person unlocks it.
+
+**Tests (Windows and WSL):**
+- **Go:** `go vet` and `go test` in both modules on Windows; `go test -race` and `go vet` in both modules in WSL.
+- **Soak:** 182 Python tests on Windows (10 skipped there) and in WSL; `check-dual-wsl-run.ps1` 47 of 47; `check-wsl-root.sh` as root in WSL, 65 of 65.
+- **`windows-wsl.ps1`**, run with a stub `wsl-root.sh` and a fake `egresslab-controller-lab`:
+  - a refused `precheck` calls only `lock`, `precheck` and `unlock`, where the old script ran its whole teardown;
+  - a refused lock calls only `lock`;
+  - a hold left keeps the helper running;
+  - no hold of the profile (another profile's one does not count) stops it;
+  - an unreadable listing keeps it running.
+- **A real cycle in WSL, with no lab and no hold** (twice):
+  - `lock` and `precheck`, then `start-helper` with the installed helper.
+  - The pidfile had three fields; its boot ID and start time matched, and its PID was `/usr/local/bin/egresslab-helper`.
+  - `unlock` refused while the helper ran. Then `stop-helper`, `unlock`, and `precheck` and `leftovers` clean.
+  - `/var/lib/egresslab` was 755 and owned by root, as the vault's directory check needs. `lock` now creates it with that mode on a runtime that lacks it.
+- **Desktop:** `yarn run check` (0 errors, 46 keys in both languages), the build and the format check.
+- **Mutations, each caught:** 3 in `LeaseInfo`, 1 in the soak's end and 5 in the boot-bound lock.
+- **Not run:**
+  - `macos-lima.sh`, since there is no macOS here (`bash -n` only);
+  - a real soak with the new scripts;
+  - a macOS bundle with the new minimum;
+  - `cargo test` in `src-tauri`, since this Windows has no MSVC linker (no Visual Studio Build Tools).
+
 ### Desktop health probe: fewer probes (2026-12-03)
 
 On `7d0788b`, with the earlier uncommitted work. Frontend only (`src/lib/health/index.svelte.ts`).
@@ -2567,7 +2624,7 @@ An independent review of `40ec337..898f6bb` found five points, listed in `NEXT_M
 - **Several helpers in a sample.**
   - `sample` counts them, with no resources, and `soak-sample` reports `multiple`. The soak stops with "2 helpers running".
   - `macos-lima.sh` and `windows-wsl.ps1` log an unreadable sample and write six empty fields.
-- **A kept lock on WSL** may be cleared with `/run`. This is documented, with no code change: the next run is still refused while runtime state or a hold remains.
+- **A kept lock on WSL** may be cleared with `/run`. This is documented, with no code change: the next run is still refused while runtime state or a hold remains. Confirmed later on Windows, where WSL stops an idle distribution within minutes; the lock then moved to disk ("Review of the new code on Windows").
 - **Tests:**
   - **macOS:** gofmt, `go vet` for darwin, linux and windows, and `go test -race ./...` in both modules all passed. So did the 182 Python tests on Python 3.14; Python 3.9 is no longer installed here.
   - **Lima:** `go test -race ./...` passed in both modules. `check-wsl-root.sh`, run as root, passed every case, including the new ones:
@@ -2704,7 +2761,7 @@ The user's review of the 46D.6E–48 batch (at `40ec337`) found four problems. A
   - Cleanup failures are now recorded where they used to be only logged: a lab not deleted (anything but `ok` or `LAB_NOT_FOUND` after the tries), an endpoint not deleted, and `stop-helper` failing.
   - `pass` needs all three verdicts. After the `finally`, the script exits 1 without it. A refused start still throws, so it exits 1 too, with `cleanup_pass` null.
 - **The run's ownership had races (P2, `wsl-root.sh`, `dual-wsl-run.ps1`).**
-  - **Runner lock.** `wsl-root.sh lock RUN_ID` makes `/run/egresslab-runner.lock`, a directory with `mkdir`, so creation is atomic, and writes the run ID into it.
+  - **Runner lock.** `wsl-root.sh lock RUN_ID` makes `/run/egresslab-runner.lock`, a directory with `mkdir`, so creation is atomic, and writes the run ID into it. (Since moved to `/var/lib/egresslab/runner.lock`, with the boot ID in the pidfile; see "Review of the new code on Windows".)
     - A second run is refused, and the refusal names the holder.
     - Only `unlock RUN_ID` removes the lock, and only once the helper that run started has stopped.
     - `start-helper RUN_ID …` and `stop-helper RUN_ID` act only for the run that holds the lock.
@@ -2720,12 +2777,12 @@ The user's review of the 46D.6E–48 batch (at `40ec337`) found four problems. A
     - A refused lock means no cleanup and no unlock.
     - A refusal after the lock gives the lock back, since nothing was created.
     - The lock is released only after a clean teardown. Otherwise it stays, and `events.log` names the ID to unlock with once a person has checked the runtime.
-    - **On WSL, a kept lock may go before anyone checks.** The lock lives in `/run`, which a shutdown of the distribution clears (`wsl --shutdown`, or WSL stopping an idle distribution). The next run is still refused:
+    - **On WSL, a kept lock may go before anyone checks** (true until the lock moved to disk). The lock lives in `/run`, which a shutdown of the distribution clears (`wsl --shutdown`, or WSL stopping an idle distribution). The next run is still refused:
       - by `precheck`, while a lab namespace, an underlay table, the socket or `import.conf` remains;
       - by its empty-journal check, while any hold remains.
       - The start does not check state that only the controller keeps, such as an endpoint that was not deleted.
   - **A recovered hold is adopted only on the run's own evidence.** The earlier conditions stay: the profile's one hold, of the same helper epoch, with a lab namespace. Added: its ID must be the last one this run's own endpoint for the profile reported in `serve-X.err`, from the `serve-endpoint: recovery: route replaced: reservation ID, …` line. Any other hold of the profile is uncertain.
-  - **Updated for the new signatures:** `windows-wsl.ps1` and `macos-lima.sh`. They take the lock before anything else, so a refused lock touches nothing. They unlock at the end, which is refused while their helper still runs. Their teardown is otherwise unchanged.
+  - **Updated for the new signatures:** `windows-wsl.ps1` and `macos-lima.sh`. They take the lock before anything else, so a refused lock touches nothing. They unlock at the end, which is refused while their helper still runs. Their teardown is otherwise unchanged. (Later both also run `precheck` before any teardown can start, and `windows-wsl.ps1` keeps its helper while a hold remains; see "Review of the new code on Windows".)
 - **Samples and cleanup evidence (P2):**
   - **Fail closed.** `leftovers`, `sample`, `soak-sample` and `inventory` now fail with `unreadable: …` and exit 1 when `ip` or `nft` fails, and `pgrep` errors count as failures too: exit 2 or more, never 1, which means no process. Before, a failed `ip netns list` or `nft list tables` was counted as 0.
   - **`soak-sample`** has 8 fields: `sample`'s six, the underlay tables, then the helper's identity. `sample` keeps its six fields, which `windows-wsl.ps1` writes as a CSV row.
@@ -2790,7 +2847,7 @@ One batch, as the user's spec asked: the early monitor check for waiting request
   - The summary adds `owned_holds`, `owned_labs` and `uncertain`. `holds_after` counts the owned IDs still listed; `holds_after_all` every hold.
 - **`wsl-root.sh`:**
   - **`precheck` fails closed:** a helper, its socket or `import.conf`; an `ip netns list` or `nft list tables` that fails; a lab namespace or underlay table. It prints `precheck clean` otherwise.
-  - **`start-helper`** refuses while any helper runs and writes `PID STARTTIME` to `/run/egresslab-runner-helper.pid` before its `exec`, which keeps both.
+  - **`start-helper`** refuses while any helper runs and writes `PID STARTTIME` to `/run/egresslab-runner-helper.pid` before its `exec`, which keeps both. (Now `PID STARTTIME BOOT_ID` in the runner lock's `helper.pid`; see "Review of the new code on Windows".)
   - **`stop-helper`** signals only that PID, and only while it is alive, not a zombie, has the same start time (field 22 of `/proc/PID/stat`) and runs `/usr/local/bin/egresslab-helper`. A helper it did not start, a pidfile without a start time, or a PID now another program is refused, never signalled.
   - **`soak-sample`:** `sample`'s six fields and the helper's `PID:STARTTIME`.
 - **The load's own verdict.** `dual-tunnel-load.py`'s summary adds `planned_requests`, `completed_requests` and `validation_pass`, written true only after every final check. `verify-controlled-origin.py`'s workload passes only with `validation_pass` true and both counts matching the rows, so runs from before this step now fail it (the D1–D5 verdicts above were taken before the change).
@@ -2890,7 +2947,14 @@ One batch, as the user's spec asked: the early monitor check for waiting request
 - **Adoption:** the run took A's new hold as its own ("adopted after its recovery: new reservation and namespace"), so the teardown released it by its new ID.
 - **Teardown:** both holds released with their generations retired, both labs deleted at the first try, the endpoints deleted, the helper stopped by its PID and start time. `uncertain` empty, 0 holds of any kind, no namespace, table, process or socket left, the authority unchanged, the journal 62,121 → 67,145 bytes.
 - **Helper log:** 321 healthy checks, no soft renewal, `pin_confirmed` or clock step, and one fault: the injected one ("managed tunnel network configuration drifted"). 110 stream ends, all closed by both sides.
-- **The 24-hour soak** (`-SoakHours 24 -SoakMaxFailed 3`, 720 rounds) started 2026-12-03 08:03 with the user's OK; the allowance of 3 failed requests is the user's choice, for the address sources' own failures.
+- **The 24-hour soak** (`-SoakHours 24 -SoakMaxFailed 3`, 720 rounds) started 2026-12-03 08:03 with the user's OK; the allowance of 3 failed requests is the user's choice, for the address sources' own failures. **It ended after 10 h 39 min, at round 320, not on a fault of the runtime:**
+  - 320 of 320 rounds and 640 of 640 requests matched, none failed. The latest round started 0.63 s after its time, and the wall clock stayed within 0.008 s.
+  - 639 samples: one helper identity throughout, 2 lab namespaces, resident memory 12.0–13.7 MiB, 13–18 threads, 9–17 descriptors.
+  - **What ended it:** at 18:42 a `git pull` replaced `wsl-root.sh`, `dual-wsl-run.ps1` and `dual-tunnel-soak.py` under the running run, and the run calls `wsl-root.sh` afresh each time. The new `soak-sample` prints one more field (the underlay tables), so the running soak refused its next sample at 18:43:12 ("Unexpected resource sample") and stopped, as it does for any sample it cannot read.
+  - **Teardown:** both holds were released with their generations retired and both labs deleted. The new `stop-helper` needs a run ID and the runner lock, so it refused the running orchestrator's call and the helper stayed up (`helper stop: 2`, `socket=1`). It was then stopped with the `40ec337` script that had started it, which checks its PID, start time and executable. After that: no helper, namespace, table, socket or lock, precheck clean, the authority unchanged, the journal 67,145 → 70,495 bytes.
+  - **Helper log:** 3,349 healthy checks; no fault, soft renewal, `pin_confirmed` or clock step; 974 stream ends, 973 closed by both sides and 1 client gone.
+  - The user had asked to stop the soak there (the stop file came 29 s after it had already ended) and chose to record this result instead of a full run. The recovery check did not run.
+  - **So:** no 24-hour pass. Never update the checkout under a running orchestration; a long run should use a copy of the scripts.
 
 ### Connection rate and SYN loss on Windows and WSL2 (Step 46D.6D, 2026-12-02)
 
@@ -6656,7 +6720,7 @@ The orchestrator:
   - recoveries and request results;
   - the helper log counts: healthy checks, soft checks (and among them the pins confirmed after a cut handshake), clock steps, faults, authorization pauses and stream ends by reason;
 - writes `requests.csv`, `downloads.csv`, `clocksteps.log` and `events.log` as it goes;
-- at the end tears down: endpoint, hold, lab and helper, then writes `summary.json`.
+- at the end tears down: endpoint, hold, lab and helper, then writes `summary.json`. The helper is stopped only once the profile has no hold left; otherwise it keeps running, and so does the runner lock, for a person to check.
 
 On macOS with Lima, `scripts/soak/macos-lima.sh` does the same and uses `wsl-root.sh` as its root side. The profile's config must already be staged in the instance's vault. Start it detached:
 

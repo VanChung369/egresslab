@@ -131,16 +131,21 @@ EOF
 
 fail() { exit_reason="error: $*"; event "$exit_reason"; exit 1; }
 
-# Before the teardown trap: a run refused the runtime's lock touches nothing but its own copy.
+# Before the teardown trap: a run refused the runtime's lock or its precheck touches nothing but its
+# own copy, since the teardown acts on whatever the profile has, which a refused precheck says is not
+# this run's.
 if ! lock_out=$(root lock "$run_id"); then
   event "refused: runner lock: $lock_out"
   case $root_dir in /tmp/tmp.*) limactl shell --workdir / "$instance" rm -rf "$root_dir" < /dev/null ;; esac
   exit 1
 fi
+if ! out_check=$(root precheck "$run_id"); then
+  event "refused: precheck: $out_check; runner lock: $(root unlock "$run_id" 2>&1)"
+  case $root_dir in /tmp/tmp.*) limactl shell --workdir / "$instance" rm -rf "$root_dir" < /dev/null ;; esac
+  exit 1
+fi
 trap 'exit_reason=${exit_reason:-interrupted}; teardown' EXIT
 trap 'exit_reason="stopped by signal"; exit 1' INT TERM
-
-out_check=$(root precheck "$run_id") || fail "precheck: $out_check"
 
 uid=$(limactl shell --workdir / "$instance" id -u < /dev/null)
 gid=$(limactl shell --workdir / "$instance" id -g < /dev/null)

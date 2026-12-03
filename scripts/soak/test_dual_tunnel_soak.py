@@ -232,6 +232,11 @@ class SoakTest(unittest.TestCase):
             if elapsed == 300:
                 self.clock.wall_offset += 7200
 
+        # Windows: the monotonic clock goes on while the host sleeps, so the wall clock stays with it.
+        def windows_sleep(elapsed):
+            if elapsed == 300:
+                self.clock.t += 7200
+
         def authority(elapsed):
             if elapsed >= 300:
                 self.journal["authority"] = "b"
@@ -242,6 +247,7 @@ class SoakTest(unittest.TestCase):
 
         for hook, error, message in ((stop, module["Stopped"], "Stopped by"),
                                      (sleep, SmokeFailure, "At the end: the wall clock is 7200 s off the schedule"),
+                                     (windows_sleep, SmokeFailure, "The end came 7140 s late"),
                                      (authority, SmokeFailure, "Reservation authority changed"),
                                      (lab, SmokeFailure, "Underlay table count changed")):
             with self.subTest(message):
@@ -583,7 +589,10 @@ class EndpointTest(unittest.TestCase):
             (d / "fd").mkdir(parents=True)
             for n in range(5):
                 (d / "fd" / str(n)).write_text("")
-            os.symlink("/usr/local/bin/egresslab-controller-lab", d / "exe")
+            try:
+                os.symlink("/usr/local/bin/egresslab-controller-lab", d / "exe")
+            except OSError:
+                self.skipTest("this account cannot create symbolic links (Windows without the privilege)")
             (d / "status").write_text("Name:\tegresslab-contr\nVmRSS:\t   18000 kB\nThreads:\t9\n")
             (d / "stat").write_text("4242 (egresslab-contr) S 1 4242 4242 0 -1 4194560 " + " ".join(["0"] * 12) +
                                     " 51088234 0 0\n")

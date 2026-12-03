@@ -294,8 +294,9 @@ if ($null -ne $refusal) {
 
 # The reservation this run's own endpoint NAME last reported as its recovered route, or ''.
 function Get-LastRecovery([string]$name) {
-    $found = @(Select-String -Path (Join-Path $OutDir "serve-$name.err") -ErrorAction SilentlyContinue `
-        -Pattern 'serve-endpoint: recovery: route replaced: reservation ([^,\s]+),')
+    $err = Join-Path $OutDir "serve-$name.err"
+    if (-not (Test-Path -LiteralPath $err)) { return '' }
+    $found = @(Select-String -LiteralPath $err -Pattern 'serve-endpoint: recovery: route replaced: reservation ([^,\s]+),')
     if ($found.Count -eq 0) { return '' }
     return $found[-1].Matches[0].Groups[1].Value
 }

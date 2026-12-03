@@ -266,7 +266,9 @@ The helper exposes a fixed set of operations, never a command line:
 `PermitMultiProbeV2{profile_id, namespace, probe_ipv4, tunnel_generation}` (V1 bound to one tunnel),
 `MultiProbeTarget{profile_id, namespace}` (read-only),
 `LeaseInfo{profile_id, namespace}` (read-only: whether the tunnel holds a prepared lease, for which
-authority and reservation, and whether its health is fresh; no nonces or times),
+authority and reservation, and whether its health is fresh; no nonces or times; a prepared lease
+that a stream's admission would refuse, of another generation or a contradicted one, answers
+`STATE_UNCERTAIN`),
 `ReserveEgressCandidateV1{profile_id, namespace, probe_ipv4, tunnel_generation, evidence_nonce}`
 (consumes one verified V2 attempt),
 `PrepareEgressLeaseV1{…, reservation_nonce, runtime_id, authority_id, reservation_id, egress_ipv4}`
