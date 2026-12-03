@@ -9,6 +9,7 @@
   import Tag from '$lib/components/status/Tag.svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { getProfiles } from '$lib/api/services/profiles';
+  import { apiConfig } from '$lib/api/config';
   import { getRuntimeConfig } from '$lib/api/services/runtime-config';
   import { createRefreshGate } from '$lib/refresh';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
@@ -53,7 +54,7 @@
 
   onMount(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(true), 15_000);
+    const timer = window.setInterval(() => void refresh(true), apiConfig.refreshIntervalMs);
     return () => window.clearInterval(timer);
   });
 

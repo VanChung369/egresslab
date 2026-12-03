@@ -2226,6 +2226,60 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop health probe: fewer probes (2026-12-03)
+
+On `7d0788b`, with the earlier uncommitted work. Frontend only (`src/lib/health/index.svelte.ts`).
+
+- **Request.** The user asked whether the 10 s health polling had any effect, then asked for the two frontend-only reductions offered.
+- **What polling costs.** `/health` answers from memory, with no disk read and no log line, in a few hundred bytes; the supervisor runs requests one at a time. Three side effects of the supervisor were noted:
+  - each request starts the sidecar again if it stopped;
+  - when another controller holds the data directory, each request starts a sidecar that exits at once with status 3;
+  - a request that runs out of its 15 s, which counts the wait behind earlier requests, makes the supervisor kill the controller.
+- **Changes:**
+  - A tick sends no probe while the status is green and another request reached the controller since the last tick.
+  - No probe is sent while `document.hidden`, and becoming visible asks at once.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors, 46 keys), `yarn build` and `git diff --check` passed.
+  - **In the browser**, with the Tauri IPC stub (`document.hidden` overridden for the hidden case):
+    - Busy (Refresh every 3 s for 27 s): no health probes, and 22 other requests.
+    - Runtimes page idle for 21 s: no probes, because its own 15 s refresh reached the controller.
+    - Gallery idle for 22 s (no other requests): 2 probes.
+    - Hidden with the controller down for 21 s: no probes. The Runtimes refresh still ran and turned the status red.
+    - Shown again: one probe at once, green.
+    - The console had no errors.
+- **Not run:** a real minimized Tauri window. Whether WKWebView sets `document.hidden` there was not checked; if it does not, probes go on as before.
+
+### Desktop review fixes: health, modal, reply checks (2026-12-03)
+
+On `7d0788b`, with the theme, logo and semantic-HTML work (all uncommitted). Frontend only; the Rust supervisor was not changed, and nothing was run in Lima.
+
+- **Request.** The user pasted a review with three P2 findings, one P3 and a note on the gallery. The P2s are fixed. The P3 (menu placement at the window edge) and the gallery note are logged in `docs/NEXT_MILESTONES.md`, as the review itself deferred them.
+- **Controller status** (`src/lib/health/index.svelte.ts`, `src/lib/api/connection.ts`, `layouts/AppShell.svelte`):
+  - Before, health was read once at start, so the top bar could stay green after the controller died, or red after it recovered.
+  - Now health is shared state, asked every 10 s (`apiConfig.healthIntervalMs`). It also follows every request: a transport failure turns it red at once, and a reply while it is red asks for health at once.
+  - The supervisor emits no events, so the IPC state comes from request outcomes. The Runtimes view's 15 s refresh moved to `apiConfig.refreshIntervalMs`.
+- **Modal** (`overlays/Modal.svelte`, `overlays/layers.ts`, `feedback/Toaster.svelte`):
+  - The modal is still opened with `show()`, so the toasts stay above it and are still announced.
+  - While it is open, `inertOutside` sets `inert` on every sibling along the path to `body`, except the toasts' region (`staysActive`). On close it restores only what it set, before focus goes back.
+- **Reply checks** (`src/lib/api/decode.ts`, `schemas/`, `request.ts`, `pagination.ts`, `errors.ts`):
+  - `request` and `listAll` now require a decoder, and the `as T` cast is gone.
+  - The three replies the frontend uses (health, runtime config and a profile page) are decoded field by field, matching the Go structs.
+  - A mismatch is `INVALID_RESPONSE`, with the field path in `detail`. It has a new i18n key, so there are 46.
+  - `errorFromResponse` now reads the error body without a cast.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings, i18n 46 keys), `yarn build` and `git diff --check` passed.
+  - **Health and reply checks** were tested in the browser (Vite on 5199) with a stub of the Tauri IPC (`window.__TAURI_INTERNALS__.invoke`, `window.isTauri`) and made-up data:
+    - Controller down: the status read "DESKTOP_CONTROLLER_UNAVAILABLE". Over 11 s, health was asked twice, so there was no tight loop.
+    - Controller back, then Refresh clicked: the status turned green within 0.6 s, without waiting for the interval. The Runtimes table showed two rows, and the dates were `<time datetime>` (this was not run in the previous section).
+    - Down again, then Refresh: red at once. Back up with no click: green within one interval.
+    - A bad `trusted_at`: the Runtimes banner read "INVALID_RESPONSE · HTTP 200" with "$.runtimes[0].trusted_at: expected timestamp", and the page kept working. An unknown extra field was ignored. A bad `uptime_seconds` in health turned the status red with `INVALID_RESPONSE`.
+  - **Modal** (the gallery):
+    - With the modal open, the sidebar and the top bar were inert, and focusing a sidebar link left focus where it was. "Open modal" was inert, while the modal, its backdrop and the toast's dismiss button were not; that button could take focus.
+    - After Escape, no `[inert]` was left and focus was back on "Open modal".
+    - With the drawer and the modal open, the drawer was inert under the modal. Escape closed the modal, then the drawer, and no `[inert]` was left.
+    - The console had no errors.
+- **Not run:** the Tauri window (WebKit) and a real controller that dies and restarts under the app.
+
 ### Desktop components on semantic HTML (2026-12-03)
 
 On `7d0788b`, with the theme button and the new logo (both uncommitted). Frontend only; nothing was run in Lima.

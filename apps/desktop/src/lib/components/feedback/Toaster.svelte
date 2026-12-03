@@ -1,11 +1,12 @@
 <script lang="ts">
   import Icon from '$lib/components/icons/Icon.svelte';
   import { t } from '$lib/i18n/index.svelte';
+  import { staysActive } from '../overlays/layers';
   import { toneIcon } from '../tone';
   import { dismissToast, toasts } from './toasts.svelte';
 </script>
 
-<section class="toaster" aria-label={t('common.notifications')} aria-live="polite">
+<section class="toaster" aria-label={t('common.notifications')} aria-live="polite" {...staysActive}>
   <ol class="toasts">
     {#each toasts as toast (toast.id)}
       <li class="toast">

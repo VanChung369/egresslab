@@ -48,6 +48,12 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
     - which of the whole-screen parts to build, and when: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows and settings rows;
     - the tones for `RuntimeStatus`, `TunnelStatus` and `EndpointStatus`, once the live status routes exist.
   - [x] **Semantic HTML (2026-12-03).** The components use native elements (`dialog`, `progress`, `fieldset` and radios, `dl`, `aside` and lists, `time`). See "Elements" in `docs/ARCHITECTURE.md`. Checked in Chrome only; the Tauri window (WebKit) was not opened.
+  - [x] **Review fixes (2026-12-03).** The controller status in the top bar follows a shared health state that is asked every 10 s and follows every request's outcome. An open modal makes the rest of the page inert, except the toasts. Every reply is checked against a decoder before use (`INVALID_RESPONSE`). See "Frontend layout" and "Elements" in `docs/ARCHITECTURE.md`.
+  - **From the same review, left for later:**
+    - `Menu` places itself once, under its trigger, when it opens. It does not flip or shift when it would leave the window, and it does not follow a resize. To fix when real context menus are built.
+    - The gallery at `/dev/components` stays for UI work. Its route still ships in the production build and answers 404 there; it should be left out of the production bundle instead.
+    - The lease, reservation and operation routes need their decoders in `src/lib/api/schemas/` when the frontend starts using them.
+    - Restarting a dead controller happens only when the UI sends a request; health probes stop while the window is hidden. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar itself and report its exit as an event (needs the user's go-ahead, since it changes the Rust supervisor).
   - **Not done in Batch 1, for the user to decide:**
     - Moving the lab CLI's use cases into shared packages (`internal/labops`, `internal/desktop`). Nothing uses them until the operations exist, and the move touches the security-critical CLI code (about 8,100 lines with its tests). It waits for the user's go-ahead.
     - The operation manager. It is designed only: `POST /operations` answers 202 with an ID, `GET /operations/{id}` reports progress, and nothing is replayed after a controller restart.

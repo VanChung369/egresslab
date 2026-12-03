@@ -1,4 +1,6 @@
-export type RuntimeProvider = 'lima' | 'wsl' | 'native';
+export const runtimeProviders = ['lima', 'wsl', 'native'] as const;
+
+export type RuntimeProvider = (typeof runtimeProviders)[number];
 
 export type RuntimeStatus =
   | 'not_installed'

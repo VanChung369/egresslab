@@ -1,5 +1,5 @@
-import type { Health } from '$lib/types/health';
 import { endpoints } from '../endpoints';
 import { request } from '../request';
+import { decodeHealth } from '../schemas/health';
 
-export const getHealth = () => request<Health>(endpoints.health);
+export const getHealth = () => request(endpoints.health, decodeHealth);

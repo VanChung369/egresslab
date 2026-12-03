@@ -3,5 +3,7 @@ export const apiConfig = {
   httpRoot: (import.meta.env.VITE_EGRESSLAB_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, ''),
   httpPrefix: '/api/v1',
   httpTimeoutMs: 15_000,
-  pageSize: 200
+  pageSize: 200,
+  healthIntervalMs: 10_000,
+  refreshIntervalMs: 15_000
 } as const;

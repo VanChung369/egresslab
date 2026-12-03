@@ -27,6 +27,7 @@ export const en = {
   'errors.RUNTIME_STATE_UNAVAILABLE': 'The saved runtime configuration could not be read.',
   'errors.IPC_OPERATION_DENIED': 'This operation is not available in the desktop app.',
   'errors.IPC_REPLY_TOO_LARGE': 'The reply is too large for the desktop app.',
+  'errors.INVALID_RESPONSE': 'The controller sent a reply in an unexpected shape.',
   'errors.UNKNOWN_ERROR': 'Unexpected error.',
 
   'runtimes.title': 'Runtimes',

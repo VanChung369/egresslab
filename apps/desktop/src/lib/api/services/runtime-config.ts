@@ -1,5 +1,5 @@
-import type { RuntimeConfig } from '$lib/types/runtime-config';
 import { endpoints } from '../endpoints';
 import { request } from '../request';
+import { decodeRuntimeConfig } from '../schemas/runtime-config';
 
-export const getRuntimeConfig = () => request<RuntimeConfig>(endpoints.runtimeConfig);
+export const getRuntimeConfig = () => request(endpoints.runtimeConfig, decodeRuntimeConfig);

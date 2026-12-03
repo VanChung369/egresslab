@@ -46,3 +46,38 @@ export function trapFocus(event: KeyboardEvent, container: HTMLElement): void {
     first.focus();
   }
 }
+
+const staysActiveAttribute = 'data-stays-active';
+
+export const staysActive = { [staysActiveAttribute]: '' };
+
+function keepsActive(element: Element): boolean {
+  return (
+    element.hasAttribute(staysActiveAttribute) ||
+    !!element.querySelector(`[${staysActiveAttribute}]`)
+  );
+}
+
+export function inertOutside(element: Element): () => void {
+  const changed: HTMLElement[] = [];
+  for (
+    let node = element;
+    node.parentElement && node !== document.body;
+    node = node.parentElement
+  ) {
+    for (const sibling of node.parentElement.children) {
+      if (
+        sibling === node ||
+        !(sibling instanceof HTMLElement) ||
+        sibling.inert ||
+        keepsActive(sibling)
+      )
+        continue;
+      sibling.inert = true;
+      changed.push(sibling);
+    }
+  }
+  return () => {
+    for (const sibling of changed) sibling.inert = false;
+  };
+}

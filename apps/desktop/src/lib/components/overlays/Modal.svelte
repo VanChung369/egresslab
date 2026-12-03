@@ -3,7 +3,7 @@
   import Icon from '$lib/components/icons/Icon.svelte';
   import type { IconName } from '$lib/components/icons';
   import { toneIcon, type Tone } from '../tone';
-  import { focusableIn, pushLayer, trapFocus } from './layers';
+  import { focusableIn, inertOutside, pushLayer, trapFocus } from './layers';
 
   let {
     open = $bindable(false),
@@ -45,9 +45,11 @@
     const onKeydown = (event: KeyboardEvent) => trapFocus(event, panel);
     backdrop.addEventListener('click', onBackdropClick);
     panel.addEventListener('keydown', onKeydown);
+    const restoreOutside = inertOutside(backdrop);
     panel.show();
     (focusableIn(panel)[0] ?? panel).focus();
     return () => {
+      restoreOutside();
       releaseLayer();
       backdrop?.removeEventListener('click', onBackdropClick);
       panel.removeEventListener('keydown', onKeydown);

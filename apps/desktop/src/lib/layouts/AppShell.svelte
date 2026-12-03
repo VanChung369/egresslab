@@ -1,8 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
-  import { toApiError, type ApiError } from '$lib/api/errors';
-  import { getHealth } from '$lib/api/services/health';
-  import type { Health } from '$lib/types/health';
+  import { controllerHealth, startHealthMonitor } from '$lib/health/index.svelte';
   import Toaster from '$lib/components/feedback/Toaster.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
   import LanguageSwitcher from '$lib/components/navigation/LanguageSwitcher.svelte';
@@ -16,15 +14,9 @@
 
   let { children }: { children: Snippet } = $props();
 
-  let health = $state<Health | null>(null);
-  let error = $state<ApiError | null>(null);
+  const controller = controllerHealth();
 
-  onMount(() => {
-    getHealth().then(
-      (value) => (health = value),
-      (reason) => (error = toApiError(reason))
-    );
-  });
+  onMount(startHealthMonitor);
 </script>
 
 <div class="app">
@@ -39,16 +31,16 @@
       <Breadcrumbs items={[{ label: t('runtimes.title') }]} />
       {#snippet actions()}
         <p class="controller" role="status">
-          {#if health}
+          {#if controller.health}
             <StatusDot tone="success" />
             {t('app.controller', {
-              version: health.version,
-              platform: health.platform,
-              mode: health.mode
+              version: controller.health.version,
+              platform: controller.health.platform,
+              mode: controller.health.mode
             })}
-          {:else if error}
+          {:else if controller.error}
             <StatusDot tone="critical" />
-            {t('app.controllerUnavailable')} · {error.code}
+            {t('app.controllerUnavailable')} · {controller.error.code}
           {:else}
             <StatusDot tone="neutral" pulse />
             {t('app.connecting')}

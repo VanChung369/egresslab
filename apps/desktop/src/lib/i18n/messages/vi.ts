@@ -29,6 +29,7 @@ export const vi: Record<MessageKey, string> = {
   'errors.RUNTIME_STATE_UNAVAILABLE': 'Không đọc được cấu hình runtime đã lưu.',
   'errors.IPC_OPERATION_DENIED': 'Thao tác này không được phép trong ứng dụng.',
   'errors.IPC_REPLY_TOO_LARGE': 'Phản hồi vượt quá giới hạn của ứng dụng.',
+  'errors.INVALID_RESPONSE': 'Controller trả về dữ liệu sai cấu trúc.',
   'errors.UNKNOWN_ERROR': 'Lỗi không xác định.',
 
   'runtimes.title': 'Runtime',
