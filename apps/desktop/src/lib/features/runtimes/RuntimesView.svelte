@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import ErrorBanner from '$lib/components/ErrorBanner.svelte';
+  import Button from '$lib/components/buttons/Button.svelte';
+  import Card from '$lib/components/data/Card.svelte';
+  import Table from '$lib/components/data/Table.svelte';
+  import EmptyState from '$lib/components/feedback/EmptyState.svelte';
+  import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
+  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Tag from '$lib/components/status/Tag.svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { getProfiles, type RoutingProfile } from '$lib/api/profiles';
   import { getRuntimeConfig, type RuntimeConfig } from '$lib/api/runtime';
@@ -64,29 +70,32 @@
   }
 </script>
 
-<div class="page-header">
-  <div>
+<header class="page-header">
+  <div class="heading">
     <h1>{t('runtimes.title')}</h1>
-    <p>{t('runtimes.description')}</p>
+    <p class="text-secondary">{t('runtimes.description')}</p>
   </div>
-  <button type="button" onclick={() => void refresh()}>{t('common.refresh')}</button>
-</div>
+  <Button icon="refresh" onclick={() => void refresh()}>{t('common.refresh')}</Button>
+</header>
 
 {#if error}
   <ErrorBanner {error} title={t('runtimes.loadFailed')} />
 {/if}
 
 {#if loading}
-  <p class="text-muted">{t('runtimes.loading')}</p>
+  <Card>
+    <div class="loading" role="status" aria-label={t('runtimes.loading')}>
+      <Skeleton width="40%" />
+      <Skeleton />
+      <Skeleton width="70%" />
+    </div>
+  </Card>
 {:else if config}
-  <section>
-    <h2>
-      {t('runtimes.trusted.title')} <span class="text-muted">({config.runtimes.length})</span>
-    </h2>
+  <Card title={t('runtimes.trusted.title')} count={config.runtimes.length} flush>
     {#if config.runtimes.length === 0}
-      <p class="text-muted">{t('runtimes.trusted.empty')}</p>
+      <EmptyState icon="server" title={t('runtimes.trusted.empty')} />
     {:else}
-      <table>
+      <Table label={t('runtimes.trusted.title')}>
         <thead>
           <tr>
             <th>{t('runtimes.trusted.provider')}</th>
@@ -99,7 +108,7 @@
         <tbody>
           {#each config.runtimes as runtime (runtime.id)}
             <tr>
-              <td>{runtime.provider}</td>
+              <td><Tag>{runtime.provider}</Tag></td>
               <td class="text-code">{runtime.target ?? t('common.empty')}</td>
               <td class="text-code" title={runtime.id}>{short(runtime.id)}</td>
               <td class="text-code" title={runtime.public_key_sha256}
@@ -109,22 +118,21 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </Table>
     {/if}
-  </section>
+  </Card>
 
-  <section>
-    <h2>
-      {t('runtimes.bindings.title')} <span class="text-muted">({config.bindings.length})</span>
-    </h2>
-    <p class="text-muted">{t('runtimes.bindings.note')}</p>
-    {#if profileError}
-      <ErrorBanner error={profileError} title={t('runtimes.bindings.namesUnavailable')} />
-    {/if}
+  <Card title={t('runtimes.bindings.title')} count={config.bindings.length} flush>
+    <div class="card-note">
+      <p class="text-secondary">{t('runtimes.bindings.note')}</p>
+      {#if profileError}
+        <ErrorBanner error={profileError} title={t('runtimes.bindings.namesUnavailable')} />
+      {/if}
+    </div>
     {#if config.bindings.length === 0}
-      <p class="text-muted">{t('runtimes.bindings.empty')}</p>
+      <EmptyState icon="link" title={t('runtimes.bindings.empty')} />
     {:else}
-      <table>
+      <Table label={t('runtimes.bindings.title')}>
         <thead>
           <tr>
             <th>{t('runtimes.bindings.profile')}</th>
@@ -147,25 +155,38 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </Table>
     {/if}
-  </section>
+  </Card>
 {/if}
 
 <style>
   .page-header {
     display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-    margin-bottom: 20px;
+    gap: var(--space-lg);
   }
 
-  .page-header p {
-    max-width: 640px;
+  .heading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    max-width: 720px;
   }
 
-  section {
-    margin-bottom: 28px;
+  .loading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+  }
+
+  .card-note {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+    padding: var(--space-md) var(--space-lg);
+    border-bottom: 1px solid var(--color-border);
   }
 </style>

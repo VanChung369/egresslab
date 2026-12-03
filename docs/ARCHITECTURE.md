@@ -90,14 +90,15 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
   - `src/lib/types/runtime.ts` holds the separate runtime, tunnel and endpoint status types. They are for routes still to come.
   - `src/lib/i18n/` holds the translations; see "Text and languages" below.
   - `src/lib/styles/` holds the design tokens and base styles; see "Styles" below.
-  - The rest are `components/`, `layouts/` and `features/runtimes/`.
+  - `src/lib/assets/icons/` holds the icon files, and `src/lib/components/<group>/` the components; see "Components" below.
+  - The rest are `layouts/` and `features/runtimes/`.
 - **Text and languages (2026-12-03).** The UI has no hardcoded text. It uses a small in-house module with no new dependency.
   - `src/lib/i18n/messages/en.ts` is the source of truth. `messages/vi.ts` is typed `Record<MessageKey, string>`, so svelte-check fails on a missing key.
   - Components call `t(key, params)`. `{name}` placeholders are filled from `params`.
   - The locale is chosen in the header. It is saved in `localStorage` under `egresslab.locale`; with nothing saved, a `vi*` browser language picks Vietnamese and anything else English. The locale also sets `<html lang>` and the date format.
   - An error is shown from its `errors.<CODE>` key. For a code with no key, the banner shows the backend's message, and otherwise "Unexpected error". The code itself is always shown, untranslated.
   - `scripts/check-i18n.mjs` runs in `yarn run check`. It fails on a missing, empty or unknown key, on placeholders that differ from `en`, and on letters in markup text or in a literal `title`, `aria-label`, `placeholder` or `alt`. Only the brand name "EgressLab" is allowed.
-- **Styles (2026-12-03).** The values follow the Egress Design Language in `design/DesignSystem.html`. The names were made descriptive at the user's request, and the fonts were chosen per language. The root layout imports three files from `src/lib/styles/`, which replace the old `src/app.css`.
+- **Styles (2026-12-03).** The values follow the Egress Design Language in `design/DesignSystem.html`. The names were made descriptive at the user's request, and the fonts were chosen per language. The root layout imports four files from `src/lib/styles/`, which replace the old `src/app.css`.
   - **`fonts.css`** bundles two fonts from npm, both under SIL OFL, so nothing is fetched at run time. The Tauri CSP allows fonts only from the app itself.
     - Inter Variable (`@fontsource-variable/inter`) is used for English.
     - Be Vietnam Pro, weights 400 to 700 (`@fontsource/be-vietnam-pro`), is used for Vietnamese.
@@ -115,9 +116,35 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
     - `h1` to `h3` as the page, section and card titles;
     - monospace `code`, the focus ring, the scrollbar and reduced motion;
     - the type utility classes `.text-page-title`, `.text-label`, `.text-caption`, `.text-overline`, `.text-metric`, `.text-code`, `.text-muted`, `.text-secondary`, `.text-success`, `.text-critical`, `.text-truncate` and so on.
-  - **Not done yet:**
-    - Components such as buttons, tables, cards and badges are still to be built from the design, so tables and buttons now render with the browser's defaults.
-    - Nothing sets `data-theme`, so the app is always dark.
+  - **`motion.css`** holds the shared keyframes: `spin`, `pulse`, `fade-in`, `pop-in`, `rise-in`, `slide-in`, `shimmer` and `indeterminate`. Svelte scopes component styles, so keyframes used by several components live here.
+  - **Not done yet:** nothing sets `data-theme`, so the app is always dark.
+- **Components (2026-12-03).** Built from the components in `design/DesignSystem.html`, on the tokens above, with descriptive names.
+  - **Icons.** At the user's request each icon is its own file in `src/lib/assets/icons/`, the folder SvelteKit uses for assets that code imports. They are named in kebab-case: `layout-dashboard.svg`, `shield-check.svg`, `alert-triangle.svg`, `more-horizontal.svg` and so on. There are 66, from the design. The design's `tunnel` icon was the same drawing as `shieldOk`, so it became `shield-check`.
+    - Each file is a complete 24×24 SVG with `stroke="currentColor"`, so it also opens on its own.
+    - `src/lib/components/icons/index.ts` imports each file as text (`?raw`) and gives `IconName`. A misspelled name fails svelte-check, and a missing file fails the build. Adding an icon means adding its file and one import line.
+    - `components/icons/Icon.svelte` takes the file's `viewBox` and inner markup and draws them in its own `<svg>`, with the `size`, a stroke width that follows the size as in the design, and the accessibility attributes. Without a `label` it is `aria-hidden`. The markup is inserted with `{@html}`, which is safe only because the files come from the repository; never pass other text to it.
+  - **Groups** in `src/lib/components/`:
+    - `buttons/`: `Button` (secondary, primary, ghost and danger; four sizes; icon-only needs a `label`; `busy`) and `TextButton`.
+    - `inputs/`: `Field` (label, hint and error), `TextInput`, `Textarea`, `Select`, `SearchInput`, `Checkbox`, `Switch`, `SegmentedControl`, `Chip` and `OptionCard`.
+    - `status/`: `Badge`, `Tag`, `CountryFlag`, `Kbd`, `StatusDot` and `CopyButton`.
+    - `feedback/`: `Banner`, `ErrorBanner` (rebuilt on `Banner`), `Toaster` with `showToast()`, `EmptyState`, `Skeleton` and `ProgressBar`.
+    - `data/`: `Card`, `MetricTiles` and `MetricTile`, `KeyValueList`, `Table`, `SortButton`, `CellTitle`, `BulkActionBar`, `CodeBlock` and `Tabs`.
+    - `overlays/`: `Modal`, `Drawer`, `Menu` with `MenuItem`, `MenuSeparator` and `MenuLabel`, `Popover` and `Tooltip`.
+    - `navigation/`: `Sidebar`, `NavGroup`, `NavItem`, `TopBar`, `Breadcrumbs` and `HealthButton`.
+    - `patterns/`: `Lifecycle`, `StageStrip`, `StatusStrip`, `Guarantees` and `RoutePath`.
+    - `charts/`: `ShareBar`, `Sparkline` and `ChartLegend`, colored by series (download, upload).
+  - **Tone.** `tone.ts` defines one `Tone`: success, warning, critical, info, accent or neutral. Each tone has a default icon, so status never relies on color alone.
+  - **Behaviour:**
+    - A focused tab or clickable metric tile shows `--focus-ring-inset`, because the outer ring would be clipped there.
+    - Escape closes the top-most layer only (`overlays/layers.ts`). With a drawer and a modal open, the first Escape closes the modal and the second the drawer.
+    - `Modal` is `aria-modal`. It moves focus inside, keeps Tab inside and returns focus to the opener when it closes. `Drawer` is non-modal.
+    - `Menu` moves with the arrow keys, Home and End. It closes on Escape, Tab or a click outside, and focus returns to its trigger.
+    - `Tabs` is a `tablist` moved with the arrow keys, Home and End, with one tab in the Tab order.
+    - Toasts are announced politely. At most four show at once, and each closes after 5 s.
+    - Components take their text from the caller. Their own words (close, copy, copied, dismiss, notifications, loading, navigation) are i18n keys.
+  - **In use.** The app shell is `Sidebar`, `NavItem`, `TopBar`, `Breadcrumbs`, `StatusDot` and a compact `Select` for the language. The Runtimes view uses `Card`, `Table`, `Tag`, `Button`, `Skeleton`, `EmptyState` and `ErrorBanner`.
+  - **Gallery.** `src/routes/dev/components/` shows every component and icon with sample data from the design. Its `load()` answers 404 outside `yarn dev`, but its code is still in the production bundle. The sample text is English only and lives in `samples.ts`, so the i18n check passes. Deleting that folder removes the gallery.
+  - **Not built,** because they are whole screens rather than parts: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows, settings rows and the window chrome mock. Nothing yet maps `RuntimeStatus`, `TunnelStatus` or `EndpointStatus` to a tone; that waits for the live status routes.
 - **Not yet built:**
   - live runtime, tunnel, reservation, lease and listener status;
   - asynchronous operations: `POST /operations` answering 202 with an ID, then `GET /operations/{id}`, so no IPC request waits past 15 s;

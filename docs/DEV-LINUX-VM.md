@@ -2226,6 +2226,39 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop components and icons from the design system (2026-12-03)
+
+On `5dd18a8`. Frontend only: no Go, Rust or runtime change, so nothing was run in Lima. The design is under "Components" in `docs/ARCHITECTURE.md`.
+
+- **Source.** The component section and the icon set of `design/DesignSystem.html`. The user asked for the components and then for every icon as well.
+- **Changes:**
+  - `src/lib/assets/icons/` with the 66 icons, one SVG file each, under descriptive names. `src/lib/components/icons/index.ts` imports them, and `Icon.svelte` beside it draws them.
+  - The first version kept the path data in `src/lib/icons/icons.ts`. The user asked for SVG files, then for them to sit in a proper place rather than with the code, so `icons.ts` and the `src/lib/icons/` folder were deleted.
+  - 56 components in nine groups under `src/lib/components/`, plus `tone.ts`. The old `components/ErrorBanner.svelte` was deleted and rebuilt as `feedback/ErrorBanner.svelte`.
+  - `src/lib/styles/motion.css` for the shared keyframes.
+  - The app shell and the Runtimes view were rebuilt on the components.
+  - Nine i18n keys for the components' own words, so 43 keys in all.
+  - A gallery at `src/routes/dev/components/`, served by `yarn dev` only.
+- **Checks:**
+  - Prettier, `yarn run check` (svelte-check 0 errors and 0 warnings, i18n 43 keys), `yarn build` and `git diff --check` passed.
+  - The design's icon list has 67 names; `tunnel` and `shieldOk` are the same drawing, so 66 remain.
+  - No `url()` or `src` loads a `data:` or remote URL, so the Tauri CSP blocks nothing.
+  - After the move to SVG files, a misspelled icon name failed svelte-check with "Did you mean", then was reverted. In the browser every gallery icon had its path in the SVG namespace, the console had no errors, and a screenshot matched the earlier icons.
+  - The production build still contains the gallery's code, though its route answers 404.
+  - The outer focus ring was clipped on tabs and metric tiles, so they got `--focus-ring-inset`. This was checked by reading the CSS, not in the browser.
+- **Browser check,** with `yarn dev`, the HTTP controller on scratch data and a stubbed `invoke`:
+  - The gallery rendered every group and icon. The console showed only Vite's own messages.
+  - Menu: the arrow keys moved focus, and Escape closed it with focus back on the trigger.
+  - Modal: `aria-modal="true"`, focus started on Cancel, Tab stayed inside, and Escape closed it with focus back on the opener.
+  - With a drawer and a modal open, the first Escape closed only the modal and the second the drawer.
+  - Popover, tooltip and toasts worked; the toasts closed by themselves.
+  - Tabs first showed a vertical scrollbar. After the fix, the strip has no vertical overflow.
+  - The user saw the lifecycle line through the done steps' circles, whose tint is translucent. The line now runs only in the gap between circles, 6 px from each. Measured in the browser and confirmed by a screenshot.
+  - In Vietnamese with `data-theme="light"`, the components used the light set and Be Vietnam Pro.
+  - The Runtimes view rendered its tables through the new components; without the stub it showed the error banner.
+  - The saved locale key was removed afterwards.
+- **Not run:** the Tauri window.
+
 ### Desktop style base from the design system (2026-12-03)
 
 On `3ed90cb`. Frontend only: no Go, Rust or runtime change, so nothing was run in Lima. The design is under "Styles" in `docs/ARCHITECTURE.md`.

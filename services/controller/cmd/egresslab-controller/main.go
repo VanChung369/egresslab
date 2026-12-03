@@ -35,7 +35,6 @@ func main() {
 
 	storeLock, err := control.LockControllerStore(root)
 	if errors.Is(err, control.ErrControllerRunning) {
-		// The desktop supervisor reads this exit status to say why the controller stopped.
 		log.Print("Controller store unavailable: ", err)
 		os.Exit(control.ExitControllerRunning)
 	}

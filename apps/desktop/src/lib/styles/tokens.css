@@ -44,6 +44,7 @@
   --color-backdrop: rgba(4, 8, 14, 0.62);
   --shadow-floating: 0 1px 0 rgba(0, 0, 0, 0.25), 0 16px 40px rgba(0, 0, 0, 0.42);
   --focus-ring: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-accent);
+  --focus-ring-inset: inset 0 0 0 2px var(--color-accent);
 
   --type-page-title: 600 26px / 32px var(--font-sans);
   --type-section-title: 600 18px / 26px var(--font-sans);

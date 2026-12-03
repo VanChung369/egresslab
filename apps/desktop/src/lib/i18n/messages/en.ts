@@ -3,9 +3,19 @@ export const en = {
   'app.controller': 'Controller {version} · {platform} · {mode}',
   'app.controllerUnavailable': 'Controller unavailable',
   'app.language': 'Language',
+  'app.tagline': 'Routing & Proxy Studio',
 
   'common.refresh': 'Refresh',
   'common.empty': '—',
+  'common.close': 'Close',
+  'common.copy': 'Copy',
+  'common.copied': 'Copied',
+  'common.dismiss': 'Dismiss',
+  'common.notifications': 'Notifications',
+  'common.loading': 'Loading…',
+
+  'nav.main': 'Main navigation',
+  'nav.breadcrumbs': 'Breadcrumb',
 
   'errors.title': 'Request failed',
   'errors.DESKTOP_CONTROLLER_UNAVAILABLE': 'The desktop controller is not available.',

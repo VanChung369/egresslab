@@ -2,12 +2,21 @@
   import { onMount, type Snippet } from 'svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { getHealth, type Health } from '$lib/api/runtime';
+  import Toaster from '$lib/components/feedback/Toaster.svelte';
+  import Select from '$lib/components/inputs/Select.svelte';
+  import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
+  import NavItem from '$lib/components/navigation/NavItem.svelte';
+  import Sidebar from '$lib/components/navigation/Sidebar.svelte';
+  import TopBar from '$lib/components/navigation/TopBar.svelte';
+  import StatusDot from '$lib/components/status/StatusDot.svelte';
   import { locale, locales, setLocale, t, type Locale } from '$lib/i18n/index.svelte';
 
   let { children }: { children: Snippet } = $props();
 
   let health = $state<Health | null>(null);
   let error = $state<ApiError | null>(null);
+
+  const languageOptions = locales.map((option) => ({ value: option.code, label: option.name }));
 
   onMount(() => {
     getHealth().then(
@@ -17,87 +26,94 @@
   });
 </script>
 
-<div class="shell">
-  <header class="topbar">
-    <strong>EgressLab</strong>
-    <div class="status">
-      <span class="controller">
-        {#if health}
-          {t('app.controller', {
-            version: health.version,
-            platform: health.platform,
-            mode: health.mode
-          })}
-        {:else if error}
-          <span class="bad">{t('app.controllerUnavailable')} · {error.code}</span>
-        {:else}
-          {t('app.connecting')}
-        {/if}
-      </span>
-      <select
-        aria-label={t('app.language')}
-        value={locale()}
-        onchange={(event) => setLocale(event.currentTarget.value as Locale)}
-      >
-        {#each locales as option (option.code)}
-          <option value={option.code}>{option.name}</option>
-        {/each}
-      </select>
-    </div>
-  </header>
+<div class="app">
+  <Sidebar>
+    <NavItem icon="server" label={t('runtimes.title')} href="/" active />
+  </Sidebar>
 
-  <main>
-    {@render children()}
-  </main>
+  <div class="main">
+    <TopBar>
+      <Breadcrumbs items={[{ label: t('runtimes.title') }]} />
+      {#snippet actions()}
+        <span class="controller">
+          {#if health}
+            <StatusDot tone="success" />
+            {t('app.controller', {
+              version: health.version,
+              platform: health.platform,
+              mode: health.mode
+            })}
+          {:else if error}
+            <StatusDot tone="critical" />
+            {t('app.controllerUnavailable')} · {error.code}
+          {:else}
+            <StatusDot tone="neutral" pulse />
+            {t('app.connecting')}
+          {/if}
+        </span>
+        <Select
+          compact
+          aria-label={t('app.language')}
+          options={languageOptions}
+          value={locale()}
+          onchange={(event) => setLocale(event.currentTarget.value as Locale)}
+        />
+      {/snippet}
+    </TopBar>
+
+    <main class="content">
+      <div class="page">
+        {@render children()}
+      </div>
+    </main>
+  </div>
 </div>
 
+<Toaster />
+
 <style>
-  .shell {
-    min-height: 100vh;
+  .app {
+    display: flex;
+    height: 100vh;
+    min-height: 640px;
+    overflow: hidden;
+    background: var(--color-background);
+  }
+
+  .main {
+    position: relative;
     display: flex;
     flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
   }
 
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 12px 24px;
-    border-bottom: 1px solid var(--color-border);
-    background: var(--color-surface);
+  .content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
   }
 
-  .status {
+  .page {
     display: flex;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    gap: var(--space-lg);
+    max-width: 1680px;
+    padding: 24px 28px 48px;
   }
 
   .controller {
-    color: var(--color-text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-text-secondary);
     font-size: 12px;
   }
 
-  select {
-    font: inherit;
-    font-size: 12px;
-    color: var(--color-text);
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: 6px;
-    padding: 4px 6px;
-  }
-
-  .bad {
-    color: var(--color-critical);
-  }
-
-  main {
-    flex: 1;
-    padding: 24px;
-    max-width: 1200px;
-    width: 100%;
-    margin: 0 auto;
+  @media (max-width: 1240px) {
+    .page {
+      padding: 20px 20px 40px;
+    }
   }
 </style>

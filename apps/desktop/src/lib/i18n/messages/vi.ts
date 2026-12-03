@@ -5,9 +5,19 @@ export const vi: Record<MessageKey, string> = {
   'app.controller': 'Controller {version} · {platform} · {mode}',
   'app.controllerUnavailable': 'Không kết nối được controller',
   'app.language': 'Ngôn ngữ',
+  'app.tagline': 'Studio định tuyến và proxy',
 
   'common.refresh': 'Làm mới',
   'common.empty': '—',
+  'common.close': 'Đóng',
+  'common.copy': 'Sao chép',
+  'common.copied': 'Đã sao chép',
+  'common.dismiss': 'Đóng thông báo',
+  'common.notifications': 'Thông báo',
+  'common.loading': 'Đang tải…',
+
+  'nav.main': 'Điều hướng chính',
+  'nav.breadcrumbs': 'Đường dẫn',
 
   'errors.title': 'Yêu cầu thất bại',
   'errors.DESKTOP_CONTROLLER_UNAVAILABLE': 'Controller của ứng dụng không khả dụng.',
