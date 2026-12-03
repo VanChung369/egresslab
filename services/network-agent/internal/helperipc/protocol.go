@@ -68,6 +68,7 @@ type Response struct {
 	Candidate        *CandidateInfo        `json:"candidate,omitempty"`
 	PreparedLease    *PreparedLeaseInfo    `json:"prepared_lease,omitempty"`
 	RevokedLease     *RevokedLeaseInfo     `json:"revoked_lease,omitempty"`
+	Lease            *LeaseInfo            `json:"lease,omitempty"`
 }
 
 var ErrInvalidFrame = errors.New("invalid helper IPC frame")
@@ -254,6 +255,10 @@ func callRequest(ctx context.Context, socketPath string, req Request) (Response,
 
 	if !validRevokedLeaseResponse(req, resp) {
 		return Response{}, errors.New("invalid revoked lease response")
+	}
+
+	if !validLeaseInfoResponse(req, resp) {
+		return Response{}, errors.New("invalid lease response")
 	}
 
 	// The attempt must lie between writing this request and reading its answer.

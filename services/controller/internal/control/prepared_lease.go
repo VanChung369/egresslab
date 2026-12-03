@@ -108,3 +108,26 @@ func (p LabPreparedLeaseInfo) matchesReservation(authority ReservationAuthorityI
 		p.ObservedAt.Equal(hold.ObservedAt) &&
 		p.ExpiresAt.Equal(hold.CandidateExpiresAt)
 }
+
+// LabLeaseInfo is the helper's LeaseInfo: whether the lab's tunnel holds a prepared lease, and for
+// which reservation. Healthy is by the helper's clock when it answered. It authorizes nothing.
+type LabLeaseInfo struct {
+	ProfileID     string `json:"profile_id"`
+	Namespace     string `json:"namespace"`
+	Prepared      bool   `json:"prepared"`
+	AuthorityID   string `json:"authority_id"`
+	ReservationID string `json:"reservation_id"`
+	Healthy       bool   `json:"healthy"`
+}
+
+func (l LabLeaseInfo) Valid() bool {
+	if !ValidProfileID(l.ProfileID) || !ValidLabNamespace(l.Namespace) {
+		return false
+	}
+
+	if !l.Prepared {
+		return l.AuthorityID == "" && l.ReservationID == "" && !l.Healthy
+	}
+
+	return reservationAuthorityIDPattern.MatchString(l.AuthorityID) && ValidReservationID(l.ReservationID)
+}

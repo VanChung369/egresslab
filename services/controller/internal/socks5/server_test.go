@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -54,6 +55,7 @@ type harness struct {
 	dialed  atomic.Int32
 	target  atomic.Value
 	dialErr error
+	delay   time.Duration // before the dial answers
 	echo    string
 	done    chan error
 	cancel  context.CancelFunc
@@ -79,6 +81,7 @@ func serve(t *testing.T, h *harness) *net.TCPConn {
 	dial := func(ctx context.Context, destination netip.AddrPort) (Stream, error) {
 		h.dialed.Add(1)
 		h.target.Store(destination)
+		time.Sleep(h.delay)
 
 		if h.dialErr != nil {
 			return nil, h.dialErr
@@ -577,5 +580,57 @@ func TestSilentDestinationBothSidesOpen(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay outlived its client")
+	}
+}
+
+// A dial that outlasts the handshake deadline still gets its reply out, success or failure, on both
+// protocols.
+func TestReplyAfterASlowDial(t *testing.T) {
+	saved := handshakeTimeout
+	handshakeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { handshakeTimeout = saved })
+
+	destination := netip.MustParseAddrPort("93.184.216.34:443")
+
+	for _, httpConnect := range []bool{false, true} {
+		for _, dialErr := range []error{nil, errors.New("unreachable")} {
+			h := &harness{echo: echoServer(t), dialErr: dialErr, delay: 500 * time.Millisecond, httpConnect: httpConnect}
+			c := serve(t, h)
+
+			if httpConnect {
+				if _, err := io.WriteString(c, connectHead(destination.String(), basicAuth(testUser, testPass))); err != nil {
+					t.Fatal(err)
+				}
+
+				want := "HTTP/1.1 200 Connection established\r\n\r\n"
+				if dialErr != nil {
+					want = "HTTP/1.1 502 Bad Gateway\r\n"
+				}
+
+				if head := readHead(t, c); !strings.HasPrefix(head, want) {
+					t.Fatalf("http, dial error %v: answered %q", dialErr, head)
+				}
+			} else {
+				login(t, c, testUser, testPass)
+				expect(t, c, []byte{1, 0})
+
+				if _, err := c.Write(connectRequest(destination)); err != nil {
+					t.Fatal(err)
+				}
+
+				code := byte(0)
+				if dialErr != nil {
+					code = 1
+				}
+
+				expect(t, c, []byte{5, code})
+			}
+
+			_ = c.Close()
+
+			if err := <-h.done; (err == nil) != (dialErr == nil) {
+				t.Fatalf("http %v, dial error %v: served with %v", httpConnect, dialErr, err)
+			}
+		}
 	}
 }

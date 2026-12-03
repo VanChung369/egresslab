@@ -394,6 +394,27 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		resp.OK = true
 		resp.MultiProbeTarget = &target
 
+	case OpLeaseInfo:
+		if req.Capability != nil || !validLeaseInfoIntent(req.Intent) {
+			return refuse(CodeInvalidRequest, "invalid lease request")
+		}
+
+		if labs == nil {
+			return refuse(CodeOperationDisabled, "operation not enabled")
+		}
+
+		leaseCtx, cancel := context.WithTimeout(ctx, scanTimeout)
+		lease, err := labs.readLeaseInfo(leaseCtx, req.Intent)
+		cancel()
+
+		if err != nil {
+			code := labCode(err)
+			return refuse(code, labMessages[code])
+		}
+
+		resp.OK = true
+		resp.Lease = &lease
+
 	case OpAuthorizeCheck:
 		if v == nil || req.Intent == nil || req.Capability == nil {
 			return refuse(CodeOperationDisabled, "authorization unavailable")

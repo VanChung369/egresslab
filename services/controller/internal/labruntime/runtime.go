@@ -51,6 +51,7 @@ type HelperTransport interface {
 	VerifyLab(ctx context.Context, profileID, namespace string) (control.LabInfo, error)
 	DeleteLab(ctx context.Context, profileID, namespace string) (control.LabInfo, error)
 	StageInfo(ctx context.Context, profileID string) (control.LabStageInfo, error)
+	LeaseInfo(ctx context.Context, profileID, namespace string) (control.LabLeaseInfo, error)
 	ConnectTunnel(ctx context.Context, profileID, namespace, stageID string, capability control.LabCapability) (control.LabInfo, error)
 	Disconnect(ctx context.Context, profileID, namespace string) (control.LabInfo, error)
 	ProbeEgress(ctx context.Context, profileID, namespace string, capability control.LabCapability) (control.LabProbeInfo, error)

@@ -339,19 +339,19 @@ func TestDNSCacheForget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cache.Forget("example.com", netip.MustParseAddr("93.184.216.35"))
+	cache.Forget("example.com", netip.MustParseAddr("93.184.216.35"), nil)
 
 	if _, err := resolve(context.Background(), "example.com"); err != nil || queries.Load() != 1 {
 		t.Fatalf("another address dropped the answer: %d queries, %v", queries.Load(), err)
 	}
 
-	cache.Forget("Example.COM.", netip.MustParseAddr("93.184.216.34"))
+	cache.Forget("Example.COM.", netip.MustParseAddr("93.184.216.34"), nil)
 
 	if _, err := resolve(context.Background(), "example.com"); err != nil || queries.Load() != 2 {
 		t.Fatalf("a forgotten answer was served: %d queries, %v", queries.Load(), err)
 	}
 
-	(*DNSCache)(nil).Forget("example.com", netip.MustParseAddr("93.184.216.34"))
+	(*DNSCache)(nil).Forget("example.com", netip.MustParseAddr("93.184.216.34"), nil)
 }
 
 var errUnreachable = errors.New("destination unreachable")
@@ -366,7 +366,7 @@ func TestForgetUnreachable(t *testing.T) {
 		t.Helper()
 
 		dial := func(context.Context, netip.AddrPort) (Stream, error) { return nil, dialErr }
-		dial, resolve := ForgetUnreachable(dial, resolver(nil), cache, unreachable)
+		dial, resolve := ForgetUnreachable(dial, resolver(nil), cache, nil, unreachable)
 
 		ip, err := resolve(context.Background(), "example.com")
 		if err != nil {
@@ -395,7 +395,7 @@ func TestForgetUnreachable(t *testing.T) {
 
 	// A dial to another address, or without a lookup, leaves the answer.
 	dial := func(context.Context, netip.AddrPort) (Stream, error) { return nil, errUnreachable }
-	other, resolve := ForgetUnreachable(dial, resolver(nil), cache, unreachable)
+	other, resolve := ForgetUnreachable(dial, resolver(nil), cache, nil, unreachable)
 
 	if _, err := resolve(context.Background(), "example.com"); err != nil {
 		t.Fatal(err)
@@ -403,12 +403,44 @@ func TestForgetUnreachable(t *testing.T) {
 
 	_, _ = other(context.Background(), netip.MustParseAddrPort("93.184.216.35:443"))
 
-	direct, _ := ForgetUnreachable(dial, resolver(nil), cache, unreachable)
+	direct, _ := ForgetUnreachable(dial, resolver(nil), cache, nil, unreachable)
 	_, _ = direct(context.Background(), netip.MustParseAddrPort("93.184.216.34:443"))
 
 	if _, ok := cache.entries["example.com"]; !ok || queries.Load() != 3 {
 		t.Fatalf("the answer was dropped: %d queries", queries.Load())
 	}
+}
+
+// An unreachable address leaves the answer's other addresses: the next lookup takes the next one with
+// no new query. The last allowed address gone, the answer goes.
+func TestForgetOneAddress(t *testing.T) {
+	_, queries, cache, resolver := countingDoH(t, okAnswer(60, "93.184.216.34", "93.184.216.35", "93.184.216.36"), nil)
+	refused := netip.MustParseAddr("93.184.216.36")
+	accept := func(ip netip.Addr) bool { return ip != refused }
+	resolve := resolver(accept)
+
+	lookup := func(want string, wantQueries int32) {
+		t.Helper()
+
+		ip, err := resolve(context.Background(), "example.com")
+		if err != nil || ip.String() != want || queries.Load() != wantQueries {
+			t.Fatalf("got %v (%v) after %d queries, want %s after %d", ip, err, queries.Load(), want, wantQueries)
+		}
+	}
+
+	lookup("93.184.216.34", 1)
+
+	cache.Forget("example.com", netip.MustParseAddr("93.184.216.34"), accept)
+	lookup("93.184.216.35", 1)
+
+	// Only a refused address would be left: asked again.
+	cache.Forget("example.com", netip.MustParseAddr("93.184.216.35"), accept)
+
+	if _, ok := cache.entries["example.com"]; ok {
+		t.Fatal("an answer with no allowed address was kept")
+	}
+
+	lookup("93.184.216.34", 2)
 }
 
 func TestDNSCacheBounds(t *testing.T) {

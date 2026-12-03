@@ -483,6 +483,7 @@ func TestPreparedLeaseFieldsRefusedElsewhere(t *testing.T) {
 		"MultiProbeV2":  {v2, validMultiProbeIntent},
 		"Target":        {helperauth.Intent{Operation: OpMultiProbeTarget, ProfileID: profile, Namespace: namespace}, validMultiProbeTargetIntent},
 		"Candidate":     {candidate, validCandidateIntent},
+		"LeaseInfo":     {helperauth.Intent{Operation: OpLeaseInfo, ProfileID: profile, Namespace: namespace}, validLeaseInfoIntent},
 	}
 
 	fields := map[string]func(*helperauth.Intent){

@@ -104,6 +104,8 @@ func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, passwo
 	}
 
 	target, err := dial(ctx, netip.AddrPortFrom(ip, port))
+	replyAfterDial(client)
+
 	if err != nil {
 		_ = httpConnectReply(client, httpConnectFailure(err), "")
 		return err

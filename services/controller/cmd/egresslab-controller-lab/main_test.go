@@ -95,9 +95,16 @@ type fakeRuntime struct {
 	candidateCalls []control.LabCapability
 	candidateErr   error
 
-	lastCandidate *control.LabCandidateInfo
-	prepareCalls  []control.LabCapability
-	prepareErr    error
+	lastCandidate      *control.LabCandidateInfo
+	prepareCalls       []control.LabCapability
+	prepareErr         error
+	losePrepareReceipt bool
+
+	prepared   *control.LabPreparedLeaseInfo // the current tunnel's lease, as LeaseInfo reports it
+	leaseBusy  int                           // LeaseInfo calls answered LAB_BUSY first
+	leaseErr   error
+	leaseEdit  func(*control.LabLeaseInfo)
+	leaseCalls int
 
 	revocationRecords     map[string]*fakeRetirementRecord
 	revokeCalls           []control.LabCapability

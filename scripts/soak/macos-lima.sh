@@ -43,6 +43,7 @@ root() { limactl shell --workdir / "$instance" sudo bash "$root_script" "$@" < /
 caffeinate -dimsu -w $$ &
 
 stamp=$(date +%Y%m%d-%H%M%S)
+run_id=soak-$stamp-$$
 root_dir=$(limactl shell --workdir / "$instance" mktemp -d < /dev/null)
 root_script=$root_dir/wsl-root.sh
 helper_log=/root/egresslab-soak-$stamp.log
@@ -96,11 +97,13 @@ for l in json.load(open(sys.argv[1]))["labs"]:
 
   holds=$(ctl_local list-reservations 2>/dev/null | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["reservations"]))' 2>/dev/null)
   if [ -n "$helper_pid" ] && [ "$holds" = 0 ]; then
-    event "helper stop: $(root stop-helper > /dev/null 2>&1; echo $?)"
+    event "helper stop: $(root stop-helper "$run_id" > /dev/null 2>&1; echo $?)"
     wait "$helper_pid" 2>/dev/null
   elif [ -n "$helper_pid" ]; then
     event "helper left running: ${holds:-unknown} holds remain"
   fi
+  # Refused while the helper still runs, which keeps the lock for a person to check.
+  event "runner lock: $(root unlock "$run_id" 2>&1)"
 
   recoveries=$(grep -c 'route replaced' "$out/endpoint-err.log" 2>/dev/null)
   python3 -I - "$out/summary.json" "$started" "$(date +%Y-%m-%dT%H:%M:%S%z)" "$hours" "$fault_after" "$attempts" \
@@ -127,14 +130,21 @@ EOF
 }
 
 fail() { exit_reason="error: $*"; event "$exit_reason"; exit 1; }
+
+# Before the teardown trap: a run refused the runtime's lock touches nothing but its own copy.
+if ! lock_out=$(root lock "$run_id"); then
+  event "refused: runner lock: $lock_out"
+  case $root_dir in /tmp/tmp.*) limactl shell --workdir / "$instance" rm -rf "$root_dir" < /dev/null ;; esac
+  exit 1
+fi
 trap 'exit_reason=${exit_reason:-interrupted}; teardown' EXIT
 trap 'exit_reason="stopped by signal"; exit 1' INT TERM
 
-out_check=$(root precheck) || fail "precheck: $out_check"
+out_check=$(root precheck "$run_id") || fail "precheck: $out_check"
 
 uid=$(limactl shell --workdir / "$instance" id -u < /dev/null)
 gid=$(limactl shell --workdir / "$instance" id -g < /dev/null)
-limactl shell --workdir / "$instance" sudo bash "$root_script" start-helper "$helper_log" "$uid" "$gid" \
+limactl shell --workdir / "$instance" sudo bash "$root_script" start-helper "$run_id" "$helper_log" "$uid" "$gid" \
   > /dev/null 2>&1 < /dev/null &
 helper_pid=$!
 root wait-helper || fail "helper did not start"

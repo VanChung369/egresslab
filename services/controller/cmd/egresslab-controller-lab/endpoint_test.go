@@ -234,6 +234,12 @@ func (e *runningEndpoint) connect(t *testing.T) byte {
 func (e *endpointHarness) serve(t *testing.T) *runningEndpoint {
 	t.Helper()
 
+	return e.serveWith(t, func(s *session) error { return s.serveEndpoint(e.endpoint.ID, e.policy) })
+}
+
+func (e *endpointHarness) serveWith(t *testing.T, serve func(*session) error) *runningEndpoint {
+	t.Helper()
+
 	output, stdout := io.Pipe()
 	d := e.deps()
 	d.stdout = stdout
@@ -244,7 +250,7 @@ func (e *endpointHarness) serve(t *testing.T) *runningEndpoint {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- (&session{d: d, dataDir: e.dir, ctx: ctx}).serveEndpoint(e.endpoint.ID, e.policy)
+		done <- serve(&session{d: d, dataDir: e.dir, ctx: ctx})
 		_ = stdout.Close()
 	}()
 

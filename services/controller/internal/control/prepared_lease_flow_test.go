@@ -301,3 +301,41 @@ func TestPreparedLeaseFlowBudget(t *testing.T) {
 		t.Fatal("the late preparation lost the hold")
 	}
 }
+
+func TestLabLeaseInfoValid(t *testing.T) {
+	const (
+		authority   = "authority_0123456789abcdef0123456789abcdef"
+		reservation = "reservation_0123456789abcdef0123456789abcdef"
+	)
+
+	lab := LabLeaseInfo{ProfileID: "profile_0123456789abcdef", Namespace: "egresslab-lab-0123456789abcdef"}
+	prepared := lab
+	prepared.Prepared, prepared.AuthorityID, prepared.ReservationID = true, authority, reservation
+
+	unhealthy, healthy := prepared, prepared
+	healthy.Healthy = true
+
+	for _, valid := range []LabLeaseInfo{lab, unhealthy, healthy} {
+		if !valid.Valid() {
+			t.Errorf("valid lease refused: %+v", valid)
+		}
+	}
+
+	for name, edit := range map[string]func(*LabLeaseInfo){
+		"invalid profile":        func(l *LabLeaseInfo) { l.ProfileID = "profile_x" },
+		"invalid namespace":      func(l *LabLeaseInfo) { l.Namespace = "../default" },
+		"unprepared authority":   func(l *LabLeaseInfo) { *l = lab; l.AuthorityID = authority },
+		"unprepared reservation": func(l *LabLeaseInfo) { *l = lab; l.ReservationID = reservation },
+		"unprepared but healthy": func(l *LabLeaseInfo) { *l = lab; l.Healthy = true },
+		"invalid authority":      func(l *LabLeaseInfo) { l.AuthorityID = "authority_x" },
+		"invalid reservation":    func(l *LabLeaseInfo) { l.ReservationID = "reservation_x" },
+		"swapped IDs":            func(l *LabLeaseInfo) { l.AuthorityID, l.ReservationID = reservation, authority },
+	} {
+		bad := healthy
+		edit(&bad)
+
+		if bad.Valid() {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

@@ -7,8 +7,38 @@ set -u
 SOCK=/run/egresslab/helper.sock
 BINS="egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent"
 IMPORT=/var/lib/egresslab/vault/import.conf
+# One run at a time: lock RUN_ID makes this directory, and only unlock RUN_ID removes it. A run that
+# ended without unlocking keeps it until a person checks the runtime and unlocks with its ID.
+LOCK=/run/egresslab-runner.lock
 # The helper start-helper started, as "PID STARTTIME": stop-helper stops only that process.
-RUNNER_PID=/run/egresslab-runner-helper.pid
+RUNNER_PID=$LOCK/helper.pid
+RUN_ID='^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$'
+
+lock_holder() { cat "$LOCK/run" 2>/dev/null; }
+
+# Ends the script unless RUN_ID holds the lock.
+require_lock() {
+  [[ ${1:-} =~ $RUN_ID ]] || { echo "invalid RUN_ID" >&2; exit 2; }
+  [ "$(lock_holder)" = "$1" ] || { echo "refused: run $1 does not hold the runner lock"; exit 1; }
+}
+
+# Lines of the command's output that match PATTERN; fails, with no output, when the command fails.
+count_matching() {
+  local pattern=$1 out
+  shift
+  out=$("$@") || return 1
+  printf '%s\n' "$out" | grep -c -- "$pattern"
+  return 0
+}
+
+# Processes of USER; pgrep exits 1 for none and 2 or more for an error.
+count_processes() {
+  local out
+  out=$(pgrep -u "$1")
+  [ $? -le 1 ] || return 1
+  printf '%s' "$out" | grep -c .
+  return 0
+}
 
 # Field 22 of /proc/PID/stat, after the command name, which may hold spaces or parentheses.
 proc_start() {
@@ -30,25 +60,53 @@ helper_start() {
 }
 
 case "${1:-}" in
+lock)
+  # lock RUN_ID: refused while any run holds the lock.
+  run=${2:-}
+  [[ $run =~ $RUN_ID ]] || { echo "invalid RUN_ID" >&2; exit 2; }
+  if ! mkdir -m 0700 "$LOCK" 2>/dev/null; then
+    holder=$(lock_holder)
+    echo "refused: run ${holder:-unknown} holds the runner lock"
+    exit 1
+  fi
+  echo "$run" > "$LOCK/run" || { rmdir "$LOCK"; exit 1; }
+  echo "locked" ;;
+
+unlock)
+  # unlock RUN_ID: only the run that holds the lock, and only once the helper it started is gone.
+  [ -d "$LOCK" ] || { echo "no lock"; exit 0; }
+  run=${2:-}
+  require_lock "$run"
+  if [ -e "$RUNNER_PID" ]; then
+    read -r pid start < "$RUNNER_PID"
+    if [ -z "${start:-}" ]; then echo "refused: $RUNNER_PID has no start time"; exit 1; fi
+    if [ "$(helper_start "$pid")" = "$start" ]; then echo "refused: the helper run $run started still runs"; exit 1; fi
+  fi
+  rm -f "$RUNNER_PID" "$LOCK/run" && rmdir "$LOCK" || exit 1
+  echo "unlocked" ;;
+
 start-helper)
-  # start-helper LOG UID GID [SLOTS] [trace]: the helper with every flag the proxy needs, plus
+  # start-helper RUN_ID LOG UID GID [SLOTS] [trace]: the helper with every flag the proxy needs, plus
   # -experimental-tunnel-slots SLOTS (1, 2, 4 or 8) and -trace-proxy-dial; returns when it exits.
-  # exec keeps this shell's PID and start time, which go to RUNNER_PID first.
-  log=$2 uid=$3 gid=$4
+  # Only the run that holds the lock, and once per run. exec keeps this shell's PID and start time,
+  # which go to RUNNER_PID first.
+  require_lock "${2:-}"
+  log=$3 uid=$4 gid=$5
   if pidof egresslab-helper >/dev/null; then echo "refused: a helper is running" >&2; exit 1; fi
+  if [ -e "$RUNNER_PID" ]; then echo "refused: run $2 already started a helper" >&2; exit 1; fi
   extra=()
-  case "${5:-}" in
-    "") ;;
-    1|2|4|8) extra+=(-experimental-tunnel-slots "$5") ;;
-    *) echo "invalid SLOTS: $5" >&2; exit 2 ;;
-  esac
   case "${6:-}" in
     "") ;;
+    1|2|4|8) extra+=(-experimental-tunnel-slots "$6") ;;
+    *) echo "invalid SLOTS: $6" >&2; exit 2 ;;
+  esac
+  case "${7:-}" in
+    "") ;;
     trace) extra+=(-trace-proxy-dial) ;;
-    *) echo "expected trace, not: $6" >&2; exit 2 ;;
+    *) echo "expected trace, not: $7" >&2; exit 2 ;;
   esac
   start=$(proc_start $$) || exit 1
-  echo "$$ $start" > "$RUNNER_PID" || exit 1
+  (set -C; echo "$$ $start" > "$RUNNER_PID") 2>/dev/null || { echo "refused: run $2 already started a helper" >&2; exit 1; }
   exec /usr/local/bin/egresslab-helper -uid "$uid" -gid "$gid" \
     -auth-public-key-file /etc/egresslab/helper-auth.pub -enable-lab-lifecycle -enable-vault -enable-tunnel \
     -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
@@ -61,6 +119,7 @@ install)
   # BACKUP only appears complete (a failed copy stays in BACKUP.partial).
   src=${2:?SRC} backup=${3:?BACKUP}
   for b in $BINS; do [ -f "$src/$b" ] || { echo "missing $src/$b"; exit 1; }; done
+  # Without a RUN_ID, precheck also refuses while any run holds the lock.
   bash "$0" precheck || { echo "refused: leftovers"; exit 1; }
   if [ ! -d "$backup" ]; then
     [ -e "$backup.partial" ] && { echo "refused: $backup.partial exists"; exit 1; }
@@ -81,6 +140,7 @@ stage)
   # stage PROFILE_ID FILE: FILE (a WireGuard config) into the vault for PROFILE_ID, with no helper
   # running; the import copy is removed whatever happens.
   profile=$2 file=$3
+  if [ -d "$LOCK" ]; then echo "refused: run $(lock_holder) holds the runner lock"; exit 1; fi
   if pidof egresslab-helper >/dev/null; then echo "refused: helper running"; exit 1; fi
   if [ -e "$IMPORT" ]; then echo "refused: import.conf exists"; exit 1; fi
   install -o root -g root -m 0600 "$file" "$IMPORT" || exit 1
@@ -94,8 +154,10 @@ stage)
   if [ -e "$IMPORT" ]; then rm -f "$IMPORT"; echo "import.conf was left; removed"; fi ;;
 
 inventory)
-  echo "netns $(ip netns list | grep -c '^egresslab-lab-') tables $(nft list tables | grep -c egresslab)" \
-    "wg $(ip -o link show type wireguard | wc -l) helpers $(pidof egresslab-helper | wc -w)" \
+  netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
+  tables=$(count_matching egresslab nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
+  wg=$(count_matching . ip -o link show type wireguard) || { echo "unreadable: ip link"; exit 1; }
+  echo "netns $netns tables $tables wg $wg helpers $(pidof egresslab-helper | wc -w)" \
     "import $([ -e "$IMPORT" ] && echo yes || echo no)" ;;
 
 syncount-start)
@@ -139,7 +201,9 @@ wait-helper)
   exit 1 ;;
 
 stop-helper)
-  # Stops only the helper start-helper started; any other helper is refused, never signalled.
+  # stop-helper RUN_ID: stops only the helper start-helper started for the run that holds the lock;
+  # any other helper is refused, never signalled.
+  require_lock "${2:-}"
   if [ ! -e "$RUNNER_PID" ]; then
     if pidof egresslab-helper >/dev/null; then echo "refused: a helper this script did not start is running"; exit 1; fi
     echo "no helper"; exit 0
@@ -158,7 +222,12 @@ stop-helper)
   echo "still running after 30 s"; exit 1 ;;
 
 precheck)
-  # Refuses to start over anything left from an earlier run, or when it cannot tell.
+  # precheck [RUN_ID]: refuses to start over anything left from an earlier run, or when it cannot
+  # tell; and while the lock is held, unless by RUN_ID.
+  if [ -d "$LOCK" ] && { [ -z "${2:-}" ] || [ "$(lock_holder)" != "$2" ]; }; then
+    echo "refused: run $(lock_holder) holds the runner lock"
+    exit 1
+  fi
   if pidof egresslab-helper >/dev/null ||
      [ -e "$SOCK" ] ||
      [ -e "$IMPORT" ]; then
@@ -185,27 +254,39 @@ precheck)
   ;;
 
 leftovers)
-  echo "namespaces=$(ip netns list | grep -c '^egresslab-lab-') tables=$(nft list tables | grep -c egresslab_ul_) probe_processes=$(pgrep -u egresslab-probe | wc -l) proxy_processes=$(pgrep -u egresslab-proxy | wc -l) socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
+  # Fails, printing what it could not read, rather than count an unreadable list as none.
+  netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
+  tables=$(count_matching egresslab_ul_ nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
+  probes=$(count_processes egresslab-probe) || { echo "unreadable: pgrep egresslab-probe"; exit 1; }
+  proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
+  echo "namespaces=$netns tables=$tables probe_processes=$probes proxy_processes=$proxies socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
 
 sample)
-  # One CSV fragment: helper_alive,rss_kb,fds,threads,namespaces,proxy_processes
+  # One CSV fragment: helper_alive,rss_kb,fds,threads,namespaces,proxy_processes; fails rather than
+  # count an unreadable list as none.
+  netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
+  proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
   pid=$(pidof egresslab-helper)
   if [ -n "$pid" ]; then
-    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status"); threads=$(awk '/^Threads:/ {print $2}' "/proc/$pid/status")
-    fds=$(ls "/proc/$pid/fd" | wc -l)
-    echo "1,$rss,$fds,$threads,$(ip netns list | grep -c '^egresslab-lab-'),$(pgrep -u egresslab-proxy | wc -l)"
+    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+    threads=$(awk '/^Threads:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+    fds=$(ls "/proc/$pid/fd" 2>/dev/null | wc -l)
+    if [ -z "$rss" ] || [ -z "$threads" ]; then echo "unreadable: helper $pid"; exit 1; fi
+    echo "1,$rss,$fds,$threads,$netns,$proxies"
   else
-    echo "0,0,0,0,$(ip netns list | grep -c '^egresslab-lab-'),$(pgrep -u egresslab-proxy | wc -l)"
+    echo "0,0,0,0,$netns,$proxies"
   fi ;;
 
 soak-sample)
-  # sample's six fields, then the helper's PID:STARTTIME, "none" or "multiple" (dual-tunnel-soak.py).
-  s=$(bash "$0" sample) || exit 1
+  # sample's six fields, the underlay tables, then the helper's PID:STARTTIME, "none" or "multiple"
+  # (dual-tunnel-soak.py).
+  s=$(bash "$0" sample) || { echo "$s"; exit 1; }
+  tables=$(count_matching egresslab_ul_ nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
   pids=$(pidof egresslab-helper)
   case $pids in
-    "") echo "$s,none" ;;
-    *" "*) echo "$s,multiple" ;;
-    *) start=$(helper_start "$pids") && echo "$s,$pids:$start" || echo "$s,none" ;;
+    "") echo "$s,$tables,none" ;;
+    *" "*) echo "$s,$tables,multiple" ;;
+    *) start=$(helper_start "$pids") && echo "$s,$tables,$pids:$start" || echo "$s,$tables,none" ;;
   esac ;;
 
 logcounts)
@@ -252,6 +333,6 @@ while time.monotonic() < end:
 ' "$2" ;;
 
 *)
-  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|soak-sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory|syncount-start|syncount-stop|syncount-show" >&2
+  echo "usage: $0 lock|unlock|start-helper|wait-helper|stop-helper|precheck|leftovers|sample|soak-sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory|syncount-start|syncount-stop|syncount-show" >&2
   exit 2 ;;
 esac

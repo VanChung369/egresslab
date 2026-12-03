@@ -1,67 +1,116 @@
 #!/bin/bash
-# wsl-root.sh's precheck, start-helper, stop-helper and soak-sample against a copy whose helper is a
-# fake program (built with gcc) and whose files live in a temporary directory. Run as root in a
-# runtime with no helper running: bash check-wsl-root.sh. It prints ok or FAIL per case and
-# "failed: N", and exits 1 on a failure; it never touches the real helper, its socket or the vault.
+# wsl-root.sh's runner lock, precheck, start-helper, stop-helper, the samples and leftovers against a
+# copy whose helper is a fake program (built with gcc) and whose files live in a temporary directory.
+# Run as root in a runtime with no helper running: bash check-wsl-root.sh. It prints ok or FAIL per case
+# and "failed: N", and exits 1 on a failure; it never touches the real helper, its socket, the vault or
+# the runner lock.
 set -u
 src=$(cd "$(dirname "$0")" && pwd)/wsl-root.sh
 pidof egresslab-helper >/dev/null && { echo "a real helper runs; not testing"; exit 1; }
 T=$(mktemp -d /root/wslroot-check.XXXXXX)
 trap 'pkill -KILL -f "$T/egresslab-helper" 2>/dev/null; rm -rf "$T"' EXIT
 sed -e "s#/usr/local/bin/egresslab-helper#$T/egresslab-helper#g" \
-    -e "s#^RUNNER_PID=.*#RUNNER_PID=$T/runner.pid#" \
+    -e "s#^LOCK=.*#LOCK=$T/runner.lock#" \
     -e "s#^SOCK=.*#SOCK=$T/helper.sock#" \
     -e "s#^IMPORT=.*#IMPORT=$T/import.conf#" "$src" > "$T/wsl-root.sh"
-grep -q "$T/egresslab-helper" "$T/wsl-root.sh" || { echo "sed failed"; exit 1; }
-printf '#include <unistd.h>\nint main(void){for(;;)pause();}\n' > "$T/fake.c"
+for want in "$T/egresslab-helper" "^LOCK=$T/runner.lock\$" "^SOCK=$T/helper.sock\$" "^IMPORT=$T/import.conf\$" \
+    '^RUNNER_PID=\$LOCK/helper.pid$'; do
+  grep -q "$want" "$T/wsl-root.sh" || { echo "sed failed: $want"; exit 1; }
+done
+grep -q '/run/egresslab-runner' "$T/wsl-root.sh" && { echo "the real runner lock path left"; exit 1; }
+PIDFILE=$T/runner.lock/helper.pid
+RUN=run-one-20261203
+OTHER=run-two-20261203
+# A helper that runs until killed; asked to stage, it fails at once instead of staging.
+printf '#include <string.h>\n#include <unistd.h>\nint main(int c, char **v){if (c > 1 && !strcmp(v[1], "vault-stage")) return 3; for(;;)pause();}\n' > "$T/fake.c"
 gcc -o "$T/egresslab-helper" "$T/fake.c" || exit 1
 R() { bash "$T/wsl-root.sh" "$@"; }
 fail=0
-check() { if [ "$2" = 1 ]; then echo "ok    $1"; else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+check() { if [ "${2:-}" = 1 ]; then echo "ok    $1"; else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 alive() { kill -0 "$1" 2>/dev/null && [ "$(awk '{print $3}' /proc/$1/stat)" != Z ]; }
 
-out=$(R stop-helper); code=$?
+# The runner lock.
+out=$(R lock bad); code=$?
+check "lock, an invalid run ID: exit 2, no lock ($out)" $([ $code = 2 ] && [ ! -e "$T/runner.lock" ] && echo 1)
+out=$(R lock $RUN); code=$?
+check "lock: taken for the run ($out)" $([ $code = 0 ] && [ "$(cat "$T/runner.lock/run")" = $RUN ] && echo 1)
+out=$(R lock $OTHER); code=$?
+check "lock while another run holds it: refused, names the holder ($out)" \
+  $([ $code = 1 ] && [ "$out" = "refused: run $RUN holds the runner lock" ] && [ "$(cat "$T/runner.lock/run")" = $RUN ] && echo 1)
+out=$(R lock $RUN); code=$?
+check "lock again by the same run: refused ($out)" $([ $code = 1 ] && echo 1)
+out=$(R unlock $OTHER); code=$?
+check "unlock by another run: refused, lock kept ($out)" $([ $code = 1 ] && [ -d "$T/runner.lock" ] && echo 1)
+out=$(R precheck); code=$?
+check "precheck without a run ID under a lock: refused ($out)" $([ $code = 1 ] && echo 1)
+out=$(R precheck $OTHER); code=$?
+check "precheck by a run without the lock: refused ($out)" $([ $code = 1 ] && echo 1)
+out=$(R precheck $RUN); code=$?
+check "precheck by the run that holds the lock: clean ($out)" $([ $code = 0 ] && [ "$out" = "precheck clean" ] && echo 1)
+echo x > "$T/vpn.conf"
+out=$(R stage profile_0123456789abcdef "$T/vpn.conf"); code=$?
+check "stage under a lock: refused, no import.conf ($out)" \
+  $([ $code = 1 ] && [ "$out" = "refused: run $RUN holds the runner lock" ] && [ ! -e "$T/import.conf" ] && echo 1)
+
+out=$(R stop-helper $RUN); code=$?
 check "stop-helper, nothing running: exit 0 ($out)" $([ $code = 0 ] && echo 1)
+out=$(R stop-helper $OTHER); code=$?
+check "stop-helper by a run without the lock: refused ($out)" $([ $code = 1 ] && echo 1)
 
 "$T/egresslab-helper" & foreign=$!
 sleep 0.2
-out=$(R stop-helper); code=$?
+out=$(R stop-helper $RUN); code=$?
 check "stop-helper, a helper it did not start: refused, still running ($out)" $([ $code = 1 ] && alive $foreign && echo 1)
 # A start that does not refuse would run the fake helper; the timeout ends it.
-out=$(timeout 5 bash "$T/wsl-root.sh" start-helper "$T/log" 1000 1000 2>&1); code=$?
-check "start-helper while a helper runs: refused, no pidfile ($out)" $([ $code = 1 ] && [ ! -e "$T/runner.pid" ] && echo 1)
+out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2>&1); code=$?
+check "start-helper while a helper runs: refused, no pidfile ($out)" $([ $code = 1 ] && [ ! -e "$PIDFILE" ] && echo 1)
 kill -KILL $foreign; wait $foreign 2>/dev/null
 
-setsid bash "$T/wsl-root.sh" start-helper "$T/log" 1000 1000 2 trace < /dev/null > /dev/null 2>&1 &
+out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $OTHER "$T/log" 1000 1000 2>&1); code=$?
+check "start-helper by a run without the lock: refused, no helper, no pidfile ($out)" \
+  $([ $code = 1 ] && ! pidof egresslab-helper >/dev/null && [ ! -e "$PIDFILE" ] && echo 1)
+
+setsid bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2 trace < /dev/null > /dev/null 2>&1 &
 sleep 0.5
-read -r pid start < "$T/runner.pid"
+read -r pid start < "$PIDFILE"
 real_start=$(awk '{print $22}' /proc/$pid/stat)
-check "start-helper: pidfile names the helper's PID and start time" \
+check "start-helper: the pidfile in the lock names the helper's PID and start time" \
   $([ "$(readlink /proc/$pid/exe)" = "$T/egresslab-helper" ] && [ "$start" = "$real_start" ] && echo 1)
 s=$(R soak-sample)
-check "soak-sample: seven fields, identity PID:START ($(echo "$s" | cut -d, -f1,5-))" \
-  $([ "$(echo "$s" | awk -F, '{print NF}')" = 7 ] && [ "${s##*,}" = "$pid:$start" ] && [ "${s%%,*}" = 1 ] && echo 1)
+check "soak-sample: eight fields, tables, identity PID:START ($(echo "$s" | cut -d, -f1,5-))" \
+  $([ "$(echo "$s" | awk -F, '{print NF}')" = 8 ] && [ "${s##*,}" = "$pid:$start" ] && [ "${s%%,*}" = 1 ] &&
+    [[ $(echo "$s" | cut -d, -f7) =~ ^[0-9]+$ ]] && echo 1)
+out=$(R unlock $RUN); code=$?
+check "unlock while its helper runs: refused, lock kept ($out)" $([ $code = 1 ] && [ -d "$T/runner.lock" ] && alive $pid && echo 1)
 
-echo "$pid $((start + 1))" > "$T/runner.pid"
-out=$(R stop-helper); code=$?
+echo "$pid $((start + 1))" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
 check "stop-helper, wrong start time: refused, still running ($out)" $([ $code = 1 ] && alive $pid && echo 1)
 sleep 300 & other=$!
-echo "$other" > "$T/runner.pid"
-out=$(R stop-helper); code=$?
+echo "$other" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
 check "stop-helper, a pidfile without a start time: refused, nothing signalled ($out)" \
   $([ $code = 1 ] && alive $other && alive $pid && echo 1)
+out=$(R unlock $RUN); code=$?
+check "unlock, a pidfile without a start time: refused ($out)" $([ $code = 1 ] && [ -d "$T/runner.lock" ] && echo 1)
+echo "$pid" > "$PIDFILE"
+out=$(R unlock $RUN); code=$?
+check "unlock, its live helper's PID without a start time: refused ($out)" \
+  $([ $code = 1 ] && [ "$out" = "refused: $PIDFILE has no start time" ] && [ -d "$T/runner.lock" ] && echo 1)
 kill $other; wait $other 2>/dev/null
-echo "$pid $start" > "$T/runner.pid"
-out=$(R stop-helper); code=$?
-check "stop-helper, its own helper: stopped, pidfile removed ($out)" $([ $code = 0 ] && ! alive $pid && [ ! -e "$T/runner.pid" ] && echo 1)
+echo "$pid $start" > "$PIDFILE"
+out=$(R stop-helper $OTHER); code=$?
+check "stop-helper by a run without the lock: refused, still running ($out)" $([ $code = 1 ] && alive $pid && echo 1)
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, its own helper: stopped, pidfile removed ($out)" $([ $code = 0 ] && ! alive $pid && [ ! -e "$PIDFILE" ] && echo 1)
 
-echo "$pid $start" > "$T/runner.pid"
-out=$(R stop-helper); code=$?
-check "stop-helper, its helper already gone: exit 0, pidfile removed ($out)" $([ $code = 0 ] && [ ! -e "$T/runner.pid" ] && echo 1)
+echo "$pid $start" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, its helper already gone: exit 0, pidfile removed ($out)" $([ $code = 0 ] && [ ! -e "$PIDFILE" ] && echo 1)
 
 sleep 300 & other=$!
-echo "$other $(awk '{print $22}' /proc/$other/stat)" > "$T/runner.pid"
-out=$(R stop-helper); code=$?
+echo "$other $(awk '{print $22}' /proc/$other/stat)" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
 check "stop-helper, the PID is another program: not signalled ($out)" $([ $code = 0 ] && alive $other && echo 1)
 kill $other; wait $other 2>/dev/null
 
@@ -70,12 +119,26 @@ python3 -c "import subprocess,time; p=subprocess.Popen(['$T/egresslab-helper']);
 parent=$!
 sleep 0.5; z=$(cat "$T/z.pid"); zstart=$(awk '{print $22}' /proc/$z/stat)
 kill -TERM $z; sleep 0.3
-echo "$z $zstart" > "$T/runner.pid"
-out=$(R stop-helper); code=$?
+echo "$z $zstart" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
 check "stop-helper, a zombie helper: not taken for a live one (exit $code, $out, state $(awk '{print $3}' /proc/$z/stat))" $([ $code != 1 ] || [ "$out" != "${out#refused}" ] && echo 1)
 s=$(R soak-sample)
 check "soak-sample, only a zombie: not an identity (${s##*,})" $([ "${s##*,}" != "$z:$zstart" ] && echo 1)
 kill $parent; wait $parent 2>/dev/null
+
+echo "999999 1" > "$PIDFILE"
+out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2>&1); code=$?
+check "start-helper a second time in one run: refused, pidfile kept ($out)" \
+  $([ $code = 1 ] && [ "$(cat "$PIDFILE")" = "999999 1" ] && ! pidof egresslab-helper >/dev/null && echo 1)
+out=$(R unlock $RUN); code=$?
+check "unlock once its helper is gone: unlocked, lock removed ($out)" $([ $code = 0 ] && [ ! -e "$T/runner.lock" ] && echo 1)
+out=$(R unlock $RUN); code=$?
+check "unlock with no lock: exit 0 ($out)" $([ $code = 0 ] && [ "$out" = "no lock" ] && echo 1)
+out=$(R lock $OTHER); code=$?
+check "lock by another run once released: taken ($out)" $([ $code = 0 ] && echo 1)
+R unlock $OTHER > /dev/null
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper with no lock: refused ($out)" $([ $code = 1 ] && echo 1)
 
 out=$(R precheck); code=$?
 check "precheck, nothing left: clean ($out)" $([ $code = 0 ] && [ "$out" = "precheck clean" ] && echo 1)
@@ -84,19 +147,56 @@ out=$(R precheck); code=$?
 check "precheck, import.conf: refused ($out)" $([ $code = 1 ] && echo 1)
 rm -f "$T/import.conf"
 
+# Counts: an unreadable list fails, never counts as none.
+out=$(R leftovers); code=$?
+check "leftovers, nothing left: all zero ($out)" \
+  $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0" ] && echo 1)
+s=$(R soak-sample)
+check "soak-sample, no helper: eight fields, none ($s)" $([ "$(echo "$s" | awk -F, '{print NF}')" = 8 ] && [ "${s##*,}" = none ] && echo 1)
+
 mkdir "$T/stub"
 printf '#!/bin/sh\nexit 1\n' > "$T/stub/ip"; chmod +x "$T/stub/ip"
 out=$(PATH="$T/stub:$PATH" R precheck); code=$?
 check "precheck, ip netns fails: refused ($out)" $([ $code = 1 ] && [ "$out" != "precheck clean" ] && echo 1)
+for cmd in leftovers sample soak-sample inventory; do
+  out=$(PATH="$T/stub:$PATH" R $cmd); code=$?
+  check "$cmd, ip fails: exit 1, unreadable ($out)" $([ $code = 1 ] && [ "${out#unreadable: ip}" != "$out" ] && echo 1)
+done
 printf '#!/bin/sh\necho egresslab-lab-0123456789abcdef\n' > "$T/stub/ip"
 out=$(PATH="$T/stub:$PATH" R precheck); code=$?
 check "precheck, a lab namespace: refused ($out)" $([ $code = 1 ] && [ "$out" = "refused: existing lab namespace" ] && echo 1)
+out=$(PATH="$T/stub:$PATH" R leftovers); code=$?
+check "leftovers, a lab namespace: counted ($out)" $([ $code = 0 ] && [ "${out%% *}" = namespaces=1 ] && echo 1)
 rm "$T/stub/ip"
+
 printf '#!/bin/sh\nexit 1\n' > "$T/stub/nft"; chmod +x "$T/stub/nft"
 out=$(PATH="$T/stub:$PATH" R precheck); code=$?
 check "precheck, nft fails: refused ($out)" $([ $code = 1 ] && [ "$out" != "precheck clean" ] && echo 1)
+for cmd in leftovers soak-sample inventory; do
+  out=$(PATH="$T/stub:$PATH" R $cmd); code=$?
+  check "$cmd, nft fails: exit 1, unreadable ($out)" $([ $code = 1 ] && [ "$out" = "unreadable: nft list tables" ] && echo 1)
+done
+out=$(PATH="$T/stub:$PATH" R sample); code=$?
+check "sample, nft fails: not read, exit 0 ($out)" $([ $code = 0 ] && echo 1)
 printf '#!/bin/sh\necho table inet egresslab_ul_0123\n' > "$T/stub/nft"
 out=$(PATH="$T/stub:$PATH" R precheck); code=$?
 check "precheck, an underlay table: refused ($out)" $([ $code = 1 ] && [ "$out" = "refused: existing underlay table" ] && echo 1)
+s=$(PATH="$T/stub:$PATH" R soak-sample)
+check "soak-sample, one underlay table: counted ($s)" $([ "$(echo "$s" | cut -d, -f7)" = 1 ] && echo 1)
+out=$(PATH="$T/stub:$PATH" R leftovers)
+check "leftovers, one underlay table: counted ($out)" $([ "$(echo "$out" | cut -d' ' -f2)" = tables=1 ] && echo 1)
+rm "$T/stub/nft"
+
+printf '#!/bin/sh\nexit 2\n' > "$T/stub/pgrep"; chmod +x "$T/stub/pgrep"
+for cmd in leftovers sample; do
+  out=$(PATH="$T/stub:$PATH" R $cmd); code=$?
+  check "$cmd, pgrep fails: exit 1, unreadable ($out)" $([ $code = 1 ] && [ "${out#unreadable: pgrep}" != "$out" ] && echo 1)
+done
+printf '#!/bin/sh\nexit 1\n' > "$T/stub/pgrep"
+out=$(PATH="$T/stub:$PATH" R leftovers); code=$?
+check "leftovers, pgrep finds none: zero ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0" ] && echo 1)
+printf '#!/bin/sh\necho 101\necho 102\n' > "$T/stub/pgrep"
+out=$(PATH="$T/stub:$PATH" R leftovers); code=$?
+check "leftovers, two worker processes each: counted ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=2 proxy_processes=2 socket=0" ] && echo 1)
 echo "failed: $fail"
 [ "$fail" = 0 ]

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
@@ -187,6 +188,11 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 		return err
 	}
 
+	if err := s.requirePreparedLease(plan.ProfileID, plan.Namespace, plan.ReservationID, authority.Info().ID,
+		policy.enabled); err != nil {
+		return err
+	}
+
 	live, err := s.endpointLive(endpointID, plan, authority)
 	if err != nil {
 		return err
@@ -310,6 +316,66 @@ func (s *session) requirePreparingHelper(ctx context.Context, plan endpointPlan)
 	}
 
 	return nil
+}
+
+// requirePreparedLease requires the helper to hold the prepared lease of the hold before a port is
+// bound: without it, the helper refuses every CONNECT. Only a busy answer is read again, for up to
+// recoveryBusyWait. With recovering, a faulted lab passes: the supervisor's first reading replaces it.
+func (s *session) requirePreparedLease(profileID, namespace, reservationID, authorityID string, recovering bool) error {
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var deadline time.Time
+
+	for {
+		readCtx, cancel := context.WithTimeout(ctx, proxySetupTimeout)
+		lease, err := s.provider.Transport().LeaseInfo(readCtx, profileID, namespace)
+		cancel()
+
+		code := labruntime.ErrorCode(err)
+
+		switch {
+		case err == nil:
+			if lease.Prepared && lease.ProfileID == profileID && lease.Namespace == namespace &&
+				lease.ReservationID == reservationID && lease.AuthorityID == authorityID {
+				return nil
+			}
+
+			return labruntime.Errorf(codeLeasePreparationUnconfirmed, "the helper holds no prepared lease for reservation "+
+				reservationID+"; release it and reserve again")
+
+		case code == labruntime.CodeLabFaulted && recovering:
+			return nil
+
+		// An earlier helperctl answers with its usage, an earlier helper as to any unknown operation.
+		case code == labruntime.CodeInvalidRequest || code == labruntime.CodeOperationDisabled:
+			return labruntime.Errorf(labruntime.CodeOperationDisabled,
+				"the runtime's helper does not report leases; install the runtime from this build ("+err.Error()+")")
+
+		case code != labruntime.CodeLabBusy:
+			return err
+		}
+
+		if deadline.IsZero() {
+			deadline = time.Now().Add(recoveryBusyWait)
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+
+		timer := time.NewTimer(min(recoveryBusyGap, remaining))
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // endpointLive is one immutable route of a served endpoint: the plan, its hold and what a CONNECT

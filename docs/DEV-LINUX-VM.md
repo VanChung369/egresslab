@@ -2226,6 +2226,162 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review fixes in the controller (2026-12-03)
+
+The second review of the services, at `40ec337`. Five findings are fixed. The user decided to leave two as they are (see `NEXT_MILESTONES.md`). Nothing in `apps/` changed.
+
+- **`serve-socks` and a deleted profile.**
+  - `serve-socks` now reads the hold's profile at start and again for every CONNECT, after the mint and before the capability is sent, as `serve-endpoint` reads its endpoint.
+  - With the profile deleted, the next CONNECT gets SOCKS `0x02` and nothing reaches the helper. A restart refuses with "profile not found".
+  - Test: `TestServeSocksRefusesADeletedProfile`.
+- **A release whose record was appended.**
+  - `release-egress` returns the appended record even if its deadline ends right after the append.
+  - Before, it answered `STATE_UNCERTAIN`: the hold was released, but the recovery stopped and left the lab.
+  - Test: `TestReservationReleaseDeadlineAfterAppend`, with a context whose deadline ends after the append.
+- **The reply after a slow dial.**
+  - The SOCKS5 and HTTP CONNECT reply now gets a fresh `handshakeTimeout` after the dial.
+  - Before, a dial slower than the client's 60 s opened the stream, then failed to send the success reply. The transport waits up to 70 s for the helper.
+  - Test: `TestReplyAfterASlowDial`, for both protocols, with a 300 ms timeout and a 500 ms dial.
+- **The DNS cache and an unreachable address.**
+  - `ForgetUnreachable` drops only the address the helper reports as unreachable (`RUNTIME_UNAVAILABLE` from the helper), not the whole answer.
+  - The next lookup takes the next address the mint allows; there is no retry inside a CONNECT.
+  - With no allowed address left, the answer goes.
+  - Test: `TestForgetOneAddress`.
+- **The lease check before the port is bound (`LeaseInfo`).**
+  - **The problem:** a hold whose helper-side preparation failed after the durable commit still started `serve-endpoint` and `serve-socks`. The port opened, and every CONNECT was refused.
+  - **The new helper call:**
+    - `LeaseInfo`, a read-only IPC call (`egresslab-helperctl lease-info PROFILE_ID NAMESPACE`). It sends no capability, and its intent names only the profile and namespace.
+    - It answers whether the lab's tunnel holds a prepared lease, for which authority and reservation, and whether the monitor's health is fresh.
+    - The answer carries no nonces and no times.
+    - It reads under the profile's metadata guard and changes nothing. A busy profile gives `LAB_BUSY`, and a sealed lab answers `prepared: false`.
+  - **When `serve-endpoint` and `serve-socks` start,** after the helper identity check and before the bind:
+
+    | Helper answer | Start |
+    |---|---|
+    | Prepared, for the same profile, namespace, reservation and authority | Starts. Health is reported, not required. |
+    | Not prepared, or another reservation or authority | `EGRESS_PREPARATION_UNCONFIRMED`: release the hold and reserve again |
+    | `LAB_BUSY` | Asked again for up to 45 s |
+    | `LAB_FAULTED` | Starts only `serve-endpoint -recover`, whose supervisor replaces the route; otherwise refused |
+    | A runtime from an earlier build (`INVALID_REQUEST` from its helperctl, `OPERATION_DISABLED` from its helper) | `OPERATION_DISABLED`: "install the runtime from this build" |
+    | Any other refusal | Passed through unchanged |
+
+  - If only the receipt was lost and the helper did prepare the lease, the endpoint starts.
+  - **Every runtime must be reinstalled from this build;** until then both commands refuse. This applies to the user's WSL too.
+  - **Tests:**
+    - `lease_info_test.go` covers the read and its refusals, and checks that a read changes nothing.
+    - `lease_info_linux_test.go` covers the IPC dispatch.
+    - `TestLeaseInfoTransport` covers both kinds of earlier runtime.
+    - `lease_check_test.go` covers every row of the table, for `serve-endpoint` and `serve-socks`.
+    - The fake runtime answers `LeaseInfo` from its own last preparation.
+- **Tests run:**
+  - **macOS:** gofmt, `go vet` for darwin, linux and windows, and `go test -race ./...`, in both modules. The Linux-only tests compiled.
+  - **Lima VM:** `go test -race ./...` in both modules.
+- **A real run in Lima (11:15 to 11:25):**
+  - **Install:** the runtime was built into `build/runtime/40ec337-lease` (helper `4857087d`) and installed with no hold and no helper running. The way back is `build/runtime/40ec337`.
+  - **Setup:** under the runner lock, a helper with two slots. P3 and P4 were prepared.
+  - **`lease-info` before the endpoints:** for both profiles it answered `prepared` and `healthy`, with the reservation and authority that `reserve-egress` returned.
+  - **The endpoints:** both passed the start check and bound 1082 and 1083, with nothing on stderr.
+  - **The soak:** 0.1 h passed 3 of 3 rounds, with 6 of 6 requests matched. `elapsed_seconds` was 360.271.
+  - **Teardown:**
+    - both releases retired their generation;
+    - `lease-info` then answered `prepared: false` for both labs;
+    - both labs were deleted;
+    - `stop-helper`, `unlock` and `precheck` were clean, with 0 holds and 0 namespaces left.
+  - **Not run here:** the refusal of a hold whose preparation failed, which only the tests cover.
+- **Mutation testing:**
+  - For each of the first four fixes, its test fails with the fix removed.
+  - For `LeaseInfo`, 78 of 79 compiling mutants failed a test: 72 on macOS, and 6 in the VM. Five of those are in the Linux dispatch; the sixth only a Linux test reaches.
+  - The survivor is equivalent: it drops a check in `decodeFailure` that the "lease" key check already covers.
+
+### Cleanup safety and the soak's full duration (Step 46D.6F, 2026-12-03)
+
+The user's review of the 46D.6E–48 batch (at `40ec337`) found four problems. All four are fixed in `scripts/soak`, with no Go change.
+
+- **The soak ended before its duration (P1, `dual-tunnel-soak.py`).**
+  - Round n starts at (n − 1) × interval, so with 720 rounds of 120 s the last round started at 23:58:00, and the run ended right after it, after one more sample.
+  - Now, after the last round, the run waits out the whole `--hours`. The wait uses the same loop as between rounds, so samples continue and `OUT/STOP` still ends the run.
+  - At the end it checks once more:
+    - the wall clock against the monotonic schedule;
+    - the authority, both holds, their ownership and the endpoints' credentials;
+    - then a last sample, unless one was just taken.
+  - The summary adds `duration_seconds`, `elapsed_seconds` and `wall_elapsed_seconds`. A pass needs `elapsed_seconds` of at least `duration_seconds`.
+  - The macOS run below shows the old ending: `40ec337`'s script ran 30 rounds of 120 s from 09:09:02 and ended at 10:07:06, after 58.1 of the 60 minutes.
+- **The orchestrator exited 0 after a failure (P1, `dual-wsl-run.ps1`).**
+  - The `catch` recorded the error, and the script then ended normally.
+  - `summary.json` now has three verdicts, from `Get-Verdict`:
+    - `execution_pass`: no error stopped the run, and every requested phase ran.
+    - `workload_pass`: every phase exited 0. Incomplete downloads still let the run go on, but they fail this verdict.
+    - `cleanup_pass`, which needs all of:
+      - no cleanup failure;
+      - nothing uncertain;
+      - a readable holds listing with none of the run's holds left;
+      - `leftovers` exiting 0 with every count at zero.
+  - Cleanup failures are now recorded where they used to be only logged: a lab not deleted (anything but `ok` or `LAB_NOT_FOUND` after the tries), an endpoint not deleted, and `stop-helper` failing.
+  - `pass` needs all three verdicts. After the `finally`, the script exits 1 without it. A refused start still throws, so it exits 1 too, with `cleanup_pass` null.
+- **The run's ownership had races (P2, `wsl-root.sh`, `dual-wsl-run.ps1`).**
+  - **Runner lock.** `wsl-root.sh lock RUN_ID` makes `/run/egresslab-runner.lock`, a directory with `mkdir`, so creation is atomic, and writes the run ID into it.
+    - A second run is refused, and the refusal names the holder.
+    - Only `unlock RUN_ID` removes the lock, and only once the helper that run started has stopped.
+    - `start-helper RUN_ID …` and `stop-helper RUN_ID` act only for the run that holds the lock.
+    - The helper's pidfile now lives inside the lock (`helper.pid`), written with `noclobber`, and only once per run.
+    - `precheck RUN_ID` refuses while another run holds the lock. `precheck` without an ID, and `install` and `stage`, refuse while any run holds it.
+    - `/run` is cleared at each boot of the runtime.
+  - **`dual-wsl-run.ps1`:**
+    - It first takes a host lock: an exclusive handle on `%APPDATA%\EgressLab\dual-wsl-run.lock`, which closes when the process ends, however it ends.
+    - It then takes the runner lock under `dual-STAMP-PID`, then runs `precheck`, then reads the journal.
+    - A refused lock means no cleanup and no unlock.
+    - A refusal after the lock gives the lock back, since nothing was created.
+    - The lock is released only after a clean teardown. Otherwise it stays, and `events.log` names the ID to unlock with once a person has checked the runtime.
+  - **A recovered hold is adopted only on the run's own evidence.** The earlier conditions stay: the profile's one hold, of the same helper epoch, with a lab namespace. Added: its ID must be the last one this run's own endpoint for the profile reported in `serve-X.err`, from the `serve-endpoint: recovery: route replaced: reservation ID, …` line. Any other hold of the profile is uncertain.
+  - **Updated for the new signatures:** `windows-wsl.ps1` and `macos-lima.sh`. They take the lock before anything else, so a refused lock touches nothing. They unlock at the end, which is refused while their helper still runs. Their teardown is otherwise unchanged.
+- **Samples and cleanup evidence (P2):**
+  - **Fail closed.** `leftovers`, `sample`, `soak-sample` and `inventory` now fail with `unreadable: …` and exit 1 when `ip` or `nft` fails, and `pgrep` errors count as failures too: exit 2 or more, never 1, which means no process. Before, a failed `ip netns list` or `nft list tables` was counted as 0.
+  - **`soak-sample`** has 8 fields: `sample`'s six, the underlay tables, then the helper's identity. `sample` keeps its six fields, which `windows-wsl.ps1` writes as a CSV row.
+  - **The soak** stops on a change in the table count, as it does for namespaces.
+  - **`--endpoint-pid A --endpoint-pid B`** (with `--root-script`) also samples both serving endpoints on the host every minute: resident memory, descriptors, threads and start time.
+    - On macOS through `ps` and `lsof`, as `resource-benchmark.py` does.
+    - On Windows through `Get-Process`; the descriptors are handles there.
+    - On Linux through `/proc`.
+    - It checks that each process is `egresslab-controller-lab`. A process that ended or restarted stops the run.
+    - `dual-wsl-run.ps1` passes its two `serve-endpoint` PIDs.
+
+**macOS and Lima run (2026-12-03).**
+- **Setup:**
+  - Keys from a second Proton Free account: CA-FREE-28 staged in P3 and JP-FREE-34 in P4. They replace CA-29 and JP-20, which the Windows runs use.
+  - The VM runs a `40ec337` build (helper `d6c70922`).
+  - The dual smoke matched 20 of 20 on each.
+- **The old soak (`40ec337`'s script, 1 h, every 120 s):**
+  - It passed: 30 of 30 rounds, 60 of 60 requests matched, and the helper and both holds were unchanged. It took 60 samples, with rounds at most 0.99 s late and 0.02 s of wall-clock drift.
+  - It ran from 09:09:02 to 10:07:06, only 58.1 minutes: the early end that P1 describes.
+  - The teardown was clean.
+- **`check-wsl-root.sh` as root in Lima:** every case passed.
+- **20 mutations of `wsl-root.sh`:** 19 each failed a case. The last is equivalent: without the pidfile check, `noclobber` refuses a second `start-helper` with the same message.
+  - **Fixed in the check script on its first pass:**
+    - Under `set -u`, `check` stopped at the first failure without reporting it.
+    - The case for `stage` under the lock accepted any refusal.
+    - The case for a pidfile without a start time was refused for another reason. A case with the live helper's PID was added.
+    - The fake helper now fails `vault-stage` at once, instead of hanging.
+- **A short run through the lock (10:30 to 10:39):**
+  - `lock`, then refusals for:
+    - another run's `lock`;
+    - `precheck` without an ID, and with another run's ID;
+    - `unlock` by another run;
+    - a second `start-helper`;
+    - `unlock` while the helper runs;
+    - `stage` under the lock.
+  - `start-helper` with two slots and the dial trace. The pidfile in the lock named the helper's PID.
+  - P3, then P4, prepared at two distinct addresses.
+  - **The new soak:** 0.1 h, with both endpoints sampled.
+    - It passed 3 of 3 rounds, with 6 requests matched.
+    - `elapsed_seconds` was 360.342, against a `duration_seconds` of 360.
+    - It took 7 samples. Both endpoints kept their identity, and the underlay tables stayed at 2.
+    - On macOS each endpoint used 5.0 to 6.6 MB, 7 descriptors and 9 to 13 threads.
+  - **The teardown:**
+    - both releases retired their generation, and both labs were deleted;
+    - `stop-helper` answered `stopped` and `unlock` answered `unlocked`;
+    - `leftovers` counted zero everywhere.
+- **Not run:** the PowerShell changes, since this Mac has no PowerShell.
+
 ### Traffic window, cleanup ownership and the dual-tunnel soak (Steps 46D.6E to 47, 2026-12-03)
 
 One batch, as the user's spec asked: the early monitor check for waiting requests, cleanup that touches only what a run created, and a long two-tunnel soak.

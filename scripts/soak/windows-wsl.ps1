@@ -57,6 +57,7 @@ function Invoke-Lab([string[]]$LabArgs, [switch]$Local) {
 }
 
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+$runId = "soak-$stamp-$PID"
 $helperLog = "/root/egresslab-soak-$stamp.log"
 $journal = Join-Path $env:APPDATA 'EgressLab\egress-reservations.journal'
 $summary = [ordered]@{ started = (Get-Date).ToString('o'); hours = $Hours; fault_after_minutes = $FaultAfterMinutes;
@@ -64,12 +65,16 @@ $summary = [ordered]@{ started = (Get-Date).ToString('o'); hours = $Hours; fault
 $helper = $null; $serve = $null; $download = $null; $clock = $null; $endpointId = $null; $apiProc = $null; $curlrc = $null
 $exitReason = 'completed'
 
+# Before the try: a run refused the runtime's lock touches nothing.
+$lock = Invoke-Root @('lock', $runId)
+if ($lock.code -ne 0) { throw "runner lock: $($lock.out)" }
+
 try {
-    $check = Invoke-Root @('precheck')
+    $check = Invoke-Root @('precheck', $runId)
     if ($check.code -ne 0) { throw "precheck: $($check.out)" }
 
     $uid = (wsl.exe -d $Distro -- id -u).Trim(); $gid = (wsl.exe -d $Distro -- id -g).Trim()
-    $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -- bash `"$rootScript`" start-helper $helperLog $uid $gid" -WindowStyle Hidden -PassThru
+    $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -- bash `"$rootScript`" start-helper $runId $helperLog $uid $gid" -WindowStyle Hidden -PassThru
     if ((Invoke-Root @('wait-helper')).code -ne 0) { throw 'helper did not start' }
     $logStart = [int](Invoke-Root @('loglines', $helperLog)).out
     Write-Event 'helper started'
@@ -207,9 +212,12 @@ try {
     }
 
     if ($null -ne $helper) {
-        Write-Event "helper stop: $((Invoke-Root @('stop-helper')).code)"
+        Write-Event "helper stop: $((Invoke-Root @('stop-helper', $runId)).code)"
         $helper.WaitForExit(30000) | Out-Null
     }
+    # Refused while the helper still runs, which keeps the lock for a person to check.
+    $unlock = Invoke-Root @('unlock', $runId)
+    Write-Event "runner lock: $($unlock.code) $($unlock.out)"
 
     $summary.ended = (Get-Date).ToString('o')
     $summary.exit_reason = $exitReason

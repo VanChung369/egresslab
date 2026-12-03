@@ -19,7 +19,8 @@ import (
 	"time"
 )
 
-// handshakeTimeout bounds the handshake, and since Step 35 again a name's resolution and the dial.
+// handshakeTimeout bounds the handshake, a name's resolution and the reply after the dial. The dial
+// itself is bounded by the transport.
 var handshakeTimeout = time.Minute
 
 // uploadIdleAfterFin bounds a client that keeps its side open after the destination finished.
@@ -163,6 +164,8 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	destination := netip.AddrPortFrom(ip, port)
 
 	target, err := dial(ctx, destination)
+	replyAfterDial(client)
+
 	if err != nil {
 		code := byte(replyGeneralFailure)
 		if errors.Is(err, ErrNotAllowed) {
@@ -227,6 +230,12 @@ func resolveDomain(ctx context.Context, client net.Conn, resolve ResolveFunc, do
 	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 
 	return resolved, nil
+}
+
+// replyAfterDial gives the reply a budget of its own: a slow dial must not leave a success unsent
+// while the stream is already open.
+func replyAfterDial(client net.Conn) {
+	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 }
 
 // closeTraceOutput receives the relay events that EGRESSLAB_TRACE_CLOSE=1 turns on: the client's

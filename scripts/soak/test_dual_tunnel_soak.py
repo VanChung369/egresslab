@@ -3,7 +3,9 @@ import copy
 import csv
 import io
 import json
+import os
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ scope = module["main"].__globals__
 multi_scope = module["verify_snapshot"].__globals__
 SmokeFailure = module["SmokeFailure"]
 parse_sample = module["parse_sample"]
+read_endpoint = module["read_endpoint"]
 
 HOLDS = [
     {
@@ -32,7 +35,7 @@ CREDENTIALS = {
     "proxy_b": {"endpoint_id": "proxy_b", "protocol": "socks5", "listen": "127.0.0.1:1083", "username": "cc33",
                 "password": "dd44"},
 }
-SAMPLE = "1,51200,40,12,2,0,4242:9000\n"
+SAMPLE = "1,51200,40,12,2,0,2,4242:9000\n"
 
 
 class FakeTime:
@@ -51,6 +54,7 @@ class FakeTime:
 class SoakTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
         self.out = Path(self.dir.name) / "soak"
         self.clock = FakeTime()
         self.journal = {"authority": "a", "reservations": copy.deepcopy(HOLDS)}
@@ -62,9 +66,8 @@ class SoakTest(unittest.TestCase):
         self.on_round = {}         # round -> function run when that round starts
         self.round_seconds = 1.0
         self.credential_changes = {}
-
-    def tearDown(self):
-        self.dir.cleanup()
+        self.on_sample = None      # run before each sample, with the seconds since the first round
+        self.endpoints = None      # endpoint samples in order; the last repeats
 
     def probe(self, curl, job, n, sources, timeout, barrier):
         label, credentials, port, expected = job
@@ -84,6 +87,8 @@ class SoakTest(unittest.TestCase):
             def run(self, *command):
                 test.assertEqual(command[1:], ("/root/wsl-root.sh", "soak-sample"))
                 test.sample_times.append(test.clock.t)
+                if test.on_sample is not None:
+                    test.on_sample(test.clock.t - (test.round_starts[0] if test.round_starts else test.clock.t))
                 return test.samples.pop(0) if len(test.samples) > 1 else test.samples[0]
 
             @staticmethod
@@ -126,6 +131,13 @@ class SoakTest(unittest.TestCase):
 
         runtime = self.fake_runtime()
 
+        def endpoint_sample(pids):
+            test.assertEqual(pids, [111, 222])
+            item = test.endpoints.pop(0) if len(test.endpoints) > 1 else test.endpoints[0]
+            if isinstance(item, Exception):
+                raise item
+            return item
+
         def probe(curl, job, n, sources, timeout, barrier):
             if job[0] == "A":
                 test.round_starts.append(clock.t)
@@ -139,7 +151,8 @@ class SoakTest(unittest.TestCase):
 
         with mock.patch.object(sys, "argv", argv), \
                 mock.patch.dict(scope, {"read_holds": self.read_holds, "controller": self.controller,
-                                        "probe": probe, "Runtime": runtime, "time": Clock}), \
+                                        "probe": probe, "Runtime": runtime, "time": Clock,
+                                        "endpoint_sample": endpoint_sample}), \
                 mock.patch.dict(multi_scope, {"read_holds": self.read_holds, "Runtime": runtime}), \
                 mock.patch.object(scope["shutil"], "which", return_value="/usr/bin/curl"), \
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -171,9 +184,11 @@ class SoakTest(unittest.TestCase):
         self.assertEqual(s["exit_reason"], "completed")
         self.assertEqual(s["helper_identity"], "stable")
         self.assertEqual(len(self.rows()), 6)
-        self.assertIn("PASS: 3 rounds, 6 requests", text)
-        # Holds read once at the start, then every round.
-        self.assertEqual(self.owner_checks, 1 + 3)
+        self.assertIn("PASS: 3 rounds, 6 requests over 0.10 h", text)
+        self.assertEqual((s["duration_seconds"], s["elapsed_seconds"], s["wall_elapsed_seconds"]), (360, 360, 360))
+        self.assertIsNone(s["endpoint_identity"])
+        # Holds read once at the start, then every round, then once the duration is over.
+        self.assertEqual(self.owner_checks, 1 + 3 + 1)
 
         for secret in ("aa11", "bb22", "cc33", "dd44", "8.8.4.", "127.0.0.1"):
             self.assertNotIn(secret, self.written() + text)
@@ -183,12 +198,100 @@ class SoakTest(unittest.TestCase):
 
         start = self.round_starts[0]
         self.assertEqual([t - start for t in self.round_starts], [0, 120, 240])
-        self.assertEqual([round(t - start) for t in self.sample_times], [0, 60, 120, 180, 240, 241])
-        self.assertEqual(self.summary()["samples"], 6)
+        # The last round ends at 241 s; the run goes on, sampling, to its 360 s.
+        self.assertEqual([round(t - start) for t in self.sample_times], [0, 60, 120, 180, 240, 300, 360])
+        self.assertEqual(self.summary()["samples"], 7)
 
         with open(self.out / "samples.csv") as f:
             samples = list(csv.DictReader(f))
-        self.assertEqual((samples[0]["helper_rss_kb"], samples[0]["helper_identity"]), ("51200", "4242:9000"))
+        self.assertEqual((samples[0]["helper_rss_kb"], samples[0]["underlay_tables"], samples[0]["helper_identity"]),
+                         ("51200", "2", "4242:9000"))
+        self.assertEqual(samples[0]["endpoint_a_rss_kb"], "")
+
+    def test_a_duration_between_samples_ends_with_its_own_sample(self):
+        self.run_main(hours="0.034")
+
+        start = self.round_starts[0]
+        self.assertEqual([round(t - start, 1) for t in self.sample_times], [0, 60, 120, 122.4])
+        self.assertEqual((self.summary()["elapsed_seconds"], self.summary()["pass"]), (122.4, True))
+
+    def test_without_samples_the_run_still_lasts_its_duration(self):
+        self.run_main(sample=False)
+
+        s = self.summary()
+        self.assertTrue(s["pass"])
+        self.assertEqual((s["elapsed_seconds"], s["samples"]), (360, 0))
+        self.assertEqual(self.owner_checks, 1 + 3 + 1)
+
+    def test_the_end_is_checked_like_a_round(self):
+        def stop(elapsed):
+            if elapsed >= 300:
+                (self.out / "STOP").write_text("")
+
+        def sleep(elapsed):
+            if elapsed == 300:
+                self.clock.wall_offset += 7200
+
+        def authority(elapsed):
+            if elapsed >= 300:
+                self.journal["authority"] = "b"
+
+        def lab(elapsed):
+            if elapsed >= 300:
+                self.samples = ["1,51200,40,12,2,0,3,4242:9000\n"]
+
+        for hook, error, message in ((stop, module["Stopped"], "Stopped by"),
+                                     (sleep, SmokeFailure, "At the end: the wall clock is 7200 s off the schedule"),
+                                     (authority, SmokeFailure, "Reservation authority changed"),
+                                     (lab, SmokeFailure, "Underlay table count changed")):
+            with self.subTest(message):
+                self.setUp()
+                self.on_sample = hook
+
+                with self.assertRaisesRegex(error, message):
+                    self.run_main()
+
+                s = self.summary()
+                self.assertEqual((s["completed_rounds"], s["pass"], s["elapsed_seconds"]), (3, False, None))
+                if hook is sleep:
+                    self.assertEqual(s["max_wall_drift_seconds"], 7200)
+
+    def test_a_run_that_ends_before_its_duration_is_no_pass(self):
+        class Short(module["Soak"]):
+            def run(self, planned_rounds):
+                super().run(planned_rounds)
+                self.report.summary["elapsed_seconds"] = 359.0
+
+        with mock.patch.dict(scope, {"Soak": Short}), \
+                self.assertRaisesRegex(SmokeFailure, "The run ended before its duration"):
+            self.run_main()
+
+        self.assertFalse(self.summary()["pass"])
+
+    def test_endpoint_samples(self):
+        def endpoint(a, b):
+            return {"endpoint_a_rss_kb": 20480, "endpoint_a_fds": 9, "endpoint_a_threads": 11, "endpoint_a_identity": a,
+                    "endpoint_b_rss_kb": 19000, "endpoint_b_fds": 8, "endpoint_b_threads": 10, "endpoint_b_identity": b}
+
+        self.endpoints = [endpoint("111:s1", "222:s2")]
+        self.run_main("--endpoint-pid", "111", "--endpoint-pid", "222")
+
+        self.assertEqual(self.summary()["endpoint_identity"], "stable")
+        with open(self.out / "samples.csv") as f:
+            first = next(csv.DictReader(f))
+        self.assertEqual((first["endpoint_a_rss_kb"], first["endpoint_b_identity"]), ("20480", "222:s2"))
+
+        for later, error in ((endpoint("111:s1", "222:s9"), "Endpoint B process changed"),
+                             (SmokeFailure("Endpoint process 111 is gone"), "Endpoint process 111 is gone")):
+            with self.subTest(error):
+                self.setUp()
+                self.endpoints = [endpoint("111:s1", "222:s2"), endpoint("111:s1", "222:s2"), later]
+
+                with self.assertRaisesRegex(SmokeFailure, error):
+                    self.run_main("--endpoint-pid", "111", "--endpoint-pid", "222")
+
+                self.assertFalse(self.summary()["pass"])
+        self.assertEqual(self.summary()["endpoint_identity"], "stable")
 
     def test_4_1_hours_is_123_rounds(self):
         with mock.patch.dict(scope, {"Soak": mock.Mock()}), \
@@ -331,7 +434,7 @@ class SoakTest(unittest.TestCase):
         self.assertEqual(self.summary()["completed_rounds"], 2)
 
     def test_an_unreadable_helper_identity_stops_the_run(self):
-        self.samples = ["1,51200,40,12,2,0,none\n"]
+        self.samples = ["1,51200,40,12,2,0,2,none\n"]
 
         with self.assertRaisesRegex(SmokeFailure, "Helper process identity unreadable"):
             self.run_main()
@@ -339,7 +442,7 @@ class SoakTest(unittest.TestCase):
         self.assertEqual(self.summary()["completed_rounds"], 0)
 
     def test_a_new_helper_process_stops_the_run(self):
-        self.samples = [SAMPLE, SAMPLE, "1,51200,40,12,2,0,4300:9100\n"]
+        self.samples = [SAMPLE, SAMPLE, "1,51200,40,12,2,0,2,4300:9100\n"]
 
         with self.assertRaisesRegex(SmokeFailure, "Helper process identity changed"):
             self.run_main()
@@ -348,8 +451,9 @@ class SoakTest(unittest.TestCase):
         self.assertFalse(self.summary()["pass"])
 
     def test_a_stopped_helper_or_a_lab_change_stops_the_run(self):
-        for later, message in (("0,0,0,0,2,0,none\n", "Helper not running"),
-                               ("1,51200,40,12,3,0,4242:9000\n", "Lab namespace count changed")):
+        for later, message in (("0,0,0,0,2,0,2,none\n", "Helper not running"),
+                               ("1,51200,40,12,3,0,2,4242:9000\n", "Lab namespace count changed"),
+                               ("1,51200,40,12,2,0,1,4242:9000\n", "Underlay table count changed")):
             with self.subTest(message):
                 self.setUp()
                 self.samples = [SAMPLE, later]
@@ -393,7 +497,10 @@ class SoakTest(unittest.TestCase):
     def test_argument_checks(self):
         cases = ((["--hours", "0"], "Invalid hours"), (["--interval", "5"], "Invalid interval"),
                  (["--timeout", "120"], "Invalid timeout"), (["--max-failed", "-1"], "Invalid failed request"),
-                 (["--sample-every", "5"], "Invalid sample interval"))
+                 (["--sample-every", "5"], "Invalid sample interval"),
+                 (["--endpoint-pid", "111"], "--endpoint-pid needs"),
+                 (["--endpoint-pid", "111", "--endpoint-pid", "111"], "--endpoint-pid needs"),
+                 (["--endpoint-pid", "0", "--endpoint-pid", "111"], "--endpoint-pid needs"))
 
         for extra, message in cases:
             with self.subTest(message), self.assertRaises(SystemExit), \
@@ -408,14 +515,90 @@ class SoakTest(unittest.TestCase):
         self.assertIn("Exactly two --target", err.getvalue())
 
 
+    def test_endpoint_pids_need_the_root_script(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.run_main("--endpoint-pid", "111", "--endpoint-pid", "222", sample=False)
+        self.assertIn("--endpoint-pid needs --root-script", err.getvalue())
+
+
 class SampleTest(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(parse_sample(SAMPLE)["helper_identity"], "4242:9000")
-        self.assertEqual(parse_sample(SAMPLE)["helper_fds"], 40)
+        self.assertEqual((parse_sample(SAMPLE)["helper_fds"], parse_sample(SAMPLE)["underlay_tables"]), (40, 2))
 
-        for bad in ("", "1,2,3", "1,51200,40,12,2,x,4242:9000", "1,51200,40,12,2,0,4242:9000,extra"):
+        for bad in ("", "1,2,3", "1,51200,40,12,2,x,2,4242:9000", "1,51200,40,12,2,0,4242:9000",
+                    "1,51200,40,12,2,0,2,4242:9000,extra", "1,51200,40,12,2,0,unreadable,4242:9000"):
             with self.subTest(bad), self.assertRaisesRegex(SmokeFailure, "Unexpected resource sample"):
                 parse_sample(bad)
+
+
+def done(stdout, code=0):
+    return subprocess.CompletedProcess([], code, stdout, "")
+
+
+class EndpointTest(unittest.TestCase):
+    def read(self, platform, outputs, pid=4242):
+        calls = []
+
+        def command(*args):
+            calls.append(args)
+            return outputs[len(calls) - 1]
+
+        with mock.patch.dict(read_endpoint.__globals__, {"host_command": command}):
+            return read_endpoint(pid, platform), calls
+
+    def test_macos(self):
+        ps = done("  20480 Wed Dec  3 09:05:53 2026     /Users/x/bin/egresslab-controller-lab\n")
+        threads = done("STAT\nS\nS\nS\n")
+        lsof = done("p4242\nfcwd\nftxt\nf0\nf1\nf2\nf7\n")
+        sample, calls = self.read("darwin", [ps, threads, lsof])
+
+        self.assertEqual(sample, {"rss_kb": 20480, "fds": 4, "threads": 3, "identity": "4242:Wed-Dec-3-09:05:53-2026"})
+        self.assertEqual(calls[0], ("ps", "-o", "rss=,lstart=,comm=", "-p", "4242"))
+
+        for outputs, message in (([done("", 1)], "Endpoint process 4242 is gone"),
+                                 ([done("  20480 Wed Dec  3 09:05:53 2026 /usr/bin/python3\n"), threads, lsof],
+                                  "is not egresslab-controller-lab"),
+                                 ([ps, threads, done("", 1)], "Endpoint process 4242 is gone")):
+            with self.subTest(message), self.assertRaisesRegex(SmokeFailure, message):
+                self.read("darwin", outputs)
+
+    def test_windows(self):
+        sample, calls = self.read("win32", [done("egresslab-controller-lab,10240,151,12,134089407531234567\r\n")])
+
+        self.assertEqual(sample, {"rss_kb": 10240, "fds": 151, "threads": 12, "identity": "4242:134089407531234567"})
+        self.assertEqual(calls[0][:4], ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command"))
+        self.assertIn("Get-Process -Id 4242 ", calls[0][4])
+
+        for outputs, message in (([done("", 1)], "is gone"), ([done("egresslab-controller-lab,1,2,3,4\r\n", 1)], "is gone"),
+                                 ([done("python,1,2,3,4\r\n")], "is not egresslab"),
+                                 ([done("egresslab-controller-lab,,2,3,4\r\n")], "unreadable sample")):
+            with self.subTest(message), self.assertRaisesRegex(SmokeFailure, message):
+                self.read("win32", outputs)
+
+    def test_linux(self):
+        with tempfile.TemporaryDirectory() as proc:
+            d = Path(proc) / "4242"
+            (d / "fd").mkdir(parents=True)
+            for n in range(5):
+                (d / "fd" / str(n)).write_text("")
+            os.symlink("/usr/local/bin/egresslab-controller-lab", d / "exe")
+            (d / "status").write_text("Name:\tegresslab-contr\nVmRSS:\t   18000 kB\nThreads:\t9\n")
+            (d / "stat").write_text("4242 (egresslab-contr) S 1 4242 4242 0 -1 4194560 " + " ".join(["0"] * 12) +
+                                    " 51088234 0 0\n")
+
+            self.assertEqual(read_endpoint(4242, "linux", proc),
+                             {"rss_kb": 18000, "fds": 5, "threads": 9, "identity": "4242:51088234"})
+
+            with self.assertRaisesRegex(SmokeFailure, "Endpoint process 4243 is gone"):
+                read_endpoint(4243, "linux", proc)
+
+    def test_both_endpoints_in_one_sample(self):
+        sample = module["endpoint_sample"]([1, 2], read=lambda pid: {"rss_kb": pid, "fds": 0, "threads": 0,
+                                                                     "identity": f"{pid}:x"})
+
+        self.assertEqual((sample["endpoint_a_rss_kb"], sample["endpoint_b_identity"]), (1, "2:x"))
+        self.assertEqual(set(sample), set(module["ENDPOINT_FIELDS"]))
 
 
 if __name__ == "__main__":

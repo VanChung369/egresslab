@@ -9,8 +9,12 @@ once, as does a request that came out at the wrong address or not through its en
 requests (no answer) are allowed up to --max-failed in all, but never two rounds in a row for one
 profile, and each profile needs a match. A round late by a whole interval on the monotonic clock, or a
 wall clock that ran a whole interval away from it (a host that slept, or a clock step), stops the run.
-With --root-script it also samples the helper's memory, descriptors, threads and process identity every
---sample-every seconds; a helper process or lab count that changed stops the run too.
+After the last round it waits out the whole --hours, with the same samples and stop file, then checks
+the wall clock and the ownership once more; a run that ends sooner is no pass.
+With --root-script it also samples the helper's memory, descriptors, threads and process identity, and
+the lab namespaces and underlay tables, every --sample-every seconds; with --endpoint-pid, both serving
+endpoints' memory, descriptors (handles on Windows), threads and start time too. A helper or endpoint
+process that changed or ended, or a lab or table count that changed, stops the run.
 
 It starts, restarts, recovers and releases nothing. Neither the public addresses nor the credentials are
 written or printed. OUT must be new or empty. It gets requests.csv and samples.csv, both flushed as they
@@ -25,9 +29,11 @@ import concurrent.futures
 import csv
 import json
 import math
+import os
 import re
 import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -57,8 +63,12 @@ VIOLATIONS = multi["VIOLATIONS"]
 LABELS = ("A", "B")
 FAILED_IN_A_ROW = 2
 IDENTITY = re.compile(r"^[0-9]+:[0-9]+$")
-SAMPLE_FIELDS = ("time", "elapsed_min", "helper_alive", "helper_rss_kb", "helper_fds", "helper_threads",
-                 "namespaces", "proxy_processes", "helper_identity")
+RUNTIME_FIELDS = ("helper_alive", "helper_rss_kb", "helper_fds", "helper_threads", "namespaces", "proxy_processes",
+                  "underlay_tables", "helper_identity")
+ENDPOINT_STATS = ("rss_kb", "fds", "threads", "identity")
+ENDPOINT_FIELDS = tuple(f"endpoint_{label.lower()}_{stat}" for label in LABELS for stat in ENDPOINT_STATS)
+SAMPLE_FIELDS = ("time", "elapsed_min", *RUNTIME_FIELDS, *ENDPOINT_FIELDS)
+CONTROLLER = "egresslab-controller-lab"
 
 
 class Stopped(Exception):
@@ -66,11 +76,68 @@ class Stopped(Exception):
 
 
 def parse_sample(text):
-    """wsl-root.sh soak-sample: alive,rss_kb,fds,threads,namespaces,proxy_processes,PID:STARTTIME."""
+    """wsl-root.sh soak-sample: alive,rss_kb,fds,threads,namespaces,proxy_processes,tables,PID:STARTTIME."""
     fields = text.strip().split(",")
-    require(len(fields) == 7 and all(f.isdigit() for f in fields[:6]), "Unexpected resource sample")
+    require(len(fields) == 8 and all(f.isdigit() for f in fields[:7]), "Unexpected resource sample")
 
-    return dict(zip(SAMPLE_FIELDS[2:], [int(f) for f in fields[:6]] + [fields[6]]))
+    return dict(zip(RUNTIME_FIELDS, [int(f) for f in fields[:7]] + [fields[7]]))
+
+
+def host_command(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SmokeFailure(f"Endpoint sample failed: {type(e).__name__}")
+
+
+def read_endpoint(pid, platform=None, proc="/proc"):
+    """One serving endpoint on this host: rss_kb, fds (handles on Windows), threads and its start time."""
+    platform = platform or sys.platform
+
+    if platform == "win32":
+        script = ("$p = Get-Process -Id %d -ErrorAction Stop; '{0},{1},{2},{3},{4}' -f $p.ProcessName, "
+                  "[int64]($p.WorkingSet64 / 1024), $p.HandleCount, $p.Threads.Count, $p.StartTime.ToFileTimeUtc()") % pid
+        result = host_command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+        fields = result.stdout.strip().split(",")
+        require(result.returncode == 0 and len(fields) == 5, f"Endpoint process {pid} is gone")
+        name, rss, fds, threads, started = fields
+    elif platform == "darwin":
+        result = host_command("ps", "-o", "rss=,lstart=,comm=", "-p", str(pid))
+        parts = result.stdout.strip().split(None, 6)
+        require(result.returncode == 0 and len(parts) == 7, f"Endpoint process {pid} is gone")
+        rss, started, name = parts[0], "-".join(parts[1:6]), parts[6]
+        listing = host_command("ps", "-M", "-o", "stat=", "-p", str(pid))
+        files = host_command("lsof", "-nP", "-a", "-p", str(pid), "-F", "f")
+        require(listing.returncode == 0 and files.returncode == 0, f"Endpoint process {pid} is gone")
+        threads = len([line for line in listing.stdout.splitlines() if line.strip()]) - 1
+        fds = sum(1 for line in files.stdout.splitlines() if line.startswith("f") and line[1:].isdigit())
+    else:
+        proc = Path(proc) / str(pid)
+        try:
+            name = os.readlink(proc / "exe")
+            status = (proc / "status").read_text()
+            started = (proc / "stat").read_text().rsplit(") ", 1)[1].split()[19]
+            fds = len(os.listdir(proc / "fd"))
+        except (OSError, IndexError):
+            raise SmokeFailure(f"Endpoint process {pid} is gone")
+        values = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+        rss = values.get("VmRSS", "").split()[0] if values.get("VmRSS", "").split() else ""
+        threads = values.get("Threads", "").strip()
+
+    require(Path(name.replace("\\", "/")).name.removesuffix(".exe") == CONTROLLER,
+            f"Endpoint process {pid} is not {CONTROLLER}")
+    require(all(str(v).isdigit() for v in (rss, fds, threads)), f"Endpoint process {pid}: unreadable sample")
+
+    return {"rss_kb": int(rss), "fds": int(fds), "threads": int(threads), "identity": f"{pid}:{started}"}
+
+
+def endpoint_sample(pids, read=read_endpoint):
+    sample = {}
+
+    for label, pid in zip(LABELS, pids):
+        sample.update({f"endpoint_{label.lower()}_{k}": v for k, v in read(pid).items()})
+
+    return sample
 
 
 class Report:
@@ -95,6 +162,10 @@ class Report:
             "max_wall_drift_seconds": 0.0,
             "samples": 0,
             "helper_identity": None,
+            "endpoint_identity": None,
+            "duration_seconds": round(args.hours * 3600, 3),
+            "elapsed_seconds": None,
+            "wall_elapsed_seconds": None,
             "exit_reason": None,
             "pass": False,
         }
@@ -142,22 +213,33 @@ class Soak:
         self.now, self.sleep, self.wall = time.monotonic, time.sleep, time.time
         self.first_sample = None
         self.next_sample = None
+        self.last_sample_at = None
 
     def take_sample(self, elapsed):
         sample = self.sample()
         self.report.add_sample(sample, elapsed)
+        self.last_sample_at = self.now()
         require(sample["helper_alive"] == 1, "Helper not running")
         require(IDENTITY.match(sample["helper_identity"]) is not None, "Helper process identity unreadable")
 
         if self.first_sample is None:
             self.first_sample = sample
             self.report.summary["helper_identity"] = "stable"
+            if "endpoint_a_identity" in sample:
+                self.report.summary["endpoint_identity"] = "stable"
 
         if sample["helper_identity"] != self.first_sample["helper_identity"]:
             self.report.summary["helper_identity"] = "changed"
             raise SmokeFailure("Helper process identity changed")
 
+        for label in LABELS:
+            key = f"endpoint_{label.lower()}_identity"
+            if sample.get(key) != self.first_sample.get(key):
+                self.report.summary["endpoint_identity"] = "changed"
+                raise SmokeFailure(f"Endpoint {label} process changed")
+
         require(sample["namespaces"] == self.first_sample["namespaces"], "Lab namespace count changed")
+        require(sample["underlay_tables"] == self.first_sample["underlay_tables"], "Underlay table count changed")
 
     def wait_until(self, due, start):
         while True:
@@ -212,8 +294,21 @@ class Soak:
 
             self.check()
 
-        if self.sample is not None:
+        # The rounds end an interval or more before the duration does; the run lasts all of it.
+        t = self.wait_until(start + a.hours * 3600, start)
+        drift = (self.wall() - wall_start) - (t - start)
+        self.report.summary["max_wall_drift_seconds"] = max(self.report.summary["max_wall_drift_seconds"],
+                                                            round(abs(drift), 3))
+        require(abs(drift) < a.interval,
+                f"At the end: the wall clock is {drift:.0f} s off the schedule (the host slept or its clock stepped)")
+        self.check()
+
+        # The last sample comes after the last check, unless the wait just took one.
+        if self.sample is not None and (self.last_sample_at is None or self.now() - self.last_sample_at >= 1):
             self.take_sample(self.now() - start)
+
+        self.report.summary["elapsed_seconds"] = round(t - start, 3)
+        self.report.summary["wall_elapsed_seconds"] = round(self.wall() - wall_start, 3)
 
 
 def main():
@@ -231,6 +326,8 @@ def main():
     parser.add_argument("--max-failed", type=int, default=0,
                         help="failed requests (no answer, an error, or no address) the run tolerates")
     parser.add_argument("--root-script", help="wsl-root.sh's path inside the runtime; enables resource samples")
+    parser.add_argument("--endpoint-pid", type=int, action="append", dest="endpoint_pids",
+                        help="with --root-script: a serving endpoint's process ID on this host, A first, then B")
     parser.add_argument("--sample-every", type=int, default=60, help="seconds between resource samples")
     parser.add_argument("--source", action="append", dest="sources", help="address echo URL (repeatable)")
     parser.add_argument("--out", default=None, help="output directory; default in the temporary directory")
@@ -249,6 +346,9 @@ def main():
         parser.error("Invalid failed request limit")
     if not 10 <= args.sample_every <= 3600:
         parser.error("Invalid sample interval")
+    if args.endpoint_pids is not None and (len(args.endpoint_pids) != 2 or not args.root_script or
+                                           len(set(args.endpoint_pids)) != 2 or min(args.endpoint_pids) < 1):
+        parser.error("--endpoint-pid needs --root-script, and two distinct process IDs")
 
     # The epsilon keeps 4.1 h of 120 s at 123 rounds, which float division puts just under.
     planned_rounds = math.floor(args.hours * 3600 / args.interval + 1e-9)
@@ -279,6 +379,8 @@ def main():
         unmatched = [label for label in LABELS if report.counts[label]["match"] == 0]
         passed = not unmatched
         require(passed, f"No match for {', '.join(unmatched)}")
+        passed = s["elapsed_seconds"] is not None and s["elapsed_seconds"] >= s["duration_seconds"] - 0.001
+        require(passed, "The run ended before its duration")
     except (SmokeFailure, Stopped) as e:
         exit_reason, passed = str(e), False
         raise
@@ -296,7 +398,8 @@ def main():
         print(f"  {label}: " + ", ".join(f"{k} {v}" for k, v in report.counts[label].items()))
     print(f"  failed requests: {report.summary['failed']} (at most {args.max_failed})")
     print("  reservations, generations, helper epoch and credentials unchanged: yes")
-    print(f"PASS: {planned_rounds} rounds, {report.summary['requests']} requests")
+    print(f"PASS: {planned_rounds} rounds, {report.summary['requests']} requests over "
+          f"{report.summary['elapsed_seconds'] / 3600:.2f} h")
 
 
 def run_soak(args, report, planned_rounds, profiles, endpoints, curl):
@@ -323,7 +426,12 @@ def run_soak(args, report, planned_rounds, profiles, endpoints, curl):
     if args.root_script:
         root = Runtime(SimpleNamespace(wsl_distro=args.wsl_distro, lima_instance=args.lima_instance,
                                        root_command="sudo -n"))
-        sample = lambda: parse_sample(root.run("bash", args.root_script, "soak-sample"))
+
+        def sample():
+            s = parse_sample(root.run("bash", args.root_script, "soak-sample"))
+            if args.endpoint_pids:
+                s.update(endpoint_sample(args.endpoint_pids))
+            return s
 
     def check():
         verify_snapshot(args.controller, options, before, holds)

@@ -220,13 +220,9 @@ func releaseDurableEgressJournal(ctx context.Context, journal reservationJournal
 		return reservationReleaseRecord{}, err
 	}
 
+	// Durable once appended, and a release grants nothing: a deadline ending now changes nothing.
 	if err := appendJournalFrame(handle.File, state, frame); err != nil {
 		return reservationReleaseRecord{}, err
-	}
-
-	// Durable already: a cancellation cannot undo it.
-	if err := ctx.Err(); err != nil {
-		return reservationReleaseRecord{}, errors.Join(ErrReservationStateUncertain, err)
 	}
 
 	return record, nil

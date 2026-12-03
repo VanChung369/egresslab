@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,5 +32,55 @@ func TestServeSocksArguments(t *testing.T) {
 
 	if h.reached != 0 {
 		t.Fatal("invalid arguments reached a runtime")
+	}
+}
+
+// serve-socks reads the hold's profile again for every CONNECT: once the profile is deleted, the next
+// one is refused before its capability is sent, and a new listener does not start.
+func TestServeSocksRefusesADeletedProfile(t *testing.T) {
+	e := newEndpointHarness(t)
+	if err := e.store.DeleteEndpoint(e.endpoint.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	holds := heldReservations(t, e.harness)
+	if len(holds) != 1 {
+		t.Fatalf("%d holds", len(holds))
+	}
+
+	serveSocks := func(s *session) error {
+		s.provider = e.rt
+		return s.serveSocks(holds[0].ID, strconv.Itoa(freeLoopbackPort(t)))
+	}
+
+	running := e.serveWith(t, serveSocks)
+
+	if code := running.connect(t); code != 1 {
+		t.Fatalf("first CONNECT answered %d", code)
+	}
+
+	if err := e.store.DeleteProfile(e.profile.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := running.connect(t); code != 2 {
+		t.Fatalf("CONNECT after the delete answered %d", code)
+	}
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(e.rt.streamCalls) != 1 {
+		t.Fatalf("%d streams opened", len(e.rt.streamCalls))
+	}
+
+	// Ended already: a listener that starts returns at once.
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := serveSocks(&session{d: e.deps(), dataDir: e.dir, ctx: ended})
+	if err == nil || !strings.Contains(err.Error(), "profile not found") {
+		t.Fatalf("a listener started for a deleted profile: %v", err)
 	}
 }

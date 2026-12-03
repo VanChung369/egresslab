@@ -217,7 +217,7 @@ design.
   `-enable-tunnel` as well, and its diagnostic probe, with `-enable-probe`.
 - The helper socket accepts only the configured agent UID. It answers `Ping`, `RecoverScan`,
   `HelperInfo`, the `AuthorizeCheck` dry-run and, with the lifecycle flag, `ListLabs`,
-  `CreateLab`, `VerifyLab` and `DeleteLab`, plus `StageInfo` with `-enable-vault` and
+  `CreateLab`, `VerifyLab`, `DeleteLab` and the read-only `LeaseInfo`, plus `StageInfo` with `-enable-vault` and
   `ConnectTunnel` and `Disconnect` with `-enable-tunnel`, `PermitProbe` with `-enable-probe`, and
   `MultiProbePolicy`, `MultiProbeTarget`, `PermitMultiProbeV2`, `ReserveEgressCandidateV1`,
   `PrepareEgressLeaseV1` and `RevokeEgressLeaseV1` with `-enable-multi-probe` (`TestPeerRejection`, `TestPeerIdentityAndReadOnlyOperations`,
@@ -227,7 +227,8 @@ design.
   `TestGenerationProbeIPC`, `TestGenerationProbeDisabledOverIPC`, `TestCandidateReservationIPC`,
   `TestCandidateReservationDisabledWithoutGenerations`, `TestPreparedLeaseIPC`,
   `TestPreparedLeaseIPCDisabledWithoutGenerations`, `TestRevokedLeaseIPC`,
-  `TestRevocationDisabledWithoutGenerationsOverIPC`).
+  `TestRevocationDisabledWithoutGenerationsOverIPC`, `TestLeaseInfoIPC`,
+  `TestLeaseInfoIPCDisabledWithoutLifecycle`).
 
 Changing any of these needs the helper below first.
 
@@ -264,6 +265,8 @@ The helper exposes a fixed set of operations, never a command line:
 `PermitMultiProbeV1{profile_id, namespace, probe_ipv4}` (the provisioned ident.me pin),
 `PermitMultiProbeV2{profile_id, namespace, probe_ipv4, tunnel_generation}` (V1 bound to one tunnel),
 `MultiProbeTarget{profile_id, namespace}` (read-only),
+`LeaseInfo{profile_id, namespace}` (read-only: whether the tunnel holds a prepared lease, for which
+authority and reservation, and whether its health is fresh; no nonces or times),
 `ReserveEgressCandidateV1{profile_id, namespace, probe_ipv4, tunnel_generation, evidence_nonce}`
 (consumes one verified V2 attempt),
 `PrepareEgressLeaseV1{…, reservation_nonce, runtime_id, authority_id, reservation_id, egress_ipv4}`

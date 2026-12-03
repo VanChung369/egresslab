@@ -11,6 +11,10 @@ var (
 	leaseReservationIDPattern = regexp.MustCompile(`^reservation_[0-9a-f]{32}$`)
 )
 
+func ValidAuthorityID(id string) bool { return leaseAuthorityIDPattern.MatchString(id) }
+
+func ValidReservationID(id string) bool { return leaseReservationIDPattern.MatchString(id) }
+
 // HasLeaseFields lets every other operation refuse lease authorization metadata.
 func (in Intent) HasLeaseFields() bool {
 	return in.ReservationNonce != "" || in.RuntimeID != "" || in.AuthorityID != "" || in.ReservationID != "" ||

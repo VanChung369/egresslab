@@ -463,8 +463,51 @@ func (f *fakeRuntime) PrepareEgressLease(
 
 	record.binding = capability.Claims.Intent
 	f.lastCandidate = nil
+	f.prepared = &receipt
+
+	if f.losePrepareReceipt {
+		return control.LabPreparedLeaseInfo{}, labruntime.Errorf(labruntime.CodeStateUncertain, "preparation response lost")
+	}
 
 	return receipt, nil
+}
+
+// LeaseInfo answers from the fake's own state: the lease of the last preparation on the current
+// tunnel, gone with the tunnel.
+func (f *fakeRuntime) LeaseInfo(_ context.Context, profileID, namespace string) (control.LabLeaseInfo, error) {
+	f.record("LeaseInfo")
+	f.leaseCalls++
+
+	if f.leaseBusy > 0 {
+		f.leaseBusy--
+		return control.LabLeaseInfo{}, labruntime.Errorf(labruntime.CodeLabBusy, "another lab operation is in progress")
+	}
+
+	if f.leaseErr != nil {
+		return control.LabLeaseInfo{}, f.leaseErr
+	}
+
+	switch ns, exists := f.labs[profileID]; {
+	case !exists:
+		return control.LabLeaseInfo{}, labruntime.Errorf(labruntime.CodeLabNotFound, "no lab for this profile")
+	case ns != namespace:
+		return control.LabLeaseInfo{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch, "lab ownership mismatch")
+	case f.faulted[profileID]:
+		return control.LabLeaseInfo{}, labruntime.Errorf(labruntime.CodeLabFaulted, "lab is faulted; delete the lab")
+	}
+
+	lease := control.LabLeaseInfo{ProfileID: profileID, Namespace: namespace}
+
+	if p := f.prepared; p != nil && f.tunnelProfile == profileID && p.ProfileID == profileID && p.Namespace == namespace &&
+		p.TunnelGeneration == f.tunnelGeneration {
+		lease.Prepared, lease.AuthorityID, lease.ReservationID, lease.Healthy = true, p.AuthorityID, p.ReservationID, true
+	}
+
+	if f.leaseEdit != nil {
+		f.leaseEdit(&lease)
+	}
+
+	return lease, nil
 }
 
 // fakeRetirementRecord mirrors the helper's retirement record (Step 31D.3c) for the CLI tests.
@@ -483,7 +526,7 @@ func (f *fakeRuntime) retireTunnel(profileID string) {
 	}
 
 	f.tunnelProfile, f.tunnelGeneration = "", ""
-	f.lastCandidate, f.lastMultiProbe = nil, nil
+	f.lastCandidate, f.lastMultiProbe, f.prepared = nil, nil, nil
 }
 
 // RevokeEgressLease simulates the helper's revocation for the CLI tests; the real signatures,

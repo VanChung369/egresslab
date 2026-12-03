@@ -56,6 +56,11 @@ func TestRunRejectsBadArguments(t *testing.T) {
 		{"stage-info"},
 		{"stage-info", "profile_x"},
 		{"stage-info", "profile_0123456789abcdef", "extra"},
+		{"lease-info"},
+		{"lease-info", "profile_0123456789abcdef"},
+		{"lease-info", "profile_x", "egresslab-lab-0123456789abcdef"},
+		{"lease-info", "profile_0123456789abcdef", "../default"},
+		{"lease-info", "profile_0123456789abcdef", "egresslab-lab-0123456789abcdef", "extra"},
 		{"probe-egress", "profile_0123456789abcdef"},
 		{"probe-egress", "profile_0123456789abcdef", "egresslab-lab-x"},
 		{"probe-egress", "profile_0123456789abcdef", "egresslab-lab-0123456789abcdef", "1.1.1.1"},
@@ -231,6 +236,19 @@ func TestCandidateCommandReachesHelper(t *testing.T) {
 		strings.NewReader(capability), &out)
 	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
 		t.Fatalf("candidate command did not reach the helper socket: %v", err)
+	}
+}
+
+func TestLeaseInfoCommandReachesHelper(t *testing.T) {
+	previous := socketPath
+	socketPath = filepath.Join(t.TempDir(), "missing.sock")
+	t.Cleanup(func() { socketPath = previous })
+
+	var out bytes.Buffer
+
+	err := run([]string{"lease-info", "profile_0123456789abcdef", "egresslab-lab-0123456789abcdef"}, strings.NewReader(""), &out)
+	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
+		t.Fatalf("lease-info did not reach the helper socket: %v", err)
 	}
 }
 

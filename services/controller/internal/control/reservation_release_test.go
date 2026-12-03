@@ -721,6 +721,42 @@ func TestReservationReleaseCanceled(t *testing.T) {
 	}
 }
 
+// expiringContext ends after its first `after` checks.
+type expiringContext struct {
+	context.Context
+	checks, after int
+}
+
+func (c *expiringContext) Err() error {
+	c.checks++
+	if c.checks > c.after {
+		return context.DeadlineExceeded
+	}
+
+	return nil
+}
+
+// A deadline that ends right after the durable append still returns the release: it is committed.
+func TestReservationReleaseDeadlineAfterAppend(t *testing.T) {
+	f := newReleaseTestFixture(t)
+
+	// The two checks before the append pass.
+	ctx := &expiringContext{Context: context.Background(), after: 2}
+
+	record, err := releaseDurableEgressJournal(ctx, f.journal, f.admission, f.clock)
+	if err != nil {
+		t.Fatalf("a committed release reported: %v", err)
+	}
+
+	if record.Receipt.Intent.ReservationID != f.admission.hold.ID || !record.Receipt.GenerationRetired {
+		t.Fatalf("unexpected record: %+v", record)
+	}
+
+	if items, err := f.authority.List(); err != nil || len(items) != 0 {
+		t.Fatalf("the hold stayed: %d %v", len(items), err)
+	}
+}
+
 // The legacy V1 journal has no authority: it can never carry or commit a release.
 func TestReservationReleaseNeedsAuthority(t *testing.T) {
 	f := newReleaseTestFixture(t)

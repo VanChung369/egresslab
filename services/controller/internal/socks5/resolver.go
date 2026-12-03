@@ -433,8 +433,8 @@ func parseDNSAddresses(data []byte, name string) ([]netip.Addr, time.Duration, e
 // DNSCache keeps one route's answers, so that the lookups of its clients share them, and lets
 // concurrent lookups of a name share one query: a page's parallel connections then cost one stream
 // slot, not one each. An answer is kept for its TTL, at most dnsCacheMaxTTL, and for at most
-// dnsCacheMaxEntries names. A failure is never kept, an expired answer never served, and an answer
-// whose address a CONNECT could not reach is dropped (Forget).
+// dnsCacheMaxEntries names. A failure is never kept, an expired answer never served, and an address
+// a CONNECT could not reach is dropped from its answer (Forget).
 type DNSCache struct {
 	mu       sync.Mutex
 	entries  map[string]dnsEntry
@@ -581,9 +581,10 @@ func (c *DNSCache) keep(name string, addresses []netip.Addr, expires time.Time) 
 }
 
 // ForgetUnreachable wraps one client's dial and resolve, used one after the other: when the dial to
-// the address the lookup gave fails and unreachable says the address is at fault, cache drops the
-// answer. Other failures (a busy runtime, a refusal) say nothing about the address and keep it.
-func ForgetUnreachable(dial DialFunc, resolve ResolveFunc, cache *DNSCache, unreachable func(error) bool) (DialFunc, ResolveFunc) {
+// the address the lookup gave fails and unreachable says the address is at fault, cache drops that
+// address. Other failures (a busy runtime, a refusal) say nothing about the address and keep it.
+func ForgetUnreachable(dial DialFunc, resolve ResolveFunc, cache *DNSCache, accept func(netip.Addr) bool,
+	unreachable func(error) bool) (DialFunc, ResolveFunc) {
 	var name string
 	var resolved netip.Addr
 
@@ -599,7 +600,7 @@ func ForgetUnreachable(dial DialFunc, resolve ResolveFunc, cache *DNSCache, unre
 	forgetting := func(ctx context.Context, destination netip.AddrPort) (Stream, error) {
 		stream, err := dial(ctx, destination)
 		if err != nil && name != "" && destination.Addr() == resolved && unreachable(err) {
-			cache.Forget(name, resolved)
+			cache.Forget(name, resolved, accept)
 		}
 
 		return stream, err
@@ -608,9 +609,10 @@ func ForgetUnreachable(dial DialFunc, resolve ResolveFunc, cache *DNSCache, unre
 	return forgetting, noting
 }
 
-// Forget drops name's kept answer if it holds ip, after a CONNECT to ip failed, so that the next
-// lookup asks again instead of keeping a dead address for the whole TTL.
-func (c *DNSCache) Forget(name string, ip netip.Addr) {
+// Forget drops ip from name's kept answer after a CONNECT to ip failed, so that the next lookup takes
+// the answer's next address instead of the dead one for the whole TTL. With no address left that
+// accept allows, the answer goes and the next lookup asks again.
+func (c *DNSCache) Forget(name string, ip netip.Addr, accept func(netip.Addr) bool) {
 	if c == nil {
 		return
 	}
@@ -620,7 +622,23 @@ func (c *DNSCache) Forget(name string, ip netip.Addr) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if entry, ok := c.entries[name]; ok && slices.Contains(entry.addresses, ip) {
-		delete(c.entries, name)
+	entry, ok := c.entries[name]
+	if !ok || !slices.Contains(entry.addresses, ip) {
+		return
 	}
+
+	// A new slice: lookups already handed out the old one.
+	rest := make([]netip.Addr, 0, len(entry.addresses)-1)
+	for _, address := range entry.addresses {
+		if address != ip {
+			rest = append(rest, address)
+		}
+	}
+
+	if _, err := pickDNSAddress(rest, accept); err != nil {
+		delete(c.entries, name)
+		return
+	}
+
+	c.entries[name] = dnsEntry{addresses: rest, expires: entry.expires}
 }

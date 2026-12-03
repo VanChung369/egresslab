@@ -438,6 +438,42 @@ func TestFakeHelperctl(t *testing.T) {
 
 		raw, _ := json.Marshal(receipt)
 		respond(control.LabRevokeEgressLeaseOp, extra+`,"revoked_lease":`+string(raw))
+	case "lease-info":
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil || len(data) != 0 || len(args) != 3 || args[1] != testProfile || args[2] != testNamespace {
+			fail("invalid lease request")
+		}
+
+		lease := testLease()
+		extra := ""
+
+		switch mode {
+		case "lease-old-helperctl":
+			failWith(CodeInvalidRequest, oldHelperctlUsage)
+		case "lease-disabled":
+			failWith(CodeOperationDisabled, "operation not enabled")
+		case "lease-busy":
+			failWith(CodeLabBusy, "another lab operation is in progress, or every managed tunnel slot is held")
+		case "lease-unprepared":
+			lease = control.LabLeaseInfo{ProfileID: testProfile, Namespace: testNamespace}
+		case "lease-without-ids":
+			lease.AuthorityID, lease.ReservationID = "", ""
+		case "lease-foreign-profile":
+			lease.ProfileID = "profile_ffffffffffffffff"
+		case "lease-foreign-namespace":
+			lease.Namespace = "egresslab-lab-ffffffffffffffff"
+		case "lease-missing":
+			respond("LeaseInfo", "")
+		case "lease-with-lab":
+			extra = lab(control.LabTunnelConfigured)
+		case "lease-failure-with-null":
+			fmt.Printf(`{"version":1,"operation":"","ok":false,"network_ready":false,"code":%q,"error":"x","lease":null}`,
+				CodeLabBusy)
+			os.Exit(1)
+		}
+
+		raw, _ := json.Marshal(lease)
+		respond("LeaseInfo", extra+`,"lease":`+string(raw))
 	case "disconnect":
 		if mode == "faulted" {
 			respond("Disconnect", lab(control.LabFaulted))
@@ -446,6 +482,22 @@ func TestFakeHelperctl(t *testing.T) {
 	}
 
 	fail("unexpected arguments")
+}
+
+// oldHelperctlUsage is what a helperctl from before LeaseInfo prints for lease-info: its usage.
+const oldHelperctlUsage = "usage: egresslab-helperctl ping|helper-info|recover-scan|list-labs|multi-probe-policy\n" +
+	"       egresslab-helperctl create-lab PROFILE_ID < capability.json\n" +
+	"       egresslab-helperctl stage-info PROFILE_ID"
+
+func testLease() control.LabLeaseInfo {
+	return control.LabLeaseInfo{
+		ProfileID:     testProfile,
+		Namespace:     testNamespace,
+		Prepared:      true,
+		AuthorityID:   "authority_0123456789abcdef0123456789abcdef",
+		ReservationID: "reservation_0123456789abcdef0123456789abcdef",
+		Healthy:       true,
+	}
 }
 
 func testCandidateReceipt(now time.Time) control.LabCandidateInfo {
@@ -1088,7 +1140,7 @@ func TestDecodeGenerationProbeMetadata(t *testing.T) {
 }
 
 func TestDecodeFailureRefusesFoldedMetadataKeys(t *testing.T) {
-	for _, key := range []string{"Multi_Probe_Target", "MULTI_PROBE", "Lab", "ſtage", "HELPER_INFO"} {
+	for _, key := range []string{"Multi_Probe_Target", "MULTI_PROBE", "Lab", "ſtage", "HELPER_INFO", "LEASE"} {
 		doc := `{"version":1,"operation":"","ok":false,"network_ready":false,"code":"AUTHORIZATION_DENIED",` +
 			`"error":"x","` + key + `":null}`
 
@@ -1298,6 +1350,107 @@ func TestPreparedLeaseResponseMetadata(t *testing.T) {
 	unsolicited, _ := json.Marshal(helperResponse{Version: 1, Operation: "Ping", OK: true, PreparedLease: &p})
 	if _, err := decodeResponse(unsolicited, "Ping"); err == nil {
 		t.Fatal("unsolicited prepared lease accepted")
+	}
+}
+
+func TestLeaseInfoTransport(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLauncher{mode: "ok"}
+	tr := newCommandProvider(fake).Transport()
+
+	lease, err := tr.LeaseInfo(ctx, testProfile, testNamespace)
+	if err != nil || lease != testLease() || len(fake.calls) != 1 ||
+		strings.Join(fake.calls[0], " ") != "lease-info "+testProfile+" "+testNamespace {
+		t.Fatalf("lease read: %+v %v %v", lease, err, fake.calls)
+	}
+
+	unprepared, err := newCommandProvider(&fakeLauncher{mode: "lease-unprepared"}).Transport().LeaseInfo(ctx, testProfile,
+		testNamespace)
+	if err != nil || unprepared != (control.LabLeaseInfo{ProfileID: testProfile, Namespace: testNamespace}) {
+		t.Fatalf("unprepared lease: %+v %v", unprepared, err)
+	}
+
+	for _, args := range [][2]string{{"invalid-profile", testNamespace}, {testProfile, "../default"}} {
+		if _, err := tr.LeaseInfo(ctx, args[0], args[1]); ErrorCode(err) != CodeInvalidRequest || len(fake.calls) != 1 {
+			t.Fatalf("invalid lease request %v reached the launcher: %v", args, err)
+		}
+	}
+
+	for mode, code := range map[string]string{
+		"lease-disabled":          CodeOperationDisabled,
+		"lease-busy":              CodeLabBusy,
+		"lease-without-ids":       CodeInternal,
+		"lease-foreign-profile":   CodeOwnershipMismatch,
+		"lease-foreign-namespace": CodeOwnershipMismatch,
+		"lease-missing":           CodeInternal,
+		"lease-with-lab":          CodeInternal,
+		"lease-failure-with-null": CodeRuntimeUnavailable,
+	} {
+		f := &fakeLauncher{mode: mode}
+
+		result, err := newCommandProvider(f).Transport().LeaseInfo(ctx, testProfile, testNamespace)
+		if err == nil || result != (control.LabLeaseInfo{}) || len(f.calls) != 1 || ErrorCode(err) != code {
+			t.Fatalf("%s: lease accepted, retried or misclassified: %v", mode, err)
+		}
+	}
+
+	// What the start check of serve-endpoint and serve-socks sees from a runtime of an earlier build.
+	_, err = newCommandProvider(&fakeLauncher{mode: "lease-old-helperctl"}).Transport().LeaseInfo(ctx, testProfile,
+		testNamespace)
+	if ErrorCode(err) != CodeInvalidRequest ||
+		err.Error() != "INVALID_REQUEST: usage: egresslab-helperctl ping|helper-info|recover-scan|list-labs|multi-probe-policy" {
+		t.Fatalf("old helperctl: %v", err)
+	}
+
+	_, err = newCommandProvider(&fakeLauncher{mode: "lease-disabled"}).Transport().LeaseInfo(ctx, testProfile, testNamespace)
+	if err == nil || err.Error() != "OPERATION_DISABLED: operation not enabled" {
+		t.Fatalf("old helper: %v", err)
+	}
+}
+
+func TestLeaseInfoResponseMetadata(t *testing.T) {
+	lease := testLease()
+	unprepared := control.LabLeaseInfo{ProfileID: testProfile, Namespace: testNamespace}
+
+	for _, l := range []control.LabLeaseInfo{lease, unprepared} {
+		raw, _ := json.Marshal(helperResponse{Version: 1, Operation: "LeaseInfo", OK: true, Lease: &l})
+
+		if _, err := decodeResponse(raw, "LeaseInfo"); err != nil {
+			t.Fatalf("%+v: %v", l, err)
+		}
+	}
+
+	unpreparedIDs := unprepared
+	unpreparedIDs.ReservationID = lease.ReservationID
+
+	stage := control.LabStageInfo{ProfileID: testProfile, StageID: testStageID, Compatible: true}
+	labs := []control.LabInfo{{ProfileID: testProfile, Namespace: testNamespace, State: control.LabTunnelConfigured}}
+
+	for name, tt := range map[string]struct {
+		expected string
+		response helperResponse
+	}{
+		"missing":          {"LeaseInfo", helperResponse{Version: 1, Operation: "LeaseInfo", OK: true}},
+		"unprepared IDs":   {"LeaseInfo", helperResponse{Version: 1, Operation: "LeaseInfo", OK: true, Lease: &unpreparedIDs}},
+		"network ready":    {"LeaseInfo", helperResponse{Version: 1, Operation: "LeaseInfo", OK: true, NetworkReady: true, Lease: &lease}},
+		"with a lab list":  {"LeaseInfo", helperResponse{Version: 1, Operation: "LeaseInfo", OK: true, Lease: &lease, Labs: labs}},
+		"with a stage":     {"LeaseInfo", helperResponse{Version: 1, Operation: "LeaseInfo", OK: true, Lease: &lease, Stage: &stage}},
+		"on a stage":       {"StageInfo", helperResponse{Version: 1, Operation: "StageInfo", OK: true, Stage: &stage, Lease: &lease}},
+		"on a lab list":    {"ListLabs", helperResponse{Version: 1, Operation: "ListLabs", OK: true, Labs: labs, Lease: &lease}},
+		"on a ping":        {"Ping", helperResponse{Version: 1, Operation: "Ping", OK: true, Lease: &lease}},
+		"other operation":  {"LeaseInfo", helperResponse{Version: 1, Operation: "StageInfo", OK: true, Lease: &lease}},
+		"unprepared lease": {"Disconnect", helperResponse{Version: 1, Operation: "Disconnect", OK: true, Lease: &unprepared}},
+	} {
+		data, _ := json.Marshal(tt.response)
+
+		if _, err := decodeResponse(data, tt.expected); err == nil {
+			t.Errorf("%s: invalid lease metadata accepted", name)
+		}
+	}
+
+	failure, _ := json.Marshal(helperResponse{Version: 1, Code: CodeLabBusy, Error: "x", Lease: &lease})
+	if _, ok := decodeFailure(failure); ok {
+		t.Fatal("failure document with a lease accepted")
 	}
 }
 

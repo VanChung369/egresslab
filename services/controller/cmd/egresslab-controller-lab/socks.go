@@ -60,7 +60,22 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 		return reservationCommandError(err)
 	}
 
-	route := &proxyRoute{reservationID: reservationID, identIPv4: hold.IdentIPv4, dns: socks5.NewDNSCache()}
+	// As serve-endpoint reads its endpoint: a profile deleted from the controller gets no new stream.
+	guard := func() error {
+		_, err := loadProfile(s.dataDir, hold.Owner.ProfileID)
+		return err
+	}
+
+	if err := guard(); err != nil {
+		return err
+	}
+
+	if err := s.requirePreparedLease(hold.Owner.ProfileID, hold.Owner.Namespace, hold.ID, authority.Info().ID,
+		false); err != nil {
+		return err
+	}
+
+	route := &proxyRoute{reservationID: reservationID, identIPv4: hold.IdentIPv4, guard: guard, dns: socks5.NewDNSCache()}
 
 	// An ad hoc listener has no endpoint to keep credentials for: new ones on every start.
 	credentials := func() (control.EndpointCredentials, error) {
@@ -235,13 +250,15 @@ func (s *session) serveProxy(portArg, protocol string, credentials func() (contr
 			cache = current.dns
 		}
 
-		resolve := socks5.NewCachingResolver(dial, func(ip netip.Addr) bool {
+		accept := func(ip netip.Addr) bool {
 			return current != nil && control.ValidLabProxyDestination(netip.AddrPortFrom(ip, 443), current.identIPv4)
-		}, cache)
+		}
+
+		resolve := socks5.NewCachingResolver(dial, accept, cache)
 
 		// The helper answers a destination it could not reach with RUNTIME_UNAVAILABLE. A runtime that
 		// failed before the helper answered, LAB_BUSY and refusals say nothing about the address.
-		return socks5.ForgetUnreachable(dial, resolve, cache, func(err error) bool {
+		return socks5.ForgetUnreachable(dial, resolve, cache, accept, func(err error) bool {
 			return errors.Is(err, labruntime.ErrHelperRefusedStream) &&
 				labruntime.ErrorCode(err) == labruntime.CodeRuntimeUnavailable
 		})
