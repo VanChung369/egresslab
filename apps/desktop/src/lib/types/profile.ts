@@ -1,5 +1,3 @@
-import { listAll } from './client';
-
 export type RoutingProfile = {
   id: string;
   name: string;
@@ -9,5 +7,3 @@ export type RoutingProfile = {
   tunnel_id?: string;
   created_at: string;
 };
-
-export const getProfiles = () => listAll<RoutingProfile>('/profiles');

@@ -1,3 +1,12 @@
+export const clientErrorCodes = {
+  desktopUnavailable: 'DESKTOP_CONTROLLER_UNAVAILABLE',
+  desktopRequired: 'DESKTOP_RUNTIME_REQUIRED',
+  unreachable: 'CONTROLLER_UNREACHABLE',
+  unknown: 'UNKNOWN_ERROR'
+} as const;
+
+type ErrorBody = { error?: { code?: string; message?: string } };
+
 export class ApiError extends Error {
   constructor(
     public readonly code: string,
@@ -10,7 +19,16 @@ export class ApiError extends Error {
   }
 }
 
+export function errorFromResponse(status: number, body: unknown): ApiError {
+  const error = (body as ErrorBody | null)?.error;
+  return new ApiError(error?.code ?? clientErrorCodes.unknown, error?.message ?? '', status);
+}
+
 export function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error;
-  return new ApiError('UNKNOWN_ERROR', error instanceof Error ? error.message : String(error), 0);
+  return new ApiError(
+    clientErrorCodes.unknown,
+    error instanceof Error ? error.message : String(error),
+    0
+  );
 }

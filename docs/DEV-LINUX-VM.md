@@ -2226,6 +2226,22 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop API layer split (2026-12-03)
+
+On `5dd18a8`. Frontend only; nothing was run in Lima. The layout is under "Frontend layout" in `docs/ARCHITECTURE.md`.
+
+- **Why.** The user asked that sending, handling and calling not be mixed in one file, and that no path such as `/profiles` be written inline.
+- **Changes:**
+  - `client.ts`, `runtime.ts`, `profiles.ts` and `errors.ts` in `src/lib/api/` were deleted.
+  - New: `config.ts`, `endpoints.ts`, `errors.ts`, `request.ts`, `queue.ts`, `pagination.ts`, `transport/` and `services/`. The reply types moved to `src/lib/types/`.
+  - Behaviour is unchanged: the same paths, methods, timeout, page size, error codes and request order.
+- **Checks:**
+  - Prettier, `yarn run check` (0 errors and 0 warnings) and `yarn build` passed. A search found no path literal outside `endpoints.ts` and `config.ts`.
+  - In the browser over HTTP, with the controller on scratch data, the app called `/api/v1/health`, `/api/v1/runtime-config` and `/api/v1/profiles?limit=200&offset=0`. Health showed in the top bar. `/runtime-config` answered 404, as designed for the HTTP API.
+  - With a stubbed `invoke`, the desktop transport sent `controller_request` with `/runtime-config` and `/profiles?limit=200&offset=0`, and the Runtimes table rendered.
+  - The same three paths, piped to the Tauri sidecar build in `-desktop` mode on a fresh scratch data directory, each answered 200.
+- **Finding:** `services/controller/bin/egresslab-controller`, built at 14:32, predates `/runtime-config` and answers it with 403. The sidecar in `src-tauri/target`, built at 16:16, answers 200. Rebuild `bin/` before using it for IPC checks.
+
 ### Desktop components and icons from the design system (2026-12-03)
 
 On `5dd18a8`. Frontend only: no Go, Rust or runtime change, so nothing was run in Lima. The design is under "Components" in `docs/ARCHITECTURE.md`.

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
-  import { getHealth, type Health } from '$lib/api/runtime';
+  import { getHealth } from '$lib/api/services/health';
+  import type { Health } from '$lib/types/health';
   import Toaster from '$lib/components/feedback/Toaster.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';

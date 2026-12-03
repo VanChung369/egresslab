@@ -1,0 +1,11 @@
+export const endpoints = {
+  health: '/health',
+  runtimeConfig: '/runtime-config',
+  profiles: '/profiles'
+} as const;
+
+export function withQuery(path: string, query: Record<string, string | number>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) params.append(key, String(value));
+  return `${path}?${params}`;
+}

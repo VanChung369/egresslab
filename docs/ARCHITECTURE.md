@@ -59,7 +59,7 @@ The desktop app starts and owns its controller; nothing listens on 127.0.0.1:878
 - **The sidecar.** The Go controller is bundled as a Tauri sidecar (`bundle.externalBin`). `yarn build:sidecar` builds it as `src-tauri/binaries/egresslab-controller-<target triple>`, for the target Tauri names (`TAURI_ENV_TARGET_TRIPLE`), or for the Rust host when run alone. For `universal-apple-darwin` it builds the arm64 and x86_64 sidecars, which Tauri's per-architecture Rust builds need, and combines them with `lipo`. The macOS bundle requires macOS 12.0, which the sidecar built with Go 1.25 needs. The Rust supervisor starts it with `-desktop` on the first request from the main window, and only that binary.
 - **The pipe protocol.** One JSON object per line on stdin (`version`, `method`, `path`, `body`), one per line on stdout (`version`, `status`, `body`); logs stay on stderr.
   - Requests are served one at a time, at most 32 KiB each.
-  - A reply over 1 MiB is answered with `500 IPC_REPLY_TOO_LARGE` instead, and the session goes on. The desktop reads profiles and endpoints in pages of 200 (see "Network API"), so a list never needs one large reply. Pages are separate requests. The desktop is the only writer, and `listAll` and `inTurn` in `src/lib/api/client.ts` run its writes and its paged reads in turn, so no write lands between the pages of one read. `/runtime-config` is not paged: it holds one entry per trusted runtime and per bound profile, and a larger reply gets `IPC_REPLY_TOO_LARGE`.
+  - A reply over 1 MiB is answered with `500 IPC_REPLY_TOO_LARGE` instead, and the session goes on. The desktop reads profiles and endpoints in pages of 200 (see "Network API"), so a list never needs one large reply. Pages are separate requests. The desktop is the only writer. Its writes and its paged reads run in turn through `inTurn` (`src/lib/api/queue.ts`); `listAll` (`src/lib/api/pagination.ts`) uses it, and every future write must too. So no write lands between the pages of one read. `/runtime-config` is not paged: it holds one entry per trusted runtime and per bound profile, and a larger reply gets `IPC_REPLY_TOO_LARGE`.
   - A malformed request (not JSON, an unknown field, trailing data, another version, an oversized line) ends the controller without a reply.
 - **Routes.** The controller replays an allowlist through its existing HTTP handlers in memory (`httptest.NewRecorder`), with no socket:
   - `GET` health, overview, profiles, endpoints, agents, tunnels and discovery, plus one page of profiles or endpoints in exactly the form `?limit=N&offset=M`;
@@ -73,7 +73,7 @@ The desktop app starts and owns its controller; nothing listens on 127.0.0.1:878
 - **Refreshes.** The window refreshes every 15 s. A tick is skipped while a refresh runs, and a refresh started by an action (create, delete, retry) supersedes the running ones, so an older result never overwrites a newer one.
 - **Content Security Policy.** The window may connect only to Tauri's IPC origins and the dev server; `127.0.0.1:8787` is not allowed, so the desktop window cannot reach an HTTP controller even by mistake.
 - **One writer.** Both modes take an exclusive OS lock on `controller-writer.lock` in the data directory before loading the Store (`flock` or `LockFileEx`, as for the journal). A second controller exits with status 3 and "another EgressLab controller is using this data directory"; after any failed request the supervisor waits up to 0.5 s for the controller's exit status, and turns 3 into "Another EgressLab controller is using this data directory. Stop it, then retry." for the UI. The file stays; the lock ends with its handle. Controllers built before Step 37 take no lock, so stop them before starting a new one.
-- **In the browser.** Under `yarn dev` in a browser, `src/lib/api/client.ts` uses the HTTP API on 8787, with each request bounded at 15 s like the supervisor's. The desktop build never falls back to it. Desktop-only routes such as `/runtime-config` answer 404 there.
+- **In the browser.** Under `yarn dev` in a browser, `src/lib/api/transport/http.ts` uses the HTTP API on 8787, with each request bounded at 15 s like the supervisor's. The desktop build never falls back to it. Desktop-only routes such as `/runtime-config` answer 404 there.
 
 ### Desktop app on the network engine (Batch 1, 2026-12-03)
 
@@ -86,7 +86,14 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
 - **What it means.** It is configuration, not live state. A binding's namespace and helper epoch hold only while that helper runs, and the UI derives no status from them.
 - **Errors.** `ApiError` (`src/lib/api/errors.ts`) keeps the backend's `code` and HTTP status. A supervisor rejection, which comes as a bare string, becomes `DESKTOP_CONTROLLER_UNAVAILABLE`.
 - **Frontend layout.**
-  - `src/lib/api/` holds the client, errors, runtime and profiles modules.
+  - `src/lib/api/` is split at the user's request, so that sending a request, handling its reply and the calls themselves live apart, and no path is written inline:
+    - `endpoints.ts` holds every controller path, plus `withQuery()` for query strings. The page query keeps the order `limit`, then `offset`, which the IPC allowlist requires.
+    - `config.ts` holds the settings: the Tauri command, the HTTP root (`VITE_EGRESSLAB_API_URL`, else `http://127.0.0.1:8787`) and its `/api/v1` prefix, the 15 s timeout and the page size of 200.
+    - `transport/` sends a request and returns the raw status and body. `desktop.ts` goes through Tauri IPC, `http.ts` through `fetch` under `yarn dev`, and `index.ts` picks one. A build outside Tauri gets `DESKTOP_RUNTIME_REQUIRED`.
+    - `request.ts` turns a status outside 2xx into an `ApiError`. `queue.ts` holds `inTurn`, and `pagination.ts` holds `listAll`.
+    - `errors.ts` holds `ApiError` and the client's own error codes.
+    - `services/` holds the calls, one file per area: `health.ts`, `runtime-config.ts` and `profiles.ts`. A call names its path from `endpoints`, for example `listAll<RoutingProfile>(endpoints.profiles)`.
+  - The reply types are in `src/lib/types/`: `health.ts`, `runtime-config.ts` and `profile.ts`.
   - `src/lib/types/runtime.ts` holds the separate runtime, tunnel and endpoint status types. They are for routes still to come.
   - `src/lib/i18n/` holds the translations; see "Text and languages" below.
   - `src/lib/styles/` holds the design tokens and base styles; see "Styles" below.

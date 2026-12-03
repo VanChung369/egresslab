@@ -8,10 +8,12 @@
   import Skeleton from '$lib/components/feedback/Skeleton.svelte';
   import Tag from '$lib/components/status/Tag.svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
-  import { getProfiles, type RoutingProfile } from '$lib/api/profiles';
-  import { getRuntimeConfig, type RuntimeConfig } from '$lib/api/runtime';
+  import { getProfiles } from '$lib/api/services/profiles';
+  import { getRuntimeConfig } from '$lib/api/services/runtime-config';
   import { createRefreshGate } from '$lib/refresh';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
+  import type { RoutingProfile } from '$lib/types/profile';
+  import type { RuntimeConfig } from '$lib/types/runtime-config';
 
   let config = $state<RuntimeConfig | null>(null);
   let profiles = $state<RoutingProfile[]>([]);

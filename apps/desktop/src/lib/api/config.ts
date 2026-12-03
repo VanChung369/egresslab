@@ -1,0 +1,7 @@
+export const apiConfig = {
+  desktopCommand: 'controller_request',
+  httpRoot: (import.meta.env.VITE_EGRESSLAB_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, ''),
+  httpPrefix: '/api/v1',
+  httpTimeoutMs: 15_000,
+  pageSize: 200
+} as const;
