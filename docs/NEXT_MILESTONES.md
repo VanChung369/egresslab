@@ -216,7 +216,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
       - [x] Traffic window optimization tested: unit tests, and in the real runs the longest window wait fell from 7.6–10.4 s to under 3.9 s
       - [x] Cleanup ownership safety
       - [ ] Final performance validation: 24:8 and the 16:16 churn are not strict passes
-      - [ ] 24-hour continuous soak: waits for the user's go
+      - [ ] 24-hour continuous soak: started 2026-12-03 08:03 with the user's OK, `--max-failed 3` (the user's choice; a wrong address or transport, or one profile failing two rounds in a row, still ends it)
       - [ ] Release build and provenance
     - Real four and eight tunnels still need VPN configs that keep that many connections; fake tunnels do not count. macOS was not run in this batch.
     - **Checked on macOS and Lima afterwards (2026-12-03):** gofmt, `go vet` for three systems, `-race` for both modules on both, the soak tests and `check-wsl-root.sh` as root all passed. One mutation survived: `needsTrafficWindow` without `p.ctx.Err() == nil`. It is not equivalent, since `plane.cancel()` in the revocation path and the parent's cancel do not set `closing`; no test covers a canceled plane without `closing`.
@@ -362,7 +362,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
       - the 60 s bound is not shortened for now;
       - no retry of `LAB_BUSY`;
       - the capacity is not raised to 64;
-      - the 24-hour soak waits until this is settled;
+      - the 24-hour soak waits until this is settled (superseded on 2026-12-03: the user had it run as the 46D.6E–48 batch spec asks; it sends one request per profile per round, so it does not load the half-close bound);
       - an independent check against a download server of the user's own is still to run (12:12, 16:16, then 24:8).
   - **Dial failures to `speed.cloudflare.com`:** in Step 46D.6A, 3 in the first default try, none in the second, and 3 with `Connection: close` (`DESTINATION_UNREACHABLE` at the 4 s dial timeout). No run reached 640.
   - **A long real run needs the Mac kept awake.** In Step 46D.6A the Mac idle-slept for 16.5 minutes mid-run. On waking, the monitor's health had expired, both labs faulted, and the proxy streams got `AUTHORIZATION_DENIED`. Keep the Mac awake with `caffeinate -s -i` for the run.

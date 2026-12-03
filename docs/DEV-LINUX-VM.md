@@ -2890,7 +2890,7 @@ One batch, as the user's spec asked: the early monitor check for waiting request
 - **Adoption:** the run took A's new hold as its own ("adopted after its recovery: new reservation and namespace"), so the teardown released it by its new ID.
 - **Teardown:** both holds released with their generations retired, both labs deleted at the first try, the endpoints deleted, the helper stopped by its PID and start time. `uncertain` empty, 0 holds of any kind, no namespace, table, process or socket left, the authority unchanged, the journal 62,121 → 67,145 bytes.
 - **Helper log:** 321 healthy checks, no soft renewal, `pin_confirmed` or clock step, and one fault: the injected one ("managed tunnel network configuration drifted"). 110 stream ends, all closed by both sides.
-- **Not run yet:** the 24-hour soak (`-SoakHours 24`, 720 rounds).
+- **The 24-hour soak** (`-SoakHours 24 -SoakMaxFailed 3`, 720 rounds) started 2026-12-03 08:03 with the user's OK; the allowance of 3 failed requests is the user's choice, for the address sources' own failures.
 
 ### Connection rate and SYN loss on Windows and WSL2 (Step 46D.6D, 2026-12-02)
 
