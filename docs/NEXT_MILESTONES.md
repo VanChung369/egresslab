@@ -33,6 +33,10 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
 ## 0.4 — Desktop integration
 
 - [x] Package controller securely as sidecar or IPC service (Step 37: Rust supervisor, private stdin/stdout IPC, writer lock; see `docs/ARCHITECTURE.md`)
+- **New UI on the network engine (started 2026-12-03).** At the user's request the old screens were deleted, not edited: `src/routes/+page.svelte`, `+layout.svelte`, `src/app.css`, `src/lib/api.ts`, `src/lib/refresh.ts` and `.env.example`. The window has no page yet.
+  - Kept: the Rust supervisor and its tests, the IPC, `tauri.conf.json` and its dev variants, the sidecar and dev-port scripts, `app.html`, `+layout.ts`, the icons and the lockfiles.
+  - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
+  - First need: the controller's API has no lab, tunnel, probe, hold or listener operations. They exist only in `egresslab-controller-lab`.
 - Handle app/window lifecycle and system tray
 - Add diagnostic workflow and runtime metrics
 - Implement accessibility and keyboard shortcuts
@@ -276,7 +280,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
         - directory syncs (25b);
         - helperctl's FIN (27);
         - the two release points still open from the second review.
-    - **For the app (not started, the user's decision):**
+    - **For the app (started 2026-12-03, see "0.4 — Desktop integration"):**
       - The app's API still refuses activation: `POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`, and `/tunnels` lists only discovered interfaces.
       - Labs, holds, endpoints and health are reachable only through `egresslab-controller-lab`.
     - **New, from an independent review of `40ec337..898f6bb`.** Each was traced in the code, and all were fixed the same day at the user's request (see `DEV-LINUX-VM.md`). They are in `f0ce61f`, released as v0.3.0-alpha.5. The PowerShell part is not tested.
