@@ -1,13 +1,20 @@
 <script lang="ts">
   import type { ApiError } from '$lib/api/errors';
+  import { hasMessage, t } from '$lib/i18n/index.svelte';
 
-  let { error, title = 'Request failed' }: { error: ApiError; title?: string } = $props();
+  let { error, title }: { error: ApiError; title?: string } = $props();
+
+  const key = $derived(`errors.${error.code}`);
+  const text = $derived(hasMessage(key) ? t(key) : error.message || t('errors.UNKNOWN_ERROR'));
 </script>
 
 <div class="banner" role="alert">
-  <strong>{title}</strong>
-  <code>{error.code}</code>
-  <span>{error.message}</span>
+  <strong>{title ?? t('errors.title')}</strong>
+  <span>{text}</span>
+  <code>{error.code}{error.status > 0 ? ` · HTTP ${error.status}` : ''}</code>
+  {#if error.detail}
+    <span class="detail">{error.detail}</span>
+  {/if}
 </div>
 
 <style>
@@ -25,5 +32,11 @@
 
   code {
     color: var(--crit);
+  }
+
+  .detail {
+    flex-basis: 100%;
+    color: var(--muted);
+    font-size: 12px;
   }
 </style>

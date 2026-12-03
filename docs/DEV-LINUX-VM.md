@@ -2226,6 +2226,29 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop i18n: English and Vietnamese (2026-12-03)
+
+On `5cfa3a4`. Frontend only: no Go, Rust or runtime change, so nothing was run in Lima. The design is under "Text and languages" in `docs/ARCHITECTURE.md`.
+
+- **Changes:**
+  - `src/lib/i18n/index.svelte.ts` with `messages/en.ts` and `messages/vi.ts`, 34 keys each.
+  - All text in the header, the Runtimes view and the error banner goes through `t()`.
+  - The client's own errors no longer carry English text. Their code picks the translation, and a supervisor rejection is kept in `detail`.
+  - `scripts/check-i18n.mjs` was added to `yarn run check`.
+- **Checks:** prettier, `yarn run check` (svelte-check 0 errors and 0 warnings, then the i18n script) and `yarn build` passed.
+- **Deliberate failures, each caught, then reverted:**
+  - text next to an expression in markup;
+  - a literal `aria-label`;
+  - a placeholder dropped from `vi`;
+  - a key missing from `vi`, which svelte-check also reported;
+  - an empty translation.
+- **Browser check,** with `yarn dev` and the HTTP controller on scratch data:
+  - Choosing Tiếng Việt changed the title, button, table headers, note and dates. It set `<html lang="vi">` and saved `egresslab.locale`.
+  - After a reload the page was still in Vietnamese. Switching back to English restored the English text.
+  - The HTTP API's 404 for `/runtime-config` showed as `UNKNOWN_ERROR · HTTP 404` in both languages, as designed.
+  - The saved key was removed afterwards.
+- **Not run:** the Tauri window.
+
 ### Desktop Batch 1: runtime configuration over the private IPC (2026-12-03)
 
 Batch 1 of the desktop rebuild, from the user's pasted plan, on `5e3a6e0`. The design is in `docs/ARCHITECTURE.md`, under "Desktop app on the network engine". Nothing here touches a runtime.

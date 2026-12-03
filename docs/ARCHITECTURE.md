@@ -88,7 +88,14 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
 - **Frontend layout.**
   - `src/lib/api/` holds the client, errors, runtime and profiles modules.
   - `src/lib/types/runtime.ts` holds the separate runtime, tunnel and endpoint status types. They are for routes still to come.
+  - `src/lib/i18n/` holds the translations; see "Text and languages" below.
   - The rest are `components/`, `layouts/` and `features/runtimes/`.
+- **Text and languages (2026-12-03).** The UI has no hardcoded text. It uses a small in-house module with no new dependency.
+  - `src/lib/i18n/messages/en.ts` is the source of truth. `messages/vi.ts` is typed `Record<MessageKey, string>`, so svelte-check fails on a missing key.
+  - Components call `t(key, params)`. `{name}` placeholders are filled from `params`.
+  - The locale is chosen in the header. It is saved in `localStorage` under `egresslab.locale`; with nothing saved, a `vi*` browser language picks Vietnamese and anything else English. The locale also sets `<html lang>` and the date format.
+  - An error is shown from its `errors.<CODE>` key. For a code with no key, the banner shows the backend's message, and otherwise "Unexpected error". The code itself is always shown, untranslated.
+  - `scripts/check-i18n.mjs` runs in `yarn run check`. It fails on a missing, empty or unknown key, on placeholders that differ from `en`, and on letters in markup text or in a literal `title`, `aria-label`, `placeholder` or `alt`. Only the brand name "EgressLab" is allowed.
 - **Not yet built:**
   - live runtime, tunnel, reservation, lease and listener status;
   - asynchronous operations: `POST /operations` answering 202 with an ID, then `GET /operations/{id}`, so no IPC request waits past 15 s;

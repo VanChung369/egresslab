@@ -2,6 +2,7 @@
   import { onMount, type Snippet } from 'svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { getHealth, type Health } from '$lib/api/runtime';
+  import { locale, locales, setLocale, t, type Locale } from '$lib/i18n/index.svelte';
 
   let { children }: { children: Snippet } = $props();
 
@@ -19,15 +20,30 @@
 <div class="shell">
   <header class="topbar">
     <strong>EgressLab</strong>
-    <span class="controller">
-      {#if health}
-        Controller {health.version} · {health.platform} · {health.mode}
-      {:else if error}
-        <span class="bad">Controller unavailable: {error.code}</span>
-      {:else}
-        Connecting to the controller…
-      {/if}
-    </span>
+    <div class="status">
+      <span class="controller">
+        {#if health}
+          {t('app.controller', {
+            version: health.version,
+            platform: health.platform,
+            mode: health.mode
+          })}
+        {:else if error}
+          <span class="bad">{t('app.controllerUnavailable')} · {error.code}</span>
+        {:else}
+          {t('app.connecting')}
+        {/if}
+      </span>
+      <select
+        aria-label={t('app.language')}
+        value={locale()}
+        onchange={(event) => setLocale(event.currentTarget.value as Locale)}
+      >
+        {#each locales as option (option.code)}
+          <option value={option.code}>{option.name}</option>
+        {/each}
+      </select>
+    </div>
   </header>
 
   <main>
@@ -52,9 +68,25 @@
     background: var(--surface);
   }
 
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
   .controller {
     color: var(--muted);
     font-size: 12px;
+  }
+
+  select {
+    font: inherit;
+    font-size: 12px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 6px;
   }
 
   .bad {

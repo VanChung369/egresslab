@@ -5,6 +5,7 @@
   import { getProfiles, type RoutingProfile } from '$lib/api/profiles';
   import { getRuntimeConfig, type RuntimeConfig } from '$lib/api/runtime';
   import { createRefreshGate } from '$lib/refresh';
+  import { formatDateTime, t } from '$lib/i18n/index.svelte';
 
   let config = $state<RuntimeConfig | null>(null);
   let profiles = $state<RoutingProfile[]>([]);
@@ -61,54 +62,48 @@
   function short(value: string): string {
     return value.length > 16 ? `${value.slice(0, 16)}…` : value;
   }
-
-  function when(value: string): string {
-    return new Date(value).toLocaleString();
-  }
 </script>
 
 <div class="page-header">
   <div>
-    <h1>Runtimes</h1>
-    <p>
-      The runtimes this controller trusts and the profiles bound to them, as saved. This is
-      configuration, not whether a runtime or its helper is running.
-    </p>
+    <h1>{t('runtimes.title')}</h1>
+    <p>{t('runtimes.description')}</p>
   </div>
-  <button type="button" onclick={() => void refresh()}>Refresh</button>
+  <button type="button" onclick={() => void refresh()}>{t('common.refresh')}</button>
 </div>
 
 {#if error}
-  <ErrorBanner {error} title="Could not read the runtime configuration" />
+  <ErrorBanner {error} title={t('runtimes.loadFailed')} />
 {/if}
 
 {#if loading}
-  <p class="muted">Reading the runtime configuration…</p>
+  <p class="muted">{t('runtimes.loading')}</p>
 {:else if config}
   <section>
-    <h2>Trusted runtimes <span class="muted">({config.runtimes.length})</span></h2>
+    <h2>{t('runtimes.trusted.title')} <span class="muted">({config.runtimes.length})</span></h2>
     {#if config.runtimes.length === 0}
-      <p class="muted">
-        No runtime is trusted yet. <code>trust-runtime</code> in the lab CLI adds one.
-      </p>
+      <p class="muted">{t('runtimes.trusted.empty')}</p>
     {:else}
       <table>
         <thead>
-          <tr
-            ><th>Provider</th><th>Target</th><th>Runtime ID</th><th>Helper key</th><th>Trusted</th
-            ></tr
-          >
+          <tr>
+            <th>{t('runtimes.trusted.provider')}</th>
+            <th>{t('runtimes.trusted.target')}</th>
+            <th>{t('runtimes.trusted.id')}</th>
+            <th>{t('runtimes.trusted.helperKey')}</th>
+            <th>{t('runtimes.trusted.trustedAt')}</th>
+          </tr>
         </thead>
         <tbody>
           {#each config.runtimes as runtime (runtime.id)}
             <tr>
               <td>{runtime.provider}</td>
-              <td class="mono">{runtime.target ?? '—'}</td>
+              <td class="mono">{runtime.target ?? t('common.empty')}</td>
               <td class="mono" title={runtime.id}>{short(runtime.id)}</td>
               <td class="mono" title={runtime.public_key_sha256}
                 >{short(runtime.public_key_sha256)}</td
               >
-              <td>{when(runtime.trusted_at)}</td>
+              <td>{formatDateTime(runtime.trusted_at)}</td>
             </tr>
           {/each}
         </tbody>
@@ -117,32 +112,34 @@
   </section>
 
   <section>
-    <h2>Profile bindings <span class="muted">({config.bindings.length})</span></h2>
-    <p class="muted">A lab namespace and helper epoch hold only while that helper runs.</p>
+    <h2>{t('runtimes.bindings.title')} <span class="muted">({config.bindings.length})</span></h2>
+    <p class="muted">{t('runtimes.bindings.note')}</p>
     {#if profileError}
-      <ErrorBanner error={profileError} title="Profile names unavailable" />
+      <ErrorBanner error={profileError} title={t('runtimes.bindings.namesUnavailable')} />
     {/if}
     {#if config.bindings.length === 0}
-      <p class="muted">No profile is bound to a runtime.</p>
+      <p class="muted">{t('runtimes.bindings.empty')}</p>
     {:else}
       <table>
         <thead>
-          <tr
-            ><th>Profile</th><th>Runtime</th><th>Lab namespace</th><th>Helper epoch</th><th
-              >Updated</th
-            ></tr
-          >
+          <tr>
+            <th>{t('runtimes.bindings.profile')}</th>
+            <th>{t('runtimes.bindings.runtime')}</th>
+            <th>{t('runtimes.bindings.namespace')}</th>
+            <th>{t('runtimes.bindings.helperEpoch')}</th>
+            <th>{t('runtimes.bindings.updatedAt')}</th>
+          </tr>
         </thead>
         <tbody>
           {#each config.bindings as binding (binding.profile_id)}
             <tr>
               <td title={binding.profile_id}>{profileName(binding.profile_id)}</td>
               <td title={binding.runtime_id}>{runtimeName(binding.runtime_id)}</td>
-              <td class="mono">{binding.namespace ?? '—'}</td>
+              <td class="mono">{binding.namespace ?? t('common.empty')}</td>
               <td class="mono" title={binding.helper_epoch}
-                >{binding.helper_epoch ? short(binding.helper_epoch) : '—'}</td
+                >{binding.helper_epoch ? short(binding.helper_epoch) : t('common.empty')}</td
               >
-              <td>{when(binding.updated_at)}</td>
+              <td>{formatDateTime(binding.updated_at)}</td>
             </tr>
           {/each}
         </tbody>

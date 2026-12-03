@@ -11,11 +11,7 @@ export type RequestOptions = { method?: 'GET' | 'POST' | 'DELETE'; body?: unknow
 
 function failure(status: number, body: unknown): ApiError {
   const error = (body as ErrorBody | null)?.error;
-  return new ApiError(
-    error?.code ?? 'UNKNOWN_ERROR',
-    error?.message ?? `Request failed (${status})`,
-    status
-  );
+  return new ApiError(error?.code ?? 'UNKNOWN_ERROR', error?.message ?? '', status);
 }
 
 async function desktopRequest(path: string, method: string, body: unknown): Promise<unknown> {
@@ -27,8 +23,9 @@ async function desktopRequest(path: string, method: string, body: unknown): Prom
   } catch (error) {
     throw new ApiError(
       'DESKTOP_CONTROLLER_UNAVAILABLE',
-      typeof error === 'string' ? error : 'Desktop controller unavailable',
-      0
+      '',
+      0,
+      typeof error === 'string' ? error : undefined
     );
   }
 
@@ -47,11 +44,7 @@ async function developmentRequest(path: string, method: string, body: unknown): 
       body: body === undefined ? undefined : JSON.stringify(body)
     });
   } catch {
-    throw new ApiError(
-      'CONTROLLER_UNREACHABLE',
-      'Cannot connect to the local controller on 127.0.0.1:8787.',
-      0
-    );
+    throw new ApiError('CONTROLLER_UNREACHABLE', '', 0);
   }
 
   if (response.status === 204) return undefined;
@@ -66,7 +59,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (isTauri()) return (await desktopRequest(path, method, options.body)) as T;
 
   if (!import.meta.env.DEV) {
-    throw new ApiError('DESKTOP_RUNTIME_REQUIRED', 'Desktop runtime is required', 0);
+    throw new ApiError('DESKTOP_RUNTIME_REQUIRED', '', 0);
   }
 
   return (await developmentRequest(path, method, options.body)) as T;
