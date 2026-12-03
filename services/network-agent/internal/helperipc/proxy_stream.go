@@ -241,6 +241,15 @@ func (p *proxyPlane) streaming() bool {
 	return !p.closing && p.ctx.Err() == nil && len(p.streams) > 0
 }
 
+// needsTrafficWindow: the plane is not ending and has a stream, a dial in flight or a request waiting
+// for a window.
+func (p *proxyPlane) needsTrafficWindow() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return !p.closing && p.ctx.Err() == nil && !p.idleLocked()
+}
+
 // retireIfIdle ends the plane when nothing is left; nothing can be queued on it afterwards.
 func (p *proxyPlane) retireIfIdle() bool {
 	p.mu.Lock()

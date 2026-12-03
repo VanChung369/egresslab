@@ -1,11 +1,19 @@
 # Two holds on Windows and WSL2, then the chosen phases, then the teardown in finally (the procedure of
 # Steps 45B.2, 46D.6B and 46D.6C). Each run needs the user's approval for the holds. Start it detached
 # (Start-Process): it outlives the shell that started it. Steps 46D.6C and 46D.6D added the dial trace,
-# the churn variants, the SYN count and the connection rate matrix (D1-D5).
+# the churn variants and the connection rate matrix (D1-D5).
 #
-# Before it: both profiles staged (wsl-root.sh stage PROFILE FILE, with no helper running), the
-# runtime installed (wsl-root.sh install SRC BACKUP), and no leftovers (wsl-root.sh precheck). It
-# creates two SOCKS5 endpoints through the controller API on ports 1080 and 1081, and deletes them.
+# Before it: both profiles staged (wsl-root.sh stage PROFILE FILE, with no helper running) and the
+# runtime installed (wsl-root.sh install SRC BACKUP). It refuses, before creating anything and with no
+# cleanup, unless wsl-root.sh precheck is clean and the reservation journal holds no hold at all: the
+# run needs the runtime and the journal to itself. It creates two SOCKS5 endpoints through the
+# controller API on ports 1080 and 1081, and deletes them.
+#
+# The teardown touches only what this run created, by ID: the endpoints it created, the holds whose
+# reservation IDs reserve-egress returned, the labs whose namespaces create-lab returned, and the
+# helper start-helper started (wsl-root.sh checks its PID and start time). A create or reserve that
+# fails after it may have committed is checked against the listing; anything found is reported as
+# uncertain and left in place, with its lab, for a person to look at.
 #
 # Phases, in the order given:
 #   smoke           dual-wsl-smoke.ps1, -SmokeRounds rounds
@@ -24,6 +32,15 @@
 #   D3-limited-16x16    16:16 with 5 s between rounds; D5 repeats D1 at the end, for the VPN's drift
 #   D4-gap-16x16
 #   D5-fast-16x16
+#   soak            dual-tunnel-soak.py: one request through each endpoint every -SoakInterval seconds
+#                   for -SoakHours, a resource sample every 60 s; -SoakMaxFailed failed requests allowed
+#   recovery        dual-tunnel-recovery.py --approve-fault: A's wg0 goes down once, A must recover on its
+#                   own and B keep everything; needs -Recover
+# -Recover starts both endpoints with -recover -recover-ip same -recover-attempts 3. A recovered hold
+# has a new reservation ID and namespace: after the recovery phase, and in the teardown once the
+# endpoints have stopped, a profile's one hold is adopted when its owned ID is gone and the hold has
+# the helper epoch this run reserved with (the journal was empty at the start); any other hold of the
+# profile is reported as uncertain.
 # With -Origin, every load phase runs dual-tunnel-load.py --controlled against it (close unless the
 # phase names a mode), with the token from EGRESSLAB_BENCH_TOKEN and -OriginCaCert for a test origin's
 # own CA; without it, against -DownloadUrl. The token stays in this script and is in the environment
@@ -31,9 +48,8 @@
 # each load phase's dial stages (dial-trace-summary.py) into PHASE-dial.txt and PHASE-dial.json, with
 # -Origin only the requests for the origin's port; a failed summary ends the run. -TraceClose
 # starts the endpoints with EGRESSLAB_TRACE_CLOSE=1, their trace in serve-A.err and serve-B.err.
-# -CountSyn (with -Origin) counts each connection's SYNs and SYN-ACKs in both labs (syn-count.py,
-# through wsl-root.sh) from the holds until the teardown, which stops it before any lab is deleted;
-# the count goes to lab-syn.jsonl. The origin's own count is run on its host (syn-count.py origin).
+# No packet socket is opened in a lab: syn-count.py and wsl-root.sh syncount-* are kept for separate
+# research, not for these runs.
 #
 # It writes events, codes, counts and short hashes only: never an address, a key, the token or a
 # credential. The serve-endpoint outputs hold the SOCKS credentials until the teardown deletes them.
@@ -52,7 +68,10 @@ param(
     [int]$PhaseGap = 65,
     [switch]$TraceDial,
     [switch]$TraceClose,
-    [switch]$CountSyn
+    [ValidateRange(0.05, 48)][double]$SoakHours = 1,
+    [ValidateRange(10, 3600)][int]$SoakInterval = 120,
+    [ValidateRange(0, 100)][int]$SoakMaxFailed = 0,
+    [switch]$Recover
 )
 
 # Not Stop: in Windows PowerShell 5.1, 2>&1 on a native command turns its stderr into terminating errors.
@@ -75,15 +94,17 @@ $catalog = [ordered]@{
     'D3-limited-16x16' = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 32; rounds = 20; gap = 1; after = 0 }
     'D4-gap-16x16'     = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; gap = 5; after = 0 }
     'D5-fast-16x16'    = @{ layout = '16:16'; mode = 'close'; bytes = 65536; rate = 0; rounds = 20; gap = 1; after = 0 }
+    'soak'             = @{ kind = 'soak'; after = 0 }
+    'recovery'         = @{ kind = 'recovery'; after = 0 }
 }
 
 foreach ($name in $Phases) {
     if (-not $catalog.Contains($name)) { throw "Unknown phase: $name" }
     if ($name -match '^T[123]-' -and $Origin -eq '') { throw "$name needs -Origin" }
+    if ($name -eq 'recovery' -and -not $Recover) { throw 'recovery needs -Recover' }
 }
 if ($ProfileA -eq $ProfileB) { throw 'Two distinct profiles required' }
 if ($OriginCaCert -ne '' -and $Origin -eq '') { throw '-OriginCaCert needs -Origin' }
-if ($CountSyn -and $Origin -eq '') { throw '-CountSyn needs -Origin' }
 if ($Origin -ne '' -and $env:EGRESSLAB_BENCH_TOKEN -notmatch '^[0-9a-f]{64}$') { throw '-Origin needs EGRESSLAB_BENCH_TOKEN' }
 # Out of the environment, so no other process this script starts inherits it.
 $benchToken = $env:EGRESSLAB_BENCH_TOKEN
@@ -110,6 +131,8 @@ $traceSummary = ConvertTo-WslPath (Join-Path $PSScriptRoot 'dial-trace-summary.p
 $outDirWsl = ConvertTo-WslPath (Resolve-Path $OutDir).Path
 $loadScript = Join-Path $PSScriptRoot 'dual-tunnel-load.py'
 $smokeScript = Join-Path $PSScriptRoot 'dual-wsl-smoke.ps1'
+$soakScript = Join-Path $PSScriptRoot 'dual-tunnel-soak.py'
+$recoveryScript = Join-Path $PSScriptRoot 'dual-tunnel-recovery.py'
 
 function Invoke-Root([string[]]$RootArgs) {
     $out = wsl.exe -d $Distro -u root -- bash $rootScript @RootArgs 2>&1
@@ -150,6 +173,39 @@ function Get-Listing([string[]]$LabArgs, [switch]$Local) {
     return $null
 }
 
+# Releases only the holds this run reserved, by their reservation IDs. A hold that may still exist
+# after it (unconfirmed, still busy, any error but not found) is uncertain, so its lab stays.
+function Remove-OwnedHolds([hashtable]$owned) {
+    foreach ($id in @($owned.Keys)) {
+        for ($i = 1; $i -le 6; $i++) {
+            $released = Invoke-Lab @('-approve', 'release-egress', $owned[$id])
+            Write-Event "release $id try $i : $($released.code)$($released.note), generation retired: $($released.json.revoked_lease.generation_retired)"
+            if ($released.code -ne 'LAB_BUSY') { break }
+            Start-Sleep -Seconds 5
+        }
+        if ($released.code -notin @('ok', 'EGRESS_RESERVATION_NOT_FOUND')) {
+            $script:uncertain += "hold of $id"
+            Write-Event "hold of $id uncertain: its release did not succeed ($($released.code))"
+        }
+    }
+}
+
+# Deletes only the labs this run created, by profile and namespace, and none behind an uncertain hold.
+function Remove-OwnedLabs([hashtable]$owned, [string[]]$uncertain) {
+    foreach ($id in @($owned.Keys)) {
+        if ($uncertain -contains "hold of $id" -or $uncertain -contains "hold of $id (listing failed)") {
+            Write-Event "delete-lab $id skipped: its hold is uncertain"
+            continue
+        }
+        for ($i = 1; $i -le 6; $i++) {
+            $deleted = Invoke-Lab @('-approve', 'delete-lab', $id, $owned[$id])
+            Write-Event "delete-lab $id try $i : $($deleted.code)$($deleted.note)"
+            if ($deleted.code -ne 'LAB_BUSY') { break }
+            Start-Sleep -Seconds 5
+        }
+    }
+}
+
 function Invoke-Api([scriptblock]$body) {
     $p = Start-Process $api -WindowStyle Hidden -PassThru
     try {
@@ -171,12 +227,91 @@ if ($TraceDial -and $Origin -ne '' -and ([uri]$Origin).Port -eq 443) {
     Write-Event 'warning: the origin is on 443, as the name lookups and egress checks are: the dial summary cannot tell them apart'
 }
 $helper = $null; $clock = $null; $serves = @(); $endpointIds = @{}; $exitReason = 'completed'
-$namespaces = @{}; $counting = $false; $synOut = "/root/egresslab-syn-$stamp.jsonl"
+# Profile ID to the reservation ID or namespace this run got back; uncertain: found after a failure.
+$ownedHolds = @{}; $ownedLabs = @{}; $uncertain = @()
+# Profile ID to the helper epoch its hold was reserved with: a recovered hold must have it too.
+$ownedEpochs = @{}
 
-try {
+function Write-Summary {
+    $summary.ended = (Get-Date).ToString('o')
+    $summary.exit_reason = $exitReason
+    $summary | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutDir 'summary.json') -Encoding utf8
+}
+
+# Nothing is created before these pass, and nothing is cleaned up when they refuse.
+function Get-StartRefusal {
     $check = Invoke-Root @('precheck')
     Write-Event "precheck: $($check.code) $($check.out)"
-    if ($check.code -ne 0) { throw 'precheck refused' }
+    if ($check.code -ne 0) { return 'Precheck refused; no cleanup attempted' }
+    $existing = Get-Listing @('list-reservations') -Local
+    if ($null -eq $existing) { return 'Cannot verify existing reservations' }
+    if (@($existing.reservations | Where-Object { $null -ne $_ }).Count -ne 0) { return 'Dedicated benchmark requires an empty journal' }
+    return $null
+}
+$refusal = Get-StartRefusal
+if ($null -ne $refusal) {
+    $exitReason = "refused: $refusal"
+    Write-Event $exitReason
+    Write-Summary
+    Write-Event 'done'
+    [void][DualRun.Power]::SetThreadExecutionState(0x80000000)
+    throw $refusal
+}
+
+# After a create or reserve that failed, whether it left something for this profile anyway.
+function Find-Uncertain([string]$what, [string]$id) {
+    if ($what -eq 'lab') {
+        $listing = Get-Listing @('list-labs')
+        $found = @($listing.labs | Where-Object { $_.profile_id -eq $id })
+    } else {
+        $listing = Get-Listing @('list-reservations') -Local
+        $found = @($listing.reservations | Where-Object { $_.owner.profile_id -eq $id })
+    }
+    if ($null -eq $listing) {
+        $script:uncertain += "$what of $id (listing failed)"
+        Write-Event "$what of $id uncertain: the listing failed; nothing is cleaned up for it"
+    } elseif ($found.Count -gt 0) {
+        $script:uncertain += "$what of $id"
+        Write-Event "$what of $id uncertain: listed after the failure; left for a person to check"
+    }
+}
+
+# Adopts each profile's recovered hold; see the header.
+function Update-OwnedAfterRecovery {
+    $listing = Get-Listing @('list-reservations') -Local
+    foreach ($id in @($script:ownedHolds.Keys)) {
+        if ($null -eq $listing) {
+            $script:uncertain += "hold of $id (listing failed)"
+            Write-Event "hold of $id uncertain: the listing after the recovery failed"
+            continue
+        }
+        $mine = @($listing.reservations | Where-Object { $_.owner.profile_id -eq $id })
+        if (@($mine | Where-Object { $_.id -eq $script:ownedHolds[$id] }).Count -eq 1) { continue }
+        if ($mine.Count -eq 0) {
+            # A recovery stopped between its new lab and its reserve leaves a lab of another namespace.
+            $labs = Get-Listing @('list-labs')
+            if ($null -eq $labs) {
+                $script:uncertain += "lab of $id (listing failed)"
+                Write-Event "lab of $id uncertain: no hold, and the lab listing failed"
+            } elseif (@($labs.labs | Where-Object { $_.profile_id -eq $id -and $_.namespace -ne $script:ownedLabs[$id] }).Count -gt 0) {
+                $script:uncertain += "lab of $id"
+                Write-Event "lab of $id uncertain: no hold, and a lab this run did not create; left for a person to check"
+            }
+            continue
+        }
+        if ($mine.Count -eq 1 -and [string]$mine[0].owner.helper_epoch -eq $script:ownedEpochs[$id] -and
+            [string]$mine[0].owner.namespace -match '^egresslab-lab-[0-9a-f]{16}$') {
+            $script:ownedHolds[$id] = [string]$mine[0].id
+            $script:ownedLabs[$id] = [string]$mine[0].owner.namespace
+            Write-Event "hold of $id adopted after its recovery: new reservation and namespace"
+        } elseif ($mine.Count -gt 0) {
+            $script:uncertain += "hold of $id"
+            Write-Event "hold of $id uncertain: neither the one reserved nor a recovered one"
+        }
+    }
+}
+
+try {
     $uid = (wsl.exe -d $Distro -- id -u).Trim(); $gid = (wsl.exe -d $Distro -- id -g).Trim()
 
     Invoke-Api {
@@ -194,37 +329,39 @@ try {
     if ((Invoke-Root @('wait-helper')).code -ne 0) { throw 'helper did not start' }
     Write-Event "helper started ($TunnelSlots slots$(if ($TraceDial) { ', dial trace' }))"
 
-    $clock = Start-Process wsl.exe -ArgumentList "-d $Distro -- bash `"$rootScript`" clocksteps 14400" `
+    $clockSeconds = 14400 + $(if ($Phases -contains 'soak') { [int]($SoakHours * 3600) } else { 0 })
+    $clock = Start-Process wsl.exe -ArgumentList "-d $Distro -- bash `"$rootScript`" clocksteps $clockSeconds" `
         -RedirectStandardOutput (Join-Path $OutDir 'clocksteps.log') -WindowStyle Hidden -PassThru
 
     foreach ($pair in @(@('A', $ProfileA), @('B', $ProfileB))) {
         $name = $pair[0]; $id = $pair[1]
-        $c = Invoke-Step "create $name" @('-approve', 'create-lab', $id)
-        $ns = $c.json.namespace
-        $namespaces[$name] = $ns
+        try { $c = Invoke-Step "create $name" @('-approve', 'create-lab', $id) } catch { Find-Uncertain 'lab' $id; throw }
+        $ns = [string]$c.json.namespace
+        if ($ns -notmatch '^egresslab-lab-[0-9a-f]{16}$') { Find-Uncertain 'lab' $id; throw "create $name returned no namespace" }
+        $ownedLabs[$id] = $ns
         $s = Invoke-Step "stage-info $name" @('stage-info', $id)
         Invoke-Step "connect $name" @('-approve', 'connect-tunnel', $id, $ns, $s.json.stage_id) | Out-Null
         Invoke-Step "probe $name" @('-approve', 'probe-egress-multi', $id, $ns) @('EVIDENCE_UNAVAILABLE', 'LAB_BUSY') 8 5 | Out-Null
-        Invoke-Step "reserve $name" @('-approve', 'reserve-egress', $id, $ns) @('LAB_BUSY', 'RESERVATION_BUSY') | Out-Null
+        try {
+            $reserved = Invoke-Step "reserve $name" @('-approve', 'reserve-egress', $id, $ns) @('LAB_BUSY', 'RESERVATION_BUSY')
+        } catch { Find-Uncertain 'hold' $id; throw }
+        $rid = [string]$reserved.json.reservation.id
+        if ($rid -eq '') { Find-Uncertain 'hold' $id; throw "reserve $name returned no reservation ID" }
+        $ownedHolds[$id] = $rid
+        $ownedEpochs[$id] = [string]$reserved.json.reservation.owner.helper_epoch
         Write-Event "hold $name prepared"
-    }
-
-    if ($CountSyn) {
-        $sc = Invoke-Root @('syncount-start', $synOut, ([uri]$Origin).Port, "A=$($namespaces['A'])", "B=$($namespaces['B'])")
-        $counting = ($sc.code -eq 0)
-        Write-Event "syn count: $($sc.code) $($sc.out)"
-        if (-not $counting) { throw 'syn count did not start' }
     }
 
     if ($TraceClose) { $env:EGRESSLAB_TRACE_CLOSE = '1' }
     foreach ($name in 'A', 'B') {
         $out = Join-Path $OutDir "serve-$name.json"; $err = Join-Path $OutDir "serve-$name.err"
-        $p = Start-Process $lab -ArgumentList "-approve serve-endpoint $($endpointIds[$name])" -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
+        $serveArgs = if ($Recover) { '-approve -recover -recover-ip same -recover-attempts 3' } else { '-approve' }
+        $p = Start-Process $lab -ArgumentList "$serveArgs serve-endpoint $($endpointIds[$name])" -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
         [void]$p.Handle
         $serves += $p
         for ($i = 0; $i -lt 100 -and -not ((Test-Path $out) -and (Get-Content $out -Raw) -match 'password'); $i++) { Start-Sleep -Milliseconds 200 }
         if (-not ((Test-Path $out) -and (Get-Content $out -Raw) -match 'password')) { throw "serve-endpoint $name did not start" }
-        Write-Event "endpoint $name serving$(if ($TraceClose) { ' (close trace on)' })"
+        Write-Event "endpoint $name serving$(if ($TraceClose) { ' (close trace on)' })$(if ($Recover) { ' (recover)' })"
     }
     if ($TraceClose) { Remove-Item Env:EGRESSLAB_TRACE_CLOSE }
 
@@ -244,6 +381,21 @@ try {
                 -ProfileA $ProfileA -ProfileB $ProfileB -EndpointA $endpointIds['A'] -EndpointB $endpointIds['B'] `
                 -Rounds $SmokeRounds -OutFile (Join-Path $OutDir 'smoke.csv') *> $log
             $code = $LASTEXITCODE
+        } elseif ($phase.kind -eq 'soak') {
+            $soakArgs = @('-B', $soakScript, '--controller', $lab, '--wsl-distro', $Distro,
+                '--target', $ProfileA, $endpointIds['A'], '--target', $ProfileB, $endpointIds['B'],
+                '--hours', $SoakHours.ToString([cultureinfo]::InvariantCulture), '--interval', $SoakInterval,
+                '--max-failed', $SoakMaxFailed, '--root-script', $rootScript, '--out', (Join-Path $OutDir $name))
+            & python @soakArgs *> $log
+            $code = $LASTEXITCODE
+        } elseif ($phase.kind -eq 'recovery') {
+            $recoveryArgs = @('-B', $recoveryScript, '--controller', $lab, '--wsl-distro', $Distro,
+                '--profile-a', $ProfileA, '--profile-b', $ProfileB, '--endpoint-a', $endpointIds['A'],
+                '--endpoint-b', $endpointIds['B'], '--approve-fault', '--deadline', 300, '--max-b-gap', 90,
+                '--out', (Join-Path $OutDir "$name.csv"))
+            & python @recoveryArgs *> $log
+            $code = $LASTEXITCODE
+            Update-OwnedAfterRecovery
         } else {
             $loadArgs = @('-B', $loadScript, '--controller', $lab, '--wsl-distro', $Distro,
                 '--target', $ProfileA, $endpointIds['A'], '--target', $ProfileB, $endpointIds['B'],
@@ -270,7 +422,7 @@ try {
         Write-Event "phase $name exit $code (helper log lines $from-$to) : $tail"
         $summary.phases += @{ name = $name; exit = $code; helper_log_lines = "$from-$to"; gap = $gap }
 
-        if ($TraceDial -and $null -ne $phase -and $to -ge $from) {
+        if ($TraceDial -and $null -ne $phase -and $phase.ContainsKey('layout') -and $to -ge $from) {
             $dialArgs = @('--lines', "${from}:$to", '--json', "$outDirWsl/$name-dial.json")
             if ($Origin -ne '') { $dialArgs += @('--destination-port', ([uri]$Origin).Port) }
             $dial = wsl.exe -d $Distro -u root -e python3 -I $traceSummary @dialArgs $helperLog 2>&1
@@ -299,32 +451,14 @@ try {
     Write-Event $exitReason
 } finally {
     Write-Event "teardown ($exitReason)"
-    # Its sockets hold the labs' namespaces: it stops before anything is released or deleted.
-    if ($counting) {
-        $st = Invoke-Root @('syncount-stop')
-        Write-Event "syn count stop: $($st.code) $($st.out)"
-    }
     foreach ($p in $serves) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue } }
-
-    $holds = Get-Listing @('list-reservations') -Local
-    foreach ($hold in @($holds.reservations | Where-Object { $_.owner.profile_id -in @($ProfileA, $ProfileB) })) {
-        for ($i = 1; $i -le 6; $i++) {
-            $released = Invoke-Lab @('-approve', 'release-egress', $hold.id)
-            Write-Event "release $($hold.owner.profile_id) try $i : $($released.code)$($released.note), generation retired: $($released.json.revoked_lease.generation_retired)"
-            if ($released.code -ne 'LAB_BUSY') { break }
-            Start-Sleep -Seconds 5
-        }
+    # A supervisor may have recovered a hold at any time before it stopped.
+    if ($Recover -and $ownedHolds.Count -gt 0) {
+        foreach ($p in $serves) { if ($null -ne $p) { $p.WaitForExit(10000) | Out-Null } }
+        Update-OwnedAfterRecovery
     }
-
-    $labsNow = Get-Listing @('list-labs')
-    foreach ($item in @($labsNow.labs | Where-Object { $_.profile_id -in @($ProfileA, $ProfileB) })) {
-        for ($i = 1; $i -le 6; $i++) {
-            $deleted = Invoke-Lab @('-approve', 'delete-lab', $item.profile_id, $item.namespace)
-            Write-Event "delete-lab $($item.profile_id) try $i : $($deleted.code)$($deleted.note)"
-            if ($deleted.code -ne 'LAB_BUSY') { break }
-            Start-Sleep -Seconds 5
-        }
-    }
+    Remove-OwnedHolds $ownedHolds
+    Remove-OwnedLabs $ownedLabs $uncertain
 
     if ($endpointIds.Count -gt 0) {
         try {
@@ -351,18 +485,18 @@ try {
     if ($null -eq $after) {
         $summary.holds_after = 'unknown'
     } else {
-        $summary.holds_after = @($after.reservations | Where-Object { $_.owner.profile_id -in @($ProfileA, $ProfileB) }).Count
+        $summary.holds_after = @($after.reservations | Where-Object { $_.id -in @($ownedHolds.Values) }).Count
         $summary.holds_after_all = @($after.reservations).Count
     }
-    $summary.ended = (Get-Date).ToString('o')
-    $summary.exit_reason = $exitReason
+    $summary.owned_holds = $ownedHolds.Count
+    $summary.owned_labs = $ownedLabs.Count
+    $summary.uncertain = $uncertain
     $summary.helper_log = $helperLog
     $summary.journal_bytes_end = (Get-Item $journal).Length
     $summary.authority_sha_end = (Get-FileHash $authority).Hash.Substring(0, 12)
     $summary.leftovers = (Invoke-Root @('leftovers')).out
     $summary.inventory_end = (Invoke-Root @('inventory')).out
-    if ($counting) { (Invoke-Root @('syncount-show', $synOut)).out | Set-Content (Join-Path $OutDir 'lab-syn.jsonl') -Encoding utf8 }
-    $summary | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutDir 'summary.json') -Encoding utf8
+    Write-Summary
 
     Remove-Item (Join-Path $OutDir 'serve-A.json'), (Join-Path $OutDir 'serve-B.json') -ErrorAction SilentlyContinue
     Write-Event 'done'

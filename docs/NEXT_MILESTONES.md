@@ -158,10 +158,42 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
       - **So the loss is not the dialer, the origin, its NAT or the guest's own path.** Still open: the lab's own path (firewall, veth, WireGuard device; no rate limit in its ruleset, but no counters read), WireGuard's UDP, the two free VPN servers (a limit on new connections per client would fit), the provider filtering VPN addresses, and congestion from the downloads (the direct probe carried none).
       - **Next, without changing the policy** (each needs two new holds): count SYNs on the lab's WireGuard device against the origin's, the churn rate-limited, fewer connections per round, or another VPN plan.
       - A strict 640 of 640 is not expected while three SYNs in a row can be lost within the worker's 3 s.
+    - **SYNs counted, and the connection rate matrix (Steps 46D.6D and 46D.6D.1, 2026-12-02/03; `docs/DEV-LINUX-VM.md`):**
+      - **Only SYNs are lost, and only on the way out:** the lab sent them, the origin never saw them, and no SYN-ACK was lost.
+      - **It depends on how many connections are in flight per tunnel.** At 16 per tunnel, 39% of connects lost their first SYN and 41% of those the second; at 8, 25% lost the first and none the second.
+      - **The matrix, 640 downloads per phase:** every 16:16 phase lost 11 to 17 to connect timeouts, unlimited, at 32 KiB/s or with 5 s between rounds, and a repeat at the end showed no drift. 8:8 lost none. Isolation and lifecycle passed in all five; workload only at 8:8.
+      - A per-client limit at the free VPN servers would fit; not proven. Nothing was tuned, and a strict 16:16 pass is still not met.
+      - The lab-side SYN count needed a packet socket in the lab's namespace. The user's spec stopped that for now: `syn-count.py` stays in the repository for research, and the runs no longer use it.
     - **The VPS** still runs the origin, with this session's temporary SSH key; the user will cancel it after the tests.
     - **The orchestration scripts are now in the repository** (review of Step 46D.6B, P3): `scripts/soak/dual-wsl-run.ps1` (the two scratch scripts, with every value a parameter), `build-runtime.ps1`, and `wsl-root.sh`, with `dual.sh`'s install, stage and inventory folded in.
+  - **The 46D.6E–48 batch (2026-12-03; `docs/DEV-LINUX-VM.md`, "Traffic window, cleanup ownership and the dual-tunnel soak"):**
+    - **Done:**
+      - the early monitor check for a waiting request or a dial in flight;
+      - cleanup owned by ID, after a precheck that fails closed; `stop-helper` bound to its PID and start time;
+      - the load's `validation_pass`, required by the verifier;
+      - `dual-tunnel-soak.py`, and the soak and recovery phases in `dual-wsl-run.ps1`;
+      - tests, `-race`, 50 of 51 mutations (the last equivalent) and a separate review, its findings fixed.
+    - **Final benchmark (46D.7):** 12:12 got 72 of 72 and the 8:8 churn 640 of 640, passing all three verdicts. 24:8 got 87 of 96 and the 16:16 churn 626 of 640; every loss was a connect timeout (lost SYNs). Nothing was tuned.
+    - **One-hour soak and recovery (01:17 to 02:18):**
+      - the soak passed: 30 of 30 rounds, 60 of 60 requests matched, the helper's identity and the holds unchanged throughout;
+      - the recovery check passed: A recovered at the same address in 22 s, B kept its hold and matched 9 of 9;
+      - the run adopted A's new hold, and its teardown left nothing.
+    - **Release checklist (the user's Step 48 proposal, not a milestone the repository had), 9 of 12:**
+      - [x] IP uniqueness and sticky IP
+      - [x] OS-level isolation and fail-closed
+      - [x] Kill switch and fault isolation
+      - [x] SOCKS5 runtime and capacity fairness
+      - [x] Fake four- and eight-tunnel validation
+      - [x] Real dual-tunnel validation
+      - [x] Controlled origin validation
+      - [x] Traffic window optimization tested: unit tests, and in the real runs the longest window wait fell from 7.6–10.4 s to under 3.9 s
+      - [x] Cleanup ownership safety
+      - [ ] Final performance validation: 24:8 and the 16:16 churn are not strict passes
+      - [ ] 24-hour continuous soak: waits for the user's go
+      - [ ] Release build and provenance
+    - Real four and eight tunnels still need VPN configs that keep that many connections; fake tunnels do not count. macOS was not run in this batch.
   - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
-  - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures.
+  - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures. Against the controlled origin in Step 46D.7 (2026-12-03), the 16:16 churn got 626, all lost SYNs; the 8:8 churn's 640 does not stand in for it.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
   - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
   - a release during downloads with the alpha.4 binaries;
@@ -198,7 +230,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - **Dial failures to `speed.cloudflare.com`:** in Step 46D.6A, 3 in the first default try, none in the second, and 3 with `Connection: close` (`DESTINATION_UNREACHABLE` at the 4 s dial timeout). No run reached 640.
   - **A long real run needs the Mac kept awake.** In Step 46D.6A the Mac idle-slept for 16.5 minutes mid-run. On waking, the monitor's health had expired, both labs faulted, and the proxy streams got `AUTHORIZATION_DENIED`. Keep the Mac awake with `caffeinate -s -i` for the run.
   - **24 connections at once to `speed.cloudflare.com` through one VPN address fail in part.** In layout 24:8, 6 and then 5 of profile A's 24 dials failed with `DESTINATION_UNREACHABLE` at the worker's 4 s timeout. This is the same as 2026-11-30's finding. Up to 16 per address passed. The error shows only that the dials did not finish in time; a limit at Cloudflare per address is a hypothesis, not shown.
-  - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. **Checked in Step 46D.6C:** the dial trace's `window_wait` (queue to the keeper's next window) reached p90 5–8 s and at most 11.3 s, while the dial itself stayed near 0.3 s.
+  - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. **Checked in Step 46D.6C:** the dial trace's `window_wait` (queue to the keeper's next window) reached p90 5–8 s and at most 11.3 s, while the dial itself stayed near 0.3 s. After Step 46D.6E's early check (2026-12-03): p90 2.5–3.1 s, at most 3.9 s.
   - **Threads do not return after the load.** Helper 9 → 11; endpoints 13 → 36 and 13 → 29. Descriptors did return: helper 8 → 200 → 8, endpoints 7 → about 80 → 7. Go keeps the OS threads it has created, so watch whether the count grows across repeated runs.
   - **`egresslab-proxy-dial` exits once it has dialed,** so no proxy worker outlives the dial (up to 16 seen at once under load). "No proxy worker at the end of the drain" therefore says little; the helper's descriptors are the drain's measure. Each stream also has its own `egresslab-helperctl` in the runtime (558 seen while active).
 - **Found in the Step 46C.4B run (2026-12-02), not fixed:**

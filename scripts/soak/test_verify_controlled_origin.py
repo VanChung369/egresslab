@@ -68,8 +68,14 @@ class VerifyTest(unittest.TestCase):
         """rows are (profile, n, kind), n naming the request; each takes its profile's next client in round 1
         and the shape is the rows' own, unless a row gives (..., round, client) or the summary its shape."""
         layout = [sum(1 for row in rows if row[0] == label) for label in ("A", "B")]
-        shape = {"layout": layout, "rounds": planned(1), "bytes": BYTES, "planned_bytes": sum(layout) * BYTES}
-        (self.run / "summary.json").write_text(json.dumps({**shape, **self.summary}))
+        shape = {"layout": layout, "rounds": planned(1), "bytes": BYTES, "planned_bytes": sum(layout) * BYTES,
+                 "completed_requests": len(rows), "validation_pass": True}
+        summary = {**shape, **self.summary}
+        try:
+            summary.setdefault("planned_requests", sum(summary["layout"]) * len(summary["rounds"]))
+        except TypeError:
+            pass
+        (self.run / "summary.json").write_text(json.dumps(summary))
         clients = {"A": iter(range(1, layout[0] + 1)), "B": iter(range(layout[0] + 1, sum(layout) + 1))}
 
         with open(self.run / "requests.csv", "w", newline="") as f:
@@ -133,6 +139,14 @@ class VerifyTest(unittest.TestCase):
             ("rounds out of order", {"rounds": [{"round": 2}]}, [("A", 1, "ok"), ("B", 2, "ok")],
              "Invalid workload shape"),
             ("planned bytes", {"planned_bytes": BYTES}, [("A", 1, "ok"), ("B", 2, "ok")], "Invalid planned byte count"),
+            ("planned requests", {"planned_requests": 3}, [("A", 1, "ok"), ("B", 2, "ok")],
+             "Planned or completed request count"),
+            ("completed requests", {"completed_requests": 1}, [("A", 1, "ok"), ("B", 2, "ok")],
+             "Planned or completed request count"),
+            ("the load's own checks failed", {"validation_pass": False}, [("A", 1, "ok"), ("B", 2, "ok")],
+             "the load did not pass its own final checks"),
+            ("a run from before validation_pass", {"validation_pass": None}, [("A", 1, "ok"), ("B", 2, "ok")],
+             "the load did not pass its own final checks"),
         ]
 
         for name, shape, rows, fault in cases:

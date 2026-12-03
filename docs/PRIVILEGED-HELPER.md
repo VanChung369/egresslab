@@ -2619,6 +2619,10 @@ add rule inet egresslab_lab output meta nfproto ipv4 oifname @egresslab_app4 met
   more (14 s before the renewal deadline), so the overlay follows the last window. Checks then come
   about every 17 s instead of 24 s. Before this, the gate stayed closed for about 7 s before each
   check, and TCP's retransmission backoff turned that into 8 to 18 s stalls.
+  - Since Step 46D.6E the early check also comes for a plane with only a request waiting for its
+    window or a dial in flight (`needsTrafficWindow`), so a new stream does not wait for the routine
+    check either. An idle or closing plane keeps the routine schedule. The overlay still needs an
+    established stream.
   - A check that itself ended past that point keeps the routine schedule, so slow checks never run
     back to back. After such a check, no window opens until the next check, as before Step 35, and
     new streams wait.

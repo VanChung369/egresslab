@@ -112,10 +112,12 @@ func (l *LabLifecycle) monitorOverlayLocked(state *profileTunnelState, p *prepar
 	return MonitorTrafficOverlay{UID: plane.uid, HealthUntil: p.monitor.expiresAt, Alive: alive}, true
 }
 
-// monitorDueLocked: while proxy streams of the reservation run, the check is due as soon as no
-// traffic window may open any more (trafficWindowMinHealth before renewBy), so that the overlay
-// follows the last window instead of leaving the streams without a gate until the routine interval;
-// a pause of several seconds sets TCP's retransmission back off further. The caller holds l.mu,
+// monitorDueLocked: while the reservation's plane has work (streams, a dial in flight, or requests
+// waiting for a window), the check is due as soon as no traffic window may open any more
+// (trafficWindowMinHealth before renewBy), so that the overlay follows the last window instead of
+// leaving the streams without a gate until the routine interval, and a waiting request gets its next
+// window sooner; a pause of several seconds sets TCP's retransmission back off further. Only running
+// streams get the overlay (monitorOverlayLocked). The caller holds l.mu,
 // exclusive or shared with the profile's guard. A check that itself ended past that point leaves no
 // window to follow, and goes by the routine schedule.
 func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEgressLease, now time.Time) bool {
@@ -131,7 +133,7 @@ func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEg
 	windowsEnd := p.monitor.renewBy().Add(-trafficWindowMinHealth)
 	plane := state.proxyPlane.Load()
 
-	return plane.matchesPreparedLease(p) && plane.streaming() &&
+	return plane.matchesPreparedLease(p) && plane.needsTrafficWindow() &&
 		p.monitor.checkedAt.Before(windowsEnd) && !now.Before(windowsEnd)
 }
 

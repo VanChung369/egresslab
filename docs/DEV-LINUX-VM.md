@@ -2226,6 +2226,122 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Traffic window, cleanup ownership and the dual-tunnel soak (Steps 46D.6E to 47, 2026-12-03)
+
+One batch, as the user's spec asked: the early monitor check for waiting requests, cleanup that touches only what a run created, and a long two-tunnel soak.
+
+- **Early check for waiting requests (46D.6E).** `monitorDueLocked` now asks `needsTrafficWindow()`: not closing, the context alive and not idle, so a stream, a dial in flight or a request waiting for its window. It used to ask `streaming()`, so a new stream's first window waited for the routine check. The overlay (`monitorOverlayLocked`) still needs an established stream. The test covers an active stream, only a queued request, only a dial in flight (all early), an idle plane and a closing one (neither), and streams of another generation.
+- **Cleanup ownership (46D.6F), `dual-wsl-run.ps1`:**
+  - **Refusal before anything exists.** The run stops, with no cleanup, unless `wsl-root.sh precheck` is clean and the reservation journal holds no hold at all ("Precheck refused; no cleanup attempted", "Cannot verify existing reservations", "Dedicated benchmark requires an empty journal").
+  - **Owned by ID.** The teardown releases the reservation IDs `reserve-egress` returned and deletes the namespaces `create-lab` returned, nothing found by profile.
+  - **Uncertain, never deleted:** a create or reserve that failed but whose lab or hold shows in the listing afterwards; a listing that failed; a release that did not succeed (unconfirmed, still busy, any error but not found), whose lab then stays too.
+  - **The helper:** `stop-helper` stops only the process `start-helper` started (below).
+  - `-CountSyn` is gone: no packet socket in a lab. `syn-count.py` and `wsl-root.sh syncount-*` stay for research.
+  - The summary adds `owned_holds`, `owned_labs` and `uncertain`. `holds_after` counts the owned IDs still listed; `holds_after_all` every hold.
+- **`wsl-root.sh`:**
+  - **`precheck` fails closed:** a helper, its socket or `import.conf`; an `ip netns list` or `nft list tables` that fails; a lab namespace or underlay table. It prints `precheck clean` otherwise.
+  - **`start-helper`** refuses while any helper runs and writes `PID STARTTIME` to `/run/egresslab-runner-helper.pid` before its `exec`, which keeps both.
+  - **`stop-helper`** signals only that PID, and only while it is alive, not a zombie, has the same start time (field 22 of `/proc/PID/stat`) and runs `/usr/local/bin/egresslab-helper`. A helper it did not start, a pidfile without a start time, or a PID now another program is refused, never signalled.
+  - **`soak-sample`:** `sample`'s six fields and the helper's `PID:STARTTIME`.
+- **The load's own verdict.** `dual-tunnel-load.py`'s summary adds `planned_requests`, `completed_requests` and `validation_pass`, written true only after every final check. `verify-controlled-origin.py`'s workload passes only with `validation_pass` true and both counts matching the rows, so runs from before this step now fail it (the D1–D5 verdicts above were taken before the change).
+- **`scripts/soak/dual-tunnel-soak.py` (47):**
+  - **Each round:** one request through each endpoint at the same time, each at its own reserved address; then the authority, both holds, the helper and labs owning them, and both endpoints' credentials, exactly as first read.
+  - **Stops at once on:**
+    - a wrong address or transport, or a changed snapshot;
+    - more failed requests than `--max-failed` (default 0), or one profile failing two rounds in a row;
+    - a round a whole interval late, or a wall clock a whole interval off the monotonic schedule (a host that slept: macOS and Linux stop the monotonic clock then);
+    - with `--root-script`, a sample every 60 s whose helper is gone, has another or unreadable identity, or whose lab count changed;
+    - `OUT/STOP`.
+  - **Never** restarts, recovers or releases anything.
+  - **Output:** OUT must be new or empty. `requests.csv`, `samples.csv` and `summary.json`, written on every exit once OUT exists. A pass needs every round and a match for each profile. No address or credential is written.
+  - `--hours 24 --interval 120` is 720 rounds and 1,440 requests. Runtimes: `--wsl-distro`, `--lima-instance` or `--native`.
+- **Soak and recovery from `dual-wsl-run.ps1`:**
+  - phase `soak` runs it with `-SoakHours`, `-SoakInterval` and `-SoakMaxFailed`, and the runtime's `wsl-root.sh` for samples;
+  - phase `recovery` runs `dual-tunnel-recovery.py --approve-fault` and needs `-Recover`, which starts both endpoints with `-recover -recover-ip same -recover-attempts 3`.
+  - **Adoption.** A recovered hold has a new reservation ID and namespace. After the recovery phase, and in the teardown once the endpoints have stopped, a profile's hold is adopted only when its owned ID is gone and it is the profile's one hold, with the helper epoch this run reserved with and a lab namespace. Anything else is uncertain, and so is a lab of another namespace with no hold (a recovery stopped between its new lab and its reserve).
+- **Checks in the repository** (not unit tests: one needs root, the other Windows PowerShell):
+  - `scripts/soak/check-wsl-root.sh`, as root with no helper running: the commands above against a copy whose helper is a fake program, 18 cases.
+  - `scripts/soak/check-dual-wsl-run.ps1`: the refusal, owned teardown and adoption functions taken from the script, with stubbed runtime and controller calls, 25 cases.
+- **Review** (a separate general-purpose agent; Codex could not run, its configuration names a model a ChatGPT account cannot use). Fixed after it:
+  - a soak that failed before its rounds could leave an earlier run's passing summary in a reused OUT;
+  - `--max-failed` let one profile fail every round;
+  - a host that slept on macOS or Linux went unseen;
+  - `none` was accepted as the helper's identity;
+  - a lab left by a recovery stopped mid-way was not reported;
+  - a pidfile without a start time could signal another program;
+  - 4.1 h of 120 s gave 122 rounds;
+  - and, from before: a release that did not succeed still had its lab deleted.
+- **Tests:**
+  - `go test` and `go vet` in both modules on Windows; `go test -race ./...` in both modules in WSL; 172 soak tests on Windows and Linux; both checks above; `git diff --check`.
+  - **The new cases the spec lists:** queued-only monitor; a precheck failure that cleans up nothing; a changed helper identity; a workload cut midway or failing a final check; a soak that loses its address or its hold; a wrong transport; a changed journal.
+  - **The 46D.7 suites, already in the tree:**
+    - admission at 1, 2, 4 and 8 slots, and 32 streams: `TestProxyCapacityFairShares`, `TestProxyCapacityConcurrentAdmission`, `TestScalableProxyFairnessAndRelease`;
+    - fairness 24:8, 20:4:4:4 and 18:2:2:2:2:2:2:2: `TestProxyCapacityFairShares`, which fills one profile's reserved share and the whole burst pool;
+    - monitor fault isolation: `TestConcurrentMonitorFaultIsolation`, `TestScalableMonitorCapacityAndFaultIsolation`, `TestScalableProxyMonitorFault`;
+    - global containment: `TestLifecycleContainment*`, `TestMultiProxyGlobalBlock`;
+    - churn: `TestScalableProxyChurn`;
+    - egress uniqueness: `TestCandidateConcurrentCollision`, `TestPreparationCollisions`;
+    - generation retirement: `TestReleaseFlowBusyAfterRetirement`, `TestProfileRegistryRetirementRequiresInvalidation`;
+    - signed capability: `TestCapabilitySignatureTimeAndIdentity`, `TestCapabilitySingleUseAndBinding`;
+    - close, delay and hold: the origin verifier's mode tests.
+  - **Mutations: 50 of 51 caught:**
+    - 4 in the Go change, 4 in the load, 3 in the verifier, 19 in the soak, 9 in `wsl-root.sh` and 12 in `dual-wsl-run.ps1`.
+    - The one left is equivalent: without the zombie check, `stop-helper` still refuses a zombie, since its `/proc/PID/exe` cannot be read.
+- **Not changed:** `windows-wsl.ps1`, the single-hold soak, still tears down by profile.
+- **Build:** runtime and controller from `fc90a9f` plus this batch (helper `acc76219`), installed with `wsl-root.sh install` over the Step 46D.6D.1 set (`9ab1a71a`, backed up).
+
+#### The final benchmark (46D.7, 2026-12-03 01:00 to 01:17)
+
+- **Setup:** the build above, two holds as the user's batch spec asks, the Mac's helper stopped, a fresh origin session on the VPS, dial and close traces, two slots. Nothing was tuned: capacity 32, the same timeouts and isolation.
+- **Results,** verified against the origin's log:
+
+  | Phase | Downloads | Isolation | Workload | Lifecycle |
+  |---|---|---|---|---|
+  | T4 12:12, 256 KiB at 32 KiB/s, 3 rounds | 72 of 72 | pass | pass | pass |
+  | T6 24:8, the same | 87 of 96 | pass | fail | pass |
+  | 8:8 churn (D2), 64 KiB, 40 rounds | 640 of 640 | pass | pass | pass |
+  | 16:16 churn (T5), 64 KiB, 20 rounds | 626 of 640 | pass | fail | pass |
+
+- **Every lost download was a dial whose connect timed out at 3 s:** T6 lost 9, all A's (24 clients on one tunnel; B's 8 lost none), and the 16:16 churn 14 (A 8, B 6). No `LAB_BUSY`, no refusal, no gap in the trace, no mismatch or direct connection.
+- **Connects that lost their first SYN:** T4 17 of 72; 8:8 134 of 640, and none lost a second; 16:16 270 of 640, with 101 losing two and 14 three. The pattern of D1–D5 again: it follows the connections in flight per tunnel.
+- **The traffic window (46D.6E) in real runs.** The dial trace's `window_wait` (queued to the next window, downloads that completed), against the same phases a few hours earlier with the helper before the change (Steps 46D.6C, 46D.6D and 46D.6D.1):
+
+  | Phase | Before: p90, max (s) | After: p90, max (s) |
+  |---|---|---|
+  | T4 12:12 | 6.7, 7.6 | 2.5, 2.6 |
+  | T6 24:8 | 0.35, 7.9 | 3.1, 3.6 |
+  | 8:8 churn | 7.0, 9.1–10.4 | 3.1, 3.9 |
+  | 16:16 churn | 6.6–8.3, 8.9–9.6 | 3.1, 3.8 |
+
+  The longest wait fell from 7.6–10.4 s to under 3.9 s in every phase, and the churns' p90 by more than half. T6's p90 rose; in its earlier run most dials did not wait at all. The connects and their losses did not change, as expected: those are the SYNs.
+- **`validation_pass` in real runs:** true for T4 and the 8:8 churn; for T6 and the 16:16 churn the verifier's workload says "the load did not pass its own final checks".
+- **The first 16:16 attempt stopped before its downloads.** The load's egress check through A to `ifconfig.co` got no good answer: the connection closed after 16 s with about 2.8 KB received, a TLS handshake's worth, after the same check through `api4.ipify.org` had matched. A's dials took about 270 ms and its monitor stayed healthy, so the address echo service was slow, not the tunnel. The check refuses to start a load without both sources matching, as designed. The run tore down and the phase ran again in a new run, with new holds.
+- **Teardown, both runs:**
+  - by owned ID: both holds released with their generation retired, both labs deleted at the first try, the endpoints deleted, the helper stopped by its PID and start time;
+  - `uncertain` empty; 0 holds of any kind; no namespace, table, process or socket left; the authority unchanged;
+  - the journal 55,423 → 58,771 → 62,121 bytes.
+- **Helper logs:** no fault, soft renewal or `pin_confirmed`; 838 and 655 stream ends, all closed by both sides.
+- **So:** 12:12 and the 8:8 churn pass strictly. 24:8 and the 16:16 churn do not, for lost SYNs alone, and the 8:8 pass does not stand in for the 16:16 one.
+
+#### The one-hour soak and the recovery check (47, 2026-12-03 01:17 to 02:18)
+
+- **Setup:** `dual-wsl-run.ps1 -Phases soak,recovery -Recover -SoakHours 1`, the same build, two new holds as the batch spec asks, two slots, no origin or trace (the soak asks the public address sources).
+- **Soak: pass.**
+  - 30 of 30 rounds and 60 of 60 requests matched, 30 per profile, `api4.ipify.org` and `ifconfig.co` in turn; none failed, no mismatch or other transport.
+  - The authority, both holds, the generations, the helper epoch and both endpoints' credentials stayed as first read.
+  - The latest round started 0.27 s after its time, and the wall clock stayed within 0.013 s of the schedule.
+  - Request times: A p50 2.5 s, p95 7.5 s, at most 13.3 s (`ifconfig.co`); B p50 1.8 s, at most 4.2 s.
+  - **60 samples, every minute:** the helper alive with one identity throughout, 2 lab namespaces, resident memory 12.2–13.4 MiB, 9–16 descriptors, 14–16 threads, no proxy worker left between rounds.
+- **Recovery: pass** (`dual-tunnel-recovery.py --approve-fault`, `wg0` taken down in A's namespace):
+  - A's hold faulted and was released at 2.2 s; its new hold was committed at 12.5 s, and A served its address again at 21.8 s, at the first of 3 attempts;
+  - same profile and address, new reservation, namespace and generation, same helper epoch and runtime; A's old namespace gone;
+  - A's 4 requests during the recovery were refused (`LAB_FAULTED`, then "the route is being recovered"); none left another way;
+  - B: 9 of 9 matched, its hold unchanged.
+- **Adoption:** the run took A's new hold as its own ("adopted after its recovery: new reservation and namespace"), so the teardown released it by its new ID.
+- **Teardown:** both holds released with their generations retired, both labs deleted at the first try, the endpoints deleted, the helper stopped by its PID and start time. `uncertain` empty, 0 holds of any kind, no namespace, table, process or socket left, the authority unchanged, the journal 62,121 → 67,145 bytes.
+- **Helper log:** 321 healthy checks, no soft renewal, `pin_confirmed` or clock step, and one fault: the injected one ("managed tunnel network configuration drifted"). 110 stream ends, all closed by both sides.
+- **Not run yet:** the 24-hour soak (`-SoakHours 24`, 720 rounds).
+
 ### Connection rate and SYN loss on Windows and WSL2 (Step 46D.6D, 2026-12-02)
 
 Where the churn's SYNs are lost, and whether the connection rate or the concurrency makes it. No timeout, capacity or fail-closed rule changed.
@@ -2306,6 +2422,30 @@ Same runtime as Step 46D.6C (`cf0faf0` with the review's fixes, helper `d1fc6b7d
   - 147 soak tests on Linux; `go test -race` for `dialtrace`, `helperipc` and `agent`; `go vet ./...`; `git diff --check`.
   - **Mutations:** 19 of 19 caught. The duplicate-client case was first also missing a client, so a check that ignored duplicates survived; it now differs only by the duplicate.
   - `dual-wsl-run.ps1`'s own dial block, run on a real helper log: every port without `-Origin`; a log without `dest_port` stops the run; with ports, 223 of 334 lines kept and no gap.
+
+#### The matrix, run (2026-12-02 23:57 to 2026-12-03 00:27)
+
+- **Setup:** the Step 46D.6D.1 build (helper `9ab1a71a`), two holds with the user's OK, the Mac's helper stopped, the VPS origin, dial and close traces, two slots. No packet socket anywhere.
+- **Results:** 640 downloads of 64 KiB in each phase, verified against the origin's log. "Slow" connects took 900 ms or more: one SYN or more sent again.
+
+  | Phase | Layout, rate, gap | Downloaded | Connect timeouts (A, B) | Slow connects |
+  |---|---|---|---|---|
+  | D1-fast-16x16 | 16:16, unlimited, 1 s | 629 | 11 (8, 3) | 275 (43%) |
+  | D2-fast-8x8 | 8:8, unlimited, 1 s | **640** | 0 | 103 (16%), none lost twice |
+  | D3-limited-16x16 | 16:16, 32 KiB/s, 1 s | 626 | 14 (10, 4) | 258 (40%) |
+  | D4-gap-16x16 | 16:16, unlimited, 5 s | 623 | 17 (12, 5) | 262 (41%) |
+  | D5-fast-16x16 | 16:16, unlimited, 1 s | 627 | 13 (7, 6) | 212 (33%) |
+
+- **Every lost download was a connect timeout** (`RUNTIME_UNAVAILABLE`, `connect_result=timeout` at 3.0 s). No `LAB_BUSY`, no refusal, no gap in the trace.
+- **The verifier:** isolation and lifecycle passed in all five. Workload passed only for D2; in the others the rows not downloaded are exactly the connect timeouts (`not-reached`).
+- **What it shows:**
+  - every 16:16 phase loses 11 to 17 of 640 (1.7 to 2.7%): unlimited, at 32 KiB/s, or with 5 s between rounds;
+  - 8:8 loses none, and no connect there lost a second SYN;
+  - D5 repeats D1 at the end with no trend (13 against 11), so the VPN did not drift during the run.
+  - So neither the downloads' bytes nor the rate of new connections matters; the number of connections in flight per tunnel does. That fits a per-client limit at the free VPN servers, which is not proven. Nothing was tuned.
+  - **A strict 16:16 pass is still not met.** The 8:8 pass does not replace it.
+- **Helper log:** healthy 152, soft 0, `pin_confirmed` 0, no fault; 3,271 stream ends, 3,270 closed by both sides, one `download connection reset`.
+- **Teardown:** both releases retired their generation; labs and endpoints were deleted at the first try, and the helper stopped. 0 holds, no namespace, table, process or socket left; the authority unchanged; the journal 52,073 → 55,423 bytes.
 
 ### Controlled origin run and dial trace on Windows and WSL2 (Steps 46D.6B.2 and 46D.6C, 2026-12-02)
 

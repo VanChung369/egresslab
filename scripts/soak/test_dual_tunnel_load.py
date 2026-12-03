@@ -369,6 +369,8 @@ class MainTest(unittest.TestCase):
         self.tokens = []
         self.cacerts = set()
         self.expected_options = ["-runtime", "lima", "-lima-instance", "egresslab"]
+        self.snapshot_fault = None
+        self.egress_fault = None
 
     def tearDown(self):
         self.dir.cleanup()
@@ -391,9 +393,13 @@ class MainTest(unittest.TestCase):
         def verify_snapshot(binary, options, before, current):
             self.assertEqual(options, self.expected_options)
             self.snapshots += 1
+            if self.snapshots == self.snapshot_fault:
+                raise SmokeFailure("Reservation changed during validation")
 
         def verify_egress(*a):
             self.egress += 1
+            if self.egress == self.egress_fault:
+                raise SmokeFailure("Profile 2: egress check mismatch")
 
         argv = ["dual-tunnel-load.py", "--controller", "lab", "--target", "profile-0", "proxy_a", "--target",
                 "profile-1", "proxy_b", "--layout", "2:1", "--url", URL, "--rounds", "2", "--gap", "0", "--out",
@@ -437,6 +443,8 @@ class MainTest(unittest.TestCase):
             self.assertNotIn(secret, written)
 
         self.assertIn("PASS: 6 downloads, layout 2:1", output_text)
+        self.assertEqual((summary["planned_requests"], summary["completed_requests"], summary["validation_pass"]),
+                         (6, 6, True))
 
     def test_any_incomplete_download_fails_after_the_summary(self):
         self.results = lambda port: "short" if port == "1083" else "ok"
@@ -446,6 +454,29 @@ class MainTest(unittest.TestCase):
 
         summary = json.loads((self.out / "summary.json").read_text())
         self.assertEqual(summary["results"]["incomplete"], 2)
+        self.assertFalse(summary["validation_pass"])
+
+    def test_a_run_cut_midway_is_not_a_pass(self):
+        # The first is read before the load, the third after its second round.
+        self.snapshot_fault = 3
+
+        with self.assertRaisesRegex(SmokeFailure, "Reservation changed"):
+            self.run_main("--rounds", "3")
+
+        summary = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual((summary["planned_requests"], summary["completed_requests"], summary["validation_pass"]),
+                         (9, 6, False))
+
+    def test_a_failed_check_after_the_load_is_not_a_pass(self):
+        # The second check, after the load.
+        self.egress_fault = 2
+
+        with self.assertRaisesRegex(SmokeFailure, "egress check mismatch"):
+            self.run_main()
+
+        summary = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual((summary["completed_requests"], summary["results"]["ok"], summary["validation_pass"]),
+                         (6, 6, False))
 
     def test_a_run_exactly_at_the_budget(self):
         def download(curl, credentials, port, url, expected, rate, timeout, connection_close):

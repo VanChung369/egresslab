@@ -7,12 +7,35 @@ set -u
 SOCK=/run/egresslab/helper.sock
 BINS="egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent"
 IMPORT=/var/lib/egresslab/vault/import.conf
+# The helper start-helper started, as "PID STARTTIME": stop-helper stops only that process.
+RUNNER_PID=/run/egresslab-runner-helper.pid
+
+# Field 22 of /proc/PID/stat, after the command name, which may hold spaces or parentheses.
+proc_start() {
+  local stat fields
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  read -r -a fields <<< "${stat##*) }"
+  echo "${fields[19]}"
+}
+
+# PID's start time if it is a live egresslab-helper, not a zombie and not another program.
+helper_start() {
+  local pid=$1 stat fields
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+  read -r -a fields <<< "${stat##*) }"
+  [ "${fields[0]}" != Z ] || return 1
+  [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = /usr/local/bin/egresslab-helper ] || return 1
+  echo "${fields[19]}"
+}
 
 case "${1:-}" in
 start-helper)
   # start-helper LOG UID GID [SLOTS] [trace]: the helper with every flag the proxy needs, plus
   # -experimental-tunnel-slots SLOTS (1, 2, 4 or 8) and -trace-proxy-dial; returns when it exits.
+  # exec keeps this shell's PID and start time, which go to RUNNER_PID first.
   log=$2 uid=$3 gid=$4
+  if pidof egresslab-helper >/dev/null; then echo "refused: a helper is running" >&2; exit 1; fi
   extra=()
   case "${5:-}" in
     "") ;;
@@ -24,6 +47,8 @@ start-helper)
     trace) extra+=(-trace-proxy-dial) ;;
     *) echo "expected trace, not: $6" >&2; exit 2 ;;
   esac
+  start=$(proc_start $$) || exit 1
+  echo "$$ $start" > "$RUNNER_PID" || exit 1
   exec /usr/local/bin/egresslab-helper -uid "$uid" -gid "$gid" \
     -auth-public-key-file /etc/egresslab/helper-auth.pub -enable-lab-lifecycle -enable-vault -enable-tunnel \
     -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
@@ -114,16 +139,50 @@ wait-helper)
   exit 1 ;;
 
 stop-helper)
-  pid=$(pidof egresslab-helper) || exit 0
+  # Stops only the helper start-helper started; any other helper is refused, never signalled.
+  if [ ! -e "$RUNNER_PID" ]; then
+    if pidof egresslab-helper >/dev/null; then echo "refused: a helper this script did not start is running"; exit 1; fi
+    echo "no helper"; exit 0
+  fi
+  read -r pid start < "$RUNNER_PID"
+  if [ -z "$start" ]; then echo "refused: $RUNNER_PID has no start time"; exit 1; fi
+  if [ "$(helper_start "$pid")" != "$start" ]; then
+    if pidof egresslab-helper >/dev/null; then echo "refused: the running helper is not the one started"; exit 1; fi
+    rm -f "$RUNNER_PID"; echo "already stopped"; exit 0
+  fi
   kill -TERM "$pid"
-  for _ in $(seq 1 150); do pidof egresslab-helper >/dev/null || exit 0; sleep 0.2; done
-  exit 1 ;;
+  for _ in $(seq 1 150); do
+    if [ "$(helper_start "$pid")" != "$start" ]; then rm -f "$RUNNER_PID"; echo "stopped"; exit 0; fi
+    sleep 0.2
+  done
+  echo "still running after 30 s"; exit 1 ;;
 
 precheck)
-  # Refuses to start over anything left from an earlier run.
-  if pidof egresslab-helper >/dev/null || [ -e "$SOCK" ]; then echo "a helper or its socket exists"; exit 1; fi
-  ns=$(ip netns list | grep -c '^egresslab-lab-'); tables=$(nft list tables | grep -c egresslab_ul_)
-  [ "$ns" -eq 0 ] && [ "$tables" -eq 0 ] || { echo "leftovers: namespaces $ns, tables $tables"; exit 1; } ;;
+  # Refuses to start over anything left from an earlier run, or when it cannot tell.
+  if pidof egresslab-helper >/dev/null ||
+     [ -e "$SOCK" ] ||
+     [ -e "$IMPORT" ]; then
+    echo "refused: existing runtime state"
+    exit 1
+  fi
+
+  namespaces=$(ip netns list) || exit 1
+  tables=$(nft list tables) || exit 1
+
+  if printf '%s\n' "$namespaces" |
+     grep -q '^egresslab-lab-'; then
+    echo "refused: existing lab namespace"
+    exit 1
+  fi
+
+  if printf '%s\n' "$tables" |
+     grep -q 'egresslab_ul_'; then
+    echo "refused: existing underlay table"
+    exit 1
+  fi
+
+  echo "precheck clean"
+  ;;
 
 leftovers)
   echo "namespaces=$(ip netns list | grep -c '^egresslab-lab-') tables=$(nft list tables | grep -c egresslab_ul_) probe_processes=$(pgrep -u egresslab-probe | wc -l) proxy_processes=$(pgrep -u egresslab-proxy | wc -l) socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
@@ -138,6 +197,16 @@ sample)
   else
     echo "0,0,0,0,$(ip netns list | grep -c '^egresslab-lab-'),$(pgrep -u egresslab-proxy | wc -l)"
   fi ;;
+
+soak-sample)
+  # sample's six fields, then the helper's PID:STARTTIME, "none" or "multiple" (dual-tunnel-soak.py).
+  s=$(bash "$0" sample) || exit 1
+  pids=$(pidof egresslab-helper)
+  case $pids in
+    "") echo "$s,none" ;;
+    *" "*) echo "$s,multiple" ;;
+    *) start=$(helper_start "$pids") && echo "$s,$pids:$start" || echo "$s,none" ;;
+  esac ;;
 
 logcounts)
   # logcounts LOG FROM_LINE: counts in the helper log after FROM_LINE, as key=value pairs.
@@ -183,6 +252,6 @@ while time.monotonic() < end:
 ' "$2" ;;
 
 *)
-  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory|syncount-start|syncount-stop|syncount-show" >&2
+  echo "usage: $0 start-helper|wait-helper|stop-helper|precheck|leftovers|sample|soak-sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory|syncount-start|syncount-stop|syncount-show" >&2
   exit 2 ;;
 esac

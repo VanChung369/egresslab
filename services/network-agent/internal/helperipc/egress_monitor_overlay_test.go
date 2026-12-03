@@ -130,10 +130,14 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 	}
 }
 
-// With streams running, the check is due as soon as the keeper can open no more windows, not at the
-// routine interval: the overlay then follows the last window without a gap.
+// With streams running, a dial in flight or requests waiting, the check is due as soon as the keeper
+// can open no more windows, not at the routine interval: the overlay then follows the last window
+// without a gap, and a waiting request gets a window sooner. Only streams get the overlay.
 func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
-	for _, mode := range []string{"no streams", "streams", "streams of another generation"} {
+	for _, mode := range []string{
+		"no streams", "streams", "streams of another generation", "queued request", "dial in flight", "idle plane",
+		"closing plane",
+	} {
 		t.Run(mode, func(t *testing.T) {
 			f, backend, req := newPreparedLeaseFixture(t)
 
@@ -159,7 +163,18 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 			if mode != "no streams" {
 				plane := newPreparedTestPlane(t, p)
 				plane.uid = 998
-				plane.streams[testProxyStream(t)] = struct{}{}
+
+				switch mode {
+				case "streams", "streams of another generation":
+					plane.streams[testProxyStream(t)] = struct{}{}
+				case "queued request":
+					plane.queue = append(plane.queue, &proxyRequest{ctx: context.Background()})
+				case "dial in flight":
+					plane.inflight = 1
+				case "closing plane":
+					plane.queue = append(plane.queue, &proxyRequest{ctx: context.Background()})
+					plane.closing = true
+				}
 
 				if mode == "streams of another generation" {
 					plane.revocationIntent.TunnelGeneration = ipcGenerationB
@@ -168,7 +183,8 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 				f.labs.tunnelStates.current().proxyPlane.Store(plane)
 			}
 
-			// Only streams of the monitored lease bring the check forward.
+			// Only work on the monitored lease's open plane brings the check forward.
+			early := mode == "streams" || mode == "queued request" || mode == "dial in flight"
 			streaming := mode == "streams"
 
 			calls := backend.calls
@@ -177,12 +193,17 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if checked := backend.calls == calls+1; checked != streaming {
-				t.Fatalf("check ran: %v, with streams: %v", checked, streaming)
+			if checked := backend.calls == calls+1; checked != early {
+				t.Fatalf("check ran: %v, expected: %v", checked, early)
 			}
 
 			if streaming && len(probes.overlays) != 1 {
 				t.Fatal("early check without the overlay")
+			}
+
+			// A request not yet admitted is never let through a monitor check.
+			if !streaming && len(probes.overlays) != 0 {
+				t.Fatalf("overlay offered without a running stream: %+v", probes.overlays)
 			}
 		})
 	}

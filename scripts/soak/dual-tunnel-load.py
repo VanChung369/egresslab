@@ -510,10 +510,14 @@ def main():
           f"{', HTTP/1.1 with Connection: close' if args.connection_close else ''}"
           f"{f', controlled origin, mode {mode}' if mode else ''}")
 
-    def write_summary():
+    # validation_pass is written true only once every final check below has passed.
+    def write_summary(validation_pass=False):
         summary = {
             "layout": list(args.layout),
             "rounds": args.rounds,
+            "planned_requests": sum(args.layout) * args.rounds,
+            "completed_requests": len(rows),
+            "validation_pass": validation_pass,
             "bytes": args.bytes,
             "rate_kib": args.rate_kib,
             "connection_close": args.connection_close,
@@ -584,6 +588,8 @@ def main():
     total = len(rows)
     ok = summary["results"]["ok"]
     require(ok == total, f"{total - ok} of {total} downloads did not complete")
+    require(total == summary["planned_requests"], f"{total} of {summary['planned_requests']} planned downloads ran")
+    write_summary(validation_pass=True)
 
     print(f"PASS: {total} downloads, layout {args.layout[0]}:{args.layout[1]}")
 

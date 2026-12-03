@@ -22,7 +22,9 @@ Each row is one of:
 Three verdicts, each PASS or FAIL:
   isolation  no row in a fault class, and each profile has a verified row;
   workload   the rows are the run's whole plan, each client of its profile once a round (A clients
-             1..layout[0], B the rest) and planned_bytes their total, and every row downloaded in full
+             1..layout[0], B the rest), planned_bytes their total and planned_requests and
+             completed_requests their count; the load passed every final check of its own
+             (validation_pass, absent from runs before Step 46D.6F); and every row downloaded in full
              with verified egress;
   lifecycle  every verified row has the origin's accept and close (close-start, then close-return), and
              every completed one its mode's whole sequence and timing on the origin's clock: close, the
@@ -215,6 +217,9 @@ def workload_shape_fault(summary, rows):
     if summary.get("planned_bytes") != sum(layout) * rounds * size:
         return "Invalid planned byte count"
 
+    if summary.get("planned_requests") != sum(layout) * rounds or summary.get("completed_requests") != len(rows):
+        return "Planned or completed request count does not match the rows"
+
     return None
 
 
@@ -297,6 +302,8 @@ def verify(run_directory, origin_log):
         lifecycle.append("no completed verified row to check")
 
     workload = [fault for fault in (workload_shape_fault(summary, rows),) if fault]
+    if summary.get("validation_pass") is not True:
+        workload.append("the load did not pass its own final checks")
     if short:
         workload.append(f"{short} of {len(rows)} row(s) not downloaded in full with verified egress")
 
