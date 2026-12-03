@@ -219,7 +219,8 @@ class Soak:
         sample = self.sample()
         self.report.add_sample(sample, elapsed)
         self.last_sample_at = self.now()
-        require(sample["helper_alive"] == 1, "Helper not running")
+        require(sample["helper_alive"] != 0, "Helper not running")
+        require(sample["helper_alive"] == 1, f"{sample['helper_alive']} helpers running")
         require(IDENTITY.match(sample["helper_identity"]) is not None, "Helper process identity unreadable")
 
         if self.first_sample is None:

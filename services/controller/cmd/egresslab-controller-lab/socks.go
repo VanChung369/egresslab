@@ -70,6 +70,21 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 		return err
 	}
 
+	// As serve-endpoint: no helper call reaches an untrusted runtime, and only the hold's own helper is
+	// asked for its lease.
+	if _, err := s.trustedRuntime(); err != nil {
+		return err
+	}
+
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+
+	if err := s.requirePreparingHelper(parent, hold.Owner, hold.PublicKeySHA256); err != nil {
+		return err
+	}
+
 	if err := s.requirePreparedLease(hold.Owner.ProfileID, hold.Owner.Namespace, hold.ID, authority.Info().ID,
 		false); err != nil {
 		return err
@@ -92,6 +107,20 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 	}
 
 	return s.serveProxy(portArg, "socks5", credentials, authority, keys, func() *proxyRoute { return route })
+}
+
+func (s *session) trustedRuntime() (control.TrustedRuntime, error) {
+	state, err := control.LoadRuntimeState(s.dataDir)
+	if err != nil {
+		return control.TrustedRuntime{}, err
+	}
+
+	rt, exists := state.RuntimeFor(s.provider.Kind(), s.provider.Target())
+	if !exists {
+		return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "selected runtime is not trusted")
+	}
+
+	return rt, nil
 }
 
 // proxyRoute is what one CONNECT is minted for: the hold, its ident pin for the resolver's answers,
@@ -129,19 +158,7 @@ func (s *session) serveProxy(portArg, protocol string, credentials func() (contr
 		return errRouteRecovering
 	}
 
-	trusted := func() (control.TrustedRuntime, error) {
-		state, err := control.LoadRuntimeState(s.dataDir)
-		if err != nil {
-			return control.TrustedRuntime{}, err
-		}
-
-		rt, exists := state.RuntimeFor(s.provider.Kind(), s.provider.Target())
-		if !exists {
-			return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "selected runtime is not trusted")
-		}
-
-		return rt, nil
-	}
+	trusted := s.trustedRuntime
 
 	if _, err := trusted(); err != nil {
 		return err

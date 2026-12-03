@@ -510,7 +510,7 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 		return nil, namespace, &recoveryStop{errors.New("the endpoint or its runtime changed")}
 	}
 
-	if err := s.requirePreparingHelper(ctx, plan); err != nil {
+	if err := s.requirePreparingHelper(ctx, plan.Owner, plan.PublicKeySHA256); err != nil {
 		return nil, namespace, &recoveryStop{err}
 	}
 

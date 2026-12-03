@@ -273,3 +273,33 @@ func TestServeSocksRefusesAnUnpreparedHold(t *testing.T) {
 		t.Fatalf("earlier helper: %v", err)
 	}
 }
+
+func TestServeSocksChecksTheHelperBeforeTheLease(t *testing.T) {
+	e := newEndpointHarness(t)
+	holds := heldReservations(t, e.harness)
+	port := freeLoopbackPort(t)
+
+	serveSocks := func(s *session) error {
+		s.provider = e.rt
+		return s.serveSocks(holds[0].ID, strconv.Itoa(port))
+	}
+
+	leaseCalls := e.rt.leaseCalls
+
+	e.rt.info.HelperID = epoch2
+
+	if err := e.startRefused(t, port, serveSocks); labruntime.ErrorCode(err) != labruntime.CodeRuntimeUntrusted ||
+		e.rt.leaseCalls != leaseCalls {
+		t.Fatalf("another helper: %v, %d lease reads", err, e.rt.leaseCalls-leaseCalls)
+	}
+
+	e.rt.info.HelperID = epoch1
+	e.mustRun("-approve", "untrust-runtime", runtimeA)
+	helperCalls := e.rt.helperInfoCalls
+
+	if err := e.startRefused(t, port, serveSocks); labruntime.ErrorCode(err) != labruntime.CodeRuntimeUntrusted ||
+		e.rt.leaseCalls != leaseCalls || e.rt.helperInfoCalls != helperCalls {
+		t.Fatalf("untrusted runtime: %v, %d lease reads, %d helper reads", err, e.rt.leaseCalls-leaseCalls,
+			e.rt.helperInfoCalls-helperCalls)
+	}
+}

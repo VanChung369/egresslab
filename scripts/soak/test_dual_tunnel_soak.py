@@ -452,6 +452,7 @@ class SoakTest(unittest.TestCase):
 
     def test_a_stopped_helper_or_a_lab_change_stops_the_run(self):
         for later, message in (("0,0,0,0,2,0,2,none\n", "Helper not running"),
+                               ("2,0,0,0,2,0,2,multiple\n", "2 helpers running"),
                                ("1,51200,40,12,3,0,2,4242:9000\n", "Lab namespace count changed"),
                                ("1,51200,40,12,2,0,1,4242:9000\n", "Underlay table count changed")):
             with self.subTest(message):

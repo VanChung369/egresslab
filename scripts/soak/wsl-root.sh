@@ -48,15 +48,23 @@ proc_start() {
   echo "${fields[19]}"
 }
 
-# PID's start time if it is a live egresslab-helper, not a zombie and not another program.
-helper_start() {
+# PID's start time if it is alive and not a zombie, whatever it runs. A PID with the start time
+# start-helper wrote is that start-helper: still bash before its exec, then the helper.
+live_start() {
   local pid=$1 stat fields
   [[ $pid =~ ^[0-9]+$ ]] || return 1
   stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
   read -r -a fields <<< "${stat##*) }"
   [ "${fields[0]}" != Z ] || return 1
-  [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = /usr/local/bin/egresslab-helper ] || return 1
   echo "${fields[19]}"
+}
+
+# PID's start time if it is a live egresslab-helper, not a zombie and not another program.
+helper_start() {
+  local start
+  start=$(live_start "$1") || return 1
+  [ "$(readlink "/proc/$1/exe" 2>/dev/null)" = /usr/local/bin/egresslab-helper ] || return 1
+  echo "$start"
 }
 
 case "${1:-}" in
@@ -80,7 +88,7 @@ unlock)
   if [ -e "$RUNNER_PID" ]; then
     read -r pid start < "$RUNNER_PID"
     if [ -z "${start:-}" ]; then echo "refused: $RUNNER_PID has no start time"; exit 1; fi
-    if [ "$(helper_start "$pid")" = "$start" ]; then echo "refused: the helper run $run started still runs"; exit 1; fi
+    if [ "$(live_start "$pid")" = "$start" ]; then echo "refused: the helper run $run started still runs"; exit 1; fi
   fi
   rm -f "$RUNNER_PID" "$LOCK/run" && rmdir "$LOCK" || exit 1
   echo "unlocked" ;;
@@ -105,12 +113,15 @@ start-helper)
     trace) extra+=(-trace-proxy-dial) ;;
     *) echo "expected trace, not: $7" >&2; exit 2 ;;
   esac
+  probe_uid=$(id -u egresslab-probe) && probe_gid=$(id -g egresslab-probe) &&
+    proxy_uid=$(id -u egresslab-proxy) && proxy_gid=$(id -g egresslab-proxy) ||
+    { echo "the egresslab-probe or egresslab-proxy user is missing" >&2; exit 1; }
   start=$(proc_start $$) || exit 1
   (set -C; echo "$$ $start" > "$RUNNER_PID") 2>/dev/null || { echo "refused: run $2 already started a helper" >&2; exit 1; }
   exec /usr/local/bin/egresslab-helper -uid "$uid" -gid "$gid" \
     -auth-public-key-file /etc/egresslab/helper-auth.pub -enable-lab-lifecycle -enable-vault -enable-tunnel \
-    -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
-    -enable-proxy -proxy-uid "$(id -u egresslab-proxy)" -proxy-gid "$(id -g egresslab-proxy)" "${extra[@]}" \
+    -enable-multi-probe -probe-uid "$probe_uid" -probe-gid "$probe_gid" \
+    -enable-proxy -proxy-uid "$proxy_uid" -proxy-gid "$proxy_gid" "${extra[@]}" \
     >>"$log" 2>&1 ;;
 
 install)
@@ -210,7 +221,12 @@ stop-helper)
   fi
   read -r pid start < "$RUNNER_PID"
   if [ -z "$start" ]; then echo "refused: $RUNNER_PID has no start time"; exit 1; fi
+  for _ in $(seq 1 25); do
+    [ "$(live_start "$pid")" = "$start" ] && [ "$(helper_start "$pid")" != "$start" ] || break
+    sleep 0.2
+  done
   if [ "$(helper_start "$pid")" != "$start" ]; then
+    if [ "$(live_start "$pid")" = "$start" ]; then echo "refused: the helper run $2 started has not started yet"; exit 1; fi
     if pidof egresslab-helper >/dev/null; then echo "refused: the running helper is not the one started"; exit 1; fi
     rm -f "$RUNNER_PID"; echo "already stopped"; exit 0
   fi
@@ -262,12 +278,15 @@ leftovers)
   echo "namespaces=$netns tables=$tables probe_processes=$probes proxy_processes=$proxies socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
 
 sample)
-  # One CSV fragment: helper_alive,rss_kb,fds,threads,namespaces,proxy_processes; fails rather than
-  # count an unreadable list as none.
+  # One CSV fragment: helpers,rss_kb,fds,threads,namespaces,proxy_processes, where helpers is the number
+  # of helper processes and the resources are those of the only one; fails rather than count an
+  # unreadable list as none.
   netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
   proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
   pid=$(pidof egresslab-helper)
-  if [ -n "$pid" ]; then
+  if [ "$pid" != "${pid% *}" ]; then
+    echo "$(wc -w <<< "$pid"),0,0,0,$netns,$proxies"
+  elif [ -n "$pid" ]; then
     rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
     threads=$(awk '/^Threads:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
     fds=$(ls "/proc/$pid/fd" 2>/dev/null | wc -l)

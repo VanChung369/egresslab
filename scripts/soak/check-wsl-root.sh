@@ -61,6 +61,14 @@ check "stop-helper by a run without the lock: refused ($out)" $([ $code = 1 ] &&
 sleep 0.2
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, a helper it did not start: refused, still running ($out)" $([ $code = 1 ] && alive $foreign && echo 1)
+"$T/egresslab-helper" & second=$!
+sleep 0.2
+s=$(R sample); code=$?
+check "sample, two helpers: counted, no resources ($s)" $([ $code = 0 ] && [ "$(echo "$s" | cut -d, -f1-4)" = 2,0,0,0 ] && echo 1)
+s=$(R soak-sample)
+check "soak-sample, two helpers: eight fields, identity multiple ($s)" \
+  $([ "$(echo "$s" | awk -F, '{print NF}')" = 8 ] && [ "${s##*,}" = multiple ] && echo 1)
+kill -KILL $second; wait $second 2>/dev/null
 # A start that does not refuse would run the fake helper; the timeout ends it.
 out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2>&1); code=$?
 check "start-helper while a helper runs: refused, no pidfile ($out)" $([ $code = 1 ] && [ ! -e "$PIDFILE" ] && echo 1)
@@ -108,8 +116,26 @@ echo "$pid $start" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, its helper already gone: exit 0, pidfile removed ($out)" $([ $code = 0 ] && [ ! -e "$PIDFILE" ] && echo 1)
 
+# Its PID and start time, but not yet the helper: start-helper between its pidfile and its exec.
 sleep 300 & other=$!
 echo "$other $(awk '{print $22}' /proc/$other/stat)" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, its PID before the exec: refused, not signalled, pidfile kept ($out)" \
+  $([ $code = 1 ] && [ "$out" = "refused: the helper run $RUN started has not started yet" ] && alive $other &&
+    [ -e "$PIDFILE" ] && echo 1)
+out=$(R unlock $RUN); code=$?
+check "unlock, its PID before the exec: refused, lock kept ($out)" $([ $code = 1 ] && [ -d "$T/runner.lock" ] && echo 1)
+kill $other; wait $other 2>/dev/null
+
+bash -c "sleep 1; exec '$T/egresslab-helper'" & late=$!
+echo "$late $(awk '{print $22}' /proc/$late/stat)" > "$PIDFILE"
+out=$(R stop-helper $RUN); code=$?
+check "stop-helper, its PID becomes the helper while it waits: stopped, pidfile removed ($out)" \
+  $([ $code = 0 ] && [ "$out" = stopped ] && ! alive $late && [ ! -e "$PIDFILE" ] && echo 1)
+wait $late 2>/dev/null
+
+sleep 300 & other=$!
+echo "$other 1" > "$PIDFILE"
 out=$(R stop-helper $RUN); code=$?
 check "stop-helper, the PID is another program: not signalled ($out)" $([ $code = 0 ] && alive $other && echo 1)
 kill $other; wait $other 2>/dev/null

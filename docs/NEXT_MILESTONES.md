@@ -254,6 +254,53 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
     - **helperctl's FIN (27).** Any end of the helper's socket becomes a FIN. The client then waits out `uploadIdleAfterFin`, 30 s. A destination reset or a fault reaches the client as a clean end of the data. Partly recorded.
     - **`egresslab-wg-vault-lab` (28).** Partly true. It is documented as never to be pointed at the managed vault. Not recorded: end of input counts as Enter and revokes the stage.
     - **`egresslab-vpn-lab`'s kill-switch line (29).** Any probe error after the peer is removed prints "no fallback route", including a non-200 answer, which proves that a response came back. Not recorded.
+  - **Final review of the Network Engine at `898f6bb` (2026-12-03), checked against the code.**
+    - **The reviewer's "fixed" list holds.** That covers the soak's full duration, the orchestrator's exit code, the runner lock, cleanup ownership after a recovery, sampling both endpoints, fail-closed sampling, the lease check, the DNS cache, the reply deadline and the deleted profile.
+    - **The reviewer's notes are confirmed.**
+      - **Shared address.** Two tunnels can share an address until the monitor's next check: one every 20 s, and new streams stop at the latest when the 60 s health ends.
+      - **Health is not part of the start check.** A listener can be bound while the helper refuses each CONNECT for stale health (`proxy_stream_linux.go`, `monitor.fresh`). Health is visible only through `helperctl lease-info`, and only at start.
+      - **`Get-Verdict`.** It counts only the run's own holds, not `holds_after_all`. Since a run starts only with an empty journal, any other hold at the end came from someone else.
+    - **Not in the reviewer's classification:**
+      - **A failed connect blocks the other profiles (5).** The faulted tunnel cannot roll back. Another profile's `create-lab` then gets `RECOVERY_REQUIRED`, and its `connect-tunnel` faults its lab.
+      - **Staging a WireGuard config stops every tunnel (second review, P1.2).** The import screen has to release every hold first, which the user decided to keep. It goes with 16b.
+      - **A crash while creating a key file blocks every later create (26).** This hits the first run on Windows and Linux.
+      - **A replaced controller key leaves the authority unusable, with no warning (9).**
+      - Also left out:
+        - leftovers after a helper crash (4);
+        - starved windows (7);
+        - recovery against a manual reserve (11);
+        - `untrust-runtime` (15);
+        - probe sources (17);
+        - the capability-versus-wait gap (22b);
+        - the unauthenticated development API (24);
+        - directory syncs (25b);
+        - helperctl's FIN (27);
+        - the two release points still open from the second review.
+    - **For the app (not started, the user's decision):**
+      - The app's API still refuses activation: `POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`, and `/tunnels` lists only discovered interfaces.
+      - Labs, holds, endpoints and health are reachable only through `egresslab-controller-lab`.
+    - **New, from an independent review of `40ec337..898f6bb`.** Each was traced in the code, and all were fixed the same day at the user's request (see `DEV-LINUX-VM.md`). The PowerShell part is not tested.
+      - **The lease check can time out with `LAB_BUSY` while the profile carries traffic.**
+        - `LeaseInfo` takes the profile's exclusive guard. A running proxy plane holds that guard for each window, up to 6 s, with 250 ms gaps.
+        - A second listener on a hold that is streaming may miss every gap for 45 s and refuse, although its CONNECTs would join the plane.
+        - A single listener per profile starts with no plane, so it is not affected.
+        - **Fixed:** `LeaseInfo` now waits up to 3 s for the guard, polling every 20 ms as a new stream does.
+      - **`serve-socks` reads the lease before it checks trust.** A runtime the user untrusted gets the `lease-info` call, and its answer is reported instead of `RUNTIME_UNTRUSTED`. `DEV-LINUX-VM.md` ("Review fixes in the controller") wrongly says both commands check the helper identity first; only `serve-endpoint` does.
+        - **Fixed:** `serve-socks` now checks the trust record, then the helper identity (the hold's runtime, epoch and key), and only then reads the lease, as `serve-endpoint` does.
+      - **`wsl-root.sh start-helper` writes its pidfile before the `exec`.** The `id` lookups run in between. During those milliseconds `/proc/PID/exe` is bash, so `stop-helper` answers "already stopped" and `unlock` removes the lock. The helper then runs with neither.
+        - **Fixed:**
+          - the lookups run before the pidfile is written;
+          - `unlock` refuses any live process with the recorded PID and start time;
+          - `stop-helper` waits up to 5 s for that process to become the helper, then stops it, or refuses.
+      - **`sample` with two helpers fails.**
+        - It reads `/proc/"123 456"/status` and exits with `unreadable`, so the `multiple` branch of `soak-sample` is never reached. The run still fails closed.
+        - `macos-lima.sh` and `windows-wsl.ps1` ignore `sample`'s exit code and write `unreadable: …` as one CSV field.
+        - **Fixed:**
+          - `sample` reports the number of helpers, with no resources, and `soak-sample` the identity `multiple`;
+          - the soak stops with "2 helpers running";
+          - the older scripts log an unreadable sample and write six empty fields.
+      - **Not confirmed: a kept runner lock on WSL.** `/run` is tmpfs. `dual-wsl-run.ps1` stops the helper even when it keeps the lock, so if WSL idles the distro out, the lock disappears before a person checks.
+        - **Documented, with no code change.** `precheck` and the empty-journal check still refuse the next run while runtime state or a hold remains. Only state that the controller alone keeps (an endpoint) goes unchecked. A host-side marker would close that gap, but it needs testing on Windows.
   - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
   - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures. Against the controlled origin in Step 46D.7 (2026-12-03), the 16:16 churn got 626, all lost SYNs; the 8:8 churn's 640 does not stand in for it.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.

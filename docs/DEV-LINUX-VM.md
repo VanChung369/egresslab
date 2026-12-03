@@ -2226,6 +2226,52 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Fixes after the final review (2026-12-03, on `898f6bb`)
+
+An independent review of `40ec337..898f6bb` found five points, listed in `NEXT_MILESTONES.md`. The user asked for them to be fixed. The sections below describe the new behaviour where it belongs.
+
+- **The lease check while the profile carries traffic.**
+  - `LeaseInfo` now waits up to 3 s for the profile's guard, polling every 20 ms, as a new stream does. A running proxy plane lets the guard go for 250 ms between windows of up to 6 s.
+  - Before, a second listener on a hold that was streaming could miss every gap for 45 s and refuse with `LAB_BUSY`.
+- **The order of the `serve-socks` start.** It now checks the trust record, then the helper identity, before it reads the lease, as `serve-endpoint` does. `requirePreparingHelper` takes the hold's owner and key digest, so both commands share it.
+- **`start-helper` before its `exec`:**
+  - the user lookups run before the pidfile is written;
+  - `unlock` refuses any live process with the recorded PID and start time;
+  - `stop-helper` waits up to 5 s for that process to become the helper, or refuses.
+- **Several helpers in a sample.**
+  - `sample` counts them, with no resources, and `soak-sample` reports `multiple`. The soak stops with "2 helpers running".
+  - `macos-lima.sh` and `windows-wsl.ps1` log an unreadable sample and write six empty fields.
+- **A kept lock on WSL** may be cleared with `/run`. This is documented, with no code change: the next run is still refused while runtime state or a hold remains.
+- **Tests:**
+  - **macOS:** gofmt, `go vet` for darwin, linux and windows, and `go test -race ./...` in both modules all passed. So did the 182 Python tests on Python 3.14; Python 3.9 is no longer installed here.
+  - **Lima:** `go test -race ./...` passed in both modules. `check-wsl-root.sh`, run as root, passed every case, including the new ones:
+    - two helpers;
+    - a PID before its `exec`;
+    - a PID that becomes the helper while `stop-helper` waits;
+    - another program with the wrong start time.
+  - New Go tests: `TestReadLeaseInfoWaitsForTheGuard` and `TestServeSocksChecksTheHelperBeforeTheLease`.
+- **Mutation testing:** each of 9 mutants failed a test.
+  - 5 Go mutants:
+    - a lease read that does not wait;
+    - a wait that ends as unavailable;
+    - `serve-socks` without the trust check;
+    - `serve-socks` without the helper identity check;
+    - an identity check that ignores the epoch.
+  - 4 `wsl-root.sh` mutants:
+    - `unlock` checks only a helper;
+    - `stop-helper` does not wait;
+    - `stop-helper` takes bash for gone;
+    - `sample` reads several PIDs as one.
+- **A real run in Lima (13:49 to 14:00):**
+  - **Install:** the runtime was built into `build/runtime/898f6bb-fix` (helper `d6f375f0`) and installed with no hold. The new `wsl-root.sh` handled `lock`, `start-helper`, `stop-helper` and `unlock`.
+  - **Setup:** P3 and P4 were prepared, and both endpoints started.
+  - **A second listener under traffic:**
+    - A download through endpoint A ran at 400 KB/s for 150 s, reaching 61.5 MB.
+    - During it, `serve-socks` on A's hold started 5 times out of 5, after 0.7 to 6.5 s each.
+  - **The soak:** 0.1 h passed 3 of 3 rounds, with 6 of 6 requests matched. `elapsed_seconds` was 360.28.
+  - **Teardown:** both generations were retired, `lease-info` answered `prepared: false`, and both labs were deleted. `stop-helper`, `unlock` and `precheck` were clean, leaving 0 holds and 0 namespaces.
+- **Not run:** the PowerShell change in `windows-wsl.ps1`.
+
 ### Review fixes in the controller (2026-12-03)
 
 The second review of the services, at `40ec337`. Five findings are fixed. The user decided to leave two as they are (see `NEXT_MILESTONES.md`). Nothing in `apps/` changed.
@@ -2253,8 +2299,9 @@ The second review of the services, at `40ec337`. Five findings are fixed. The us
     - `LeaseInfo`, a read-only IPC call (`egresslab-helperctl lease-info PROFILE_ID NAMESPACE`). It sends no capability, and its intent names only the profile and namespace.
     - It answers whether the lab's tunnel holds a prepared lease, for which authority and reservation, and whether the monitor's health is fresh.
     - The answer carries no nonces and no times.
-    - It reads under the profile's metadata guard and changes nothing. A busy profile gives `LAB_BUSY`, and a sealed lab answers `prepared: false`.
-  - **When `serve-endpoint` and `serve-socks` start,** after the helper identity check and before the bind:
+    - It reads under the profile's metadata guard and changes nothing. A sealed lab answers `prepared: false`.
+    - Like a new stream, it waits up to 3 s for the profile's guard; a running proxy plane lets the guard go between traffic windows. If the guard is still held after that, it answers `LAB_BUSY`.
+  - **When `serve-endpoint` and `serve-socks` start,** after the trust record and the helper identity check, and before the bind:
 
     | Helper answer | Start |
     |---|---|
@@ -2288,6 +2335,18 @@ The second review of the services, at `40ec337`. Five findings are fixed. The us
     - both labs were deleted;
     - `stop-helper`, `unlock` and `precheck` were clean, with 0 holds and 0 namespaces left.
   - **Not run here:** the refusal of a hold whose preparation failed, which only the tests cover.
+- **A 1 h soak at the commit `898f6bb` (11:39 to 12:41):**
+  - **Install:** the runtime was rebuilt from the commit into `build/runtime/898f6bb` (helper `a9e712fd`) and installed with no hold. The `40ec337-lease` build differed only in its VCS stamp. The controller bins were rebuilt too.
+  - **Start:** P3 and P4 were prepared, and both endpoints passed the lease check.
+  - **The soak:**
+    - It passed 30 of 30 rounds, with 60 of 60 requests matched.
+    - `elapsed_seconds` was 3600.295, with rounds at most 0.39 s late and 0.014 s of wall-clock drift.
+    - The helper, both holds and both endpoints kept their identity.
+  - **Resources over 61 samples:**
+    - The helper used 12.0 to 12.5 MB, with 8 to 11 descriptors.
+    - Each endpoint used 5.0 to 7.3 MB, 7 descriptors and 8 to 13 threads.
+    - Namespaces and underlay tables stayed at 2.
+  - **Teardown:** both generations were retired, `lease-info` then answered `prepared: false`, and both labs were deleted. The helper stopped, the lock was released, and 0 holds were left.
 - **Mutation testing:**
   - For each of the first four fixes, its test fails with the fix removed.
   - For `LeaseInfo`, 78 of 79 compiling mutants failed a test: 72 on macOS, and 6 in the VM. Five of those are in the Linux dispatch; the sixth only a Linux test reaches.
@@ -2324,6 +2383,9 @@ The user's review of the 46D.6E–48 batch (at `40ec337`) found four problems. A
     - Only `unlock RUN_ID` removes the lock, and only once the helper that run started has stopped.
     - `start-helper RUN_ID …` and `stop-helper RUN_ID` act only for the run that holds the lock.
     - The helper's pidfile now lives inside the lock (`helper.pid`), written with `noclobber`, and only once per run.
+    - **Between the pidfile and the `exec`, the PID is still bash.** The user lookups now run before the pidfile is written.
+      - `unlock` refuses any live process with the recorded PID and start time.
+      - `stop-helper` waits up to 5 s for that process to become the helper, then stops it. If it still has not become the helper, `stop-helper` refuses and keeps the pidfile.
     - `precheck RUN_ID` refuses while another run holds the lock. `precheck` without an ID, and `install` and `stage`, refuse while any run holds it.
     - `/run` is cleared at each boot of the runtime.
   - **`dual-wsl-run.ps1`:**
@@ -2332,11 +2394,17 @@ The user's review of the 46D.6E–48 batch (at `40ec337`) found four problems. A
     - A refused lock means no cleanup and no unlock.
     - A refusal after the lock gives the lock back, since nothing was created.
     - The lock is released only after a clean teardown. Otherwise it stays, and `events.log` names the ID to unlock with once a person has checked the runtime.
+    - **On WSL, a kept lock may go before anyone checks.** The lock lives in `/run`, which a shutdown of the distribution clears (`wsl --shutdown`, or WSL stopping an idle distribution). The next run is still refused:
+      - by `precheck`, while a lab namespace, an underlay table, the socket or `import.conf` remains;
+      - by its empty-journal check, while any hold remains.
+      - The start does not check state that only the controller keeps, such as an endpoint that was not deleted.
   - **A recovered hold is adopted only on the run's own evidence.** The earlier conditions stay: the profile's one hold, of the same helper epoch, with a lab namespace. Added: its ID must be the last one this run's own endpoint for the profile reported in `serve-X.err`, from the `serve-endpoint: recovery: route replaced: reservation ID, …` line. Any other hold of the profile is uncertain.
   - **Updated for the new signatures:** `windows-wsl.ps1` and `macos-lima.sh`. They take the lock before anything else, so a refused lock touches nothing. They unlock at the end, which is refused while their helper still runs. Their teardown is otherwise unchanged.
 - **Samples and cleanup evidence (P2):**
   - **Fail closed.** `leftovers`, `sample`, `soak-sample` and `inventory` now fail with `unreadable: …` and exit 1 when `ip` or `nft` fails, and `pgrep` errors count as failures too: exit 2 or more, never 1, which means no process. Before, a failed `ip netns list` or `nft list tables` was counted as 0.
   - **`soak-sample`** has 8 fields: `sample`'s six, the underlay tables, then the helper's identity. `sample` keeps its six fields, which `windows-wsl.ps1` writes as a CSV row.
+    - With more than one helper running, `sample`'s first field is their number and the resource fields are 0. `soak-sample` then reports the identity `multiple`, and the soak stops with "2 helpers running".
+    - `macos-lima.sh` and `windows-wsl.ps1` log an unreadable `sample` in `events.log` and write six empty fields.
   - **The soak** stops on a change in the table count, as it does for namespaces.
   - **`--endpoint-pid A --endpoint-pid B`** (with `--root-script`) also samples both serving endpoints on the host every minute: resident memory, descriptors, threads and start time.
     - On macOS through `ps` and `lsof`, as `resource-benchmark.py` does.

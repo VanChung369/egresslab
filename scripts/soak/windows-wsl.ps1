@@ -172,7 +172,9 @@ try {
         }
 
         if ($now -ge $nextSample) {
-            $s = (Invoke-Root @('sample')).out
+            $sampled = Invoke-Root @('sample')
+            $s = $sampled.out
+            if ($sampled.code -ne 0) { Write-Event "sample unreadable: $s"; $s = ',,,,,' }
             $logs = (Invoke-Root @('logcounts', $helperLog, "$logStart")).out
             $serve.Refresh()
             $recoveries = @(Select-String -Path $serveErr -Pattern 'route replaced' -SimpleMatch -ErrorAction SilentlyContinue).Count

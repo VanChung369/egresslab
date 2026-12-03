@@ -247,7 +247,10 @@ for l in json.load(sys.stdin)["labs"]:
   fi
 
   if [ "$now" -ge "$next_sample" ]; then
-    s=$(root sample)
+    if ! s=$(root sample); then
+      event "sample unreadable: $s"
+      s=",,,,,"
+    fi
     logs=$(root logcounts "$helper_log" "$log_start")
     rss=$(ps -o rss= -p "$serve_pid" 2>/dev/null | tr -d ' ')
     fds=$(lsof -p "$serve_pid" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')

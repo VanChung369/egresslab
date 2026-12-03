@@ -55,8 +55,8 @@ func validLeaseInfoResponse(req Request, resp Response) bool {
 }
 
 // readLeaseInfo reads the lab and its tunnel's prepared lease, without verifying the kernel or
-// changing anything: a mismatch is reported, never acted on. It does not wait behind a running
-// operation.
+// changing anything: a mismatch is reported, never acted on. Like a new stream, it waits for the
+// profile's guard until ctx ends: a running plane lets it go between traffic windows.
 func (l *LabLifecycle) readLeaseInfo(ctx context.Context, intent *helperauth.Intent) (LeaseInfo, error) {
 	if !validLeaseInfoIntent(intent) {
 		return LeaseInfo{}, errLabInvalid
@@ -66,9 +66,23 @@ func (l *LabLifecycle) readLeaseInfo(ctx context.Context, intent *helperauth.Int
 		return LeaseInfo{}, errLabUnavailable
 	}
 
-	releaseOperation, acquired := l.tryLockProfileOperationMode(intent.ProfileID, profileOperationMetadata)
-	if !acquired {
-		return LeaseInfo{}, errLabBusy
+	var releaseOperation func()
+
+	for {
+		release, acquired := l.tryLockProfileOperationMode(intent.ProfileID, profileOperationMetadata)
+		if acquired {
+			releaseOperation = release
+			break
+		}
+
+		timer := time.NewTimer(20 * time.Millisecond)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return LeaseInfo{}, errLabBusy
+		case <-timer.C:
+		}
 	}
 	defer releaseOperation()
 

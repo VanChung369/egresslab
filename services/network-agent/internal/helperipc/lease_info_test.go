@@ -86,6 +86,13 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 
+	waited := func() context.Context {
+		waiting, stop := context.WithTimeout(ctx, 60*time.Millisecond)
+		t.Cleanup(stop)
+
+		return waiting
+	}
+
 	setState := func(s string) func() {
 		return func() {
 			lab := f.labs.labs.peek(f.lab.ProfileID)
@@ -111,12 +118,14 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 		setup, undo func()
 		intent      helperauth.Intent
 		cancelled   bool
+		waits       bool
 		nilLabs     bool
 		code        string
 	}{
 		"profile busy": {setup: func() { guard, _ = f.labs.profileOps.tryAcquire(f.lab.ProfileID) },
-			undo: func() { guard.release() }, code: CodeLabBusy},
-		"lifecycle busy": {setup: func() { f.labs.mu.Lock() }, undo: func() { f.labs.mu.Unlock() }, code: CodeLabBusy},
+			undo: func() { guard.release() }, waits: true, code: CodeLabBusy},
+		"lifecycle busy": {setup: func() { f.labs.mu.Lock() }, undo: func() { f.labs.mu.Unlock() }, waits: true,
+			code: CodeLabBusy},
 		"closed": {setup: func() { f.labs.safety.setClosedForTest(true) }, undo: func() { f.labs.safety.setClosedForTest(false) },
 			code: CodeRuntimeUnavailable},
 		"cancelled":    {cancelled: true, code: CodeRuntimeUnavailable},
@@ -162,6 +171,10 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 			callCtx = cancelled
 		}
 
+		if tt.waits {
+			callCtx = waited()
+		}
+
 		if tt.nilLabs {
 			labs = nil
 		}
@@ -187,6 +200,36 @@ func TestReadLeaseInfoRefusals(t *testing.T) {
 
 	if info := readLeaseInfoOf(t, f, f.lab); !info.Prepared || info.ReservationID != testLeaseReservation {
 		t.Fatalf("lease after the refusals: %+v %v", info, f.labs.safety.creationBlocked())
+	}
+}
+
+func TestReadLeaseInfoWaitsForTheGuard(t *testing.T) {
+	f, _, req := newPreparedLeaseFixture(t)
+
+	if _, err := runPrepareLease(f, req); err != nil {
+		t.Fatal(err)
+	}
+
+	guard, acquired := f.labs.profileOps.tryAcquire(f.lab.ProfileID)
+	if !acquired {
+		t.Fatal("guard taken")
+	}
+
+	time.AfterFunc(150*time.Millisecond, func() { guard.release() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	intent := leaseInfoIntent(f.lab)
+	started := time.Now()
+
+	info, err := f.labs.readLeaseInfo(ctx, &intent)
+	if err != nil || !info.Prepared || info.ReservationID != testLeaseReservation {
+		t.Fatalf("lease after the guard was let go: %+v %v", info, err)
+	}
+
+	if waited := time.Since(started); waited < 100*time.Millisecond {
+		t.Fatalf("read while the guard was held, after %v", waited)
 	}
 }
 

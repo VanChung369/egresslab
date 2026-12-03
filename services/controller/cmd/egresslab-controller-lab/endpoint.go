@@ -184,7 +184,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 		return errors.New("selected runtime does not match the endpoint")
 	}
 
-	if err := s.requirePreparingHelper(context.Background(), plan); err != nil {
+	if err := s.requirePreparingHelper(context.Background(), plan.Owner, plan.PublicKeySHA256); err != nil {
 		return err
 	}
 
@@ -300,8 +300,8 @@ func (s *session) endpointCredentials(endpointID string, rotate bool) error {
 	return err
 }
 
-// requirePreparingHelper requires the runtime's helper to be the one that prepared plan's hold.
-func (s *session) requirePreparingHelper(ctx context.Context, plan endpointPlan) error {
+// requirePreparingHelper requires the runtime's helper to be the one that prepared the hold.
+func (s *session) requirePreparingHelper(ctx context.Context, owner control.LeaseOwner, publicKeySHA256 string) error {
 	readCtx, cancel := context.WithTimeout(ctx, proxySetupTimeout)
 	info, err := s.provider.Transport().HelperInfo(readCtx)
 	cancel()
@@ -310,8 +310,8 @@ func (s *session) requirePreparingHelper(ctx context.Context, plan endpointPlan)
 		return err
 	}
 
-	if !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != plan.Owner.RuntimeID ||
-		info.HelperID != plan.Owner.HelperEpoch || info.PublicKeySHA256 != plan.PublicKeySHA256 {
+	if !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != owner.RuntimeID ||
+		info.HelperID != owner.HelperEpoch || info.PublicKeySHA256 != publicKeySHA256 {
 		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the helper that prepared the reservation is required")
 	}
 
