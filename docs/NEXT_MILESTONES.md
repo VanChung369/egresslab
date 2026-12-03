@@ -33,10 +33,20 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
 ## 0.4 — Desktop integration
 
 - [x] Package controller securely as sidecar or IPC service (Step 37: Rust supervisor, private stdin/stdout IPC, writer lock; see `docs/ARCHITECTURE.md`)
-- **New UI on the network engine (started 2026-12-03).** At the user's request the old screens were deleted, not edited: `src/routes/+page.svelte`, `+layout.svelte`, `src/app.css`, `src/lib/api.ts`, `src/lib/refresh.ts` and `.env.example`. The window has no page yet.
-  - Kept: the Rust supervisor and its tests, the IPC, `tauri.conf.json` and its dev variants, the sidecar and dev-port scripts, `app.html`, `+layout.ts`, the icons and the lockfiles.
+- **New UI on the network engine (started 2026-12-03).** At the user's request the old screens were deleted, not edited: `src/routes/+page.svelte`, `+layout.svelte`, `src/app.css`, `src/lib/api.ts` and `src/lib/refresh.ts`. The Rust supervisor and its tests, the IPC, the Tauri configs, the scripts, the icons and the lockfiles were kept.
+  - [x] **Batch 1, from the user's pasted plan (2026-12-03).** See "Desktop app on the network engine" in `docs/ARCHITECTURE.md`.
+    - Delivered:
+      - `GET /runtime-config` over desktop IPC only;
+      - `ApiError` with the backend's code;
+      - the status types;
+      - a new frontend layout with a Runtimes view of the saved configuration.
+    - The plan asked to move the old screens; they had been deleted the same day, so nothing was moved.
+  - **Not done in Batch 1, for the user to decide:**
+    - Moving the lab CLI's use cases into shared packages (`internal/labops`, `internal/desktop`). Nothing uses them until the operations exist, and the move touches the security-critical CLI code (about 8,100 lines with its tests). It waits for the user's go-ahead.
+    - The operation manager. It is designed only: `POST /operations` answers 202 with an ID, `GET /operations/{id}` reports progress, and nothing is replayed after a controller restart.
+    - The target read routes: `/runtime-status`, `/managed-tunnels`, `/reservations`, `/lease-status` and `/endpoint-status`.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
-  - First need: the controller's API has no lab, tunnel, probe, hold or listener operations. They exist only in `egresslab-controller-lab`.
+  - Not run: the Tauri window itself. The new view was checked in a browser against a stubbed `invoke`. The route was checked through the built controller's IPC and the supervisor's Rust tests.
 - Handle app/window lifecycle and system tray
 - Add diagnostic workflow and runtime metrics
 - Implement accessibility and keyboard shortcuts
@@ -227,7 +237,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
         - The Lima VM runs the new build (`build/runtime/40ec337-lease`, helper `4857087d`). **The user's WSL must be reinstalled from this build.**
     - **By the user's decision, not changed:**
       - Staging or replacing a WireGuard config still needs the helper stopped, so it stops every profile's tunnels. Every fix would break the rule that vault commands never reach the socket.
-      - `DeleteProfile` still refuses only when the profile has endpoints, not runtime bindings. `unbind-profile` needs a running helper, so stale bindings (P1's and P2's are still there) would block the Desktop.
+      - `DeleteProfile` still refuses only when the profile has endpoints, not runtime bindings. `unbind-profile` needs a running helper, so stale bindings would block the Desktop. P1's and P2's on `egresslab`, and the collision test profile's on `egresslab-b`, were removed with `unbind-profile` on 2026-12-03, each helper started only for that.
     - **Still open:**
       - A release whose journal handle fails to close after the append is still `STATE_UNCERTAIN`.
       - An operator's release during the recovery's own release ends it with `EGRESS_RESERVATION_NOT_FOUND`; the journal keeps no record of released IDs that a lookup could read.

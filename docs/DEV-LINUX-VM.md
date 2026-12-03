@@ -2226,6 +2226,42 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Desktop Batch 1: runtime configuration over the private IPC (2026-12-03)
+
+Batch 1 of the desktop rebuild, from the user's pasted plan, on `5e3a6e0`. The design is in `docs/ARCHITECTURE.md`, under "Desktop app on the network engine". Nothing here touches a runtime.
+
+- **The old UI.** The user had the old screens deleted, not edited, earlier the same day. So the plan's "move the existing components" had nothing to move, and the frontend was written new.
+- **Controller.**
+  - `GET /runtime-config` is served only in `-desktop` mode, through `DesktopRuntimeHandler`, and the IPC allowlist admits it for GET only.
+  - The built controller answered it over a stdin pipe, refused a POST with `IPC_OPERATION_DENIED`, and still answered `/health`. HTTP mode answered 404.
+  - The fixture `runtimes.json` was in a scratch data folder.
+- **Frontend.**
+  - `src/lib/api/client.ts` throws `ApiError` with the backend's code. A rejection from the supervisor becomes `DESKTOP_CONTROLLER_UNAVAILABLE`.
+  - The Runtimes view shows the saved runtimes and bindings and labels them as configuration.
+  - Prettier, svelte-check (0 errors, 0 warnings) and `yarn build` passed.
+- **Render check in a browser,** with `yarn dev` and the HTTP controller on scratch data:
+  - The header showed the controller's version and mode.
+  - `/runtime-config` showed `UNKNOWN_ERROR` (404), as designed.
+  - With a stubbed Tauri `invoke`, both tables rendered. Profile names were looked up, and an unknown profile showed its ID.
+  - A string rejection showed `DESKTOP_CONTROLLER_UNAVAILABLE` and cleared the tables. The console had no errors.
+- **Tests:**
+  - **New:** `TestDesktopRuntimeConfig`, `TestDesktopRuntimeConfigUnreadable` and `TestHTTPAPIHasNoRuntimeConfig`. Five more forms of `/runtime-config` were added to `TestDesktopIPCDeniedRoutes`.
+  - **macOS:** gofmt, `go vet` for darwin, linux and windows, and `go test -race ./...` passed in the controller module. The network agent did not change.
+  - **Lima:** `go test -race ./...` passed in the controller module.
+- **Mutation testing:** each of 8 compilable mutants failed a test:
+  - the route left out of the allowlist;
+  - POST admitted;
+  - a query admitted;
+  - a read error answered with 200;
+  - the error text in the reply;
+  - the bindings dropped;
+  - the route on the HTTP API;
+  - the base handler not reached.
+  - A ninth, with empty slices, did not compile.
+- **Sidecar:** `src-tauri/binaries/egresslab-controller-aarch64-apple-darwin` was rebuilt with `yarn build:sidecar`. With it, `cargo test --locked` passed the supervisor's 11 tests, which drive the `-desktop` branch of `main.go`.
+- **The `main.go` wiring** has no unit test or mutant. The pipe run above and the supervisor tests cover it.
+- **Not run:** the Tauri window.
+
 ### Release v0.3.0-alpha.5 on macOS and two Lima runtimes (2026-12-03)
 
 The official artifact of `f0ce61f`, the commit with the fixes after the final review below. The user downloaded it as `egresslab-v0.3.0-alpha.5.zip`.

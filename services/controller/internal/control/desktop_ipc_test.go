@@ -123,6 +123,11 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/profiles?limit=2&offset=0#x"},
 		{"GET", "/agents?limit=2&offset=0"},
 		{"DELETE", "/profiles?limit=2&offset=0"},
+		{"POST", "/runtime-config"},
+		{"DELETE", "/runtime-config"},
+		{"GET", "/runtime-config/"},
+		{"GET", "/runtime-config?limit=2&offset=0"},
+		{"GET", "/runtime-configs"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
