@@ -53,13 +53,12 @@ impl DesktopRequest {
 }
 
 struct ControllerSession {
-    // Shared with the supervisor, so that shutdown can stop it while a request holds the session.
+
     child: Arc<Mutex<Child>>,
     sender: mpsc::Sender<Job>,
 }
 
 impl ControllerSession {
-    // Only the bundled controller binary is ever started.
     fn start(app: &AppHandle) -> Result<Self, String> {
         let command: Command = app
             .shell()
@@ -231,10 +230,10 @@ impl ControllerSupervisor {
         start: impl FnOnce() -> Result<ControllerSession, String>,
         request: DesktopRequest,
     ) -> Reply {
-        // Checked before the session is taken, so an invalid request never costs the controller.
+
         let request = request.encode()?;
 
-        // The deadline counts the wait behind earlier requests too.
+
         let deadline = Instant::now() + self.timeout;
 
         let mut session = self
@@ -253,8 +252,6 @@ impl ControllerSupervisor {
         if session.is_none() {
             let started = start()?;
 
-            // Registered under the lock shutdown takes, so a shutdown that began meanwhile is seen
-            // here, before any work is sent.
             let mut running = self
                 .running
                 .lock()
@@ -272,7 +269,7 @@ impl ControllerSupervisor {
             *session = Some(started);
         }
 
-        // Starting a controller takes time too; the reply waits only for what is left.
+
         if Instant::now() >= deadline {
             return Err("Controller busy; the request expired before it was sent".into());
         }
@@ -283,7 +280,7 @@ impl ControllerSupervisor {
             .send(request, deadline);
 
         if let Err(error) = result {
-            // The outcome is unknown: discard the session and never replay the request.
+
             let reason = session.as_ref().and_then(|s| exit_reason(&s.child));
             session.take();
 
@@ -293,8 +290,6 @@ impl ControllerSupervisor {
         result
     }
 
-    // Stops the controller at once, even while a request waits on it; that request then fails and
-    // releases the session.
     pub fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
 
@@ -339,7 +334,6 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    // The sidecar that `yarn build:sidecar` built for this target.
     fn sidecar() -> PathBuf {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
@@ -449,7 +443,6 @@ mod tests {
         let data = ScratchDir::new("writer");
         let mut session = ControllerSession::spawn(controller(&data)).unwrap();
 
-        // The first controller holds the lock once it answered.
         assert_eq!(
             call(&mut session, "GET", "/health", Value::Null)["status"],
             200
@@ -522,7 +515,7 @@ mod tests {
         let supervisor = Arc::new(ControllerSupervisor::default());
         let busy = Arc::clone(&supervisor);
 
-        // A controller that never answers.
+
         let request = thread::spawn(move || {
             busy.request_with(
                 || {
@@ -633,7 +626,6 @@ mod tests {
         assert_eq!(*starts.lock().unwrap(), 0);
     }
 
-    // A request whose deadline passed while its controller started is not sent.
     #[test]
     fn expired_after_start_is_not_sent() {
         let data = ScratchDir::new("late");
