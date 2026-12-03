@@ -43,11 +43,15 @@ func TestDesktopRuntimeConfig(t *testing.T) {
 		t.Fatalf("health through the wrapper: %d %s", replies[1].Status, replies[1].Body)
 	}
 
+	// In UTC: a time read back from JSON keeps time.Local only where the machine's offset matches,
+	// so == would pass at +07 and fail on CI.
+	runtime := trusted(testRuntimeA, "lima", "egresslab")
+	runtime.TrustedAt = runtime.TrustedAt.UTC()
 	binding := RuntimeBinding{ProfileID: "profile_0123456789abcdef", RuntimeID: testRuntimeA,
-		Namespace: "egresslab-lab-0123456789abcdef", HelperEpoch: "helper_0123456789abcdef0123456789abcdef", UpdatedAt: time.Unix(2, 0)}
+		Namespace: "egresslab-lab-0123456789abcdef", HelperEpoch: "helper_0123456789abcdef0123456789abcdef", UpdatedAt: time.Unix(2, 0).UTC()}
 
 	if _, err := UpdateRuntimeState(dir, func(s *RuntimeState) error {
-		if err := s.Trust(trusted(testRuntimeA, "lima", "egresslab")); err != nil {
+		if err := s.Trust(runtime); err != nil {
 			return err
 		}
 
@@ -63,7 +67,7 @@ func TestDesktopRuntimeConfig(t *testing.T) {
 		t.Fatalf("saved: %d %s", reply.Status, reply.Body)
 	}
 
-	if len(config.Runtimes) != 1 || config.Runtimes[0] != trusted(testRuntimeA, "lima", "egresslab") ||
+	if len(config.Runtimes) != 1 || config.Runtimes[0] != runtime ||
 		len(config.Bindings) != 1 || config.Bindings[0] != binding {
 		t.Fatalf("saved: %+v", config)
 	}
