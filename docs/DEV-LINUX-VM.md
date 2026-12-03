@@ -2226,6 +2226,50 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Release v0.3.0-alpha.5 on macOS and two Lima runtimes (2026-12-03)
+
+The official artifact of `f0ce61f`, the commit with the fixes after the final review below. The user downloaded it as `egresslab-v0.3.0-alpha.5.zip`.
+
+Artifact:
+- `shasum -a 256 -c SHA256SUMS` passed for all 8 archives.
+- All 24 binaries embed Go 1.26.11, `vcs.revision=f0ce61f…`, `vcs.modified=false`, `-trimpath` and `CGO_ENABLED=0`.
+- The macOS controller answered `0.3.0-alpha.5` in `/api/v1/health` and in its start line, run on a scratch data folder.
+- Reproducible: a build on macOS from a clean clone of `f0ce61f` (`scripts/build-release.sh v0.3.0-alpha.5`) gave 24 of 24 binaries byte-identical to the official ones. All 72 files in the 8 archives are identical, including `RELEASE-INFO.txt`, `README.md`, `LICENSE` and the docs.
+- The archives themselves differ: the file times are the build time, and the official tar archives record the owner as `0/0` (GNU tar) where the macOS build records `root/root`. So only their contents can be compared, not their checksums.
+- `govulncheck` v1.10.0 `-mode=binary` found no vulnerability in the helper, the dial worker, the agent, both macOS controllers and the Windows `egresslab-controller.exe`.
+- Not checked: the build provenance (`gh attestation verify`); `gh` is not installed here.
+
+Installation, with no hold, no helper, no runner lock and no namespace in either instance:
+- **macOS:** `services/controller/bin/egresslab-controller-lab` and `egresslab-controller` are now the darwin-arm64 release binaries. The old local builds were kept aside. The binaries keep the download's `com.apple.quarantine` attribute and run from a shell without a prompt.
+- **Lima:** the arm64 runtime was copied into each instance and installed with `sudo install -o root -g root -m 0755`. On each, 6 of 6 binaries match the release (helper `e99abec9`, helperctl `a600f837`).
+  - `egresslab` had the `898f6bb-fix` build (helper `d6f375f0`).
+  - `egresslab-b` had the official alpha.4 (helper `e2fdd7d9`).
+- The Mac's key, authority and journal, the pin and the epoch ledgers were not touched, and nothing was provisioned again.
+
+A real run in `egresslab` with the release binaries only (14:33 to 14:45), the same steps as the run below:
+- **Setup:**
+  - `wsl-root.sh` took the lock and started the helper.
+  - P3 (CA-FREE-28) and P4 (JP-FREE-34) were prepared. CA's first probe met a source without an answer (`EVIDENCE_UNAVAILABLE`), and the retry passed.
+  - Both endpoints started, on ports 1082 and 1083.
+- **A second listener under traffic:**
+  - A download through endpoint A ran at 400 KB/s for 150 s, reaching 61.5 MB.
+  - During it, `serve-socks` on A's hold started 5 times out of 5, after 3.3 to 6.0 s each.
+- **The soak:** 0.1 h passed 3 of 3 rounds, with 6 of 6 requests matched and the slowest at 6.4 s. `elapsed_seconds` was 360.29. The holds, generations, helper epoch and credentials did not change.
+- **Resources:**
+  - the helper used 11.9 to 12.5 MB, at most 11 descriptors and 10 threads;
+  - endpoint A used 14.9 MB at the first sample, right after the download, then 6.5 to 6.9 MB;
+  - endpoint B used 5.2 to 6.6 MB.
+  - These match the run at `898f6bb-fix`.
+- **Teardown:**
+  - both holds were released with `generation_retired: true`;
+  - `lease-info` answered `prepared: false`, and both labs were deleted;
+  - `stop-helper`, `unlock` and `precheck` were clean, leaving 0 holds, 0 namespaces and no listener on the Mac.
+- **Not run:**
+  - `egresslab-b`, which was only installed;
+  - the Windows and WSL archives, which the user runs on Windows;
+  - a release during downloads;
+  - the provenance check.
+
 ### Fixes after the final review (2026-12-03, on `898f6bb`)
 
 An independent review of `40ec337..898f6bb` found five points, listed in `NEXT_MILESTONES.md`. The user asked for them to be fixed. The sections below describe the new behaviour where it belongs.

@@ -279,7 +279,7 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
     - **For the app (not started, the user's decision):**
       - The app's API still refuses activation: `POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`, and `/tunnels` lists only discovered interfaces.
       - Labs, holds, endpoints and health are reachable only through `egresslab-controller-lab`.
-    - **New, from an independent review of `40ec337..898f6bb`.** Each was traced in the code, and all were fixed the same day at the user's request (see `DEV-LINUX-VM.md`). The PowerShell part is not tested.
+    - **New, from an independent review of `40ec337..898f6bb`.** Each was traced in the code, and all were fixed the same day at the user's request (see `DEV-LINUX-VM.md`). They are in `f0ce61f`, released as v0.3.0-alpha.5. The PowerShell part is not tested.
       - **The lease check can time out with `LAB_BUSY` while the profile carries traffic.**
         - `LeaseInfo` takes the profile's exclusive guard. A running proxy plane holds that guard for each window, up to 6 s, with 250 ms gaps.
         - A second listener on a hold that is streaming may miss every gap for 45 s and refuse, although its CONNECTs would join the plane.
@@ -304,8 +304,9 @@ Found in tests and runs on macOS with Lima, recorded as they are. Each needs a d
   - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
   - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures. Against the controlled origin in Step 46D.7 (2026-12-03), the 16:16 churn got 626, all lost SYNs; the 8:8 churn's 640 does not stand in for it.
     - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
-  - the build provenance of v0.3.0-alpha.4 (`gh attestation verify`);
-  - a release during downloads with the alpha.4 binaries;
+  - the build provenance of v0.3.0-alpha.5 (`gh attestation verify`), as for alpha.4;
+  - a release during downloads with the alpha.5 binaries;
+  - the Windows and WSL archives of v0.3.0-alpha.5, which the user runs on Windows. The macOS and Lima ones passed a real run (see "Release v0.3.0-alpha.5 on macOS and two Lima runtimes");
   - four and eight real tunnels in one runtime (Steps 46C.4B and 46C.4C, with `scripts/soak/multi-tunnel-smoke.py`). One and two have run for real; four and eight only with fake tunnels. Eight waits until four meets the criteria.
     - **The first four-tunnel attempt (2026-12-02) did not pass,** before the smoke test. All four were reserved at different addresses. Then CA-29 and JP-25 (Proton Free) went silent from about when the third and fourth tunnels came up, and could not connect again while MX-17 and NL-126 were up. The cause is not determined. CA-29 brought up alone afterwards (one slot, about 7 minutes after the others stopped) also got no answer. So the other tunnels in the runtime are not what keeps it silent. A new key for the same CA-29 server then worked, together with a new JP-20 key: 20 of 20 each in `dual-tunnel-smoke.py`. So the old CA-29 key was no longer accepted. Why remains open; the account's limit on simultaneous connections is a likely trigger. The four configs come from one Proton Free account. See `docs/DEV-LINUX-VM.md`.
     - **Current limit (the user's decision, 2026-12-02):** with the Proton Free account now in use, real runs stay at two tunnels at the same time. Two have always worked; with four, keys stopped being accepted. Steps 46C.4B and 46C.4C wait for configs that allow four or eight connections, from a paid plan or from several accounts.
