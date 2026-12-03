@@ -54,10 +54,19 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
     - The gallery at `/dev/components` stays for UI work. Its route still ships in the production build and answers 404 there; it should be left out of the production bundle instead.
     - The lease, reservation and operation routes need their decoders in `src/lib/api/schemas/` when the frontend starts using them.
     - Restarting a dead controller happens only when the UI sends a request; health probes stop while the window is hidden. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar itself and report its exit as an event (needs the user's go-ahead, since it changes the Rust supervisor).
-  - **Not done in Batch 1, for the user to decide:**
-    - Moving the lab CLI's use cases into shared packages (`internal/labops`, `internal/desktop`). Nothing uses them until the operations exist, and the move touches the security-critical CLI code (about 8,100 lines with its tests). It waits for the user's go-ahead.
-    - The operation manager. It is designed only: `POST /operations` answers 202 with an ID, `GET /operations/{id}` reports progress, and nothing is replayed after a controller restart.
-    - The target read routes: `/runtime-status`, `/managed-tunnels`, `/reservations`, `/lease-status` and `/endpoint-status`.
+  - **Not done in Batch 1:** the shared engine and the operation manager, both done in Batch 2 below. Of the target read routes, `/runtime-status` exists, and `/snapshot` covers what `/managed-tunnels`, `/reservations` and `/lease-status` were for; `/endpoint-status` waits for app-managed listeners.
+  - [x] **Batch 2, from the user's pasted plan, sections 2 to 6 (2026-12-03).** See "Shared engine and desktop operations" in `docs/ARCHITECTURE.md`.
+    - Delivered:
+      - `internal/labops`, the lab CLI's use cases moved unchanged, with the CLI as thin wrappers;
+      - `internal/desktop`: runtime observer, operation manager and store, the connect and disconnect workflows, the reconciled snapshot;
+      - the desktop routes `/runtime-status`, `/snapshot` and `/operations`, wired in `-desktop` only.
+    - The CLI's tests stay in the CLI, unchanged. They run the moved code through the wrappers, and mutants in `labops` showed they reach it. New tests were added for `labops`'s wait defaults, the desktop package and the IPC allowlist.
+    - `Operation` has exactly the plan's fields. A trust intent's provider and target live in the store only.
+    - **Not run:** a real connect or disconnect, with a real hold. That needs the user's explicit go-ahead. The frontend, which does not call the new routes yet. The Rust supervisor is unchanged.
+    - **Left for the user to decide:**
+      - whether disconnect should stop listeners once the app manages them, and how to find an ad-hoc `serve-socks`;
+      - whether disconnect should offer `recover-egress` after a helper restart, and whether to clear a stale binding record with `unbind-profile`;
+      - the observer's interval (30 s), which keeps a WSL distribution awake while the app is open.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - Not run: the Tauri window itself. The new view was checked in a browser against a stubbed `invoke`. The route was checked through the built controller's IPC and the supervisor's Rust tests.
 - Handle app/window lifecycle and system tray

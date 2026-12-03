@@ -28,6 +28,10 @@ const ExitControllerRunning = 3
 // desktopPageQuery is the only query desktop IPC passes on: a page of a list.
 var desktopPageQuery = regexp.MustCompile(`^limit=[1-9][0-9]{0,2}&offset=(0|[1-9][0-9]{0,6})$`)
 
+var desktopOperationIDPattern = regexp.MustCompile(`^op_[0-9a-f]{32}$`)
+
+func ValidDesktopOperationID(id string) bool { return desktopOperationIDPattern.MatchString(id) }
+
 type DesktopRequest struct {
 	Version int             `json:"version"`
 	Method  string          `json:"method"`
@@ -64,12 +68,17 @@ func desktopRouteAllowed(method, path string) bool {
 		}
 
 		switch path {
-		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config":
+		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config",
+			"/runtime-status", "/snapshot", "/operations":
 			return true
 		}
 
+		if id, ok := strings.CutPrefix(path, "/operations/"); ok {
+			return ValidDesktopOperationID(id)
+		}
+
 	case http.MethodPost:
-		return path == "/profiles" || path == "/endpoints"
+		return path == "/profiles" || path == "/endpoints" || path == "/operations"
 
 	case http.MethodDelete:
 		if id, ok := strings.CutPrefix(path, "/profiles/"); ok {

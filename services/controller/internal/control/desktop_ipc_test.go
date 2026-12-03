@@ -128,6 +128,15 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/runtime-config/"},
 		{"GET", "/runtime-config?limit=2&offset=0"},
 		{"GET", "/runtime-configs"},
+		{"GET", "/operations/op_0000000000000000000000000000000X"},
+		{"GET", "/operations/op_00000000000000000000000000000000/"},
+		{"GET", "/operations/../profiles"},
+		{"GET", "/operations?limit=2&offset=0"},
+		{"POST", "/operations/op_00000000000000000000000000000000"},
+		{"DELETE", "/operations/op_00000000000000000000000000000000"},
+		{"PUT", "/operations"},
+		{"POST", "/snapshot"},
+		{"POST", "/runtime-status"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
@@ -309,6 +318,26 @@ func TestListPageRefusals(t *testing.T) {
 
 		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "BAD_PAGE") {
 			t.Fatalf("%s: %d %s", query, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+// The operation routes are the desktop controller's own; the HTTP API has none of them.
+func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
+	api := desktopTestAPI(t)
+
+	for _, route := range [][2]string{
+		{"GET", "/operations"}, {"POST", "/operations"}, {"GET", "/operations/op_00000000000000000000000000000000"},
+		{"GET", "/snapshot"}, {"GET", "/runtime-status"},
+	} {
+		req := httptest.NewRequest(route[0], "http://127.0.0.1/api/v1"+route[1], strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+
+		rec := httptest.NewRecorder()
+		api.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s: %d", route[0], route[1], rec.Code)
 		}
 	}
 }

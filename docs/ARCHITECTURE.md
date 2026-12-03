@@ -177,10 +177,75 @@ The desktop is being rebuilt on the network engine. The first batch reads saved 
     - The token reading is in `src/routes/dev/components/tokens.ts`.
   - Its Typography section reads each role's size, line height, weight and tracking from the rendered text, and shows the font in use, so it follows the tokens and the language. Its `load()` answers 404 outside `yarn dev`, but its code is still in the production bundle. The sample text is English only and lives in `samples.ts`, so the i18n check passes. Deleting that folder removes the gallery.
   - **Not built,** because they are whole screens rather than parts: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows, settings rows and the window chrome mock. Nothing yet maps `RuntimeStatus`, `TunnelStatus` or `EndpointStatus` to a tone; that waits for the live status routes.
-- **Not yet built:**
-  - live runtime, tunnel, reservation, lease and listener status;
-  - asynchronous operations: `POST /operations` answering 202 with an ID, then `GET /operations/{id}`, so no IPC request waits past 15 s;
-  - engine use cases shared between the lab CLI and the controller.
+- **Not yet built:** listener status, and the frontend for the routes of Batch 2 below. Batch 2 built live runtime, tunnel, reservation and lease status, the asynchronous operations and the shared engine.
+
+### Shared engine and desktop operations (Batch 2, 2026-12-03)
+
+From the user's pasted plan (sections 2 to 6). The desktop controller can now trust a runtime, connect a profile and disconnect it, through the code the lab CLI runs. The frontend does not call these routes yet.
+
+- **`internal/labops`** holds the lab CLI's use cases, moved there unchanged: `RuntimeStatus`, `TrustRuntime`, `UntrustRuntime`, `ListLabs`, `CreateLab` (and `CreateLabForRecovery`), `VerifyLab`, `DeleteLab`, `Disconnect`, `UnbindProfile`, `StageInfo`, `ConnectTunnel`, `ProbeEgress`, `ProbeEgressMulti`, `InitReservations`, `ListReservations`, `ReserveEgress`, `ReleaseEgress` and `RecoverEgress`.
+  - A `Session` carries the data directory, the runtime provider, the context and the injected key store, clock and reservation root.
+  - The CLI's `session` methods are now one-line wrappers. The CLI builds a fresh `labops.Session` for every call, so a recovery step's copy of the session keeps its own context.
+  - Signing, capabilities, timeouts, the journal, the reservation authority and the firewall policy are unchanged. Every moved body was compared with the old one: the differences are only return types, printing (which stays in the CLI) and one map lookup written as a `switch`.
+  - Orchestration stays out of `control`, which `labruntime` imports.
+- **`internal/desktop`** is wired only in the `-desktop` controller (`desktop.Start`). The HTTP API serves none of its routes.
+  - `GET /runtime-status`: the runtime observer's last snapshot.
+  - `GET /snapshot`: the last reconciliation.
+  - `POST /operations`: answers `202` with the operation.
+  - `GET /operations`: newest first.
+  - `GET /operations/{id}`.
+
+  The IPC allowlist admits these routes. An operation ID must match `op_` followed by 32 hex digits (`control.ValidDesktopOperationID`).
+- **Runtime observer** (`runtime.go`). `InspectRuntime` is the plan's code. It checks the helper's identity and reachability only. Every mutation still checks the controller key and its own authorization.
+  - A background goroutine inspects each trusted runtime every 30 s, and again after each operation, with 20 s per runtime. IPC reads only the cached snapshot.
+  - A round is skipped while an operation runs: the operation's steps do not retry a busy helper.
+  - On WSL each round starts `wsl.exe`, which keeps the distribution running while the app is open.
+  - It never opens the reservation journal.
+- **Operations** (`operations.go`, `operation_store.go`). The `Operation` type and its kinds and statuses are the plan's contract.
+  - **Request.** The desktop sends only a kind and IDs:
+    - `trust_runtime`: provider and target;
+    - `connect_profile`: profile, runtime and optionally the stage it confirmed;
+    - `disconnect_profile`: profile.
+
+    Unknown fields, and fields of another kind, are refused (`400`). Commands, capabilities, namespaces and arguments never come from the desktop.
+  - **Admission** reads local files only:
+    - the profile must exist and the runtime must be trusted;
+    - a disconnect needs a binding;
+    - a trust target must be a name `labruntime` accepts, which refuses one that starts with `-`, and the provider's target must be exactly the one asked for.
+  - **Recording.** The intent is written durably before the `202`. Without the record there is no `202` (`503 OPERATION_STORE_UNAVAILABLE`).
+    - The history is `desktop-operations.json` in the data directory: the last 100 operations, written atomically through `control.ReplaceStateFile` (on Windows a reader never blocks the replace).
+    - A trust intent's provider and target are kept in the file but not shown in `Operation`.
+    - An unreadable history refuses new operations and is reconciled once.
+  - **One at a time.** A second request while one is queued or running gets `409 OPERATION_ACTIVE`. Handlers never wait for the engine.
+  - **Steps.** Each step is written to disk before it runs. A step that cannot be written stops the operation before that step, as `failed` with `OPERATION_STORE_UNAVAILABLE`.
+  - **Outcome.**
+    - On a mutating step, only a definite coded refusal is `failed`.
+    - `RUNTIME_UNAVAILABLE`, which is also what a killed `helperctl` returns, is `uncertain`, as are `INTERNAL` and uncoded errors, `STATE_UNCERTAIN`, every `*_UNCONFIRMED` code, a corrupt or unavailable journal and a deadline.
+    - On a read step, any error is `failed`.
+    - A record lost after a committed step does not turn the outcome into a failure.
+  - **Restart.** The Rust supervisor kills the controller when the app exits and after any request that failed or timed out. When it starts again, whatever was queued or running becomes `interrupted` and is never replayed, and the state is reconciled once.
+  - **After each operation** it reconciles: bindings from `runtimes.json`, labs and leases from each runtime's trusted helper, holds from the journal. The operation history is never the source of truth for a hold.
+- **Connect** (`tunnel.go`) runs these steps:
+  1. **Validate.** The profile, the trusted runtime and its helper (`CurrentRuntime`, `RequireSigningRuntime`), and no hold for the profile. A hold would refuse the reserve after the lab and tunnel exist.
+  2. **Read the stage.** A stage the user confirmed must still be the current one; without one, the current stage is used and recorded. An incompatible stage stops here.
+  3. **`CreateLab`.**
+  4. **`ConnectTunnel`.**
+  5. **`ProbeEgressMulti`.** Retried on `EVIDENCE_UNAVAILABLE` only, up to 4 times, 5 s apart, as serve-endpoint's recovery does.
+  6. **`ReserveEgress`.** Retried on `RESERVATION_BUSY` only, up to 6 times.
+  7. **Prepared lease.** The helper's lease must name the profile, the namespace, the reservation and the authority.
+  8. **Fresh monitor health.** The helper starts the health from the candidate's evidence, so it is normally fresh at once. Otherwise it is read again every 2 s for 30 s, the monitor's renewal budget, and then `failed` with `MONITOR_UNHEALTHY`.
+
+  Each labops call has its own 300 s, as each CLI command has. A failure cleans nothing up: the lab, the tunnel and the hold stay for the snapshot and for a disconnect.
+- **Disconnect** runs from the actual state, each step only if needed, so it also cleans up after a failed, interrupted or uncertain connect:
+  1. **Listener checks.** It takes the profile's recovery lock (`recover-<profile>.lock`) and holds it to the end, so no `serve-endpoint -recover` rebuilds the route meanwhile. A lock already held is `ENDPOINT_ACTIVE`. Then any stored endpoint of the profile whose port on 127.0.0.1 cannot be bound is `ENDPOINT_ACTIVE`. The app manages no listener yet, so it stops none.
+  2. **The profile's hold.** Its owner must match the binding (runtime, namespace, helper epoch, key), as serve-endpoint requires; otherwise `OWNERSHIP_MISMATCH`, and nothing is released.
+  3. **`ReleaseEgress`.** Retried on `RESERVATION_BUSY` only. Any other error stops the workflow. The release must report a retired generation, otherwise `EGRESS_REVOCATION_UNCONFIRMED`; the lab is never deleted past an unconfirmed release.
+  4. **Holds read again** right before the delete, as recovery's `dropLeftover` does. A new hold leaves the lab.
+  5. **`DeleteLab`**, for the lab the trusted helper lists for the profile. With a current record, that lab must be the one it names.
+- **Limits:**
+  - **Listeners.** The check sees stored endpoints and `-recover` supervisors only. An ad-hoc `serve-socks` on another port is invisible to it, and a `serve-endpoint` started after the check still fails at its first CONNECT, because the lease is revoked.
+  - **Helper restarted.** After a helper restart, for example a WSL distribution restart, the hold needs `recover-egress`, which is a separate approval in the CLI. The desktop does not fall back to it, and the release fails.
+  - **Stale record.** A binding record left for a lab the same helper no longer has refuses the next connect with `LAB_EXISTS`, as in the CLI. `unbind-profile` clears it.
 
 ### Shared egress reservation authority (Step 31B)
 

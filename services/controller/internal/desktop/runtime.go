@@ -1,0 +1,173 @@
+package desktop
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+)
+
+type RuntimeObservation struct {
+	ID          string `json:"id"`
+	Provider    string `json:"provider"`
+	Target      string `json:"target"`
+	Status      string `json:"status"`
+	HelperEpoch string `json:"helper_epoch,omitempty"`
+}
+
+// InspectRuntime checks the helper's identity and reachability only, not that a tunnel is safe:
+// every mutation still checks the controller key and its own authorization.
+func InspectRuntime(
+	ctx context.Context,
+	rt control.TrustedRuntime,
+) RuntimeObservation {
+	out := RuntimeObservation{
+		ID:       rt.ID,
+		Provider: rt.Provider,
+		Target:   rt.Target,
+		Status:   "unknown",
+	}
+
+	provider, err := labruntime.New(
+		rt.Provider,
+		labruntime.Options{
+			WSLDistro:    rt.Target,
+			LimaInstance: rt.Target,
+		},
+	)
+	if err != nil {
+		return out
+	}
+
+	if provider.Kind() != rt.Provider ||
+		provider.Target() != rt.Target {
+		out.Status = "untrusted"
+		return out
+	}
+
+	if err := provider.Detect(ctx); err != nil {
+		out.Status = "unreachable"
+		return out
+	}
+
+	info, err := provider.Transport().HelperInfo(ctx)
+	if err != nil {
+		out.Status = "unreachable"
+		return out
+	}
+
+	if !info.Valid() ||
+		!info.AuthorizationConfigured ||
+		info.RuntimeID != rt.ID ||
+		info.PublicKeySHA256 != rt.PublicKeySHA256 {
+		out.Status = "untrusted"
+		return out
+	}
+
+	out.HelperEpoch = info.HelperID
+	out.Status = "online"
+
+	return out
+}
+
+type RuntimeSnapshot struct {
+	ObservedAt *time.Time           `json:"observed_at,omitempty"`
+	Runtimes   []RuntimeObservation `json:"runtimes"`
+	ErrorCode  string               `json:"error_code,omitempty"`
+}
+
+// runtimeObserver inspects the trusted runtimes in the background; IPC reads only its last
+// snapshot. On WSL each round starts wsl.exe, which keeps the distribution running.
+type runtimeObserver struct {
+	dataDir  string
+	inspect  func(context.Context, control.TrustedRuntime) RuntimeObservation
+	gate     *sync.Mutex
+	interval time.Duration
+	timeout  time.Duration // per runtime
+	now      func() time.Time
+	kick     chan struct{}
+
+	mu   sync.RWMutex
+	last RuntimeSnapshot
+}
+
+func newRuntimeObserver(dataDir string, gate *sync.Mutex, now func() time.Time) *runtimeObserver {
+	return &runtimeObserver{
+		dataDir:  dataDir,
+		inspect:  InspectRuntime,
+		gate:     gate,
+		interval: 30 * time.Second,
+		timeout:  20 * time.Second,
+		now:      now,
+		kick:     make(chan struct{}, 1),
+		last:     RuntimeSnapshot{Runtimes: []RuntimeObservation{}},
+	}
+}
+
+func (o *runtimeObserver) Snapshot() RuntimeSnapshot {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+
+	return o.last
+}
+
+// Refresh asks for a round soon; it never waits for one.
+func (o *runtimeObserver) Refresh() {
+	select {
+	case o.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (o *runtimeObserver) run(ctx context.Context) {
+	for {
+		o.observe(ctx)
+
+		timer := time.NewTimer(o.interval)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-o.kick:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+// observe skips a round while an operation runs: its steps do not retry a busy helper, and the
+// operation refreshes the observer when it ends.
+func (o *runtimeObserver) observe(ctx context.Context) {
+	if !o.gate.TryLock() {
+		return
+	}
+	defer o.gate.Unlock()
+
+	state, err := control.LoadRuntimeState(o.dataDir)
+	if err != nil {
+		o.store(RuntimeSnapshot{Runtimes: []RuntimeObservation{}, ErrorCode: "RUNTIME_STATE_UNAVAILABLE"})
+		return
+	}
+
+	out := make([]RuntimeObservation, 0, len(state.Runtimes))
+
+	for _, rt := range state.Runtimes {
+		inspectCtx, cancel := context.WithTimeout(ctx, o.timeout)
+		out = append(out, o.inspect(inspectCtx, rt))
+		cancel()
+	}
+
+	o.store(RuntimeSnapshot{Runtimes: out})
+}
+
+func (o *runtimeObserver) store(snapshot RuntimeSnapshot) {
+	observed := o.now().UTC()
+	snapshot.ObservedAt = &observed
+
+	o.mu.Lock()
+	o.last = snapshot
+	o.mu.Unlock()
+}

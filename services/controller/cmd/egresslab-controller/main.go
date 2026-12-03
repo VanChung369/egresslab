@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log"
@@ -11,11 +12,12 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/desktop"
 )
 
 func main() {
 	address := flag.String("listen", "127.0.0.1:8787", "Loopback HTTP control API address")
-	desktop := flag.Bool("desktop", false, "Serve private desktop IPC over stdin/stdout")
+	desktopIPC := flag.Bool("desktop", false, "Serve private desktop IPC over stdin/stdout")
 	flag.Parse()
 
 	host, _, err := net.SplitHostPort(*address)
@@ -63,8 +65,10 @@ func main() {
 		Agent:   agent,
 	}
 
-	if *desktop {
-		if err := control.ServeDesktopIPC(os.Stdin, os.Stdout, control.DesktopRuntimeHandler(root, api.Handler())); err != nil {
+	if *desktopIPC {
+		handler := desktop.Start(context.Background(), root, control.DesktopRuntimeHandler(root, api.Handler()))
+
+		if err := control.ServeDesktopIPC(os.Stdin, os.Stdout, handler); err != nil {
 			log.Fatal("Desktop IPC: ", err)
 		}
 

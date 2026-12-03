@@ -21,6 +21,7 @@ import (
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
@@ -345,461 +346,62 @@ func (s *session) printPublicKey(initialize bool) error {
 	return err
 }
 
-func (s *session) runtimeStatus() (any, error) {
-	status, err := s.provider.Status(s.ctx)
-	if err != nil {
-		return nil, err
+// Built per call: a recovery step copies the session with its own context.
+func (s *session) ops() *labops.Session {
+	return &labops.Session{
+		Deps:            labops.Deps{OpenKeys: s.d.openKeys, Now: s.d.now, ReservationRoot: s.d.reservationRoot},
+		DataDir:         s.dataDir,
+		Provider:        s.provider,
+		Ctx:             s.ctx,
+		ExpectHelper:    s.expectHelper,
+		BindingWait:     bindingWait,
+		LongBindingWait: longBindingWait,
 	}
-
-	report := struct {
-		labruntime.Status
-		Capabilities *labruntime.Capabilities `json:"capabilities,omitempty"`
-	}{Status: status}
-
-	if status.Reachable {
-		caps, err := s.provider.Capabilities(s.ctx)
-		if err != nil {
-			return nil, err
-		}
-		report.Capabilities = &caps
-	}
-
-	return report, nil
 }
 
-func (s *session) trustRuntime() (control.TrustedRuntime, error) {
-	if s.provider.Kind() == "wsl" && s.provider.Target() == "" {
-		return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeInvalidRequest,
-			"trust-runtime needs -wsl-distro: the default WSL distribution can change")
-	}
-
-	info, err := s.provider.Transport().HelperInfo(s.ctx)
-	if err != nil {
-		return control.TrustedRuntime{}, err
-	}
-
-	keys, err := s.d.openKeys(s.dataDir)
-	if err != nil {
-		return control.TrustedRuntime{}, err
-	}
-
-	public, err := keys.PublicKey()
-	if err != nil {
-		return control.TrustedRuntime{}, err
-	}
-
-	fingerprint := control.LabPublicKeySHA256(public)
-
-	if !info.AuthorizationConfigured || info.PublicKeySHA256 != fingerprint {
-		return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			"the helper does not hold this controller's public key")
-	}
-
-	if info.RuntimeID == "" {
-		return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			"the helper reports no runtime ID (it needs /etc/machine-id)")
-	}
-
-	rt := control.TrustedRuntime{
-		ID:              info.RuntimeID,
-		Provider:        s.provider.Kind(),
-		Target:          s.provider.Target(),
-		PublicKeySHA256: fingerprint,
-		TrustedAt:       s.d.now().UTC(),
-	}
-
-	state, err := control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		if err := state.Trust(rt); err != nil {
-			return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, err.Error())
-		}
-
-		return nil
-	})
-	if err != nil {
-		return control.TrustedRuntime{}, err
-	}
-
-	trusted, _ := state.RuntimeFor(rt.Provider, rt.Target)
-
-	return trusted, nil
-}
-
-func (s *session) untrustRuntime(id string) (any, error) {
-	return control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		if err := state.Untrust(id); err != nil {
-			return labruntime.Errorf(labruntime.CodeInvalidRequest, err.Error())
-		}
-
-		return nil
-	})
-}
-
-func sameBinding(a, b control.RuntimeBinding) bool {
-	return a.ProfileID == b.ProfileID && a.RuntimeID == b.RuntimeID && a.Namespace == b.Namespace &&
-		a.HelperEpoch == b.HelperEpoch && a.UpdatedAt.Equal(b.UpdatedAt)
-}
-
-// requireBoundRuntime: inside an update, the runtime must still be trusted as rt and the profile
-// bound to nothing else, so that an untrust-runtime or a rebind meanwhile wins over this process.
-func requireBoundRuntime(state *control.RuntimeState, kind, target string, rt control.TrustedRuntime, profileID string) error {
-	current, ok := state.RuntimeFor(kind, target)
-	if !ok || current.ID != rt.ID {
-		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the runtime is no longer trusted")
-	}
-
-	if binding, bound := state.Binding(profileID); bound && binding.RuntimeID != rt.ID {
-		return labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-			fmt.Sprintf("profile is bound to runtime %s", binding.RuntimeID))
-	}
-
-	return nil
-}
-
-// currentRuntime checks that the runtime reached now is the trusted one for this provider target.
-func (s *session) currentRuntime(state *control.RuntimeState) (control.TrustedRuntime, control.LabHelperInfo, error) {
-	rt, ok := state.RuntimeFor(s.provider.Kind(), s.provider.Target())
-	if !ok {
-		hint := "run trust-runtime first"
-		if s.provider.Kind() == "wsl" && s.provider.Target() == "" {
-			hint = "name the distribution with -wsl-distro"
-		}
-
-		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			fmt.Sprintf("%s is not a trusted runtime; %s", s.provider.Name(), hint))
-	}
-
-	info, err := s.provider.Transport().HelperInfo(s.ctx)
-	if err != nil {
-		return control.TrustedRuntime{}, control.LabHelperInfo{}, err
-	}
-
-	if info.RuntimeID != rt.ID {
-		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			fmt.Sprintf("%s reports runtime %q, but %s is trusted there", s.provider.Name(), info.RuntimeID, rt.ID))
-	}
-
-	// Every capability is minted for this HelperID, and the helper refuses any other, so a recovery
-	// can never act on a helper restarted after its preflight.
-	if s.expectHelper != "" && info.HelperID != s.expectHelper {
-		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			"the helper changed during the recovery")
-	}
-
-	return rt, info, nil
-}
-
+// Tests shorten these.
 var (
-	// bindingWait: how long create-lab, unbind-profile and verify-lab wait for another holder of
-	// the profile's binding lock before LAB_BUSY.
-	bindingWait = 2 * time.Second
-
-	// longBindingWait: delete-lab and an automatic recovery wait through another holder's helper
-	// call (up to 130 s): cleanup is not refused for it, and a recovery does not spend an attempt.
-	longBindingWait = 150 * time.Second
-
-	errProfileUnbound = labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-		"the profile is no longer bound to this runtime (an untrust-runtime and a new trust meanwhile)")
+	bindingWait     = labops.DefaultBindingWait
+	longBindingWait = labops.DefaultLongBindingWait
 )
 
-// lockBinding holds profileID's binding lock; another holder of the same profile keeps it from
-// this one for up to wait, or until ctx ends, and then the answer is LAB_BUSY.
+func (s *session) runtimeStatus() (any, error) { return s.ops().RuntimeStatus() }
+
+func (s *session) trustRuntime() (control.TrustedRuntime, error) { return s.ops().TrustRuntime() }
+
+func (s *session) untrustRuntime(id string) (any, error) { return s.ops().UntrustRuntime(id) }
+
 func (s *session) lockBinding(ctx context.Context, profileID string, wait time.Duration) (func(), error) {
-	file, err := control.LockProfileBinding(ctx, s.dataDir, profileID, wait)
-	if errors.Is(err, control.ErrProfileBindingBusy) {
-		return nil, labruntime.Errorf(labruntime.CodeLabBusy, err.Error())
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	return func() { _ = file.Close() }, nil
+	return s.ops().LockBinding(ctx, profileID, wait)
 }
 
 func (s *session) createLab(profileID string) (control.LabInfo, error) {
-	return s.newLab(profileID, false)
+	return s.ops().CreateLab(profileID)
 }
 
-// newLab is create-lab. An automatic recovery (recovering) already holds the profile's binding
-// lock for its whole attempt, and requires the profile still bound: it never binds it again.
 func (s *session) newLab(profileID string, recovering bool) (control.LabInfo, error) {
-	profile, err := loadProfile(s.dataDir, profileID)
-	if err != nil {
-		return control.LabInfo{}, err
+	if recovering {
+		return s.ops().CreateLabForRecovery(profileID)
 	}
 
-	// Held from the first binding update to the record: an unbind-profile or another create-lab of
-	// this profile in between would be undone, or would leave a lab on two runtimes.
-	if !recovering {
-		unlock, err := s.lockBinding(s.ctx, profile.ID, bindingWait)
-		if err != nil {
-			return control.LabInfo{}, err
-		}
-		defer unlock()
-	}
-
-	state, err := control.LoadRuntimeState(s.dataDir)
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	rt, info, err := s.currentRuntime(state)
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	if err := requireSigningRuntime(rt, info); err != nil {
-		return control.LabInfo{}, err
-	}
-
-	binding, bound := state.Binding(profile.ID)
-
-	if bound && binding.RuntimeID != rt.ID {
-		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-			fmt.Sprintf("profile is bound to runtime %s; run unbind-profile there first", binding.RuntimeID))
-	}
-
-	// A record from an earlier helper process is stale: a normal stop deleted that lab, and a
-	// crash left an orphan that the helper's recovery gate refuses until it is cleaned up.
-	if bound && binding.Namespace != "" && binding.HelperEpoch == info.HelperID {
-		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeLabExists,
-			fmt.Sprintf("profile already has lab %s; delete-lab first", binding.Namespace))
-	}
-
-	keys, err := s.d.openKeys(s.dataDir)
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	capability, err := control.MintCreateLab(keys, profile, info, s.d.now())
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	kind, target := s.provider.Kind(), s.provider.Target()
-
-	// The profile is bound before the kernel changes, so an uncertain result can only ever be
-	// a lab on this runtime. The checks above are made again on the state read under the lock.
-	_, err = control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		if err := requireBoundRuntime(state, kind, target, rt, profile.ID); err != nil {
-			return err
-		}
-
-		binding, bound := state.Binding(profile.ID)
-
-		if bound && binding.Namespace != "" && binding.HelperEpoch == info.HelperID {
-			return labruntime.Errorf(labruntime.CodeLabExists, fmt.Sprintf("profile already has lab %s; delete-lab first", binding.Namespace))
-		}
-
-		// Checked here, under both locks: an untrust-runtime (which takes no binding lock) followed by
-		// a new trust leaves the runtime trusted but the profile unbound.
-		if recovering && !bound {
-			return errProfileUnbound
-		}
-
-		return state.SetBinding(control.RuntimeBinding{ProfileID: profile.ID, RuntimeID: rt.ID, UpdatedAt: s.d.now().UTC()})
-	})
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	lab, err := s.provider.Transport().CreateLab(s.ctx, profile.ID, capability)
-	if err != nil {
-		switch labruntime.ErrorCode(err) {
-		case labruntime.CodeRuntimeUnavailable, labruntime.CodeInternal, labruntime.CodeStateUncertain:
-			return control.LabInfo{}, labruntime.Errorf(labruntime.CodeStateUncertain,
-				"CreateLab result uncertain; run list-labs before retrying: "+err.Error())
-		}
-
-		return control.LabInfo{}, err
-	}
-
-	record := control.RuntimeBinding{ProfileID: profile.ID, RuntimeID: rt.ID, Namespace: lab.Namespace,
-		HelperEpoch: info.HelperID, UpdatedAt: s.d.now().UTC()}
-
-	_, err = control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		if err := requireBoundRuntime(state, kind, target, rt, profile.ID); err != nil {
-			return err
-		}
-
-		return state.SetBinding(record)
-	})
-	if err != nil {
-		return lab, fmt.Errorf("lab %s created but its record was not saved (delete-lab still works): %w", lab.Namespace, err)
-	}
-
-	return lab, nil
+	return s.ops().CreateLab(profileID)
 }
 
-// existingLab verifies, disconnects or deletes; none of them needs the signing key. Without a
-// current record (an uncertain create, or a record from an earlier helper process) the helper's
-// own registry decides, so cleanup never depends on controller state.
 func (s *session) existingLab(profileID, namespace, operation string) (control.LabInfo, error) {
-	remove := operation == "delete-lab"
-
-	// verify-lab may write the record after its helper call, and delete-lab clears it: both take the
-	// binding lock, or a late write could bring back the record of a lab deleted meanwhile.
-	// delete-lab waits long rather than refuse a cleanup; disconnect writes no record.
-	if wait, locks := map[string]time.Duration{"verify-lab": bindingWait, "delete-lab": longBindingWait}[operation]; locks &&
-		control.ValidProfileID(profileID) {
-		unlock, err := s.lockBinding(s.ctx, profileID, wait)
-		if err != nil {
-			return control.LabInfo{}, err
-		}
-		defer unlock()
-	}
-
-	state, err := control.LoadRuntimeState(s.dataDir)
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	rt, info, err := s.currentRuntime(state)
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	// An unbound profile (for example after untrust-runtime) is judged by the helper alone.
-	binding, bound := state.Binding(profileID)
-	if !bound {
-		binding = control.RuntimeBinding{RuntimeID: rt.ID}
-	}
-
-	if binding.RuntimeID != rt.ID {
-		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-			fmt.Sprintf("profile is bound to runtime %s, not %s", binding.RuntimeID, rt.ID))
-	}
-
-	current := binding.Namespace != "" && binding.HelperEpoch == info.HelperID
-	if current && binding.Namespace != namespace {
-		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-			fmt.Sprintf("profile's lab is %s", binding.Namespace))
-	}
-
-	transport := s.provider.Transport()
-
-	var lab control.LabInfo
-
 	switch operation {
-	case "delete-lab":
-		lab, err = transport.DeleteLab(s.ctx, profileID, namespace)
-	case "disconnect":
-		lab, err = transport.Disconnect(s.ctx, profileID, namespace)
 	case "verify-lab":
-		lab, err = transport.VerifyLab(s.ctx, profileID, namespace)
-	default:
-		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid lab operation")
+		return s.ops().VerifyLab(profileID, namespace)
+	case "delete-lab":
+		return s.ops().DeleteLab(profileID, namespace)
+	case "disconnect":
+		return s.ops().Disconnect(profileID, namespace)
 	}
 
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
-	// Disconnect keeps the namespace and never creates or releases a binding.
-	if (remove || operation == "disconnect") && !bound {
-		return lab, nil
-	}
-
-	kind, target := s.provider.Kind(), s.provider.Target()
-
-	// Read again under the lock: an untrust-runtime, unbind-profile, rebind or another lab's record
-	// written during the helper call wins.
-	_, err = control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		record, nowBound := state.Binding(profileID)
-
-		if remove {
-			// Only a record naming the deleted lab is cleared. Namespaces are random, so that record
-			// is this lab's, whichever helper epoch wrote it.
-			if !nowBound || record.RuntimeID != rt.ID || record.Namespace != namespace {
-				return nil
-			}
-
-			record.Namespace, record.HelperEpoch, record.UpdatedAt = "", "", s.d.now().UTC()
-
-			return state.SetBinding(record)
-		}
-
-		if err := requireBoundRuntime(state, kind, target, rt, profileID); err != nil {
-			return err
-		}
-
-		if nowBound != bound || (bound && !sameBinding(record, binding)) {
-			// A disconnect changes no record of its own; a verify is asked again.
-			if operation == "disconnect" {
-				return nil
-			}
-
-			return labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-				"the profile's record changed during the helper call; run verify-lab again")
-		}
-
-		if !nowBound {
-			record = control.RuntimeBinding{ProfileID: profileID, RuntimeID: rt.ID}
-		}
-
-		record.Namespace, record.HelperEpoch, record.UpdatedAt = namespace, info.HelperID, s.d.now().UTC()
-
-		return state.SetBinding(record)
-	})
-	if err != nil {
-		return lab, fmt.Errorf("lab %s: the helper succeeded but the controller record was not saved: %w", namespace, err)
-	}
-
-	return lab, nil
+	return control.LabInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid lab operation")
 }
 
-// unbindProfile releases a profile from its runtime once that runtime's helper owns no lab for it.
-// If the runtime is gone for good, untrust-runtime removes its bindings instead.
 func (s *session) unbindProfile(profileID string) (any, error) {
-	// From the helper's answer to the removal: a create-lab between them would bind the profile again.
-	unlock, err := s.lockBinding(s.ctx, profileID, bindingWait)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	state, err := control.LoadRuntimeState(s.dataDir)
-	if err != nil {
-		return nil, err
-	}
-
-	binding, bound := state.Binding(profileID)
-	if !bound {
-		return nil, labruntime.Errorf(labruntime.CodeLabNotFound, "profile is not bound to a runtime")
-	}
-
-	rt, _, err := s.currentRuntime(state)
-	if err != nil {
-		return nil, err
-	}
-
-	if binding.RuntimeID != rt.ID {
-		return nil, labruntime.Errorf(labruntime.CodeOwnershipMismatch,
-			fmt.Sprintf("profile is bound to runtime %s; reach that runtime, or untrust it", binding.RuntimeID))
-	}
-
-	labs, err := s.provider.Transport().ListLabs(s.ctx)
-	if err != nil && labruntime.ErrorCode(err) != labruntime.CodeOperationDisabled {
-		return nil, err
-	}
-
-	for _, lab := range labs {
-		if lab.ProfileID == profileID {
-			return nil, labruntime.Errorf(labruntime.CodeLabExists, fmt.Sprintf("the helper still owns lab %s; delete-lab first", lab.Namespace))
-		}
-	}
-
-	return control.UpdateRuntimeState(s.dataDir, func(state *control.RuntimeState) error {
-		// A binding changed after the helper was asked wins; with the lock held, only a process that
-		// does not take it (an older controller, say) can change it.
-		if current, bound := state.Binding(profileID); bound && !sameBinding(current, binding) {
-			return labruntime.Errorf(labruntime.CodeLabExists, "the profile's binding changed meanwhile; run unbind-profile again")
-		}
-
-		state.RemoveBinding(profileID)
-
-		return nil
-	})
+	return s.ops().UnbindProfile(profileID)
 }
 
 func dataDirectory() (string, error) {
@@ -816,34 +418,10 @@ func dataDirectory() (string, error) {
 	return filepath.Abs(root)
 }
 
-// defaultReservationRoot is the one per-user reservation authority. It is independent of
-// EGRESSLAB_DATA_DIR and of the runtime: another data directory must not select another authority.
-func defaultReservationRoot() (string, error) {
-	config, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-
-	if !filepath.IsAbs(config) {
-		return "", errors.New("configuration directory must be absolute")
-	}
-
-	return filepath.Join(config, "EgressLab"), nil
-}
+func defaultReservationRoot() (string, error) { return labops.DefaultReservationRoot() }
 
 func loadProfile(dataDir, id string) (control.RoutingProfile, error) {
-	store, err := control.NewStore(filepath.Join(dataDir, "state.json"))
-	if err != nil {
-		return control.RoutingProfile{}, err
-	}
-
-	for _, profile := range store.Profiles() {
-		if profile.ID == id {
-			return profile, nil
-		}
-	}
-
-	return control.RoutingProfile{}, errors.New("profile not found in controller state")
+	return labops.LoadProfile(dataDir, id)
 }
 
 func usageError() error {

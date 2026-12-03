@@ -1,0 +1,417 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+)
+
+const testProfile = "profile_0123456789abcdef"
+
+type fakeEngine struct {
+	mu    sync.Mutex
+	calls []string
+
+	connect    func(ctx context.Context, step Step) (string, error)
+	disconnect func(ctx context.Context, step Step) error
+}
+
+func (f *fakeEngine) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
+func (f *fakeEngine) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *fakeEngine) Admit(r OperationRequest) (string, error) {
+	f.record("admit")
+	return "runtime_00000000000000000000000000000001", nil
+}
+
+func (f *fakeEngine) TrustRuntime(ctx context.Context, provider, target string, step Step) (string, error) {
+	f.record("trust")
+	return "", step("trust_runtime", true)
+}
+
+func (f *fakeEngine) Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (string, error) {
+	f.record("connect")
+	if f.connect != nil {
+		return f.connect(ctx, step)
+	}
+	return "", nil
+}
+
+func (f *fakeEngine) Disconnect(ctx context.Context, profileID string, step Step) error {
+	f.record("disconnect")
+	if f.disconnect != nil {
+		return f.disconnect(ctx, step)
+	}
+	return nil
+}
+
+func (f *fakeEngine) Reconcile(ctx context.Context) Snapshot {
+	f.record("reconcile")
+	return Snapshot{Routes: []ProfileRoute{}}
+}
+
+func newTestManager(t *testing.T, dir string, engine Engine) *Manager {
+	t.Helper()
+	m := NewManager(dir, engine, &sync.Mutex{}, time.Now, nil)
+	t.Cleanup(m.Wait)
+	return m
+}
+
+func readStored(t *testing.T, dir string) []storedOperation {
+	t.Helper()
+
+	data, err := control.ReadStateFile(filepath.Join(dir, operationsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var file operationFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+
+	return file.Operations
+}
+
+// failWrites makes every later store write fail, until the test ends.
+func failWrites(t *testing.T) {
+	t.Helper()
+
+	failing.Store(true)
+	t.Cleanup(func() { failing.Store(false) })
+}
+
+var failing atomic.Bool
+
+func init() {
+	replace := replaceFile
+	replaceFile = func(tmp, path string) error {
+		if failing.Load() {
+			return errors.New("write refused")
+		}
+		return replace(tmp, path)
+	}
+}
+
+var connectRequest = OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: "runtime_00000000000000000000000000000001"}
+
+func TestSubmitRecordsTheIntentFirst(t *testing.T) {
+	dir := t.TempDir()
+	release := make(chan struct{})
+	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
+		<-release
+		return "", nil
+	}}
+
+	m := newTestManager(t, dir, engine)
+
+	op, err := m.Submit(connectRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored := readStored(t, dir)
+	if len(stored) != 1 || stored[0].ID != op.ID || op.Status != OpQueued {
+		t.Fatalf("stored %+v for %+v", stored, op)
+	}
+
+	close(release)
+	m.Wait()
+
+	if got, _, _ := m.Operation(op.ID); got.Status != OpSucceeded || got.CompletedAt == nil {
+		t.Fatalf("finished operation: %+v", got)
+	}
+}
+
+func TestSubmitRefusedWithoutADurableRecord(t *testing.T) {
+	dir := t.TempDir()
+	engine := &fakeEngine{}
+	m := newTestManager(t, dir, engine)
+
+	failWrites(t)
+
+	if _, err := m.Submit(connectRequest); labruntime.ErrorCode(err) != CodeOperationStore {
+		t.Fatalf("submit: %v", err)
+	}
+
+	m.Wait()
+
+	if ops, _ := m.Operations(); len(ops) != 0 || slices.Contains(engine.Calls(), "connect") {
+		t.Fatalf("operations %+v, calls %v", ops, engine.Calls())
+	}
+}
+
+func TestUnreadableHistoryRefusesOperations(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, operationsFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := &fakeEngine{}
+	m := newTestManager(t, dir, engine)
+	m.Wait()
+
+	if _, err := m.Submit(connectRequest); labruntime.ErrorCode(err) != CodeOperationStore {
+		t.Fatalf("submit: %v", err)
+	}
+
+	// It may hide an interrupted operation, so state is reconciled anyway.
+	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "admit"}) {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestRestartInterruptsWithoutReplay(t *testing.T) {
+	dir := t.TempDir()
+	created := time.Unix(100, 0).UTC()
+
+	ops := []storedOperation{
+		{Operation: Operation{ID: "op_00000000000000000000000000000001", Kind: OpConnect, Status: OpRunning, Step: "connect_tunnel", ProfileID: testProfile, CreatedAt: created}},
+		{Operation: Operation{ID: "op_00000000000000000000000000000002", Kind: OpDisconnect, Status: OpQueued, Step: "queued", ProfileID: testProfile, CreatedAt: created}},
+		{Operation: Operation{ID: "op_00000000000000000000000000000003", Kind: OpTrustRuntime, Status: OpSucceeded, Step: "trust_runtime", CreatedAt: created}, Provider: "wsl", Target: "Ubuntu"},
+	}
+
+	data, err := json.Marshal(operationFile{Version: 1, Operations: ops})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, operationsFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := &fakeEngine{}
+	m := newTestManager(t, dir, engine)
+	m.Wait()
+
+	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile"}) {
+		t.Fatalf("calls %v", calls)
+	}
+
+	stored := readStored(t, dir)
+	if stored[0].Status != OpInterrupted || stored[1].Status != OpInterrupted || stored[2].Status != OpSucceeded ||
+		stored[0].Step != "connect_tunnel" || stored[0].CompletedAt == nil || stored[2].Target != "Ubuntu" {
+		t.Fatalf("stored %+v", stored)
+	}
+
+	if listed, _ := m.Operations(); listed[0].ID != ops[2].ID {
+		t.Fatalf("newest first: %+v", listed)
+	}
+}
+
+func TestOneOperationAtATime(t *testing.T) {
+	release := make(chan struct{})
+	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
+		<-release
+		return "", nil
+	}}
+
+	m := newTestManager(t, t.TempDir(), engine)
+
+	if _, err := m.Submit(connectRequest); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := m.Submit(OperationRequest{Kind: OpDisconnect, ProfileID: testProfile}); labruntime.ErrorCode(err) != CodeOperationActive {
+		t.Fatalf("second submit: %v", err)
+	}
+
+	close(release)
+	m.Wait()
+
+	if _, err := m.Submit(OperationRequest{Kind: OpDisconnect, ProfileID: testProfile}); err != nil {
+		t.Fatalf("after the first: %v", err)
+	}
+}
+
+func TestStepIsOnDiskBeforeTheMutation(t *testing.T) {
+	dir := t.TempDir()
+
+	var seen storedOperation
+
+	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
+		if err := step("create_lab", true); err != nil {
+			return "", err
+		}
+		seen = readStored(t, dir)[0]
+		return "wgstage_00000000000000000000000000000001", nil
+	}}
+
+	m := newTestManager(t, dir, engine)
+
+	op, err := m.Submit(connectRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	if seen.Step != "create_lab" || seen.Status != OpRunning || seen.StartedAt == nil {
+		t.Fatalf("on disk at the mutation: %+v", seen)
+	}
+
+	if got, _, _ := m.Operation(op.ID); got.StageID != "wgstage_00000000000000000000000000000001" || got.Step != "create_lab" {
+		t.Fatalf("finished: %+v", got)
+	}
+}
+
+func TestOutcomes(t *testing.T) {
+	unconfirmed := labruntime.Errorf(labops.CodeReservationReleaseUnconfirmed, "x")
+
+	cases := []struct {
+		name     string
+		mutating bool
+		err      error
+		status   OperationStatus
+		code     string
+	}{
+		{"success", true, nil, OpSucceeded, ""},
+		{"killed helperctl", true, labruntime.Errorf(labruntime.CodeRuntimeUnavailable, "x"), OpUncertain, labruntime.CodeRuntimeUnavailable},
+		{"uncoded", true, errors.New("x"), OpUncertain, labruntime.CodeInternal},
+		{"state uncertain", true, labruntime.Errorf(labruntime.CodeStateUncertain, "x"), OpUncertain, labruntime.CodeStateUncertain},
+		{"release unconfirmed", true, unconfirmed, OpUncertain, labops.CodeReservationReleaseUnconfirmed},
+		{"deadline", true, context.DeadlineExceeded, OpUncertain, labruntime.CodeInternal},
+		{"busy refusal", true, labruntime.Errorf(labruntime.CodeLabBusy, "x"), OpFailed, labruntime.CodeLabBusy},
+		{"held", true, labruntime.Errorf(labops.CodeReservationHeld, "x"), OpFailed, labops.CodeReservationHeld},
+		{"read", false, labruntime.Errorf(labruntime.CodeRuntimeUnavailable, "x"), OpFailed, labruntime.CodeRuntimeUnavailable},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
+				if err := step("x", c.mutating); err != nil {
+					return "", err
+				}
+				return "", c.err
+			}}
+
+			m := newTestManager(t, t.TempDir(), engine)
+
+			op, err := m.Submit(connectRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Wait()
+
+			if got, _, _ := m.Operation(op.ID); got.Status != c.status || got.ErrorCode != c.code {
+				t.Fatalf("got %s %q", got.Status, got.ErrorCode)
+			}
+		})
+	}
+}
+
+// A step that cannot be recorded stops before it runs, so whatever ran before it is known.
+func TestUnrecordedStepStopsBeforeItRuns(t *testing.T) {
+	dir := t.TempDir()
+	ran := false
+
+	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
+		if err := step("create_lab", true); err != nil {
+			return "", err
+		}
+
+		failWrites(t)
+
+		if err := step("connect_tunnel", true); err != nil {
+			return "", err
+		}
+
+		ran = true
+		return "", nil
+	}}
+
+	m := newTestManager(t, dir, engine)
+
+	op, err := m.Submit(connectRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	got, _, _ := m.Operation(op.ID)
+	if ran || got.Status != OpFailed || got.ErrorCode != CodeOperationStore {
+		t.Fatalf("ran %v, got %+v", ran, got)
+	}
+}
+
+// A record lost after a committed mutation must not read as a failure.
+func TestLostRecordKeepsTheOutcome(t *testing.T) {
+	dir := t.TempDir()
+
+	engine := &fakeEngine{connect: func(ctx context.Context, step Step) (string, error) {
+		if err := step("reserve_ip", true); err != nil {
+			return "", err
+		}
+
+		failWrites(t)
+
+		return "", nil
+	}}
+
+	m := newTestManager(t, dir, engine)
+
+	op, err := m.Submit(connectRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	if got, _, _ := m.Operation(op.ID); got.Status != OpSucceeded {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestRequestShapes(t *testing.T) {
+	stage := "wgstage_00000000000000000000000000000001"
+	runtime := "runtime_00000000000000000000000000000001"
+
+	valid := []OperationRequest{
+		{Kind: OpTrustRuntime, Provider: "wsl", Target: "Ubuntu"},
+		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, StageID: stage},
+		{Kind: OpDisconnect, ProfileID: testProfile},
+	}
+
+	invalid := []OperationRequest{
+		{Kind: "delete_lab", ProfileID: testProfile},
+		{Kind: OpTrustRuntime},
+		{Kind: OpTrustRuntime, Provider: "wsl", Target: "Ubuntu", ProfileID: testProfile},
+		{Kind: OpConnect, ProfileID: testProfile},
+		{Kind: OpConnect, ProfileID: "../x", RuntimeID: runtime},
+		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, StageID: "-x"},
+		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, Provider: "wsl"},
+		{Kind: OpDisconnect, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpDisconnect, ProfileID: testProfile, Target: "x"},
+	}
+
+	for _, r := range valid {
+		if err := r.validate(); err != nil {
+			t.Errorf("%+v refused: %v", r, err)
+		}
+	}
+
+	for _, r := range invalid {
+		if err := r.validate(); err == nil {
+			t.Errorf("%+v accepted", r)
+		}
+	}
+}

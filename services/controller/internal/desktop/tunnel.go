@@ -1,0 +1,614 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+)
+
+// labEngine runs operations through labops, as the lab CLI's verified commands do: it signs and
+// reserves nothing itself, and cleans up nothing after a failure.
+type labEngine struct {
+	dataDir    string
+	deps       labops.Deps
+	newRuntime func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error)
+	listening  func(port int) bool
+	open       func(ctx context.Context, provider labruntime.RuntimeProvider) labOps
+
+	stepTimeout time.Duration // per labops call, as per CLI command
+	readTimeout time.Duration
+
+	// Retried where serve-endpoint's recovery retries them, and as often.
+	probeAttempts int // EVIDENCE_UNAVAILABLE
+	probeGap      time.Duration
+	busyAttempts  int // RESERVATION_BUSY
+	busyGap       time.Duration
+
+	healthWait time.Duration
+	healthGap  time.Duration
+}
+
+func newLabEngine(dataDir string, deps labops.Deps) *labEngine {
+	e := &labEngine{
+		dataDir:       dataDir,
+		deps:          deps,
+		newRuntime:    labruntime.New,
+		listening:     portListening,
+		stepTimeout:   300 * time.Second,
+		readTimeout:   45 * time.Second,
+		probeAttempts: 4,
+		probeGap:      5 * time.Second,
+		busyAttempts:  6,
+		busyGap:       time.Second,
+		healthWait:    30 * time.Second, // the helper monitor's renewal budget
+		healthGap:     2 * time.Second,
+	}
+	e.open = e.openSession
+
+	return e
+}
+
+// portListening: a port that cannot be bound counts as served, whatever the reason.
+func portListening(port int) bool {
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return true
+	}
+
+	_ = listener.Close()
+
+	return false
+}
+
+// labOps is the part of labops.Session the engine uses, with two helper reads; tests stand in for it.
+type labOps interface {
+	HelperInfo() (control.LabHelperInfo, error)
+	TrustRuntime() (control.TrustedRuntime, error)
+	CurrentRuntime(state *control.RuntimeState) (control.TrustedRuntime, control.LabHelperInfo, error)
+	ListLabs() ([]control.LabInfo, error)
+	StageInfo(profileID string) (control.LabStageInfo, error)
+	CreateLab(profileID string) (control.LabInfo, error)
+	ConnectTunnel(profileID, namespace, stageID string) (control.LabInfo, error)
+	ProbeEgressMulti(profileID, namespace string) (control.LabMultiProbeInfo, error)
+	ListReservations() (labops.ReservationListResult, error)
+	ReserveEgress(profileID, namespace string) (labops.ReserveResult, error)
+	LeaseInfo(profileID, namespace string) (control.LabLeaseInfo, error)
+	ReleaseEgress(reservationID string) (labops.ReleaseResult, error)
+	DeleteLab(profileID, namespace string) (control.LabInfo, error)
+}
+
+type sessionOps struct{ *labops.Session }
+
+func (s sessionOps) HelperInfo() (control.LabHelperInfo, error) {
+	return s.Provider.Transport().HelperInfo(s.Ctx)
+}
+
+// LeaseInfo authorizes nothing: it only reports what the helper holds for the lab.
+func (s sessionOps) LeaseInfo(profileID, namespace string) (control.LabLeaseInfo, error) {
+	return s.Provider.Transport().LeaseInfo(s.Ctx, profileID, namespace)
+}
+
+func (e *labEngine) openSession(ctx context.Context, provider labruntime.RuntimeProvider) labOps {
+	return sessionOps{&labops.Session{Deps: e.deps, DataDir: e.dataDir, Provider: provider, Ctx: ctx}}
+}
+
+func (e *labEngine) within(ctx context.Context, provider labruntime.RuntimeProvider, timeout time.Duration,
+	fn func(s labOps) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	return fn(e.open(ctx, provider))
+}
+
+func (e *labEngine) runtimeFor(rt control.TrustedRuntime) (labruntime.RuntimeProvider, error) {
+	provider, err := e.newRuntime(rt.Provider, labruntime.Options{WSLDistro: rt.Target, LimaInstance: rt.Target})
+	if err != nil {
+		return nil, labruntime.Errorf(labruntime.CodeRuntimeUnavailable, err.Error())
+	}
+
+	if provider.Kind() != rt.Provider || provider.Target() != rt.Target {
+		return nil, labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "selected runtime does not match the trusted one")
+	}
+
+	return provider, nil
+}
+
+func trustedRuntime(state *control.RuntimeState, id string) (control.TrustedRuntime, bool) {
+	for _, rt := range state.Runtimes {
+		if rt.ID == id {
+			return rt, true
+		}
+	}
+
+	return control.TrustedRuntime{}, false
+}
+
+func (e *labEngine) Admit(r OperationRequest) (string, error) {
+	switch r.Kind {
+	case OpTrustRuntime:
+		// labruntime refuses a name that is not a plain token, such as one read as an option.
+		provider, err := e.newRuntime(r.Provider, labruntime.Options{WSLDistro: r.Target, LimaInstance: r.Target})
+		if err != nil || provider.Kind() != r.Provider || provider.Target() != r.Target || (r.Provider == "wsl" && r.Target == "") {
+			return "", errInvalidRequest
+		}
+
+		return "", nil
+
+	case OpConnect:
+		if _, err := labops.LoadProfile(e.dataDir, r.ProfileID); err != nil {
+			return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		state, err := control.LoadRuntimeState(e.dataDir)
+		if err != nil {
+			return "", err
+		}
+
+		if _, ok := trustedRuntime(state, r.RuntimeID); !ok {
+			return "", labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
+		}
+
+		return r.RuntimeID, nil
+
+	case OpDisconnect:
+		state, err := control.LoadRuntimeState(e.dataDir)
+		if err != nil {
+			return "", err
+		}
+
+		binding, ok := state.Binding(r.ProfileID)
+		if !ok {
+			return "", labruntime.Errorf(CodeProfileNotBound, "profile has no runtime binding")
+		}
+
+		return binding.RuntimeID, nil
+	}
+
+	return "", errInvalidRequest
+}
+
+func (e *labEngine) TrustRuntime(ctx context.Context, kind, target string, step Step) (string, error) {
+	if err := step("read_helper", false); err != nil {
+		return "", err
+	}
+
+	provider, err := e.newRuntime(kind, labruntime.Options{WSLDistro: target, LimaInstance: target})
+	if err != nil || provider.Kind() != kind || provider.Target() != target {
+		return "", errInvalidRequest
+	}
+
+	// Read first, so that an unreachable runtime is a plain failure rather than an uncertain trust.
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
+		_, err := s.HelperInfo()
+		return err
+	}); err != nil {
+		return "", err
+	}
+
+	if err := step("trust_runtime", true); err != nil {
+		return "", err
+	}
+
+	var rt control.TrustedRuntime
+
+	err = e.within(ctx, provider, e.stepTimeout, func(s labOps) (err error) {
+		rt, err = s.TrustRuntime()
+		return err
+	})
+
+	return rt.ID, err
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// Connect builds a route as the CLI's create-lab, connect-tunnel, probe-egress-multi and
+// reserve-egress do, then confirms the prepared lease and fresh monitor health. A failure leaves
+// whatever exists for the snapshot and for disconnect.
+func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (string, error) {
+	if err := step("validate", false); err != nil {
+		return "", err
+	}
+
+	state, err := control.LoadRuntimeState(e.dataDir)
+	if err != nil {
+		return "", err
+	}
+
+	rt, ok := trustedRuntime(state, runtimeID)
+	if !ok {
+		return "", labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
+	}
+
+	provider, err := e.runtimeFor(rt)
+	if err != nil {
+		return "", err
+	}
+
+	// Before anything is created: a hold for the profile would refuse the reserve after the lab and
+	// tunnel exist.
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
+		if _, err := labops.LoadProfile(e.dataDir, profileID); err != nil {
+			return labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		current, info, err := s.CurrentRuntime(state)
+		if err != nil {
+			return err
+		}
+
+		if current.ID != rt.ID {
+			return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the selected runtime is not the trusted one")
+		}
+
+		if err := labops.RequireSigningRuntime(current, info); err != nil {
+			return err
+		}
+
+		holds, err := s.ListReservations()
+		if err != nil {
+			return err
+		}
+
+		for _, hold := range holds.Reservations {
+			if hold.Owner.ProfileID == profileID {
+				return labruntime.Errorf(labops.CodeReservationHeld, "the profile already holds an address; disconnect it first")
+			}
+		}
+
+		return nil
+	}); err != nil {
+		return "", err
+	}
+
+	if err := step("read_stage", false); err != nil {
+		return "", err
+	}
+
+	var stage control.LabStageInfo
+
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) (err error) {
+		stage, err = s.StageInfo(profileID)
+		return err
+	}); err != nil {
+		return "", err
+	}
+
+	// The stage the user confirmed, when named, must still be the current one.
+	if stageID != "" && stage.StageID != stageID {
+		return "", labruntime.Errorf(labruntime.CodeStageNotFound, "the confirmed WireGuard stage is no longer current")
+	}
+
+	stageID = stage.StageID
+
+	if !stage.Compatible {
+		return stageID, labruntime.Errorf(labruntime.CodeInvalidRequest, "WireGuard stage is not compatible with the VPN runtime")
+	}
+
+	if err := step("create_lab", true); err != nil {
+		return stageID, err
+	}
+
+	var lab control.LabInfo
+
+	if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) (err error) {
+		lab, err = s.CreateLab(profileID)
+		return err
+	}); err != nil {
+		return stageID, err
+	}
+
+	namespace := lab.Namespace
+
+	if err := step("connect_tunnel", true); err != nil {
+		return stageID, err
+	}
+
+	if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
+		_, err := s.ConnectTunnel(profileID, namespace, stageID)
+		return err
+	}); err != nil {
+		return stageID, err
+	}
+
+	if err := step("verify_egress", false); err != nil {
+		return stageID, err
+	}
+
+	for i := 1; ; i++ {
+		err := e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
+			_, err := s.ProbeEgressMulti(profileID, namespace)
+			return err
+		})
+		if err == nil {
+			break
+		}
+
+		if labruntime.ErrorCode(err) != labruntime.CodeEvidenceUnavailable || i >= e.probeAttempts {
+			return stageID, err
+		}
+
+		if err := pause(ctx, e.probeGap); err != nil {
+			return stageID, err
+		}
+	}
+
+	if err := step("reserve_ip", true); err != nil {
+		return stageID, err
+	}
+
+	var reserved labops.ReserveResult
+
+	for i := 1; ; i++ {
+		err := e.within(ctx, provider, e.stepTimeout, func(s labOps) (err error) {
+			reserved, err = s.ReserveEgress(profileID, namespace)
+			return err
+		})
+		if err == nil {
+			break
+		}
+
+		if labruntime.ErrorCode(err) != labops.CodeReservationBusy || i >= e.busyAttempts {
+			return stageID, err
+		}
+
+		if err := pause(ctx, e.busyGap); err != nil {
+			return stageID, err
+		}
+	}
+
+	if err := step("confirm_lease", false); err != nil {
+		return stageID, err
+	}
+
+	lease, err := e.preparedLease(ctx, provider, profileID, namespace, reserved)
+	if err != nil {
+		return stageID, err
+	}
+
+	if err := step("confirm_health", false); err != nil {
+		return stageID, err
+	}
+
+	deadline := time.Now().Add(e.healthWait)
+
+	for !lease.Healthy {
+		if !time.Now().Before(deadline) {
+			return stageID, labruntime.Errorf(CodeMonitorUnhealthy, "the helper's egress monitor reports no fresh health")
+		}
+
+		if err := pause(ctx, e.healthGap); err != nil {
+			return stageID, err
+		}
+
+		if lease, err = e.preparedLease(ctx, provider, profileID, namespace, reserved); err != nil {
+			return stageID, err
+		}
+	}
+
+	return stageID, step("route_ready", false)
+}
+
+// preparedLease reads the lab's lease and requires it to be the one just reserved, as serve-endpoint
+// requires before it binds a port.
+func (e *labEngine) preparedLease(ctx context.Context, provider labruntime.RuntimeProvider, profileID, namespace string,
+	reserved labops.ReserveResult) (control.LabLeaseInfo, error) {
+	var lease control.LabLeaseInfo
+
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) (err error) {
+		lease, err = s.LeaseInfo(profileID, namespace)
+		return err
+	}); err != nil {
+		return lease, err
+	}
+
+	if !lease.Prepared || lease.ProfileID != profileID || lease.Namespace != namespace ||
+		lease.ReservationID != reserved.Reservation.ID || lease.AuthorityID != reserved.AuthorityID {
+		return lease, labruntime.Errorf(labops.CodeLeasePreparationUnconfirmed,
+			"the helper holds no prepared lease for reservation "+reserved.Reservation.ID)
+	}
+
+	return lease, nil
+}
+
+// Disconnect releases the profile's hold, confirms its generation retired, and deletes its lab,
+// each only if it exists. It also cleans up after a failed, interrupted or uncertain connect.
+func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step) error {
+	if err := step("check_listeners", false); err != nil {
+		return err
+	}
+
+	state, err := control.LoadRuntimeState(e.dataDir)
+	if err != nil {
+		return err
+	}
+
+	binding, ok := state.Binding(profileID)
+	if !ok {
+		return labruntime.Errorf(CodeProfileNotBound, "profile has no runtime binding")
+	}
+
+	rt, ok := trustedRuntime(state, binding.RuntimeID)
+	if !ok {
+		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the profile's runtime is not trusted")
+	}
+
+	if e.deps.ReservationRoot == nil {
+		return labops.ReservationError(control.ErrReservationUnavailable)
+	}
+
+	root, err := e.deps.ReservationRoot()
+	if err != nil {
+		return labops.ReservationError(errors.Join(control.ErrReservationUnavailable, err))
+	}
+
+	// Held to the end, so that no serve-endpoint -recover rebuilds the route meanwhile.
+	supervisor, err := control.LockProfileRecovery(root, profileID)
+	if errors.Is(err, control.ErrProfileSupervised) {
+		return labruntime.Errorf(CodeEndpointActive, "a serve-endpoint -recover process supervises this profile; stop it first")
+	}
+
+	if err != nil {
+		return err
+	}
+	defer supervisor.Close()
+
+	// The app manages no listener yet: one it can see is left running, and refuses the disconnect.
+	store, err := control.NewStore(filepath.Join(e.dataDir, "state.json"))
+	if err != nil {
+		return err
+	}
+
+	for _, endpoint := range store.Endpoints() {
+		if endpoint.ProfileID == profileID && e.listening(endpoint.Port) {
+			return labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is listening; stop it first", endpoint.ID))
+		}
+	}
+
+	provider, err := e.runtimeFor(rt)
+	if err != nil {
+		return err
+	}
+
+	if err := step("find_reservation", false); err != nil {
+		return err
+	}
+
+	hold, err := e.profileHold(ctx, provider, profileID)
+	if err != nil {
+		return err
+	}
+
+	if hold != nil {
+		// The binding names the hold's lab, as serve-endpoint requires; a hold it does not name is
+		// left for list-reservations and release-egress.
+		if hold.Owner.RuntimeID != binding.RuntimeID || hold.Owner.Namespace != binding.Namespace ||
+			hold.Owner.HelperEpoch != binding.HelperEpoch || hold.PublicKeySHA256 != rt.PublicKeySHA256 {
+			return labruntime.Errorf(labruntime.CodeOwnershipMismatch, "the profile's hold and its runtime binding disagree")
+		}
+
+		if err := step("release_reservation", true); err != nil {
+			return err
+		}
+
+		var released labops.ReleaseResult
+
+		for i := 1; ; i++ {
+			err := e.within(ctx, provider, e.stepTimeout, func(s labOps) (err error) {
+				released, err = s.ReleaseEgress(hold.ID)
+				return err
+			})
+			if err == nil {
+				break
+			}
+
+			if labruntime.ErrorCode(err) != labops.CodeReservationBusy || i >= e.busyAttempts {
+				return err
+			}
+
+			if err := pause(ctx, e.busyGap<<(i-1)); err != nil {
+				return err
+			}
+		}
+
+		if err := step("confirm_retirement", true); err != nil {
+			return err
+		}
+
+		if !released.RevokedLease.GenerationRetired {
+			return labruntime.Errorf(labops.CodeLeaseRevocationUnconfirmed, "the hold was released without a retired generation")
+		}
+	}
+
+	// Right before the delete, as recovery's dropLeftover: a hold made meanwhile may ride on this lab.
+	if err := step("recheck_reservation", false); err != nil {
+		return err
+	}
+
+	if hold, err := e.profileHold(ctx, provider, profileID); err != nil {
+		return err
+	} else if hold != nil {
+		return labruntime.Errorf(labops.CodeReservationHeld, "a hold for the profile appeared; its lab is left")
+	}
+
+	var lab *control.LabInfo
+
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
+		if _, _, err := s.CurrentRuntime(state); err != nil {
+			return err
+		}
+
+		labs, err := s.ListLabs()
+		if err != nil {
+			return err
+		}
+
+		for _, item := range labs {
+			if item.ProfileID == profileID {
+				lab = &item
+			}
+		}
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if lab != nil {
+		// Without a record (an uncertain create) the helper's registry names the profile's lab.
+		if binding.Namespace != "" && lab.Namespace != binding.Namespace {
+			return labruntime.Errorf(labruntime.CodeOwnershipMismatch, "the helper's lab is not the one the binding names")
+		}
+
+		if err := step("delete_lab", true); err != nil {
+			return err
+		}
+
+		if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
+			_, err := s.DeleteLab(profileID, lab.Namespace)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+
+	return step("disconnected", false)
+}
+
+func (e *labEngine) profileHold(ctx context.Context, provider labruntime.RuntimeProvider, profileID string) (*control.EgressReservation, error) {
+	var hold *control.EgressReservation
+
+	err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
+		holds, err := s.ListReservations()
+		if err != nil {
+			return err
+		}
+
+		for _, item := range holds.Reservations {
+			if item.Owner.ProfileID == profileID {
+				hold = &item
+			}
+		}
+
+		return nil
+	})
+
+	return hold, err
+}
