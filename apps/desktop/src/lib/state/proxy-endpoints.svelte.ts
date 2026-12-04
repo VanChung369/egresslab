@@ -1,4 +1,3 @@
-import { apiConfig } from '$lib/api/config';
 import { toApiError, type ApiError } from '$lib/api/errors';
 import {
   createProxyEndpoint,
@@ -13,7 +12,7 @@ import {
   type EndpointView,
   type NewProxyEndpoint
 } from '$lib/types/proxy-endpoints';
-import { currentTime } from './clock.svelte';
+import { routesReadFresh } from './freshness';
 
 type EndpointsState = {
   view: EndpointView | null;
@@ -59,11 +58,7 @@ export async function refreshEndpoints(quiet = false): Promise<void> {
 
 // The routes a served endpoint is judged by must be read, fresh and without an error; otherwise its
 // route health is not claimed either way.
-function routesFresh(): boolean {
-  const view = state.view;
-  if (!view?.observed_at || view.error_code) return false;
-  return currentTime() - Date.parse(view.observed_at) <= apiConfig.routeStaleMs;
-}
+const routesFresh = () => routesReadFresh(state.view);
 
 // An endpoint with its own error code (deleted while served) is degraded whatever the routes say.
 export function shownState(item: EndpointStatus): EndpointState {

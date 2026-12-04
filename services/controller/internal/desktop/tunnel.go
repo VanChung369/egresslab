@@ -40,6 +40,7 @@ type labEngine struct {
 	// (nil: the system's).
 	checkTimeout time.Duration
 	checkRoots   *x509.CertPool
+	ips          *ipHistory // nil: checks are not kept
 
 	stepTimeout time.Duration // per labops call, as per CLI command
 	readTimeout time.Duration
@@ -389,9 +390,11 @@ func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID strin
 		return "", err
 	}
 
-	if err := e.refuseServed(profileID); err != nil {
+	release, err := e.holdRecovery(profileID)
+	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	state, err := control.LoadRuntimeState(e.dataDir)
 	if err != nil {
@@ -480,9 +483,11 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 		return "", err
 	}
 
-	if err := e.refuseServed(profileID); err != nil {
+	release, err := e.holdRecovery(profileID)
+	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	state, err := control.LoadRuntimeState(e.dataDir)
 	if err != nil {
@@ -901,19 +906,10 @@ func (e *labEngine) boundRuntime(profileID string) (*control.RuntimeState, contr
 	return state, binding, rt, nil
 }
 
-// refuseServed checks again under the gate what Admit checked before it: an endpoint of the profile
-// may have started in between, and its recovery may be rebuilding the route.
-func (e *labEngine) refuseServed(profileID string) error {
-	if id, ok := e.endpoints.activeFor(profileID); ok {
-		return labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
-	}
-
-	return nil
-}
-
 // holdRecovery keeps any serve-endpoint -recover from rebuilding the profile's route until release.
 // It refuses while one supervises the profile, or while one of its endpoints listens, whether this
-// controller serves it or another process does: nothing here stops a listener.
+// controller serves it or another process does: nothing here stops a listener. It checks again under
+// the gate what Admit checked before it, since an endpoint of the profile may have started in between.
 func (e *labEngine) holdRecovery(profileID string) (func(), error) {
 	if id, ok := e.endpoints.activeFor(profileID); ok {
 		return nil, labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))

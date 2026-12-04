@@ -36,6 +36,7 @@ const decodeEndpointStatus = object<EndpointStatus>({
   listen_host: string,
   port: integer,
   state: oneOf(endpointStates),
+  listener_id: optional(string),
   reservation_id: optional(string),
   started_at: optional(timestamp),
   error_code: optional(string),

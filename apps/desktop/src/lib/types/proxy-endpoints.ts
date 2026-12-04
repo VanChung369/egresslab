@@ -50,6 +50,7 @@ export type EndpointStatus = {
   listen_host: string;
   port: number;
   state: EndpointState;
+  listener_id?: string;
   reservation_id?: string;
   started_at?: string;
   error_code?: string;

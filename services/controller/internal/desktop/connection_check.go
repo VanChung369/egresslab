@@ -43,8 +43,10 @@ func validCheckURL(raw string) bool {
 }
 
 type checkTarget struct {
-	endpoint control.ProxyEndpoint
-	ipv4     string
+	endpoint      control.ProxyEndpoint
+	ipv4          string
+	reservationID string
+	runtimeID     string
 }
 
 // checkTarget is a served endpoint whose route is published, with the address of its hold.
@@ -67,7 +69,8 @@ func (r *endpointRegistry) checkTarget(endpointID string) (checkTarget, error) {
 		return checkTarget{}, labruntime.Errorf(CodeProfileRecovering, "the profile's route is being recovered")
 	}
 
-	return checkTarget{endpoint: s.endpoint, ipv4: live.Plan.IPv4}, nil
+	return checkTarget{endpoint: s.endpoint, ipv4: live.Plan.IPv4, reservationID: live.Plan.ReservationID,
+		runtimeID: live.Plan.RuntimeID}, nil
 }
 
 // CheckConnection asks checkURL for this machine's public address through the endpoint's own
@@ -108,14 +111,26 @@ func (e *labEngine) CheckConnection(ctx context.Context, endpointID, checkURL st
 	ctx, cancel := context.WithTimeout(ctx, e.checkTimeout)
 	defer cancel()
 
-	answer, err := e.askThroughEndpoint(ctx, target.endpoint, credentials, checkURL)
-	if err != nil {
-		return "", labruntime.Errorf(CodeCheckFailed, err.Error())
-	}
+	// The answer is kept only as matched or not: the address a mismatch answered is not.
+	checked := IPHistoryEntry{At: e.deps.Now().UTC(), Kind: IPCheckMatched, ProfileID: target.endpoint.ProfileID,
+		RuntimeID: target.runtimeID, ReservationID: target.reservationID, EndpointID: target.endpoint.ID, EgressIPv4: target.ipv4}
 
-	if answer.String() != target.ipv4 {
+	answer, err := e.askThroughEndpoint(ctx, target.endpoint, credentials, checkURL)
+
+	switch {
+	case err != nil:
+		checked.Kind, checked.ErrorCode = IPCheckFailed, CodeCheckFailed
+		e.ips.check(checked)
+
+		return "", labruntime.Errorf(CodeCheckFailed, err.Error())
+	case answer.String() != target.ipv4:
+		checked.Kind, checked.ErrorCode = IPCheckMismatch, CodeEgressMismatch
+		e.ips.check(checked)
+
 		return "", labruntime.Errorf(CodeEgressMismatch, "the check answered another address than the hold's")
 	}
+
+	e.ips.check(checked)
 
 	return target.ipv4, nil
 }

@@ -56,7 +56,7 @@ func TestOperationRoutes(t *testing.T) {
 		release()
 		m.Wait()
 	})
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), nil, http.NotFoundHandler())
 
 	connect := `{"kind":"connect_profile","profile_id":"` + testProfile + `","runtime_id":"` + testRuntime + `"}`
 
@@ -126,7 +126,7 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
 	t.Cleanup(m.Wait)
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), nil, http.NotFoundHandler())
 
 	lines := []string{
 		`{"version":1,"method":"POST","path":"/operations","body":{"kind":"disconnect_profile","profile_id":"` + testProfile + `"}}`,
@@ -178,11 +178,11 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 		m.Wait()
 	})
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), nil, http.NotFoundHandler())
 
 	want := map[string][]string{
 		"tunnels":      {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},
-		"reservations": {"egress_ipv4", "generation", "id", "namespace", "profile_id", "reserved_at", "runtime_id"},
+		"reservations": {"egress_ipv4", "generation", "id", "namespace", "probed_at", "profile_id", "reserved_at", "runtime_id"},
 		"leases":       {"monitor_healthy", "prepared", "profile_id", "reservation_id"},
 	}
 

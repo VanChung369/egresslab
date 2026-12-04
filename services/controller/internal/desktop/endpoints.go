@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
@@ -46,6 +49,7 @@ type EndpointStatus struct {
 	ListenHost    string     `json:"listen_host"`
 	Port          int        `json:"port"`
 	State         string     `json:"state"`
+	ListenerID    string     `json:"listener_id,omitempty"` // one per start: a restarted endpoint's counters start again
 	ReservationID string     `json:"reservation_id,omitempty"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
 	ErrorCode     string     `json:"error_code,omitempty"`
@@ -74,6 +78,8 @@ type measuredListener interface {
 // stopped once it is no longer stored or the store cannot be read.
 type servedEndpoint struct {
 	endpoint      control.ProxyEndpoint
+	listenerID    string
+	runtimeID     string // its route's runtime: a binding cannot change while an endpoint is served
 	reservationID string // the hold found when the port was bound
 	startedAt     time.Time
 	serving       bool
@@ -96,6 +102,7 @@ type endpointRegistry struct {
 	supervisors map[*profileSupervisor]struct{}
 
 	record *servedRecord // nil: what is served is not recorded
+	events *eventLog     // nil: nothing is recorded
 }
 
 func newEndpointRegistry() *endpointRegistry {
@@ -119,6 +126,7 @@ func (r *endpointRegistry) reportLost() {
 
 	for _, id := range lost {
 		r.faults[id] = CodeListenerLost
+		r.events.emit(LevelError, EventEndpointLost, Event{EndpointID: id, ErrorCode: CodeListenerLost})
 	}
 
 	if len(lost) > 0 {
@@ -172,10 +180,14 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 	r.mu.Lock()
 	s := r.served[endpointID]
 	s.reservationID, s.startedAt, s.serving, s.stop, s.done = listener.ReservationID(), now, true, stop, done
+	s.listenerID, s.runtimeID = newListenerID(), r.runtimeOfLocked(s.endpoint.ProfileID, endpointID)
 
 	if measured, ok := listener.(measuredListener); ok {
 		s.metrics = measured.Metrics
 	}
+
+	r.events.emit(LevelInfo, EventEndpointStarted, Event{EndpointID: endpointID, ProfileID: s.endpoint.ProfileID,
+		RuntimeID: s.runtimeID, ReservationID: s.reservationID})
 	r.mu.Unlock()
 
 	go func() {
@@ -189,6 +201,8 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 		// reads as stopping meanwhile.
 		r.mu.Lock()
 		s.stopping = true
+		ended := Event{EndpointID: endpointID, ProfileID: s.endpoint.ProfileID, RuntimeID: s.runtimeID,
+			ReservationID: r.reservationOfLocked(s, endpointID)}
 		r.mu.Unlock()
 
 		r.leave(s.endpoint.ProfileID, endpointID)
@@ -202,9 +216,20 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 		r.mu.Lock()
 		delete(r.served, endpointID)
 		r.left[endpointID] = s.endpoint.ProfileID
-		if err != nil && ctx.Err() == nil {
+
+		switch {
+		case err != nil && ctx.Err() == nil:
 			r.faults[endpointID] = CodeEndpointFailed
 			log.Printf("endpoint %s stopped: %s", endpointID, labruntime.ErrorCode(err))
+
+			ended.ErrorCode = labruntime.ErrorCode(err)
+			r.events.emit(LevelError, EventEndpointFailed, ended)
+		case r.faults[endpointID] != "":
+			// Ended by its profile: the route was lost, or its recovery stopped.
+			ended.ErrorCode = r.faults[endpointID]
+			r.events.emit(LevelWarning, EventEndpointStopped, ended)
+		default:
+			r.events.emit(LevelInfo, EventEndpointStopped, ended)
 		}
 		r.mu.Unlock()
 
@@ -323,16 +348,7 @@ func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string
 		}
 
 		started := s.startedAt
-		item.ReservationID, item.StartedAt = s.reservationID, &started
-
-		// The endpoint's last route, the faulted one while its profile recovers: never the hold it
-		// started on once a recovery replaced that.
-		p := r.profiles[item.ProfileID]
-		if p != nil {
-			if live := p.lives[item.EndpointID]; live != nil {
-				item.ReservationID = live.Plan.ReservationID
-			}
-		}
+		item.ReservationID, item.StartedAt, item.ListenerID = r.reservationOfLocked(s, item.EndpointID), &started, s.listenerID
 
 		if s.metrics != nil {
 			metrics := s.metrics()
@@ -340,6 +356,7 @@ func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string
 		}
 
 		route, ok := routes[item.ProfileID]
+		p := r.profiles[item.ProfileID]
 
 		switch {
 		case s.stopping:
@@ -705,4 +722,58 @@ func (e *labEngine) StopEndpoint(ctx context.Context, endpointID string, step St
 	}
 
 	return step("stopped", false)
+}
+
+func newListenerID() string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+
+	return "lst_" + hex.EncodeToString(raw[:])
+}
+
+// runtimeOfLocked is the runtime the endpoint's route was planned on; the caller holds r.mu.
+func (r *endpointRegistry) runtimeOfLocked(profileID, endpointID string) string {
+	if p := r.profiles[profileID]; p != nil {
+		if live := p.lives[endpointID]; live != nil {
+			return live.Plan.RuntimeID
+		}
+	}
+
+	return ""
+}
+
+// reservationOfLocked is the hold of the endpoint's last route, the faulted one while its profile
+// recovers: never the hold it started on once a recovery replaced that. The caller holds r.mu.
+func (r *endpointRegistry) reservationOfLocked(s *servedEndpoint, endpointID string) string {
+	if p := r.profiles[s.endpoint.ProfileID]; p != nil {
+		if live := p.lives[endpointID]; live != nil {
+			return live.Plan.ReservationID
+		}
+	}
+
+	return s.reservationID
+}
+
+// readings is the collector's source: every served listener's counters, read from memory under the
+// registry's lock, and the time they were read.
+func (r *endpointRegistry) readings(now func() time.Time) (time.Time, []telemetry.Reading) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	at := now().UTC()
+	out := []telemetry.Reading{}
+
+	for id, s := range r.served {
+		if !s.serving || s.metrics == nil {
+			continue
+		}
+
+		m := s.metrics()
+		out = append(out, telemetry.Reading{ListenerID: s.listenerID, EndpointID: id, ProfileID: s.endpoint.ProfileID,
+			RuntimeID: s.runtimeID, Protocol: s.endpoint.Protocol,
+			Counters: telemetry.Counters{ActiveConnections: m.ActiveConnections, Accepted: m.Accepted, Failures: m.Failures,
+				BytesSent: m.BytesSent, BytesReceived: m.BytesReceived}})
+	}
+
+	return at, out
 }

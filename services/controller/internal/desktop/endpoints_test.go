@@ -427,7 +427,7 @@ func TestEndpointRoutes(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), base)
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, base)
 
 	rec := serve(t, h, http.MethodGet, "/endpoint-status", "")
 
@@ -477,8 +477,8 @@ func TestEndpointRoutes(t *testing.T) {
 	}
 
 	if got := slices.Sorted(maps.Keys(view.Items[0])); !slices.Equal(got,
-		[]string{"endpoint_id", "listen_host", "name", "port", "profile_id", "protocol", "reservation_id", "started_at",
-			"state"}) ||
+		[]string{"endpoint_id", "listen_host", "listener_id", "name", "port", "profile_id", "protocol", "reservation_id",
+			"started_at", "state"}) ||
 		strings.Contains(rec.Body.String(), credentials.Password) || strings.Contains(rec.Body.String(), credentials.Username) {
 		t.Fatalf("served status keys: %v", got)
 	}
@@ -530,7 +530,7 @@ func TestCredentialsReadIsBounded(t *testing.T) {
 		return fakeKeys{seed: 7}, nil
 	}
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, http.NotFoundHandler())
 
 	started := time.Now()
 	rec := serve(t, h, http.MethodGet, "/endpoints/"+testEndpoint+"/credentials", "")

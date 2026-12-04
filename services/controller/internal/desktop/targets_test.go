@@ -29,7 +29,7 @@ func TestRuntimeTargetsRoute(t *testing.T) {
 	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
 	t.Cleanup(m.Wait)
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(),
-		http.NotFoundHandler())
+		nil, http.NotFoundHandler())
 
 	rec := serve(t, h, http.MethodGet, "/runtime-targets", "")
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {

@@ -232,6 +232,19 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/profiles/" + profile.ID + "/recovery"},
 		{"POST", "/recovery-policies"},
 		{"GET", "/recovery-policies?limit=2&offset=0"},
+		{"GET", "/metrics/history?range=week"},
+		{"GET", "/metrics/history?range=live&range=day"},
+		{"GET", "/metrics/history?limit=2&offset=0"},
+		{"GET", "/metrics?range=live"},
+		{"GET", "/events?after=-1"},
+		{"GET", "/events?after=01"},
+		{"GET", "/events?after=12345678901234567890"},
+		{"GET", "/events?after=1&level=error"},
+		{"GET", "/dashboard?limit=2&offset=0"},
+		{"POST", "/events"},
+		{"DELETE", "/events"},
+		{"GET", "/diagnostics/"},
+		{"GET", "/topology/nodes"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
@@ -472,6 +485,18 @@ func TestDesktopRoutesAllowed(t *testing.T) {
 		{"POST", "/endpoints"},
 		{"GET", "/recovery-policies"},
 		{"PUT", "/profiles/profile_0123456789abcdef/recovery"},
+		{"GET", "/dashboard"},
+		{"GET", "/topology"},
+		{"GET", "/metrics"},
+		{"GET", "/metrics/history"},
+		{"GET", "/metrics/history?range=live"},
+		{"GET", "/metrics/history?range=hour"},
+		{"GET", "/metrics/history?range=day"},
+		{"GET", "/ip-status"},
+		{"GET", "/events"},
+		{"GET", "/events?after=0"},
+		{"GET", "/events?after=1234567890123456789"},
+		{"GET", "/diagnostics"},
 	} {
 		if !desktopRouteAllowed(route[0], route[1]) {
 			t.Errorf("%s %s refused", route[0], route[1])

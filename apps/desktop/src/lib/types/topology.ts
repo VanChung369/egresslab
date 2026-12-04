@@ -1,0 +1,48 @@
+export const nodeKind = {
+  endpoint: 'endpoint',
+  profile: 'profile',
+  runtime: 'runtime',
+  tunnel: 'tunnel',
+  exitIp: 'exit_ip'
+} as const;
+
+export const nodeKinds = Object.values(nodeKind);
+
+export type NodeKind = (typeof nodeKinds)[number];
+
+export const health = {
+  ok: 'ok',
+  warn: 'warn',
+  crit: 'crit',
+  idle: 'idle'
+} as const;
+
+export const healths = Object.values(health);
+
+export type Health = (typeof healths)[number];
+
+export type TopologyNode = {
+  id: string;
+  kind: NodeKind;
+  label: string;
+  detail?: string;
+  state: string;
+  health: Health;
+  profile_id?: string;
+  runtime_id?: string;
+  endpoint_id?: string;
+  reservation_id?: string;
+};
+
+export type TopologyEdge = {
+  from: string;
+  to: string;
+  health: Health;
+};
+
+export type TopologyView = {
+  observed_at?: string;
+  error_code?: string;
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+};

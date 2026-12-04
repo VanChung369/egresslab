@@ -246,17 +246,28 @@ type Manager struct {
 	reconcileTimeout time.Duration
 	done             func() // after each operation or startup reconcile, once the gate is free
 
+	events *eventLog  // nil: nothing is recorded
+	ips    *ipHistory // nil: no address history is kept
+
 	mu       sync.Mutex
 	store    *operationStore // nil when it could not be read
 	active   bool
 	snapshot Snapshot
-	changed  bool // a tracked operation ended after snapshot was read
+	held     Snapshot // the last snapshot that read the journal: holds are compared with it
+	routed   Snapshot // the last snapshot that read the bindings: routes are compared with it
+	changed  bool     // a tracked operation ended after snapshot was read
 
 	wg sync.WaitGroup
 }
 
 func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func()) *Manager {
-	m := &Manager{engine: engine, now: now, gate: gate, reconcileTimeout: 2 * time.Minute, done: done}
+	return newManager(dataDir, engine, gate, now, done, nil, nil)
+}
+
+// newManager records events and the address history from its first reconcile on.
+func newManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func(), events *eventLog,
+	ips *ipHistory) *Manager {
+	m := &Manager{engine: engine, now: now, gate: gate, reconcileTimeout: 2 * time.Minute, done: done, events: events, ips: ips}
 
 	store, interrupted, err := openOperationStore(dataDir, now().UTC())
 	if err != nil {
@@ -397,6 +408,8 @@ func (m *Manager) run(op storedOperation, config []byte) {
 	if m.save(op) != nil {
 		err = errStoreFailed
 	} else {
+		m.events.operation(op.Operation)
+
 		step := func(name string, mut bool) error {
 			mutating = false
 			op.Step = name
@@ -475,6 +488,7 @@ func (m *Manager) run(op storedOperation, config []byte) {
 	}
 
 	_ = m.save(op)
+	m.events.operation(op.Operation)
 
 	m.finish()
 }
@@ -513,9 +527,7 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 	snapshot := m.engine.Refresh(ctx, last, down)
 	cancel()
 
-	m.mu.Lock()
-	m.snapshot = snapshot
-	m.mu.Unlock()
+	m.observed(snapshot)
 }
 
 // reconcile reads the helpers and the journal, never the operation history. The caller holds the gate.
@@ -524,9 +536,27 @@ func (m *Manager) reconcile() {
 	snapshot := m.engine.Reconcile(ctx)
 	cancel()
 
+	m.observed(snapshot)
+}
+
+// observed keeps snapshot as the last reconcile and records what changed since the one before.
+func (m *Manager) observed(snapshot Snapshot) {
 	m.mu.Lock()
+	routed, held := m.routed, m.held
 	m.snapshot = snapshot
+
+	if snapshot.ObservedAt != nil && snapshot.ErrorCode == "" {
+		m.routed = snapshot
+	}
+
+	if snapshot.ObservedAt != nil && snapshot.JournalErrorCode == "" {
+		m.held = snapshot
+	}
 	m.mu.Unlock()
+
+	m.events.routes(routed, snapshot)
+	m.events.holds(held, snapshot)
+	m.ips.routes(held, snapshot)
 }
 
 func (m *Manager) finish() {
@@ -555,6 +585,7 @@ func (m *Manager) track(kind OperationKind, profileID string) *trackedOperation 
 
 	// Unrecorded, it still starts: its first mutating step is refused unless recorded by then.
 	_ = t.save()
+	m.events.operation(t.op.Operation)
 
 	return t
 }
@@ -611,6 +642,7 @@ func (t *trackedOperation) finish(ctx context.Context, err error) {
 	}
 
 	_ = t.save()
+	t.m.events.operation(t.op.Operation)
 
 	t.m.mu.Lock()
 	t.m.changed = true

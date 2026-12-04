@@ -118,9 +118,11 @@ type runtimeObserver struct {
 	now      func() time.Time
 	kick     chan struct{}
 	after    func(context.Context, RuntimeSnapshot) // more reads under the same gate, such as lease health
+	events   *eventLog                              // nil: nothing is recorded
 
 	mu   sync.RWMutex
 	last RuntimeSnapshot
+	read RuntimeSnapshot // the last that read the trusted runtimes: events compare with it
 }
 
 func newRuntimeObserver(dataDir string, gate *sync.Mutex, now func() time.Time) *runtimeObserver {
@@ -203,6 +205,13 @@ func (o *runtimeObserver) store(snapshot RuntimeSnapshot) {
 	snapshot.ObservedAt = &observed
 
 	o.mu.Lock()
+	previous := o.read
 	o.last = snapshot
+
+	if snapshot.ErrorCode == "" {
+		o.read = snapshot
+	}
 	o.mu.Unlock()
+
+	o.events.runtimes(previous, snapshot)
 }

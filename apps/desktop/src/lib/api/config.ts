@@ -12,5 +12,12 @@ export const apiConfig = {
   settleTimeoutMs: 150_000,
   routeStaleMs: 90_000,
   clockTickMs: 5_000,
+  snapshotPollMs: 5_000,
+  eventsPollMs: 2_000,
+  eventsKept: 2_000,
+  trafficLiveMs: 1_000,
+  trafficSlowMs: 5_000,
+  overviewTrafficMs: 2_000,
+  historyPollMs: 60_000,
   connectionCheckUrl: 'https://api4.ipify.org/'
 } as const;

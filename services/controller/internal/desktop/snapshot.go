@@ -95,6 +95,7 @@ type (
 		Generation string    `json:"generation"`
 		EgressIPv4 string    `json:"egress_ipv4"`
 		ReservedAt time.Time `json:"reserved_at"`
+		ProbedAt   time.Time `json:"probed_at"` // when the helper's multi-source probe saw the address, before the reserve
 	}
 
 	LeaseStatus struct {
@@ -186,7 +187,7 @@ func (e *labEngine) assemble(ctx context.Context, list labops.ReservationListRes
 	for _, hold := range list.Reservations {
 		snapshot.Reservations = append(snapshot.Reservations, ReservedIP{ID: hold.ID, ProfileID: hold.Owner.ProfileID,
 			RuntimeID: hold.Owner.RuntimeID, Namespace: hold.Owner.Namespace, Generation: hold.Owner.TunnelGeneration,
-			EgressIPv4: hold.IPv4.String(), ReservedAt: hold.ReservedAt})
+			EgressIPv4: hold.IPv4.String(), ReservedAt: hold.ReservedAt, ProbedAt: hold.ObservedAt})
 	}
 
 	state, err := control.LoadRuntimeState(e.dataDir)

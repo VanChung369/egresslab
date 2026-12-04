@@ -25,5 +25,8 @@
   "rust-analyzer.linkedProjects": ["apps/desktop/src-tauri/Cargo.toml"],
 
   // Reference docs are kept exactly as committed.
-  "[markdown]": { "editor.formatOnSave": false }
+  "[markdown]": {
+    "editor.formatOnSave": false
+  },
+  "python.terminal.useEnvFile": true
 }

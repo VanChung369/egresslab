@@ -158,6 +158,34 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
         - No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a policy enabled. The desktop tests use a fake supervision, and the moved recovery runs through the CLI's recovery tests.
         - The connection check is tested through a fake HTTP CONNECT proxy only, not over SOCKS5.
         - No test runs `countStream` inside `ListenProxy`: `TestProxyListenerCountsItsClients` wraps the stream itself.
+    - [ ] **Batch 4, Observability & Diagnostics (2026-12-04): in progress, not committed.** From the user's pasted plan ("Tiếp tục — Batch 4: Observability & Diagnostics"), on Windows. Its sections 1 and 2 were not in the paste; the user chose the open items logged for Batch 3 as the findings to fold in first.
+      - Plan, in order:
+        1. Findings: Connect and Import config take `recover-<id>.lock` as Disconnect, Unbind and Delete do; tests for `countStream` inside `ListenProxy` (which counter is tunnel-to-client), the connection check over SOCKS5, and the recovery paths if they can be driven.
+        2. Telemetry: a `listener_id` per start, `internal/desktop/telemetry` (collector, sample, history, rates) sampling the registry's counters each second with no helper call and no disk read, its own `sampled_at`; a restarted listener starts a new series, so a counter reset makes no spike.
+        3. Events (a bounded ring, emitted on change only), topology, dashboard, IP status and diagnostics, each read from memory only.
+        4. Frontend: types and decoders for the seven routes, then Overview, Network Topology, Traffic Monitor, IP Intelligence, Activity & Logs.
+        5. Section 9 (two real profiles, three endpoints, recovery, Stop All, restart): only after the user's explicit OK; fault injection only on a test runtime.
+      - Routes, private IPC only (the allowlist gains each, and an exact query pattern where one is needed):
+        - `GET /dashboard`: counts of runtimes, profiles, tunnels, endpoints and exit IPs, current throughput, incidents and recent events, from one route snapshot and the endpoint view.
+        - `GET /topology`: nodes (endpoint, profile, runtime, tunnel, exit IP) and edges, from the bindings, the route snapshot and the endpoint registry. No application node.
+        - `GET /metrics`: each served listener's counters, `sampled_at`, and its rate since the last sample.
+        - `GET /metrics/history?range=live|hour|day`: samples per listener series (live at 2 s for 3 min, hour at 1 min, day at 15 min), under the supervisor's 1 MiB reply.
+        - `GET /ip-status`: each hold's reserved address, when the helper's probe observed it, lease and monitor health, connection checks seen by this controller, and the address history kept in memory.
+        - `GET /events?after=N`: the structured events (`id`, `timestamp`, `level`, `code`, and the profile, runtime, endpoint, operation and reservation IDs), never a key, password, config, capability, URL or traffic content.
+        - `GET /diagnostics`: the controller, observer, snapshot, operation store, registry, collector and event log state.
+      - Limits: the counters include DNS streams and no WireGuard overhead, so the screens never call them the interface's or the VPN's total. No ASN, geolocation or reputation lookup, which would send the exit address to third parties.
+      - Progress (2026-12-04): steps 1 to 3 done in the controller, tested on Windows.
+        - Findings: Connect and Import config take `recover-<id>.lock` (`holdRecovery`); tests `TestConnectAndImportRefuseASupervisedProfile`, `TestConnectKeepsTheRecoveryLock`, `TestConnectionCheckOverSOCKS5`, `TestCountStreamDirections`. Still open: no test runs `countStream` inside `ListenProxy` (its stream is the concrete `labruntime.ProxyStream`, backed by a `helperctl` process only `labruntime`'s tests can fake), and the desktop recovery paths against `labops.Recovery`.
+        - Controller: `internal/desktop/telemetry` (collector, sample, history, rates), `events.go`, `topology.go`, `dashboard.go`, `ip_status.go`, `diagnostics.go`, `observability.go`; the seven routes and their IPC allowlist entries; `listener_id` on each start; `probed_at` on each hold in `/routes`.
+        - Event model: the user's fields plus `error_code`. Codes: `operation.<kind>.<status>`, `runtime.<status>`, `route.<state>`, `reservation.added|removed`, `endpoint.started|stopped|failed|lost`, `recovery.route_faulted|route_replaced|route_lost|stopped|exhausted`, `controller.started`.
+        - agy review of the controller: no high finding; 3 medium and 4 low, all confirmed and fixed:
+          - `/metrics/history` could pass the IPC's 1 MiB with about 57 series (`IPC_REPLY_TOO_LARGE`): now at most 32 series (live first) with `omitted`, and samples no longer repeat the listener ID. The events ring went from 2000 to 1000 for the same reason. Tests build the largest of each: 694 KB and 447 KB;
+          - the collector's ticker kept one tick, so a round delayed by the registry lock was followed at once and a burst read as a spike: a timer now waits a full second after each round;
+          - `/ip-status` answered `history: null` before any entry;
+          - a listener ending was read for a moment with no runtime, and its end event named its first hold after a recovery: it keeps its runtime, and its end names its last route's hold;
+          - a read that could not read the state file had no routes or runtimes, so the next read repeated every `route.*` and `runtime.*` event: each now compares with the last read that could;
+          - a topology read before the runtimes were read drew every bound runtime as untrusted: it is now unknown;
+          - `since` overflowed at the largest `after` (the IPC pattern never allowed it).
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
 - Handle app/window lifecycle and system tray

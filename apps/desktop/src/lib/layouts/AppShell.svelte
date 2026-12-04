@@ -29,13 +29,32 @@
 
   const controller = controllerHealth();
 
-  const sections: { href: string; icon: IconName; label: MessageKey }[] = [
-    { href: '/', icon: 'server', label: 'runtimes.title' },
-    { href: '/profiles', icon: 'route', label: 'profiles.title' },
-    { href: '/tunnels', icon: 'network', label: 'tunnels.title' },
-    { href: '/endpoints', icon: 'shuffle', label: 'endpoints.title' },
-    { href: '/operations', icon: 'list', label: 'operations.title' }
+  type Section = { href: string; icon: IconName; label: MessageKey };
+
+  const groups: { label?: MessageKey; sections: Section[] }[] = [
+    { sections: [{ href: '/', icon: 'layout-dashboard', label: 'overview.title' }] },
+    {
+      label: 'nav.resources',
+      sections: [
+        { href: '/runtimes', icon: 'server', label: 'runtimes.title' },
+        { href: '/endpoints', icon: 'shuffle', label: 'endpoints.title' },
+        { href: '/tunnels', icon: 'lock', label: 'tunnels.title' },
+        { href: '/profiles', icon: 'route', label: 'profiles.title' },
+        { href: '/operations', icon: 'list', label: 'operations.title' }
+      ]
+    },
+    {
+      label: 'nav.observe',
+      sections: [
+        { href: '/topology', icon: 'network', label: 'topology.title' },
+        { href: '/traffic', icon: 'activity', label: 'traffic.title' },
+        { href: '/ip-intelligence', icon: 'globe', label: 'ip.title' },
+        { href: '/activity', icon: 'file', label: 'activity.title' }
+      ]
+    }
   ];
+
+  const sections = groups.flatMap((group) => group.sections);
 
   const current = $derived(sections.find((section) => section.href === page.url.pathname));
 
@@ -76,17 +95,19 @@
 
 <div class="app">
   <Sidebar>
-    <NavGroup>
-      {#each sections as section (section.href)}
-        <NavItem
-          icon={section.icon}
-          label={t(section.label)}
-          href={section.href}
-          active={section === current}
-          count={section.href === '/operations' && activeOperation() ? 1 : undefined}
-        />
-      {/each}
-    </NavGroup>
+    {#each groups as group, index (index)}
+      <NavGroup label={group.label ? t(group.label) : undefined}>
+        {#each group.sections as section (section.href)}
+          <NavItem
+            icon={section.icon}
+            label={t(section.label)}
+            href={section.href}
+            active={section === current}
+            count={section.href === '/operations' && activeOperation() ? 1 : undefined}
+          />
+        {/each}
+      </NavGroup>
+    {/each}
   </Sidebar>
 
   <div class="main">

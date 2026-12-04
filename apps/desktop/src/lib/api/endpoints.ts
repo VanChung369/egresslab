@@ -13,7 +13,14 @@ export const endpoints = {
   recoveryPolicies: '/recovery-policies',
   profileRecovery: (id: string) => `/profiles/${encodeURIComponent(id)}/recovery`,
   operations: '/operations',
-  operation: (id: string) => `/operations/${encodeURIComponent(id)}`
+  operation: (id: string) => `/operations/${encodeURIComponent(id)}`,
+  dashboard: '/dashboard',
+  topology: '/topology',
+  metrics: '/metrics',
+  metricsHistory: '/metrics/history',
+  ipStatus: '/ip-status',
+  events: '/events',
+  diagnostics: '/diagnostics'
 } as const;
 
 export function withQuery(path: string, query: Record<string, string | number>): string {

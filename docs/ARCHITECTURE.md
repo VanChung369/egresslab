@@ -431,6 +431,39 @@ The user's Batch 3 plan, after a review that found no traffic leak and no break 
     - Check connection, only on a `ready` endpoint. The exit IP is noted after a successful check, until the endpoint is started again or its profile recovers.
     - Rotate in the credentials dialog, only while stopped, with a confirmation.
 
+### Observability and diagnostics, Batch 4 (2026-12-04)
+
+The user's Batch 4 plan. It starts with the open items of the Batch 3 review, then adds the overview, topology, traffic, address and log screens. No new route calls a helper: each answers from the controller's memory, and the endpoint store as `endpoint-status` reads it. There is no HTTP or WebSocket server and no database. Nothing here has run on a real runtime; the plan's validation runs wait for the user's go-ahead.
+
+- **Batch 3 items closed:**
+  - Connect and a WireGuard import now hold `recover-<id>.lock` for the whole operation, as a recovery does, instead of checking it once. A profile that a `serve-endpoint -recover` supervises, or with an endpoint served, is refused with `ENDPOINT_ACTIVE`.
+  - A connection check runs through a SOCKS5 endpoint in the tests too, and the proxy's byte counters are tested for direction: bytes a client writes count as sent, bytes read from the tunnel as received.
+- **Routes,** all `GET` over the private IPC, each in the allowlist with its exact query:
+  - `/api/v1/metrics`: each served listener's last sample and its rate since the one before, and the totals.
+  - `/api/v1/metrics/history?range=live|hour|day` (default `live`): the listeners' series in the range, at most 32 (live ones first, then the most recently ended), with `omitted` counting the rest. A sample in a series does not repeat the listener's ID.
+  - `/api/v1/events?after=<id>` (default `0`): the events after that ID, oldest first.
+  - `/api/v1/dashboard`, `/api/v1/topology`, `/api/v1/ip-status`, `/api/v1/diagnostics`.
+  - A bad `range` or `after` answers `400 INVALID_REQUEST`.
+- **Listeners and samples:**
+  - Each start of an endpoint gets a `listener_id` (`lst_` and 16 hex digits), shown in `endpoint-status`. A restarted endpoint is a new listener, so its counters start a new series and never read as a drop or a spike.
+  - The collector (`internal/desktop/telemetry`) reads the registry's in-memory counters under the registry's lock, with no helper call, and stamps each round with its own `sampled_at`. The next round starts a second after a round ends, so a round delayed by the lock is never followed at once. The routes snapshot's `observed_at` is never a traffic time.
+  - A listener keeps the runtime it started on, and its end names the hold of its last route, so a listener whose route has already gone is still read with its runtime.
+  - A rate needs two samples of the same listener, time between them, and no counter that went down (`telemetry.Between`, as the app's `calculateRate`).
+  - Kept per listener: 180 samples a second apart (3 min) and one a minute for 24 h. An ended listener's series stays for 24 h, at most 24 of them. Totals add the last sample of every ended listener, so bytes after its last sample are not counted.
+  - Ranges: `live` is 3 min with a sample every 2 s, `hour` 1 h a minute apart, `day` 24 h every 15 min. Samples are picked by wall-clock slot, so every series has the same rounds, and each series ends with its last sample.
+  - Download is the bytes read from the tunnel, upload the bytes a client sent. The counters include DNS streams and no WireGuard overhead: they are the proxy's traffic, never the network card's or the VPN's.
+- **Events:**
+  - `{id, timestamp, level, code, profile_id, runtime_id, endpoint_id, operation_id, reservation_id, error_code}`. The plan had no `error_code`; it was added, so a failure says why.
+  - Levels `info`, `warning`, `error`. Codes: `controller.started`; `operation.<kind>.<status>` when an operation runs and when it ends; `runtime.<status>` and `route.<state>` on a change since the last read that could read the state file, so a failed read never repeats every route; `reservation.added|removed` between two snapshots that both read the journal; `endpoint.started|stopped|failed|lost`; `recovery.route_faulted|route_replaced|route_lost|stopped|exhausted`.
+  - An event names resources by ID only: never a key, password, WireGuard config, capability, URL or anything a client sent.
+  - A ring of 1000 in memory, so a read of all of them, each field at its largest, stays under the IPC's 1 MiB (447 KB in the test). IDs are a sequence within one controller, which `boot_id` names; `truncated` says events after `after` were dropped. Its lock is a leaf, taken under the registry's and the manager's.
+- **Exit addresses** (`/ip-status`): each hold with its route state, lease and monitor, its endpoints and the last connection check. The history (500 entries, in memory) records holds as they appear and go, and each check's outcome; a mismatching address is not kept. The first snapshot that reads the journal adds the holds it finds; a release is timed when it is first seen.
+- **Topology:** endpoint → profile → runtime → tunnel → exit address, from the bindings, the routes and the registry. Two profiles may share a runtime node, never an exit address node. A profile bound to a runtime the observer does not list gets a runtime node of its own: untrusted, or unknown until the runtimes are read. No node stands for an application, since nothing says which application uses an endpoint.
+- **Overview** (`/dashboard`): counts of runtimes, profiles, tunnels, endpoints and exit addresses, each healthy or needing attention; the traffic totals; incidents from the same reads; the last 7 events.
+- **Diagnostics:** the controller's version, Go version, OS, PID and start time; the runtimes; the routes' states and codes; whether the operation record is readable and an operation runs; the registry's counts; the collector's and the event log's state.
+- **Reply size:** the IPC refuses a body over 1 MiB (`IPC_REPLY_TOO_LARGE`), so the history and the events are bounded below it: tests build the largest of each (every counter and ID at its largest) and check it fits.
+- **Limits:** everything here is lost when the controller restarts. Persistent logs, when they come, need retention and rotation.
+
 ### Shared egress reservation authority (Step 31B)
 
 The unique-IP invariant needs one authority across runtimes: two Linux runtimes, each with its own helper, can see the same exit address and both produce a local candidate (`docs/PRIVILEGED-HELPER.md`, "Egress candidates"). The controller holds that authority's core, an in-process registry in `internal/control`:

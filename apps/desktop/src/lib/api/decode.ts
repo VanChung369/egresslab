@@ -27,6 +27,9 @@ export const boolean: Decoder<boolean> = (value, path) =>
 export const integer: Decoder<number> = (value, path) =>
   Number.isSafeInteger(value) ? (value as number) : fail(path, 'integer');
 
+export const number: Decoder<number> = (value, path) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fail(path, 'number');
+
 export const timestamp: Decoder<string> = (value, path) =>
   typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : fail(path, 'timestamp');
 
@@ -40,6 +43,10 @@ export function oneOf<const T extends readonly string[]>(values: T): Decoder<T[n
 
 export function optional<T>(decode: Decoder<T>): Decoder<T | undefined> {
   return (value, path) => (value === undefined ? undefined : decode(value, path));
+}
+
+export function nullable<T>(decode: Decoder<T>): Decoder<T | null> {
+  return (value, path) => (value === null ? null : decode(value, path));
 }
 
 export function array<T>(decode: Decoder<T>): Decoder<T[]> {

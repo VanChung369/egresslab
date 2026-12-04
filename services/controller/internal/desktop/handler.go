@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
@@ -23,7 +24,11 @@ import (
 func Start(ctx context.Context, dataDir string, profiles *control.Store, base http.Handler) http.Handler {
 	gate := &sync.Mutex{}
 
+	obs := &observability{events: newEventLog(time.Now), ips: &ipHistory{}, startedAt: time.Now().UTC(), interval: time.Second}
+	obs.events.emit(LevelInfo, EventControllerStarted, Event{})
+
 	observer := newRuntimeObserver(dataDir, gate, time.Now)
+	observer.events = obs.events
 
 	engine := newLabEngine(dataDir, labops.Deps{
 		OpenKeys:        keystore.Open,
@@ -32,9 +37,17 @@ func Start(ctx context.Context, dataDir string, profiles *control.Store, base ht
 	}, profiles)
 
 	engine.endpoints.record = newServedRecord(dataDir)
+	engine.endpoints.events = obs.events
 	engine.endpoints.reportLost()
+	engine.ips = obs.ips
 
-	manager := NewManager(dataDir, engine, gate, time.Now, observer.Refresh)
+	// Counters are read from the registry only: no helper command and no file per sample.
+	obs.collector = telemetry.NewCollector(func() (time.Time, []telemetry.Reading) {
+		return engine.endpoints.readings(time.Now)
+	}, obs.interval)
+	go obs.collector.Run(ctx)
+
+	manager := newManager(dataDir, engine, gate, time.Now, observer.Refresh, obs.events, obs.ips)
 	observer.after = manager.RefreshRoutes
 
 	engine.gate, engine.tracker = gate, manager.track
@@ -42,7 +55,7 @@ func Start(ctx context.Context, dataDir string, profiles *control.Store, base ht
 	go observer.run(ctx)
 
 	return newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.Open,
-		credentialsWait: 5 * time.Second, policies: engine.policies, profiles: profiles}, machineTargets(), base)
+		credentialsWait: 5 * time.Second, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
 }
 
 // endpointAccess reads the stored endpoints, the listeners this controller serves and, on its own
@@ -127,19 +140,14 @@ func (a endpointAccess) credentials(endpointID string) credentialsRead {
 }
 
 func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointAccess, targets runtimeTargets,
-	base http.Handler) http.Handler {
+	obs *observability, base http.Handler) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/endpoint-status", func(w http.ResponseWriter, r *http.Request) {
-		storeCode := ""
-
-		stored, err := storedEndpoints(endpoints.dataDir)
-		if err != nil {
-			stored, storeCode = nil, CodeStateUnavailable
-		}
-
-		respond(w, http.StatusOK, endpoints.registry.view(stored, storeCode, manager.Snapshot()))
+		respond(w, http.StatusOK, endpoints.view(manager.Snapshot()))
 	})
+
+	obs.routes(mux, manager, observer, endpoints)
 
 	mux.HandleFunc("GET /api/v1/endpoints/{id}/credentials", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
@@ -375,4 +383,28 @@ func message(code string) string {
 	default:
 		return "Operation refused"
 	}
+}
+
+// view lists the stored endpoints, or with the store unreadable the served ones, judged by snapshot.
+func (a endpointAccess) view(snapshot Snapshot) EndpointView {
+	storeCode := ""
+
+	stored, err := storedEndpoints(a.dataDir)
+	if err != nil {
+		stored, storeCode = nil, CodeStateUnavailable
+	}
+
+	return a.registry.view(stored, storeCode, snapshot)
+}
+
+func (a endpointAccess) profileNames() []profileName {
+	names := []profileName{}
+
+	if a.profiles != nil {
+		for _, profile := range a.profiles.Profiles() {
+			names = append(names, profileName{id: profile.ID, name: profile.Name})
+		}
+	}
+
+	return names
 }

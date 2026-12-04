@@ -3,10 +3,18 @@
 
   let {
     segments,
-    label
-  }: { segments: readonly { value: number; series: ChartSeries }[]; label: string } = $props();
+    label,
+    of
+  }: {
+    segments: readonly { value: number; series: ChartSeries }[];
+    label: string;
+    // The whole the segments are a share of; their own sum by default.
+    of?: number;
+  } = $props();
 
-  const total = $derived(segments.reduce((sum, segment) => sum + Math.max(0, segment.value), 0));
+  const total = $derived(
+    of ?? segments.reduce((sum, segment) => sum + Math.max(0, segment.value), 0)
+  );
 </script>
 
 <span class="bar" role="img" aria-label={label}>

@@ -559,6 +559,60 @@ func TestDisconnectRefusesASupervisedProfile(t *testing.T) {
 	}
 }
 
+// A lab CLI serve-endpoint -recover of the profile may rebuild its route at any moment: a connect or
+// an import beside it is refused before anything is read.
+func TestConnectAndImportRefuseASupervisedProfile(t *testing.T) {
+	f := newEngineFixture(t, "")
+
+	supervisor, err := control.LockProfileRecovery(f.root, f.profileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer supervisor.Close()
+
+	if _, err := f.connect(testStage); code(err) != CodeEndpointActive {
+		t.Fatalf("connect: %v", err)
+	}
+
+	if _, err := f.importConfig([]byte("[Interface]\n")); code(err) != CodeEndpointActive {
+		t.Fatalf("import: %v", err)
+	}
+
+	if len(f.ops.calls) != 0 {
+		t.Fatalf("calls %v", f.ops.calls)
+	}
+}
+
+// A connect holds the recovery lock until it ends, as a disconnect does.
+func TestConnectKeepsTheRecoveryLock(t *testing.T) {
+	f := newEngineFixture(t, "")
+
+	var locked error
+
+	f.engine.open = func(context.Context, labruntime.RuntimeProvider) labOps {
+		if len(f.ops.calls) == 0 && locked == nil {
+			lock, err := control.LockProfileRecovery(f.root, f.profileID)
+			if err == nil {
+				lock.Close()
+			}
+			locked = err
+		}
+		return f.ops
+	}
+
+	_, _ = f.connect(testStage)
+
+	if !errors.Is(locked, control.ErrProfileSupervised) {
+		t.Fatalf("lock during the connect: %v", locked)
+	}
+
+	lock, err := control.LockProfileRecovery(f.root, f.profileID)
+	if err != nil {
+		t.Fatalf("lock after the connect: %v", err)
+	}
+	lock.Close()
+}
+
 func TestDisconnectKeepsTheRecoveryLock(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
 	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}, nil}

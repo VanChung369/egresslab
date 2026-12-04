@@ -44,7 +44,7 @@ const byteUnits = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 const bytesPerUnit = 1024;
 const wholeFrom = 100;
 
-export function bytesText(bytes: number, locale: string): string {
+export function bytesParts(bytes: number, locale: string): { value: string; unit: string } {
   let value = bytes;
   let unit = 0;
   while (value >= bytesPerUnit && unit < byteUnits.length - 1) {
@@ -52,7 +52,15 @@ export function bytesText(bytes: number, locale: string): string {
     unit += 1;
   }
   const digits = unit === 0 || value >= wholeFrom ? 0 : 1;
-  return `${value.toLocaleString(locale, { maximumFractionDigits: digits })} ${byteUnits[unit]}`;
+  return {
+    value: value.toLocaleString(locale, { maximumFractionDigits: digits }),
+    unit: byteUnits[unit]
+  };
+}
+
+export function bytesText(bytes: number, locale: string): string {
+  const { value, unit } = bytesParts(bytes, locale);
+  return `${value} ${unit}`;
 }
 
 export const observedTone: Record<ObservedStatus, Tone> = {

@@ -390,8 +390,13 @@ func (e *labEngine) supervise(ctx context.Context, p *profileServe, policy labop
 			return
 		}
 
+		route := Event{ProfileID: p.profileID, RuntimeID: plan.RuntimeID, ReservationID: plan.ReservationID}
+
 		if !errors.Is(err, labops.ErrRouteFaulted) {
 			log.Printf("profile %s: route lost: %v", p.profileID, err)
+
+			route.ErrorCode = CodeRouteLost
+			e.endpoints.events.emit(LevelError, EventRouteLost, route)
 			e.endProfile(ctx, p, CodeRouteLost)
 
 			return
@@ -404,10 +409,14 @@ func (e *labEngine) supervise(ctx context.Context, p *profileServe, policy labop
 		}
 
 		log.Printf("profile %s: route faulted; its endpoints refuse new clients until it is replaced", p.profileID)
+		e.endpoints.events.emit(LevelWarning, EventRouteFaulted, route)
 
 		// With no attempt left, nothing is released or deleted: the user decides.
 		if budget.Exhausted(time.Now()) {
+			route.ErrorCode = CodeRecoveryExhausted
+			e.endpoints.events.emit(LevelError, EventRecoveryNoMore, route)
 			e.endProfile(ctx, p, CodeRecoveryExhausted)
+
 			return
 		}
 
@@ -424,12 +433,22 @@ func (e *labEngine) supervise(ctx context.Context, p *profileServe, policy labop
 
 		if err != nil {
 			log.Printf("profile %s: recovery stopped: %v", p.profileID, err)
+
+			route.ErrorCode = recoveryCode(err)
+			e.endpoints.events.emit(LevelError, EventRecoveryEnded, route)
 			e.endProfile(ctx, p, recoveryCode(err))
 
 			return
 		}
 
 		log.Printf("profile %s: route replaced; attempts used %d of %d", p.profileID, budget.Used(time.Now()), budget.Limit())
+
+		replaced := Event{ProfileID: p.profileID, RuntimeID: plan.RuntimeID}
+		for _, live := range e.endpoints.lives(p) {
+			replaced.ReservationID = live.Plan.ReservationID
+		}
+
+		e.endpoints.events.emit(LevelInfo, EventRouteReplaced, replaced)
 	}
 }
 

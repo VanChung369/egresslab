@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
+	"github.com/VanChung369/egresslab/services/controller/internal/socks5"
 )
 
 const checkedIPv4 = "192.0.2.10"
@@ -72,15 +75,73 @@ func (p *connectProxy) handle(conn net.Conn) {
 	_, _ = io.Copy(conn, upstream)
 }
 
+// socksProxy plays the endpoint's SOCKS5 listener: it checks the endpoint's credentials, resolves
+// names itself and sends every stream to upstream.
+type socksProxy struct {
+	listener net.Listener
+	upstream string
+	creds    func() control.EndpointCredentials
+
+	mu    sync.Mutex
+	names []string
+	dials []netip.AddrPort
+}
+
+type tcpStream struct{ *net.TCPConn }
+
+func (tcpStream) BoundAddr() netip.AddrPort { return netip.MustParseAddrPort("10.0.0.2:40000") }
+
+func (p *socksProxy) serve() {
+	for {
+		conn, err := p.listener.Accept()
+		if err != nil {
+			return
+		}
+
+		go func() {
+			credentials := p.creds()
+
+			dial := func(_ context.Context, destination netip.AddrPort) (socks5.Stream, error) {
+				p.mu.Lock()
+				p.dials = append(p.dials, destination)
+				p.mu.Unlock()
+
+				upstream, err := net.Dial("tcp4", p.upstream)
+				if err != nil {
+					return nil, err
+				}
+
+				return tcpStream{upstream.(*net.TCPConn)}, nil
+			}
+
+			resolve := func(_ context.Context, name string) (netip.Addr, error) {
+				p.mu.Lock()
+				p.names = append(p.names, name)
+				p.mu.Unlock()
+
+				return netip.MustParseAddr("192.0.2.80"), nil
+			}
+
+			_ = socks5.ServeConnWithResolver(context.Background(), conn.(*net.TCPConn), credentials.Username,
+				credentials.Password, dial, resolve)
+		}()
+	}
+}
+
 type checkFixture struct {
 	*engineFixture
 	endpointID string
 	proxy      *connectProxy
+	socks      *socksProxy
 	answer     atomic.Value
 	profile    *profileServe
 }
 
 func newCheckFixture(t *testing.T) *checkFixture {
+	return newProtocolCheckFixture(t, control.ProxyProtocolHTTPConnect)
+}
+
+func newProtocolCheckFixture(t *testing.T, protocol string) *checkFixture {
 	t.Helper()
 
 	f := &checkFixture{engineFixture: newEngineFixture(t, testNamespace)}
@@ -103,14 +164,25 @@ func newCheckFixture(t *testing.T) *checkFixture {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
-	f.proxy = &connectProxy{listener: listener, upstream: echo.Listener.Addr().String()}
-	go f.proxy.serve()
-
 	port := listener.Addr().(*net.TCPAddr).Port
 
-	endpoint, err := f.store.CreateEndpoint("Checked", "http-connect", f.profileID, port)
+	endpoint, err := f.store.CreateEndpoint("Checked", protocol, f.profileID, port)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if protocol == control.ProxyProtocolSOCKS5 {
+		f.socks = &socksProxy{listener: listener, upstream: echo.Listener.Addr().String(), creds: func() control.EndpointCredentials {
+			credentials, err := control.LoadEndpointCredentials(f.dataDir, fakeKeys{seed: 7}, endpoint.ID)
+			if err != nil {
+				t.Error(err)
+			}
+			return credentials
+		}}
+		go f.socks.serve()
+	} else {
+		f.proxy = &connectProxy{listener: listener, upstream: echo.Listener.Addr().String()}
+		go f.proxy.serve()
 	}
 
 	f.endpointID = endpoint.ID
@@ -162,6 +234,30 @@ func TestConnectionCheckGoesThroughTheEndpoint(t *testing.T) {
 
 	if len(targets) != 1 || targets[0] != "example.com:443" || username != credentials.Username || password != credentials.Password {
 		t.Fatalf("the proxy saw %v, user %q, its password matched: %v", targets, username, password == credentials.Password)
+	}
+}
+
+// Over SOCKS5 the name goes to the endpoint unresolved, and the endpoint's credentials pass its check.
+func TestConnectionCheckOverSOCKS5(t *testing.T) {
+	f := newProtocolCheckFixture(t, control.ProxyProtocolSOCKS5)
+
+	ip, err := f.check()
+	if err != nil || ip != checkedIPv4 {
+		t.Fatalf("%q %v", ip, err)
+	}
+
+	f.socks.mu.Lock()
+	names, dials := f.socks.names, f.socks.dials
+	f.socks.mu.Unlock()
+
+	if !slices.Equal(names, []string{"example.com"}) || !slices.Equal(dials, []netip.AddrPort{netip.MustParseAddrPort("192.0.2.80:443")}) {
+		t.Fatalf("names %v, dials %v", names, dials)
+	}
+
+	f.answer.Store("192.0.2.11")
+
+	if _, err := f.check(); code(err) != CodeEgressMismatch {
+		t.Fatalf("another address: %v", err)
 	}
 }
 

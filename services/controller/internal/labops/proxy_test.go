@@ -21,6 +21,22 @@ func (echoStream) BoundAddr() netip.AddrPort   { return netip.AddrPort{} }
 func (echoStream) Read(p []byte) (int, error)  { return copy(p, "pong!"), nil }
 func (echoStream) Write(p []byte) (int, error) { return len(p), nil }
 
+// What a client sends is written to the tunnel (sent, the upload); what the tunnel answers is read
+// for the client (received, the download), a runtime stream's too.
+func TestCountStreamDirections(t *testing.T) {
+	metrics := &ProxyMetrics{}
+
+	for _, stream := range []socks5.Stream{echoStream{}, endingEcho{done: make(chan struct{}), exited: make(chan struct{})}} {
+		counted := countStream(stream, metrics)
+		_, _ = counted.Write([]byte("abc"))
+		_, _ = counted.Read(make([]byte, 16))
+	}
+
+	if view := metrics.View(); view.BytesSent != 6 || view.BytesReceived != 10 {
+		t.Fatalf("%+v", view)
+	}
+}
+
 func TestProxyListenerCountsItsClients(t *testing.T) {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

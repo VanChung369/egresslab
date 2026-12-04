@@ -26,7 +26,11 @@ var ErrControllerRunning = errors.New("another EgressLab controller is using thi
 const ExitControllerRunning = 3
 
 // desktopPageQuery is the only query desktop IPC passes on: a page of a list.
-var desktopPageQuery = regexp.MustCompile(`^limit=[1-9][0-9]{0,2}&offset=(0|[1-9][0-9]{0,6})$`)
+var (
+	desktopPageQuery   = regexp.MustCompile(`^limit=[1-9][0-9]{0,2}&offset=(0|[1-9][0-9]{0,6})$`)
+	desktopRangeQuery  = regexp.MustCompile(`^range=(live|hour|day)$`)
+	desktopEventsQuery = regexp.MustCompile(`^after=(0|[1-9][0-9]{0,18})$`)
+)
 
 var desktopOperationIDPattern = regexp.MustCompile(`^op_[0-9a-f]{32}$`)
 
@@ -64,12 +68,22 @@ func desktopRouteAllowed(method, path string) bool {
 	switch method {
 	case http.MethodGet:
 		if list, query, ok := strings.Cut(path, "?"); ok {
-			return (list == "/profiles" || list == "/endpoints") && desktopPageQuery.MatchString(query)
+			switch list {
+			case "/profiles", "/endpoints":
+				return desktopPageQuery.MatchString(query)
+			case "/metrics/history":
+				return desktopRangeQuery.MatchString(query)
+			case "/events":
+				return desktopEventsQuery.MatchString(query)
+			}
+
+			return false
 		}
 
 		switch path {
 		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config",
-			"/runtime-status", "/runtime-targets", "/routes", "/endpoint-status", "/operations", "/recovery-policies":
+			"/runtime-status", "/runtime-targets", "/routes", "/endpoint-status", "/operations", "/recovery-policies",
+			"/dashboard", "/topology", "/metrics", "/metrics/history", "/ip-status", "/events", "/diagnostics":
 			return true
 		}
 

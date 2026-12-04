@@ -27,7 +27,7 @@ func policyHandler(t *testing.T, f *engineFixture) http.Handler {
 		openKeys:        func(string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil },
 		credentialsWait: time.Second, policies: f.engine.policies, profiles: f.store}
 
-	return newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), http.NotFoundHandler())
+	return newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, http.NotFoundHandler())
 }
 
 func readPolicies(t *testing.T, h http.Handler) []RecoveryPolicyView {
