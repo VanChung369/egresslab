@@ -192,7 +192,7 @@ func (r *endpointRegistry) profileOf(endpointID string) string {
 		return s.endpoint.ProfileID
 	}
 
-	return ""
+	return r.left[endpointID]
 }
 
 func (r *endpointRegistry) supervisorFor(p *profileServe) *profileSupervisor {
@@ -216,6 +216,13 @@ func (r *endpointRegistry) suspend(p *profileServe) map[string]*labops.EndpointL
 
 	p.recovering = true
 	p.routes.Suspend()
+
+	// No client joins a suspended route once this returns; the drain ends those that had.
+	for _, live := range p.lives {
+		if live.Route.Clients != nil {
+			live.Route.Clients.Close()
+		}
+	}
 
 	return maps.Clone(p.lives)
 }
@@ -256,16 +263,12 @@ func (r *endpointRegistry) endProfile(p *profileServe, code string, wait time.Du
 	}
 	r.mu.Unlock()
 
-	stopped := true
-
-	for _, id := range ids {
-		if _, err := r.stop(id, wait); err != nil {
-			stopped = false
-			log.Printf("endpoint %s: %s", id, labruntime.ErrorCode(err))
-		}
+	if err := r.stopAll(ids, wait); err != nil {
+		log.Printf("profile %s: %v", p.profileID, err)
+		return false
 	}
 
-	return stopped
+	return true
 }
 
 // recoveryCode is what the endpoints of a profile whose recovery stopped are reported with.
@@ -430,16 +433,22 @@ func (e *labEngine) supervise(ctx context.Context, p *profileServe, policy labop
 	}
 }
 
-// drain waits, bounded, for the clients of the faulted routes: the helper closed their streams, and
-// the hold they were minted on is released next.
+// drain ends the clients of the faulted routes and waits, bounded, for them to go: the helper closed
+// their streams, and the hold they were minted on is released next.
 func (e *labEngine) drain(ctx context.Context, faulted map[string]*labops.EndpointLive) {
+	for _, live := range faulted {
+		if live.Route.Clients != nil {
+			live.Route.Clients.End()
+		}
+	}
+
 	deadline := time.Now().Add(e.drainWait)
 
 	for time.Now().Before(deadline) {
 		busy := false
 
 		for _, live := range faulted {
-			if live.Route.Clients != nil && live.Route.Clients.Load() > 0 {
+			if live.Route.Clients != nil && live.Route.Clients.Count() > 0 {
 				busy = true
 			}
 		}
@@ -502,7 +511,10 @@ func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session
 				defer e.gate.Unlock()
 			}
 
-			op.step(phase, true)
+			// No phase changes the runtime before its intent is on disk.
+			if err := op.step(phase, true); err != nil {
+				return err
+			}
 
 			return run()
 		},
@@ -527,7 +539,7 @@ func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session
 				next[id] = rebuilt
 			}
 
-			op.step("publish_routes", false)
+			_ = op.step("publish_routes", false)
 			e.endpoints.publish(p, next)
 
 			return nil

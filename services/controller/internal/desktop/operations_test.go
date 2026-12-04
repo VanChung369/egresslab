@@ -98,6 +98,8 @@ func (f *fakeEngine) StopEndpoint(ctx context.Context, endpointID string, step S
 	return step("stop_listener", true)
 }
 
+func (f *fakeEngine) SignalStop(op Operation) { f.record("signal_stop " + string(op.Kind)) }
+
 func (f *fakeEngine) ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (string, error) {
 	f.record("import")
 	if f.stage != nil {

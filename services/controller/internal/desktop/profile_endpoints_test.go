@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +39,7 @@ func TestStartAndStopEveryEndpointOfAProfile(t *testing.T) {
 
 	t.Cleanup(func() {
 		for _, id := range ids {
-			_, _ = f.engine.endpoints.stop(id, time.Second)
+			_ = f.engine.endpoints.stopAll([]string{id}, time.Second)
 		}
 	})
 
@@ -84,8 +83,8 @@ func TestStartAndStopEveryEndpointOfAProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if strings.Count(strings.Join(f.steps, " "), "stop_listener!") != 2 {
-		t.Fatalf("steps %v", f.steps)
+	if !slices.Equal(f.steps, []string{"check_profile", "stop_listener!", "stopped"}) {
+		t.Fatalf("every listener is stopped in one step: %v", f.steps)
 	}
 
 	for _, id := range ids {

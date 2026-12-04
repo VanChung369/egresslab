@@ -373,11 +373,12 @@ The user's Batch 3 plan, after a review that found no traffic leak and no break 
     - In `internal/desktop`: `recovery.go` and `recovery_policies.go`.
   - **One per profile.** It starts with the profile's first endpoint when its policy is enabled, and holds `recover-<id>.lock` in the reservation root, the CLI's lock. With the policy off there is no supervisor, and an endpoint stays pinned to its hold as before.
   - **Routes.** All of a profile's listeners read one `profileRoutes`: an `atomic.Pointer` to an immutable set, with `Suspend`, `Route(endpointID)` and `Publish`, which copies the map. A client keeps the route it found when it connected. With the set suspended, a new client is refused.
+    - Each route counts its clients (`labops.RouteClients`). A client joins the route it read; a suspend closes every route of the set under the registry lock, so a client that read a route just before the suspend and joins after it is refused, and every client the drain sees is counted.
   - **Order:**
     1. The helper confirms a faulted lab; the route is read every 5 s.
-    2. Suspend the set.
+    2. Suspend the set and close its routes to new clients.
     3. Check the budget (`RECOVERY_EXHAUSTED`).
-    4. Drain: wait up to 10 s for the faulted route's clients.
+    4. Drain: end every client of the faulted routes (their streams are already closed by the helper), then wait up to 10 s for them to go.
     5. Release the old hold: its generation retires.
     6. Attempts. Each one takes the binding lock and checks that every served endpoint is still stored and unchanged. It then creates the lab, connects the tunnel, probes and checks the same IP if required, reserves, and confirms the lease. Finally every served endpoint is verified again on the new hold (`RecoveredEndpoint`).
     7. Publish, only once all are verified. If one fails, none is published, the recovery stops, and every listener of the profile ends with the code.
@@ -387,8 +388,12 @@ The user's Batch 3 plan, after a review that found no traffic leak and no break 
     - A user's operation is still admitted, and waits on the gate during a phase.
     - Connect is refused while the profile is served.
   - **Record.** A recovery is a tracked `recover_profile` operation, written to the history with the steps `release`, `attempt` and `publish_routes`. A restart reads it as interrupted.
+    - The release and each attempt run only once their step is written. A step that cannot be written ends the recovery before it changes anything (`OPERATION_STORE_UNAVAILABLE`, `failed`), and the profile's endpoints end with that code. A lost write of `publish_routes` or of the outcome is logged, as for the user's operations.
   - **Stopping.** Stopping the profile's last endpoint ends the supervisor, and the stop waits for it (`STATE_UNCERTAIN` after 10 s).
-    - The registry keeps every running supervisor, so a stop also waits for one whose profile already left, as when the profile's last listener is ending on its own at the time of the stop. A listener that ended before any stop leaves its supervisor ending in the background.
+    - A stop takes effect before its operation waits for the gate: its endpoints read `stopping`, refuse new clients and end their clients at once (`SignalStop`, called by the operation's worker before the gate). The profile's last listener to leave cancels its supervisor, so a recovery phase holding the gate ends and frees it; the rest of the stop (waiting for the listeners and the supervisor, the record) runs under the gate. The registry remembers the profile of an endpoint whose listener ended, so the stop still waits for that supervisor.
+    - A cancelled phase cancels the helper call in flight: the release, a lab's creation or deletion, the tunnel's connection, the probe or the reserve. A killed `helperctl` may have committed, so a stop during a phase can leave a hold whose release or reservation is unknown, or a lab, until the routes are read again and the user acts (Disconnect). The recovery reads `interrupted`. Before this fix only a listener ending on its own mid-phase did this; now any stop of the profile's last endpoint during a phase does (open item, the user's decision).
+    - A stop that leaves other endpoints of the profile served does not cancel the recovery; its operation completes once the gate is free.
+    - The registry keeps every running supervisor, so a stop also waits for one whose profile already left, as when the profile's last listener is ending on its own at the time of the stop. A listener that ended before any stop leaves its supervisor ending in the background; a later stop of its endpoint still waits for it, since the registry remembers the profile.
     - A recovery that ends the profile releases `recover-<id>.lock` while it still holds the gate, so the next gated operation finds the lock free.
     - A listener reads `stopping` from the moment its `Serve` returns until it has left its profile and the restart record.
   - **New states and codes.** The endpoint states `recovering` and `stopping`, and the codes `PROFILE_RECOVERING`, `RECOVERY_EXHAUSTED`, `RECOVERY_STOPPED` and `ROUTE_LOST`.
@@ -398,7 +403,7 @@ The user's Batch 3 plan, after a review that found no traffic leak and no break 
   - An unreadable record is cleared at startup, with the error logged. A record that cannot be written refuses the start (`OPERATION_STORE_UNAVAILABLE`).
 - **Start and stop every endpoint of a profile:**
   - `start_profile_endpoints` starts the stopped endpoints in ID order, each as `start_endpoint` would. It stops at the first failure, and the endpoints already started stay served. Admission needs a binding and at least one stopped endpoint.
-  - `stop_profile_endpoints` stops every served endpoint of the profile; the last stop ends the supervisor.
+  - `stop_profile_endpoints` asks every served endpoint of the profile to stop at once, then waits for them together, up to 10 s in all; a slow listener never keeps the others serving. A late one is `STATE_UNCERTAIN` naming it, which wins over a starting one (`ENDPOINT_ACTIVE`). The last listener to leave ends the supervisor. A profile ended by its recovery stops its listeners the same way.
   - Every operation with an endpoint ID, and these two, stays in memory: a controller from before them reads the history strictly and would refuse `endpoint_id`. What a listener operation changes ends with the process. A rotation changes the credentials on disk, so a crash during one is not reported after a restart (open item).
 - **Connection check** (`check_connection`):
   - The request carries `check_url`: HTTPS, at most 2048 bytes, no user info or fragment. The app's `apiConfig.connectionCheckUrl` is `https://api4.ipify.org/`. ident.me and the probe addresses cannot be used, because the proxy refuses them.

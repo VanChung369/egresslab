@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -268,6 +267,6 @@ func (s *Session) EndpointLive(endpointID string, plan EndpointPlan, authority *
 		Plan: plan,
 		Hold: hold,
 		Route: ProxyRoute{ReservationID: plan.ReservationID, IdentIPv4: hold.IdentIPv4, Guard: guard, DNS: socks5.NewDNSCache(),
-			Clients: new(atomic.Int64)},
+			Clients: NewRouteClients()},
 	}, nil
 }

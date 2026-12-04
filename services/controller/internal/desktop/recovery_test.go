@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,7 +29,7 @@ func testLive(endpointID, hold string) *labops.EndpointLive {
 			EndpointRoute: labops.EndpointRoute{EndpointID: endpointID, ProfileID: testProfile},
 			ReservationID: hold,
 		},
-		Route: labops.ProxyRoute{ReservationID: hold, Clients: new(atomic.Int64)},
+		Route: labops.ProxyRoute{ReservationID: hold, Clients: labops.NewRouteClients()},
 	}
 }
 
@@ -70,7 +71,7 @@ func (f *recoveryFixture) serveWith(t *testing.T, endpointID, hold string, liste
 	f.profile = p
 	f.engine.endpoints.serve(endpointID, listener, time.Now())
 
-	t.Cleanup(func() { _, _ = f.engine.endpoints.stop(endpointID, time.Second) })
+	t.Cleanup(func() { _ = f.engine.endpoints.stopAll([]string{endpointID}, time.Second) })
 }
 
 func (f *recoveryFixture) state(endpointID string, snapshot Snapshot) EndpointStatus {
@@ -469,7 +470,7 @@ func TestAStopWaitsForTheSupervisorItsEndpointEnds(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.serve(t, endpointB, holdOne)
 	f.serveWith(t, endpointA, holdOne, &leavingFirst{fakeListener: fakeListener{reservationID: holdOne}, first: func() {
-		_, _ = f.engine.endpoints.stop(endpointB, time.Second)
+		_ = f.engine.endpoints.stopAll([]string{endpointB}, time.Second)
 	}})
 
 	lock, err := control.LockProfileRecovery(t.TempDir(), testProfile)
@@ -573,32 +574,236 @@ func TestAnEndedProfileIsUnlockedBeforeTheGateIsFree(t *testing.T) {
 	}
 }
 
-func TestDrainWaitsForTheFaultedClients(t *testing.T) {
+func TestDrainEndsTheFaultedClients(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.engine.drainWait = 2 * time.Second
 
 	live := testLive(endpointA, holdOne)
-	live.Route.Clients.Add(1)
+
+	client, leave, ok := live.Route.Clients.Join(context.Background())
+	if !ok {
+		t.Fatal("a new route refused a client")
+	}
 
 	go func() {
-		time.Sleep(100 * time.Millisecond)
-		live.Route.Clients.Add(-1)
+		<-client.Done()
+		time.Sleep(50 * time.Millisecond)
+		leave()
 	}()
 
 	started := time.Now()
 	f.engine.drain(context.Background(), map[string]*labops.EndpointLive{endpointA: live})
 
-	if waited := time.Since(started); waited < 100*time.Millisecond || waited > time.Second {
-		t.Fatalf("waited %v", waited)
+	if waited := time.Since(started); waited > time.Second || !errors.Is(client.Err(), context.Canceled) ||
+		live.Route.Clients.Count() != 0 {
+		t.Fatalf("waited %v for a client the drain did not end: %v", waited, client.Err())
 	}
 
-	live.Route.Clients.Add(1)
+	endless := testLive(endpointA, holdOne)
+	if _, _, ok := endless.Route.Clients.Join(context.Background()); !ok {
+		t.Fatal("a new route refused a client")
+	}
+
 	f.engine.drainWait = 100 * time.Millisecond
 	started = time.Now()
-	f.engine.drain(context.Background(), map[string]*labops.EndpointLive{endpointA: live})
+	f.engine.drain(context.Background(), map[string]*labops.EndpointLive{endpointA: endless})
 
 	if waited := time.Since(started); waited > time.Second {
 		t.Fatalf("an endless client held the recovery for %v", waited)
+	}
+}
+
+func TestASuspendedRouteTakesNoClient(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.serve(t, endpointA, holdOne)
+
+	route := f.profile.routes.Route(endpointA)
+	f.engine.endpoints.suspend(f.profile)
+
+	if _, _, ok := route.Clients.Join(context.Background()); ok {
+		t.Fatal("a client read the route before the suspend and joined it after")
+	}
+}
+
+func TestStopAllStopsPastASlowEndpoint(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.engine.stopWait = 100 * time.Millisecond
+	f.serveWith(t, endpointA, holdOne, &fakeListener{reservationID: holdOne, ended: make(chan error, 1), linger: time.Second})
+	f.serve(t, endpointB, holdOne)
+
+	err := f.engine.StopProfileEndpoints(context.Background(), testProfile, func(string, bool) error { return nil })
+	if code(err) != labruntime.CodeStateUncertain || !strings.Contains(err.Error(), endpointA) ||
+		strings.Contains(err.Error(), endpointB) {
+		t.Fatalf("stop all: %v", err)
+	}
+
+	if f.engine.endpoints.active(endpointB) {
+		t.Fatal("a slow endpoint kept the next one served")
+	}
+}
+
+// unreconciled runs the lab engine's operations with no runtime to reconcile.
+type unreconciled struct{ *labEngine }
+
+func (unreconciled) Reconcile(context.Context) Snapshot { return Snapshot{} }
+
+func TestAStopEndsARecoveryHoldingTheGate(t *testing.T) {
+	f := newRecoveryFixture(t)
+	gate := &sync.Mutex{}
+	f.engine.gate = gate
+
+	m := NewManager(t.TempDir(), unreconciled{f.engine}, gate, time.Now, nil)
+	m.Wait()
+
+	f.serve(t, endpointA, holdOne)
+
+	lock, err := control.LockProfileRecovery(t.TempDir(), testProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	holding := make(chan struct{})
+
+	f.engine.startSupervisor(f.profile, labops.DefaultRecoveryPolicy(), supervision{
+		watch: func(context.Context, labops.EndpointPlan) error { return labops.ErrRouteFaulted },
+		recover: func(ctx context.Context, _ map[string]*labops.EndpointLive, _ *labops.RecoveryBudget) error {
+			if err := lockGate(ctx, gate); err != nil {
+				return err
+			}
+			defer gate.Unlock()
+
+			close(holding)
+			<-ctx.Done()
+
+			return ctx.Err()
+		},
+	}, lock)
+
+	supervisor := f.engine.endpoints.supervisorFor(f.profile)
+	<-holding
+
+	op, err := m.Submit(OperationRequest{Kind: OpStopProxy, EndpointID: endpointA})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-supervisor.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recovery kept the gate past the stop")
+	}
+
+	m.Wait()
+
+	if got, _, _ := m.Operation(op.ID); got.Status != OpSucceeded || f.engine.endpoints.active(endpointA) {
+		t.Fatalf("stop: %+v", got)
+	}
+}
+
+func TestAStopWaitsForTheRecoveryItCancelled(t *testing.T) {
+	f := newRecoveryFixture(t)
+	gate := &sync.Mutex{}
+	f.engine.gate = gate
+
+	m := NewManager(t.TempDir(), unreconciled{f.engine}, gate, time.Now, nil)
+	m.Wait()
+
+	f.serve(t, endpointA, holdOne)
+
+	lock, err := control.LockProfileRecovery(t.TempDir(), testProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	holding := make(chan struct{})
+
+	f.engine.startSupervisor(f.profile, labops.DefaultRecoveryPolicy(), supervision{
+		watch: func(context.Context, labops.EndpointPlan) error { return labops.ErrRouteFaulted },
+		recover: func(ctx context.Context, _ map[string]*labops.EndpointLive, _ *labops.RecoveryBudget) error {
+			if err := lockGate(ctx, gate); err != nil {
+				return err
+			}
+
+			close(holding)
+			<-ctx.Done()
+
+			// The stop's worker takes the gate only once the listener has left the registry.
+			for f.engine.endpoints.active(endpointA) {
+				time.Sleep(time.Millisecond)
+			}
+
+			gate.Unlock()
+
+			// The recovery still writes its outcome after the gate is free.
+			time.Sleep(200 * time.Millisecond)
+
+			return ctx.Err()
+		},
+	}, lock)
+
+	supervisor := f.engine.endpoints.supervisorFor(f.profile)
+	<-holding
+
+	op, err := m.Submit(OperationRequest{Kind: OpStopProxy, EndpointID: endpointA})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.Wait()
+
+	select {
+	case <-supervisor.done:
+	default:
+		t.Fatal("the stop ended while the recovery it cancelled still held the profile's lock")
+	}
+
+	if got, _, _ := m.Operation(op.ID); got.Status != OpSucceeded {
+		t.Fatalf("stop: %+v", got)
+	}
+}
+
+func TestAFailedStartKeepsTheProfileOfAnEndedListener(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.serve(t, endpointA, holdOne)
+
+	if err := f.engine.endpoints.stopAll([]string{endpointA}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.engine.endpoints.claim(f.stored[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	f.engine.endpoints.unclaim(endpointA)
+
+	if got := f.engine.endpoints.profileOf(endpointA); got != testProfile {
+		t.Fatalf("after a failed start the next stop would wait for no supervisor: %q", got)
+	}
+}
+
+func TestAnUnrecordedRecoveryPhaseDoesNotRun(t *testing.T) {
+	f := newRecoveryFixture(t)
+	gate := &sync.Mutex{}
+
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	m.Wait()
+
+	f.engine.gate, f.engine.tracker = gate, m.track
+
+	failWrites(t)
+
+	policy := labops.DefaultRecoveryPolicy()
+	faulted := map[string]*labops.EndpointLive{endpointA: testLive(endpointA, holdOne)}
+
+	err := f.engine.recoverProfile(context.Background(), &profileServe{profileID: testProfile}, &labops.Session{}, nil,
+		policy, labops.NewRecoveryBudget(policy), faulted)
+	if code(err) != CodeOperationStore {
+		t.Fatalf("a release ran without its intent recorded: %v", err)
+	}
+
+	ops, _ := m.Operations()
+	if len(ops) != 1 || ops[0].Status != OpFailed || ops[0].ErrorCode != CodeOperationStore {
+		t.Fatalf("%+v", ops)
 	}
 }
 

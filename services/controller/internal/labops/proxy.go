@@ -43,8 +43,69 @@ type ProxyRoute struct {
 	Guard         func() error
 	DNS           *socks5.DNSCache
 
-	// Clients counts the clients being served on this route, so a recovery can wait for them.
-	Clients *atomic.Int64
+	// Clients are the clients being served on this route, so a recovery can end them and wait.
+	Clients *RouteClients
+}
+
+// RouteClients are the clients served on one route. Once closed, none joins; ending them cancels
+// those that joined.
+type RouteClients struct {
+	mu     sync.Mutex
+	count  int64
+	closed bool
+	ended  context.Context
+	end    context.CancelFunc
+}
+
+func NewRouteClients() *RouteClients {
+	ended, end := context.WithCancel(context.Background())
+
+	return &RouteClients{ended: ended, end: end}
+}
+
+// Join counts one client unless the route is closed. The client's context also ends with the route's
+// clients; leave uncounts it.
+func (c *RouteClients) Join(ctx context.Context) (context.Context, func(), bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closed {
+		return nil, nil, false
+	}
+
+	c.count++
+
+	client, cancel := context.WithCancel(ctx)
+	unlink := context.AfterFunc(c.ended, cancel)
+
+	return client, func() {
+		unlink()
+		cancel()
+
+		c.mu.Lock()
+		c.count--
+		c.mu.Unlock()
+	}, true
+}
+
+// Close admits no new client; those that joined go on.
+func (c *RouteClients) Close() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+}
+
+// End closes the route and cancels every client that joined it.
+func (c *RouteClients) End() {
+	c.Close()
+	c.end()
+}
+
+func (c *RouteClients) Count() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.count
 }
 
 // ProxyMetrics counts what one listener served, on this side of the tunnel. Bytes are those of every
@@ -360,15 +421,24 @@ func (p *ProxyListener) Serve(ctx context.Context, clientError func(error)) erro
 			p.metrics.active.Add(1)
 			defer p.metrics.active.Add(-1)
 
+			// A route closed between the read and the join is refused, as a suspended one: a client
+			// counted on it is one its recovery waits for and ends.
+			clientCtx := ctx
+
 			current := p.route()
 			if current != nil && current.Clients != nil {
-				current.Clients.Add(1)
-				defer current.Clients.Add(-1)
+				joined, leave, ok := current.Clients.Join(ctx)
+				if ok {
+					clientCtx = joined
+					defer leave()
+				} else {
+					current = nil
+				}
 			}
 
 			dial, resolve := p.handlers(current)
 
-			if err := p.serveConn(ctx, conn, username, password, dial, resolve); err != nil {
+			if err := p.serveConn(clientCtx, conn, username, password, dial, resolve); err != nil {
 				p.metrics.failed.Add(1)
 
 				if clientError != nil {

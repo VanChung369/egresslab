@@ -130,7 +130,7 @@ func newCheckFixture(t *testing.T) *checkFixture {
 	}
 
 	f.engine.endpoints.serve(endpoint.ID, &fakeListener{reservationID: testHold, ended: make(chan error, 1)}, time.Now())
-	t.Cleanup(func() { _, _ = f.engine.endpoints.stop(endpoint.ID, time.Second) })
+	t.Cleanup(func() { _ = f.engine.endpoints.stopAll([]string{endpoint.ID}, time.Second) })
 
 	return f
 }
@@ -195,7 +195,7 @@ func TestConnectionCheckRefusals(t *testing.T) {
 		t.Fatalf("after the recovery: %v", err)
 	}
 
-	if _, err := f.engine.endpoints.stop(f.endpointID, time.Second); err != nil {
+	if err := f.engine.endpoints.stopAll([]string{f.endpointID}, time.Second); err != nil {
 		t.Fatal(err)
 	}
 

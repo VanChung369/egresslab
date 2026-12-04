@@ -81,20 +81,29 @@ func (e *labEngine) StartProfileEndpoints(ctx context.Context, profileID string,
 	return nil
 }
 
-// StopProfileEndpoints stops every served endpoint of the profile; the last one ends its supervisor.
+// StopProfileEndpoints stops every served endpoint of the profile at once and reports them together;
+// the last one ends its supervisor.
 func (e *labEngine) StopProfileEndpoints(ctx context.Context, profileID string, step Step) error {
 	if err := step("check_profile", false); err != nil {
 		return err
 	}
 
-	for _, id := range e.endpoints.servedFor(profileID) {
-		if err := e.StopEndpoint(ctx, id, step); err != nil {
-			return err
-		}
+	if err := step("stop_listener", true); err != nil {
+		return err
 	}
 
-	// An endpoint that ended on its own meanwhile may have ended the supervisor.
-	return e.awaitEndedSupervisors(profileID)
+	err := e.endpoints.stopAll(e.endpoints.servedFor(profileID), e.stopWait)
+
+	// Waited for even after a late listener: an endpoint that ended on its own may have ended it.
+	if ended := e.awaitEndedSupervisors(profileID); err == nil {
+		err = ended
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return step("stopped", false)
 }
 
 func (r *endpointRegistry) servedFor(profileID string) []string {

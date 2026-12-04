@@ -91,7 +91,7 @@ func newEndpointFixture(t *testing.T) *endpointFixture {
 	}
 	f.engine.stopWait = time.Second
 
-	t.Cleanup(func() { _, _ = f.engine.endpoints.stop(f.endpointID, time.Second) })
+	t.Cleanup(func() { _ = f.engine.endpoints.stopAll([]string{f.endpointID}, time.Second) })
 
 	return f
 }
@@ -336,7 +336,7 @@ func TestDeletedWhileServedStaysListed(t *testing.T) {
 
 	listener := &fakeListener{reservationID: testHold, ended: make(chan error, 1)}
 	r.serve(testEndpoint, listener, time.Unix(5, 0))
-	t.Cleanup(func() { _, _ = r.stop(testEndpoint, time.Second) })
+	t.Cleanup(func() { _ = r.stopAll([]string{testEndpoint}, time.Second) })
 
 	view := r.view(nil, "", routes)
 	if len(view.Items) != 1 || !shown(view.Items[0]) || view.Items[0].State != EndpointDegraded ||
@@ -480,7 +480,7 @@ func TestEndpointRoutes(t *testing.T) {
 		t.Fatalf("unreadable store: %d %s", rec.Code, rec.Body)
 	}
 
-	if _, err := access.registry.stop(endpoint.ID, time.Second); err != nil {
+	if err := access.registry.stopAll([]string{endpoint.ID}, time.Second); err != nil {
 		t.Fatal(err)
 	}
 

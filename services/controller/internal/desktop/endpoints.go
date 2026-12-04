@@ -89,6 +89,7 @@ type endpointRegistry struct {
 	mu       sync.Mutex
 	served   map[string]*servedEndpoint
 	faults   map[string]string
+	left     map[string]string // the profile of each endpoint whose listener ended; served is read first
 	profiles map[string]*profileServe
 
 	// Every supervisor whose goroutine runs, its profile's or one its profile's last endpoint ended.
@@ -98,7 +99,7 @@ type endpointRegistry struct {
 }
 
 func newEndpointRegistry() *endpointRegistry {
-	return &endpointRegistry{served: map[string]*servedEndpoint{}, faults: map[string]string{},
+	return &endpointRegistry{served: map[string]*servedEndpoint{}, faults: map[string]string{}, left: map[string]string{},
 		profiles: map[string]*profileServe{}, supervisors: map[*profileSupervisor]struct{}{}}
 }
 
@@ -200,6 +201,7 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 
 		r.mu.Lock()
 		delete(r.served, endpointID)
+		r.left[endpointID] = s.endpoint.ProfileID
 		if err != nil && ctx.Err() == nil {
 			r.faults[endpointID] = CodeEndpointFailed
 			log.Printf("endpoint %s stopped: %s", endpointID, labruntime.ErrorCode(err))
@@ -210,35 +212,67 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 	}()
 }
 
-// stop ends a served listener and waits up to wait for its clients; false if nothing was served.
-func (r *endpointRegistry) stop(endpointID string, wait time.Duration) (bool, error) {
-	r.mu.Lock()
-	s, ok := r.served[endpointID]
-	if ok && !s.serving {
-		r.mu.Unlock()
-		return true, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting")
-	}
+// signalStop asks every served listener of ids to stop at once: none takes a new client, and its
+// clients end. It returns the listeners stopping and the IDs still starting.
+func (r *endpointRegistry) signalStop(ids []string) ([]*servedEndpoint, []string) {
+	stopping, starting := []*servedEndpoint{}, []string{}
 
-	if ok {
-		s.stopping = true
+	r.mu.Lock()
+	for _, id := range ids {
+		s, ok := r.served[id]
+
+		switch {
+		case !ok:
+		case !s.serving:
+			starting = append(starting, id)
+		default:
+			s.stopping = true
+			stopping = append(stopping, s)
+		}
 	}
 	r.mu.Unlock()
 
-	if !ok {
-		return false, nil
+	for _, s := range stopping {
+		s.stop()
 	}
 
-	s.stop()
+	return stopping, starting
+}
 
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+// stopAll stops every listener of ids at once and waits for them together, up to wait: a slow one
+// never keeps the others serving. What is not served has nothing to stop.
+func (r *endpointRegistry) stopAll(ids []string, wait time.Duration) error {
+	stopping, starting := r.signalStop(ids)
 
-	select {
-	case <-s.done:
-		return true, nil
-	case <-timer.C:
-		return true, labruntime.Errorf(labruntime.CodeStateUncertain, "the endpoint's clients did not end in time")
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+
+	late := []string{}
+
+	for _, s := range stopping {
+		// Once the wait is over, select would pick at random between an ended listener and the deadline.
+		select {
+		case <-s.done:
+			continue
+		default:
+		}
+
+		select {
+		case <-s.done:
+		case <-ctx.Done():
+			late = append(late, s.endpoint.ID)
+		}
 	}
+
+	switch {
+	case len(late) > 0:
+		return labruntime.Errorf(labruntime.CodeStateUncertain,
+			"the clients of "+strings.Join(late, ", ")+" did not end in time")
+	case len(starting) > 0:
+		return labruntime.Errorf(CodeEndpointActive, strings.Join(starting, ", ")+" is starting")
+	}
+
+	return nil
 }
 
 func (r *endpointRegistry) active(endpointID string) bool {
@@ -636,6 +670,18 @@ func (e *labEngine) RotateCredentials(ctx context.Context, endpointID string, st
 	return endpointCredentialsError(err)
 }
 
+// SignalStop does at once, before the operation waits for the gate, what a stop needs no gate for:
+// its endpoints refuse new clients and their clients end. A profile's last listener to leave cancels
+// its recovery, which may hold the gate meanwhile.
+func (e *labEngine) SignalStop(op Operation) {
+	switch op.Kind {
+	case OpStopProxy:
+		e.endpoints.signalStop([]string{op.EndpointID})
+	case OpStopProfile:
+		e.endpoints.signalStop(e.endpoints.servedFor(op.ProfileID))
+	}
+}
+
 // StopEndpoint closes a served listener and ends its clients; a stopped one has nothing to do.
 func (e *labEngine) StopEndpoint(ctx context.Context, endpointID string, step Step) error {
 	if err := step("stop_listener", true); err != nil {
@@ -644,12 +690,12 @@ func (e *labEngine) StopEndpoint(ctx context.Context, endpointID string, step St
 
 	profileID := e.endpoints.profileOf(endpointID)
 
-	if _, err := e.endpoints.stop(endpointID, e.stopWait); err != nil {
+	if err := e.endpoints.stopAll([]string{endpointID}, e.stopWait); err != nil {
 		return err
 	}
 
 	// The last endpoint of a supervised profile ends its supervisor, whichever left last; it gives up
-	// the gate it waits for.
+	// the gate it waits for. A stop signalled before the gate may find the listener already gone.
 	if profileID != "" {
 		if err := e.awaitEndedSupervisors(profileID); err != nil {
 			return err

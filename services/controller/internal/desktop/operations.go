@@ -156,6 +156,7 @@ type Engine interface {
 	Unbind(ctx context.Context, profileID string, step Step) error
 	StartEndpoint(ctx context.Context, endpointID string, step Step) error
 	StopEndpoint(ctx context.Context, endpointID string, step Step) error
+	SignalStop(op Operation)
 	ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (stageID string, err error)
 	DeleteProfile(ctx context.Context, profileID string, step Step) error
 	RotateCredentials(ctx context.Context, endpointID string, step Step) error
@@ -377,6 +378,12 @@ func (m *Manager) save(op storedOperation) error {
 func (m *Manager) run(op storedOperation, config []byte) {
 	defer clear(config)
 	defer m.notify()
+
+	// A stop takes effect before it waits for the gate, which a recovery may hold for minutes.
+	if op.Kind == OpStopProxy || op.Kind == OpStopProfile {
+		m.engine.SignalStop(op.Operation)
+	}
+
 	m.gate.Lock()
 	defer m.gate.Unlock()
 
@@ -531,8 +538,8 @@ func (m *Manager) finish() {
 }
 
 // trackedOperation records an operation the controller runs on its own, a profile's automatic
-// recovery: Submit admits nothing for it and refuses nothing because of it, and a lost record never
-// stops it. A restart reads it as interrupted, as any other.
+// recovery: Submit admits nothing for it and refuses nothing because of it. None of its mutating
+// steps runs unrecorded. A restart reads it as interrupted, as any other.
 type trackedOperation struct {
 	m        *Manager
 	op       storedOperation
@@ -545,28 +552,40 @@ func (m *Manager) track(kind OperationKind, profileID string) *trackedOperation 
 	t := &trackedOperation{m: m, op: storedOperation{Operation: Operation{
 		ID: newOperationID(), Kind: kind, Status: OpRunning, ProfileID: profileID, Step: "starting", CreatedAt: now, StartedAt: &now,
 	}}}
-	t.save()
+
+	// Unrecorded, it still starts: its first mutating step is refused unless recorded by then.
+	_ = t.save()
 
 	return t
 }
 
-func (t *trackedOperation) save() {
+func (t *trackedOperation) save() error {
 	t.m.mu.Lock()
 	stored := t.m.store != nil
 	t.m.mu.Unlock()
 
-	if stored {
-		_ = t.m.save(t.op)
+	if !stored || t.m.save(t.op) != nil {
+		return errStoreFailed
 	}
+
+	return nil
 }
 
-func (t *trackedOperation) step(name string, mutating bool) {
+// step records the next step; a mutating one counts as such only once recorded, as for Submit's.
+func (t *trackedOperation) step(name string, mutating bool) error {
 	if t == nil {
-		return
+		return nil
 	}
 
-	t.op.Step, t.mutating = name, mutating
-	t.save()
+	t.op.Step, t.mutating = name, false
+
+	if err := t.save(); err != nil {
+		return err
+	}
+
+	t.mutating = mutating
+
+	return nil
 }
 
 func (t *trackedOperation) finish(ctx context.Context, err error) {
@@ -591,7 +610,7 @@ func (t *trackedOperation) finish(ctx context.Context, err error) {
 		log.Printf("desktop operation %s %s at %s: %v", t.op.Kind, t.op.Status, t.op.Step, err)
 	}
 
-	t.save()
+	_ = t.save()
 
 	t.m.mu.Lock()
 	t.m.changed = true

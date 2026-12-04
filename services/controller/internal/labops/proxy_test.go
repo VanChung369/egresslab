@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +28,7 @@ func TestProxyListenerCountsItsClients(t *testing.T) {
 	}
 
 	metrics := &ProxyMetrics{}
-	route := &ProxyRoute{ReservationID: "reservation_one", Clients: new(atomic.Int64)}
+	route := &ProxyRoute{ReservationID: "reservation_one", Clients: NewRouteClients()}
 	inside := make(chan struct{})
 	release := make(chan struct{})
 
@@ -87,8 +86,8 @@ func TestProxyListenerCountsItsClients(t *testing.T) {
 	<-inside
 
 	if got := p.Metrics(); got.ActiveConnections != 1 || got.Accepted != 1 || got.BytesSent != 4 || got.BytesReceived != 5 ||
-		route.Clients.Load() != 1 {
-		t.Fatalf("while served: %+v, route clients %d", got, route.Clients.Load())
+		route.Clients.Count() != 1 {
+		t.Fatalf("while served: %+v, route clients %d", got, route.Clients.Count())
 	}
 
 	close(release)
@@ -103,8 +102,89 @@ func TestProxyListenerCountsItsClients(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	if got := p.Metrics(); got.Accepted != 2 || route.Clients.Load() != 0 {
-		t.Fatalf("after: %+v, route clients %d", got, route.Clients.Load())
+	if got := p.Metrics(); got.Accepted != 2 || route.Clients.Count() != 0 {
+		t.Fatalf("after: %+v, route clients %d", got, route.Clients.Count())
+	}
+
+	cancel()
+
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnEndedRouteEndsItsClients(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	route := &ProxyRoute{ReservationID: "reservation_one", Clients: NewRouteClients()}
+	routed := make(chan bool, 2)
+	ended := make(chan error, 2)
+
+	p := &ProxyListener{
+		listener:    listener,
+		credentials: control.EndpointCredentials{Username: "user", Password: "pass"},
+		route:       func() *ProxyRoute { return route },
+		metrics:     &ProxyMetrics{},
+		handlers: func(current *ProxyRoute) (socks5.DialFunc, socks5.ResolveFunc) {
+			routed <- current != nil
+			return nil, nil
+		},
+		serveConn: func(ctx context.Context, conn *net.TCPConn, _, _ string, _ socks5.DialFunc, _ socks5.ResolveFunc) error {
+			defer conn.Close()
+			<-ctx.Done()
+			ended <- ctx.Err()
+
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+
+	go func() { served <- p.Serve(ctx, nil) }()
+
+	connect := func() {
+		conn, err := net.Dial("tcp4", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+
+	connect()
+
+	if !<-routed {
+		t.Fatal("a client of an open route was refused it")
+	}
+
+	route.Clients.Close()
+	connect()
+
+	if <-routed {
+		t.Fatal("a client joined a closed route")
+	}
+
+	route.Clients.End()
+
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an ended route kept its client")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for route.Clients.Count() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("route clients %d", route.Clients.Count())
+		}
+
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	cancel()
