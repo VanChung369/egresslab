@@ -1,9 +1,11 @@
 import { toApiError, type ApiError } from '$lib/api/errors';
 import { getRuntimeConfig } from '$lib/api/services/runtime-config';
 import { getRuntimeStatus } from '$lib/api/services/runtime-status';
+import { getRuntimeTargets } from '$lib/api/services/runtime-targets';
 import { createRefreshGate } from '$lib/refresh';
 import type { RuntimeConfig, TrustedRuntime } from '$lib/types/runtime-config';
 import type { RuntimeObservation, RuntimeStatusSnapshot } from '$lib/types/runtime-status';
+import type { RuntimeTargets } from '$lib/types/runtime-targets';
 
 type RuntimeState = {
   config: RuntimeConfig | null;
@@ -11,6 +13,8 @@ type RuntimeState = {
   configError: ApiError | null;
   statusError: ApiError | null;
   loaded: boolean;
+  targets: RuntimeTargets | null;
+  targetsError: ApiError | null;
 };
 
 const state = $state<RuntimeState>({
@@ -18,10 +22,13 @@ const state = $state<RuntimeState>({
   status: null,
   configError: null,
   statusError: null,
-  loaded: false
+  loaded: false,
+  targets: null,
+  targetsError: null
 });
 
 const refreshes = createRefreshGate();
+const targetReads = createRefreshGate();
 
 export function runtimeState(): Readonly<RuntimeState> {
   return state;
@@ -52,6 +59,26 @@ export async function refreshRuntimes(quiet = false): Promise<void> {
   } finally {
     if (refreshes.isLatest(ticket)) state.loaded = true;
     refreshes.finish();
+  }
+}
+
+// Not polled, and never two at once: each read runs limactl or wsl.exe and holds the controller's
+// one request at a time for up to 5 s.
+export async function refreshRuntimeTargets(): Promise<void> {
+  const ticket = targetReads.start(true);
+  if (ticket === undefined) return;
+
+  try {
+    const targets = await getRuntimeTargets();
+    if (!targetReads.isLatest(ticket)) return;
+    state.targets = targets;
+    state.targetsError = null;
+  } catch (error) {
+    if (!targetReads.isLatest(ticket)) return;
+    state.targets = null;
+    state.targetsError = toApiError(error);
+  } finally {
+    targetReads.finish();
   }
 }
 

@@ -57,8 +57,8 @@ func ServeConn(ctx context.Context, client *net.TCPConn, username, password stri
 }
 
 // ServeConnWithResolver is ServeConn that also accepts domain names, resolved by resolve; the
-// resolved address then goes through dial like any IPv4 destination. Without resolve, domain names
-// are refused.
+// resolved address then goes through dial like any IPv4 destination. A name that is an IPv4
+// address is dialed without a lookup. Without resolve, domain names are refused.
 func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
 	resolve ResolveFunc) (err error) {
 	// The callback stays registered through closeClient's drain, so a cancel ends that too.
@@ -143,6 +143,15 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	if refusedPort(port) {
 		_ = reply(client, replyNotAllowed, netip.AddrPort{})
 		return ErrNotAllowed
+	}
+
+	if literal, err := netip.ParseAddr(domain); err == nil {
+		if !literal.Is4() {
+			_ = reply(client, replyAddressNotSupported, netip.AddrPort{})
+			return errors.New("only IPv4 destinations and domain names are supported")
+		}
+
+		ip, domain = literal, ""
 	}
 
 	if domain != "" {

@@ -3,8 +3,10 @@ package labruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"regexp"
+	"time"
 )
 
 const defaultLimaInstance = "egresslab"
@@ -14,9 +16,6 @@ var instancePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 var errLimaMissing = errors.New("limactl not found in PATH: install Lima")
 
-// limaLauncher: "limactl shell" forwards stdin to the command (verified with Lima 2.3.0 on macOS
-// 15.3.2; create-lab and connect-tunnel need it). The command line reaches the guest through ssh,
-// so transport arguments stay restricted to plain tokens.
 type limaLauncher struct{ instance string }
 
 func newLima(instance string) (launcher, error) {
@@ -54,4 +53,21 @@ func (l limaLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, e
 	}
 
 	return exec.CommandContext(ctx, limactl, l.args(args...)...), nil
+}
+
+func listLima(ctx context.Context) ([]Target, error) {
+	limactl, err := exec.LookPath("limactl")
+	if err != nil {
+		return nil, errLimaMissing
+	}
+
+	cmd := exec.CommandContext(ctx, limactl, "list", "--format", "{{.Name}} {{.Status}}")
+	cmd.WaitDelay = time.Second
+
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("limactl list: %w", err)
+	}
+
+	return parseLimaList(out), nil
 }

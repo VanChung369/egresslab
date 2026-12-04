@@ -131,12 +131,54 @@ jobs:
       - name: svelte-check
         run: yarn run check
 
+      - name: Build
+        run: yarn build
+
+  soak-scripts:
+    name: Soak scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runtimes are Ubuntu 24.04, whose Python is 3.12.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/controller/go.mod
+          cache-dependency-path: services/controller/go.mod
+
+      - name: Python tests
+        working-directory: scripts/soak
+        run: python3 -I -m unittest discover -s . -p 'test_*.py'
+
+      # controlled-origin has no module of its own; it is built from its files.
+      - name: controlled-origin
+        run: |
+          unformatted="$(gofmt -l scripts/soak/controlled-origin)"
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet scripts/soak/controlled-origin/main.go scripts/soak/controlled-origin/main_test.go
+          go test scripts/soak/controlled-origin/main.go scripts/soak/controlled-origin/main_test.go
+
   desktop-rust:
-    name: Desktop (Rust supervisor, macOS)
-    runs-on: macos-latest
+    name: Desktop (Rust supervisor, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    # bash on Windows too: PowerShell splits "rustfmt,clippy" and checks only a script's last exit.
     defaults:
       run:
+        shell: bash
         working-directory: apps/desktop
     steps:
       - uses: actions/checkout@v4

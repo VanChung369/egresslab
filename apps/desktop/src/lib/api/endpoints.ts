@@ -2,6 +2,7 @@ export const endpoints = {
   health: '/health',
   runtimeConfig: '/runtime-config',
   runtimeStatus: '/runtime-status',
+  runtimeTargets: '/runtime-targets',
   profiles: '/profiles',
   profile: (id: string) => `/profiles/${encodeURIComponent(id)}`,
   routes: '/routes',

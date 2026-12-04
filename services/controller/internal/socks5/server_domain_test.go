@@ -64,6 +64,42 @@ func TestConnectByDomainName(t *testing.T) {
 	}
 }
 
+func TestConnectByIPv4Literal(t *testing.T) {
+	var resolved atomic.Int32
+
+	h := &harness{echo: echoServer(t), resolve: func(context.Context, string) (netip.Addr, error) {
+		resolved.Add(1)
+		return netip.Addr{}, errors.New("DoH asked for an address")
+	}}
+	c := serve(t, h)
+
+	login(t, c, testUser, testPass)
+	expect(t, c, []byte{1, 0})
+
+	if _, err := c.Write(domainRequest("93.184.216.34", 443)); err != nil {
+		t.Fatal(err)
+	}
+
+	expect(t, c, []byte{5, 0, 0, 1, 10, 0, 0, 2, 0x9c, 0x40})
+
+	if target, _ := h.target.Load().(netip.AddrPort); target.String() != "93.184.216.34:443" || h.dialed.Load() != 1 ||
+		resolved.Load() != 0 {
+		t.Fatalf("dialed %v %d times, resolved %d times", target, h.dialed.Load(), resolved.Load())
+	}
+
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.ReadAll(c); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-h.done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A lookup that fails after the original handshake deadline still gets its reply out.
 func TestDomainFailureReplyAfterHandshakeDeadline(t *testing.T) {
 	saved := handshakeTimeout
@@ -114,6 +150,14 @@ func TestDomainRefusals(t *testing.T) {
 		"port zero":         {domainRequest("example.com", 0), netip.Addr{}, nil, nil, []byte{5, 2}, false},
 		"empty domain":      {domainRequest("", 443), netip.Addr{}, nil, nil, []byte{5, 1}, false},
 		"IPv4 DNS port":     {connectRequest(netip.MustParseAddrPort("93.184.216.34:53")), netip.Addr{}, nil, nil, []byte{5, 2}, false},
+		"IPv6 literal":      {domainRequest("2001:db8::1", 443), netip.Addr{}, nil, nil, []byte{5, 8}, false},
+		"IPv4-mapped literal": {domainRequest("::ffff:93.184.216.34", 443), netip.Addr{}, nil, nil, []byte{5, 8},
+			false},
+		"IPv4 literal refused by the dial": {domainRequest("10.0.0.1", 443), netip.Addr{}, nil, ErrNotAllowed,
+			[]byte{5, 2}, false},
+		"IPv4 literal DNS port": {domainRequest("93.184.216.34", 53), netip.Addr{}, nil, nil, []byte{5, 2}, false},
+		"address with a trailing dot": {domainRequest("93.184.216.34.", 443), netip.Addr{}, ErrNotAllowed, nil,
+			[]byte{5, 2}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var resolved atomic.Int32

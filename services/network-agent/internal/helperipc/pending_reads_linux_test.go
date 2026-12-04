@@ -348,6 +348,8 @@ func TestPendingAdmissionAfterShutdown(t *testing.T) {
 // Every pending slot held by a silent connection: a request still gets an answer, by reclaiming the
 // oldest stalled one, and only that one is closed.
 func TestServeReclaimsStalledHandshake(t *testing.T) {
+	requireUnprivileged(t)
+
 	socket := serveTest(t, uint32(os.Getuid()), nil)
 
 	stalled := make([]*net.UnixConn, pendingConnections)

@@ -405,7 +405,7 @@ func TestEndpointRoutes(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, base)
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), base)
 
 	rec := serve(t, h, http.MethodGet, "/endpoint-status", "")
 
@@ -507,7 +507,7 @@ func TestCredentialsReadIsBounded(t *testing.T) {
 		return fakeKeys{seed: 7}, nil
 	}
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), http.NotFoundHandler())
 
 	started := time.Now()
 	rec := serve(t, h, http.MethodGet, "/endpoints/"+testEndpoint+"/credentials", "")

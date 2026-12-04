@@ -56,7 +56,7 @@ func TestOperationRoutes(t *testing.T) {
 		release()
 		m.Wait()
 	})
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), http.NotFoundHandler())
 
 	connect := `{"kind":"connect_profile","profile_id":"` + testProfile + `","runtime_id":"` + testRuntime + `"}`
 
@@ -126,7 +126,7 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
 	t.Cleanup(m.Wait)
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), http.NotFoundHandler())
 
 	lines := []string{
 		`{"version":1,"method":"POST","path":"/operations","body":{"kind":"disconnect_profile","profile_id":"` + testProfile + `"}}`,
@@ -178,7 +178,7 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 		m.Wait()
 	})
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), http.NotFoundHandler())
 
 	want := map[string][]string{
 		"tunnels":      {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},

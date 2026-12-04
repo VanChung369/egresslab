@@ -50,6 +50,10 @@ func (f *fakeEngine) Calls() []string {
 
 func (f *fakeEngine) Admit(r OperationRequest) (string, error) {
 	f.record("admit")
+	if r.Kind == OpUntrust {
+		return r.RuntimeID, nil
+	}
+
 	return "runtime_00000000000000000000000000000001", nil
 }
 
@@ -72,6 +76,11 @@ func (f *fakeEngine) Disconnect(ctx context.Context, profileID string, step Step
 		return f.disconnect(ctx, step)
 	}
 	return nil
+}
+
+func (f *fakeEngine) Untrust(ctx context.Context, runtimeID string, step Step) error {
+	f.record("untrust " + runtimeID)
+	return step("untrust_runtime", true)
 }
 
 func (f *fakeEngine) Unbind(ctx context.Context, profileID string, step Step) error {
@@ -711,6 +720,27 @@ func TestUnbindRunsTheEngine(t *testing.T) {
 	}
 }
 
+func TestUntrustRunsTheEngine(t *testing.T) {
+	engine := &fakeEngine{}
+	m := NewManager(t.TempDir(), engine, &sync.Mutex{}, time.Now, nil)
+	m.Wait()
+
+	const runtime = "runtime_00000000000000000000000000000003"
+
+	op, err := m.Submit(OperationRequest{Kind: OpUntrust, RuntimeID: runtime})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.Wait()
+
+	done, ok, err := m.Operation(op.ID)
+	if err != nil || !ok || done.Status != OpSucceeded || done.RuntimeID != runtime ||
+		!slices.Contains(engine.Calls(), "untrust "+runtime) {
+		t.Fatalf("operation %+v %v, calls %v", done, err, engine.Calls())
+	}
+}
+
 func TestRequestShapes(t *testing.T) {
 	stage := "wgstage_00000000000000000000000000000001"
 	runtime := "runtime_00000000000000000000000000000001"
@@ -721,6 +751,7 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, StageID: stage},
 		{Kind: OpDisconnect, ProfileID: testProfile},
 		{Kind: OpUnbind, ProfileID: testProfile},
+		{Kind: OpUntrust, RuntimeID: runtime},
 		{Kind: OpStartProxy, EndpointID: testEndpoint},
 		{Kind: OpStopProxy, EndpointID: testEndpoint},
 		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: runtime, Config: []byte("[Interface]\n")},
@@ -738,6 +769,14 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpDisconnect, ProfileID: testProfile, Target: "x"},
 		{Kind: OpUnbind},
 		{Kind: OpUnbind, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpUntrust},
+		{Kind: OpUntrust, RuntimeID: "wsl"},
+		{Kind: OpUntrust, RuntimeID: runtime, ProfileID: testProfile},
+		{Kind: OpUntrust, RuntimeID: runtime, Provider: "wsl"},
+		{Kind: OpUntrust, RuntimeID: runtime, Target: "Ubuntu"},
+		{Kind: OpUntrust, RuntimeID: runtime, StageID: stage},
+		{Kind: OpUntrust, RuntimeID: runtime, EndpointID: testEndpoint},
+		{Kind: OpUntrust, RuntimeID: runtime, Config: []byte("[Interface]\n")},
 		{Kind: OpStartProxy},
 		{Kind: OpStartProxy, EndpointID: "proxy_x"},
 		{Kind: OpStartProxy, EndpointID: testEndpoint, ProfileID: testProfile},

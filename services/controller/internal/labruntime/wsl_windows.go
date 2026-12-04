@@ -5,9 +5,11 @@ package labruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 )
 
 type wslLauncher struct {
@@ -20,12 +22,21 @@ func newWSL(distro string) (launcher, error) {
 		return nil, errors.New("invalid WSL distribution name")
 	}
 
-	root := os.Getenv("SystemRoot")
-	if !filepath.IsAbs(root) {
-		return nil, errors.New("invalid Windows SystemRoot")
+	wsl, err := wslPath()
+	if err != nil {
+		return nil, err
 	}
 
-	return wslLauncher{wsl: filepath.Join(root, "System32", "wsl.exe"), distro: distro}, nil
+	return wslLauncher{wsl: wsl, distro: distro}, nil
+}
+
+func wslPath() (string, error) {
+	root := os.Getenv("SystemRoot")
+	if !filepath.IsAbs(root) {
+		return "", errors.New("invalid Windows SystemRoot")
+	}
+
+	return filepath.Join(root, "System32", "wsl.exe"), nil
 }
 
 func (wslLauncher) kind() string     { return "wsl" }
@@ -59,4 +70,29 @@ func (l wslLauncher) args(args ...string) []string {
 
 func (l wslLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	return exec.CommandContext(ctx, l.wsl, l.args(args...)...), nil
+}
+
+func listWSL(ctx context.Context) ([]Target, error) {
+	wsl, err := wslPath()
+	if err != nil {
+		return nil, err
+	}
+
+	return wslList(func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, wsl, args...)
+		cmd.Env = append(os.Environ(), "WSL_UTF8=1")
+		cmd.WaitDelay = time.Second
+
+		out, err := cmd.Output()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return out, fmt.Errorf("%w: %v", errWSLExit, err)
+		}
+
+		return out, err
+	})
 }

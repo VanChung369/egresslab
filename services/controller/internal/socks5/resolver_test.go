@@ -262,6 +262,9 @@ func TestIsolatedResolver(t *testing.T) {
 		{name: "underscore", query: "a_b.example.com", noDial: true},
 		{name: "empty label", query: "a..example.com", noDial: true},
 		{name: "too long", query: strings.Repeat("a", 64) + ".example.com", noDial: true},
+		{name: "address with a leading zero", query: "010.0.0.1", noDial: true},
+		{name: "address with a trailing dot", query: "93.184.216.34.", noDial: true},
+		{name: "numeric top-level label", query: "example.123", noDial: true},
 	}
 
 	for _, tt := range tests {

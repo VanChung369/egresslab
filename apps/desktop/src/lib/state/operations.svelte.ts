@@ -12,6 +12,7 @@ import { createRefreshGate } from '$lib/refresh';
 import {
   endpointKinds,
   isActive,
+  runtimeKinds,
   type Operation,
   type OperationRequest
 } from '$lib/types/operations';
@@ -203,7 +204,7 @@ async function settle(op: Operation): Promise<void> {
       const routes = profilesState();
       const runtimes = runtimeState();
       const endpoints = endpointsState();
-      const trust = op.kind === 'trust_runtime';
+      const trust = runtimeKinds.includes(op.kind);
       const proxy = endpointKinds.includes(op.kind);
       const failed = trust ? runtimes.statusError : proxy ? endpoints.error : routes.routesError;
       if (failed || Date.now() > deadline) return;

@@ -78,6 +78,10 @@ export const en = {
   'errors.CONFIG_TOO_LARGE': 'The file is larger than 16 KiB.',
   'errors.CONFIG_UNREADABLE': 'The file could not be read.',
   'errors.PROFILE_NOT_BOUND': 'The profile is not bound to a runtime.',
+  'errors.RUNTIME_IN_USE': 'A profile is still bound to this runtime. Unbind it first.',
+  'errors.RUNTIME_RESERVATION_HELD':
+    'The runtime still holds an egress IP that no bound profile owns. Release it with the lab CLI first (list-reservations, then release-egress or recover-egress).',
+  'errors.RUNTIME_TARGETS_UNAVAILABLE': 'The runtimes on this machine could not be listed.',
   'errors.INVALID_REQUEST': 'The request was refused as invalid.',
   'errors.RUNTIME_UNTRUSTED':
     'The runtime is not trusted, or its helper does not match the trusted one.',
@@ -106,7 +110,8 @@ export const en = {
     'The reservation authority does not match this controller key.',
   'errors.RESERVATION_JOURNAL_CORRUPT': 'The reservation journal could not be read.',
   'errors.EGRESS_IP_COLLISION': 'Another profile already holds this egress IP.',
-  'errors.EGRESS_RESERVATION_HELD': 'The profile already holds an egress IP.',
+  'errors.EGRESS_RESERVATION_HELD':
+    'An egress IP is still held. Disconnect the profile that holds it first.',
   'errors.EGRESS_RESERVATION_LIMIT': 'The reservation limit is reached.',
   'errors.EGRESS_CANDIDATE_EXPIRED': 'The egress check expired before the reservation.',
   'errors.INVALID_EGRESS_CANDIDATE': 'The egress check result was refused.',
@@ -139,10 +144,36 @@ export const en = {
   'runtimes.trust.note':
     'Reads the helper identity on that runtime and trusts its key. It runs as an operation.',
   'runtimes.trust.provider': 'Provider',
+  'runtimes.trust.detected': 'detected on this machine',
+  'runtimes.trust.reading': 'Reading the runtimes on this machine…',
+  'runtimes.trust.listFailed': 'Could not list the runtimes on this machine',
+  'runtimes.trust.listUnavailable': 'The {provider} list could not be read. Type the name instead.',
+  'runtimes.trust.noneFound.lima':
+    'No Lima instance on this machine. Create one with limactl, then refresh.',
+  'runtimes.trust.noneFound.wsl':
+    'No WSL distribution on this machine. Install one with wsl --install, then refresh.',
+  'runtimes.trust.allTrusted': 'Every {provider} target on this machine is already trusted.',
+  'runtimes.trust.unsupported': 'This machine has no runtime the app can trust.',
+  'runtimes.trust.running': 'running',
+  'runtimes.trust.stopped': 'stopped',
+  'runtimes.trust.startFirst':
+    'The instance is stopped. Start it first with limactl start {name}, then refresh.',
   'runtimes.trust.target': 'Target',
   'runtimes.trust.targetHint': 'The WSL distribution or Lima instance name.',
+  'runtimes.trust.targetInvalid':
+    'Letters, digits, ".", "_" and "-" only, starting with a letter or digit; at most 64.',
   'runtimes.trust.submit': 'Trust runtime',
   'runtimes.trust.failed': 'Could not start the trust operation',
+  'runtimes.trusted.actions': 'Actions',
+  'runtimes.untrust.submit': 'Untrust',
+  'runtimes.untrust.inUse': 'Bound profiles: {count}',
+  'runtimes.untrust.title': 'Untrust {runtime}?',
+  'runtimes.untrust.body':
+    'The app stops using this runtime and removes it from the trusted list. Its helper keeps running there, and trusting it again brings it back. Refused while a profile is bound to it or it holds an IP.',
+  'runtimes.untrust.failed': 'Could not start the untrust operation',
+  'runtimes.untrust.lastFailed': 'Untrust of {runtime} failed at {step}',
+  'runtimes.untrust.lastUnfinished':
+    'Untrust of {runtime} stopped at {step} without a known result. Read the trusted list again before acting.',
 
   'profiles.title': 'Routing profiles',
   'profiles.description':
@@ -299,6 +330,7 @@ export const en = {
   'operations.filter.interrupted': 'Interrupted',
   'operations.filter.uncertain': 'Uncertain',
   'operations.kind.trust_runtime': 'Trust runtime',
+  'operations.kind.untrust_runtime': 'Untrust runtime',
   'operations.kind.connect_profile': 'Connect profile',
   'operations.kind.disconnect_profile': 'Disconnect profile',
   'operations.kind.unbind_profile': 'Unbind profile',
@@ -339,7 +371,10 @@ export const en = {
   'operations.step.stop_listener': 'Stop the listener',
   'operations.step.stopped': 'Stopped',
   'operations.step.read_helper': 'Read the helper identity',
-  'operations.step.trust_runtime': 'Trust the runtime'
+  'operations.step.trust_runtime': 'Trust the runtime',
+  'operations.step.check_runtime': 'Check that nothing uses it',
+  'operations.step.untrust_runtime': 'Untrust the runtime',
+  'operations.step.untrusted': 'Untrusted'
 };
 
 export type MessageKey = keyof typeof en;

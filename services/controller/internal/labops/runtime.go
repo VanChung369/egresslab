@@ -1,6 +1,8 @@
 package labops
 
 import (
+	"fmt"
+
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
@@ -84,6 +86,25 @@ func (s *Session) TrustRuntime() (control.TrustedRuntime, error) {
 	trusted, _ := state.RuntimeFor(rt.Provider, rt.Target)
 
 	return trusted, nil
+}
+
+// CodeRuntimeInUse: a profile is still bound to the runtime.
+const CodeRuntimeInUse = "RUNTIME_IN_USE"
+
+func (s *Session) UntrustUnusedRuntime(id string) (*control.RuntimeState, error) {
+	return control.UpdateRuntimeState(s.DataDir, func(state *control.RuntimeState) error {
+		for _, b := range state.Bindings {
+			if b.RuntimeID == id {
+				return labruntime.Errorf(CodeRuntimeInUse, fmt.Sprintf("profile %s is bound to the runtime; unbind it first", b.ProfileID))
+			}
+		}
+
+		if err := state.Untrust(id); err != nil {
+			return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, err.Error())
+		}
+
+		return nil
+	})
 }
 
 func (s *Session) UntrustRuntime(id string) (*control.RuntimeState, error) {

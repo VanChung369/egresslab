@@ -36,7 +36,7 @@ func Start(ctx context.Context, dataDir string, base http.Handler) http.Handler 
 	go observer.run(ctx)
 
 	return newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.Open,
-		credentialsWait: 5 * time.Second}, base)
+		credentialsWait: 5 * time.Second}, machineTargets(), base)
 }
 
 // endpointAccess reads the stored endpoints, the listeners this controller serves and, on its own
@@ -74,7 +74,8 @@ func (a endpointAccess) credentials(endpointID string) credentialsRead {
 	return credentialsRead{credentials: credentials}
 }
 
-func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointAccess, base http.Handler) http.Handler {
+func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointAccess, targets runtimeTargets,
+	base http.Handler) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/endpoint-status", func(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +124,10 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 
 	mux.HandleFunc("GET /api/v1/runtime-status", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, observer.Snapshot())
+	})
+
+	mux.HandleFunc("GET /api/v1/runtime-targets", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, targets.view(r.Context()))
 	})
 
 	mux.HandleFunc("GET /api/v1/routes", func(w http.ResponseWriter, r *http.Request) {

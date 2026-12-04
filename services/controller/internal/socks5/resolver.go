@@ -119,7 +119,14 @@ func validHostname(name string) bool {
 		}
 	}
 
-	for _, label := range strings.Split(name, ".") {
+	labels := strings.Split(name, ".")
+
+	// No top-level domain is all digits, so such a name is an address spelled some other way.
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return false
+	}
+
+	for _, label := range labels {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}

@@ -63,6 +63,8 @@ type fakeOps struct {
 	helperKey    string // when not testKey
 	authority    string // the journal's, when not testAuthority
 
+	untrusted string
+
 	errs map[string][]error // per call, in order; nil once spent
 }
 
@@ -161,6 +163,11 @@ func (f *fakeOps) DeleteLab(string, string) (control.LabInfo, error) {
 
 func (f *fakeOps) UnbindProfile(string) (*control.RuntimeState, error) {
 	return nil, f.call("UnbindProfile")
+}
+
+func (f *fakeOps) UntrustUnusedRuntime(runtimeID string) (*control.RuntimeState, error) {
+	f.untrusted = runtimeID
+	return nil, f.call("UntrustUnusedRuntime")
 }
 
 func (f *fakeOps) count(name string) int {
@@ -1066,5 +1073,103 @@ func TestImportConfigAdmission(t *testing.T) {
 
 	if _, err := f.engine.Admit(untrusted); code(err) != labruntime.CodeOwnershipMismatch {
 		t.Fatalf("another runtime than the binding's: %v", err)
+	}
+}
+
+const spareRuntime = "runtime_00000000000000000000000000000002"
+
+func (f *engineFixture) trustSpare(t *testing.T) {
+	t.Helper()
+
+	if _, err := control.UpdateRuntimeState(f.dataDir, func(s *control.RuntimeState) error {
+		return s.Trust(control.TrustedRuntime{ID: spareRuntime, Provider: "wsl", Target: "Ubuntu-B",
+			PublicKeySHA256: testKey, TrustedAt: time.Unix(1, 0)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUntrustAnUnusedRuntime(t *testing.T) {
+	f := newEngineFixture(t, "")
+	f.trustSpare(t)
+	f.ops.holds = [][]control.EgressReservation{{f.hold("")}}
+	f.engine.newRuntime = func(string, labruntime.Options) (labruntime.RuntimeProvider, error) {
+		return nil, errors.New("the WSL runtime requires Windows")
+	}
+
+	if err := f.engine.Untrust(context.Background(), spareRuntime, f.step); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "ListReservations,UntrustUnusedRuntime"; strings.Join(f.ops.calls, ",") != want || f.ops.untrusted != spareRuntime {
+		t.Fatalf("calls %v of %q", f.ops.calls, f.ops.untrusted)
+	}
+
+	if want := []string{"check_runtime", "untrust_runtime!"}; !slices.Equal(f.steps, want) {
+		t.Fatalf("steps %v", f.steps)
+	}
+}
+
+func TestUntrustRefusals(t *testing.T) {
+	cases := map[string]struct {
+		runtime string
+		prepare func(f *engineFixture)
+		code    string
+	}{
+		"bound runtime":   {testRuntime, func(*engineFixture) {}, labops.CodeRuntimeInUse},
+		"unknown runtime": {"runtime_00000000000000000000000000000009", func(*engineFixture) {}, labruntime.CodeRuntimeUntrusted},
+		"a hold of it": {spareRuntime, func(f *engineFixture) {
+			hold := f.hold("")
+			hold.Owner.RuntimeID = spareRuntime
+			f.ops.holds = [][]control.EgressReservation{{hold}}
+		}, CodeRuntimeHoldsAddress},
+		"journal unreadable": {spareRuntime, func(f *engineFixture) {
+			f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationUnavailable, "x")}
+		}, labops.CodeReservationUnavailable},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newEngineFixture(t, "")
+			f.trustSpare(t)
+			tc.prepare(f)
+
+			if err := f.engine.Untrust(context.Background(), tc.runtime, f.step); code(err) != tc.code {
+				t.Fatalf("%v, want %s", err, tc.code)
+			}
+
+			if f.ops.count("UntrustUnusedRuntime") != 0 || slices.Contains(f.steps, "untrust_runtime!") {
+				t.Fatalf("untrusted: %v %v", f.ops.calls, f.steps)
+			}
+		})
+	}
+}
+
+func TestUntrustRefusedAtTheWriteFails(t *testing.T) {
+	f := newEngineFixture(t, "")
+	f.trustSpare(t)
+	f.ops.errs["UntrustUnusedRuntime"] = []error{labruntime.Errorf(labops.CodeRuntimeInUse, "x")}
+
+	err := f.engine.Untrust(context.Background(), spareRuntime, f.step)
+	if status, c := classify(err, true); status != OpFailed || c != labops.CodeRuntimeInUse {
+		t.Fatalf("%v: %s %s", err, status, c)
+	}
+}
+
+func TestUntrustAdmission(t *testing.T) {
+	f := newEngineFixture(t, "")
+	f.trustSpare(t)
+
+	if id, err := f.engine.Admit(OperationRequest{Kind: OpUntrust, RuntimeID: spareRuntime}); err != nil || id != spareRuntime {
+		t.Fatalf("admit: %q %v", id, err)
+	}
+
+	for runtime, want := range map[string]string{
+		testRuntime: labops.CodeRuntimeInUse,
+		"runtime_00000000000000000000000000000009": labruntime.CodeRuntimeUntrusted,
+	} {
+		if _, err := f.engine.Admit(OperationRequest{Kind: OpUntrust, RuntimeID: runtime}); code(err) != want {
+			t.Errorf("%s: %v, want %s", runtime, err, want)
+		}
 	}
 }

@@ -80,6 +80,10 @@ export const vi: Record<MessageKey, string> = {
   'errors.CONFIG_TOO_LARGE': 'File lớn hơn 16 KiB.',
   'errors.CONFIG_UNREADABLE': 'Không đọc được file.',
   'errors.PROFILE_NOT_BOUND': 'Profile chưa gắn với runtime nào.',
+  'errors.RUNTIME_IN_USE': 'Vẫn còn profile gắn với runtime này. Hãy gỡ nó trước.',
+  'errors.RUNTIME_RESERVATION_HELD':
+    'Runtime vẫn giữ một IP egress không thuộc profile nào đang gắn. Hãy giải phóng nó bằng lab CLI trước (list-reservations, rồi release-egress hoặc recover-egress).',
+  'errors.RUNTIME_TARGETS_UNAVAILABLE': 'Không liệt kê được các runtime trên máy này.',
   'errors.INVALID_REQUEST': 'Yêu cầu bị từ chối vì không hợp lệ.',
   'errors.RUNTIME_UNTRUSTED':
     'Runtime chưa được tin cậy, hoặc helper không khớp với helper đã tin cậy.',
@@ -108,7 +112,8 @@ export const vi: Record<MessageKey, string> = {
     'Authority giữ IP không khớp với khóa của controller này.',
   'errors.RESERVATION_JOURNAL_CORRUPT': 'Không đọc được nhật ký giữ IP.',
   'errors.EGRESS_IP_COLLISION': 'Một profile khác đang giữ IP egress này.',
-  'errors.EGRESS_RESERVATION_HELD': 'Profile này đã giữ một IP egress.',
+  'errors.EGRESS_RESERVATION_HELD':
+    'Vẫn còn một IP egress đang được giữ. Hãy ngắt kết nối profile đang giữ nó trước.',
   'errors.EGRESS_RESERVATION_LIMIT': 'Đã đạt giới hạn số IP được giữ.',
   'errors.EGRESS_CANDIDATE_EXPIRED': 'Kết quả kiểm tra egress đã hết hạn trước khi giữ IP.',
   'errors.INVALID_EGRESS_CANDIDATE': 'Kết quả kiểm tra egress bị từ chối.',
@@ -141,10 +146,36 @@ export const vi: Record<MessageKey, string> = {
   'runtimes.trust.note':
     'Đọc định danh helper trên runtime đó và tin cậy khóa của nó. Việc này chạy như một thao tác.',
   'runtimes.trust.provider': 'Nền tảng',
+  'runtimes.trust.detected': 'phát hiện trên máy này',
+  'runtimes.trust.reading': 'Đang đọc các runtime trên máy này…',
+  'runtimes.trust.listFailed': 'Không liệt kê được các runtime trên máy này',
+  'runtimes.trust.listUnavailable': 'Không đọc được danh sách {provider}. Hãy nhập tên.',
+  'runtimes.trust.noneFound.lima':
+    'Máy này chưa có instance Lima nào. Hãy tạo một instance bằng limactl rồi làm mới.',
+  'runtimes.trust.noneFound.wsl':
+    'Máy này chưa có bản phân phối WSL nào. Hãy cài một bản bằng wsl --install rồi làm mới.',
+  'runtimes.trust.allTrusted': 'Mọi đích {provider} trên máy này đều đã được tin cậy.',
+  'runtimes.trust.unsupported': 'Máy này không có runtime nào ứng dụng có thể tin cậy.',
+  'runtimes.trust.running': 'đang chạy',
+  'runtimes.trust.stopped': 'đã dừng',
+  'runtimes.trust.startFirst':
+    'Instance đang dừng. Hãy khởi động bằng limactl start {name} rồi làm mới.',
   'runtimes.trust.target': 'Đích',
   'runtimes.trust.targetHint': 'Tên bản phân phối WSL hoặc instance Lima.',
+  'runtimes.trust.targetInvalid':
+    'Chỉ dùng chữ, số, ".", "_" và "-", bắt đầu bằng chữ hoặc số; tối đa 64 ký tự.',
   'runtimes.trust.submit': 'Tin cậy runtime',
   'runtimes.trust.failed': 'Không bắt đầu được thao tác tin cậy',
+  'runtimes.trusted.actions': 'Thao tác',
+  'runtimes.untrust.submit': 'Bỏ tin cậy',
+  'runtimes.untrust.inUse': 'Profile đang gắn: {count}',
+  'runtimes.untrust.title': 'Bỏ tin cậy {runtime}?',
+  'runtimes.untrust.body':
+    'App thôi dùng runtime này và gỡ nó khỏi danh sách tin cậy. Helper của nó vẫn chạy ở đó; tin cậy lại thì nó trở lại. Bị từ chối khi còn profile gắn với nó hoặc nó còn giữ IP.',
+  'runtimes.untrust.failed': 'Không bắt đầu được thao tác bỏ tin cậy',
+  'runtimes.untrust.lastFailed': 'Bỏ tin cậy {runtime} thất bại ở bước {step}',
+  'runtimes.untrust.lastUnfinished':
+    'Bỏ tin cậy {runtime} dừng ở bước {step} mà không rõ kết quả. Hãy đọc lại danh sách tin cậy trước khi thao tác lại.',
 
   'profiles.title': 'Routing profile',
   'profiles.description':
@@ -301,6 +332,7 @@ export const vi: Record<MessageKey, string> = {
   'operations.filter.interrupted': 'Bị gián đoạn',
   'operations.filter.uncertain': 'Không rõ kết quả',
   'operations.kind.trust_runtime': 'Tin cậy runtime',
+  'operations.kind.untrust_runtime': 'Bỏ tin cậy runtime',
   'operations.kind.connect_profile': 'Kết nối profile',
   'operations.kind.disconnect_profile': 'Ngắt kết nối profile',
   'operations.kind.unbind_profile': 'Gỡ profile khỏi runtime',
@@ -341,5 +373,8 @@ export const vi: Record<MessageKey, string> = {
   'operations.step.stop_listener': 'Dừng listener',
   'operations.step.stopped': 'Đã dừng',
   'operations.step.read_helper': 'Đọc định danh helper',
-  'operations.step.trust_runtime': 'Tin cậy runtime'
+  'operations.step.trust_runtime': 'Tin cậy runtime',
+  'operations.step.check_runtime': 'Kiểm tra không còn gì dùng nó',
+  'operations.step.untrust_runtime': 'Bỏ tin cậy runtime',
+  'operations.step.untrusted': 'Đã bỏ tin cậy'
 };

@@ -2286,7 +2286,74 @@ On `8be6dcc` with the endpoint manager, uncommitted. macOS and the `egresslab` L
   6. **Import config** stayed enabled beside a served endpoint (admission refused it only after the file was read). It is now disabled, like Disconnect and Unbind.
   - Mutations: removing each new `validate` check, each of the three digest checks and the IPC line clear failed a test.
   - Checks again: in the VM `go test -race` for the same five packages; on macOS `go test ./...` and `go vet` (macOS, Linux, Windows) for both modules, `go test -race` for `control`, `desktop` and `labops`, `gofmt`; the sidecar rebuilt, then 15 Rust tests and `cargo clippy -D warnings`; Prettier, `yarn run check` and `yarn build`. The screen change was not checked in the browser again.
-- **Not run:** the native picker, the Tauri window, a real runtime and a real config. Both Limas run helper `799aad78` (interface 1), so an import there answers `HELPER_INCOMPATIBLE` until the runtime is reinstalled with this build; the reinstall (both Limas and WSL) needs the user's go-ahead.
+- **Installed in Lima `egresslab`** (13:12, at the user's request: "xoa 1 key di de toi import thu xem dc ko", then "Cài lại egresslab"):
+  - Before: no hold in the Mac's journal, and no lab or lab namespace in the instance. Profile C (`profile_8ac0406712275d35`) and D (`profile_25e63e05bc074f5d`) each had a stage there; `egresslab-b` had none.
+  - The helper of run `app-6283cdc-fix-20261204` was stopped and the lock released; `vault-revoke profile_25e63e05bc074f5d` removed D's stage (the user has its `.conf`, to import it from the app).
+  - The runtime was built from this tree into `build/runtime/wgimport-20261204` (helper `f2906eee`, helperctl `d217fe0f`) and installed with `wsl-root.sh install`; the `799aad78` set is kept in `/root/egresslab-bin-backup-799aad78`.
+  - A helper runs under the runner lock `app-wgimport-20261204`, with 2 tunnel slots, logging to `/root/egresslab-app-wgimport-20261204.log` (script copy in `/tmp/tmp.augiQ0Milf`). `helper-interface` reads 2; `stage-info` reads C's old stage and `STAGE_NOT_FOUND` for D.
+  - `egresslab-b` was not reinstalled: still `799aad78` (interface 1) under `app-6283cdc-fix-20261204`. At the user's request ("go cai ko dung di") it was then untrusted with `egresslab-controller-lab -approve untrust-runtime` (no binding, hold or lab on it); its helper still runs in the VM.
+- **The user's run** (the Mac app started at 13:11 from this tree, on the real data directory and Lima `egresslab`; read back from `desktop-operations.json`):
+  - 13:14: Connect of profile D failed at `read_stage` with `STAGE_NOT_FOUND`, as expected after the revoke.
+  - 13:20:55: `import_wireguard` of D succeeded at `stage_config`; 13:21:01: Connect of D reached `route_ready`; 13:21:21: Disconnect succeeded.
+  - 13:20:30: a trust of `lima` `egresslab1`, an instance that does not exist, failed at `read_helper` with `RUNTIME_UNAVAILABLE`.
+- WSL still needs reinstalling with this build, which the user does.
+
+### Untrust in the desktop app (2026-12-04)
+
+On `5891418`, uncommitted. macOS only; nothing ran on a runtime, and the app the user had open was left running.
+
+- **Request.** "go cai ko dung di, va cai nay chua co xoa va tao tren giao dien dung k", then "va lam di". `egresslab-b` was first untrusted from the CLI (see the import entry); trusting already had a form, untrusting had none.
+- **Controller:** `untrust_runtime` (runtime ID only). Admission and the `check_runtime` step refuse an untrusted runtime and a bound one (`RUNTIME_IN_USE`); `check_runtime` also refuses while the journal holds anything the runtime owns. The mutating `untrust_runtime` step calls `labops.UntrustUnusedRuntime`, which checks the bindings again under the runtime state's lock. No call reaches the runtime. The CLI's `untrust-runtime` is unchanged and still drops the bindings.
+- **Frontend:** an Actions column with **Untrust** on each runtime no profile is bound to (a bound one shows its count), a confirmation dialog, a banner for a refused request and for the last untrust that failed or did not finish, and the settle waits for a fresh runtime status as after a trust. `EGRESS_RESERVATION_HELD` now reads "An egress IP is still held. Disconnect the profile that holds it first." in both languages.
+- **Tests:** `TestUntrustUnusedRuntime` (labops), `TestUntrustAnUnusedRuntime`, `TestUntrustRefusals`, `TestUntrustRefusedAtTheWriteFails`, `TestUntrustAdmission`, `TestUntrustRunsTheEngine`, and the request shapes.
+  - 11 mutations; each failed a test after one was added: removing `RUNTIME_IN_USE` from the definite codes survived until `TestUntrustRefusedAtTheWriteFails`.
+- **Checks:** `gofmt`, `go vet` (macOS, Linux, Windows), `go test ./...` for the controller, `go test -race` for `desktop`, `labops` and `control`; Prettier, `yarn run check` (0 errors, 315 keys), `yarn build`, and the sidecar rebuilt. `cargo test` was not run: no Rust changed, and its build would have replaced the sidecar under the app the user had open.
+- **In the browser** (Vite on 5199, an IPC stub with one bound and one free runtime): the bound one showed "Bound profiles: 1"; Untrust on the free one asked first, sent `{"kind": "untrust_runtime", "runtime_id": …}` only, and the row went once it succeeded. A failed untrust showed "Untrust of lima · egresslab-b failed at Check that nothing uses it" with the hold message; a `409 RUNTIME_IN_USE` showed its banner. The page read correctly in Vietnamese, with no console error.
+- **Not run:** an untrust from the real app (the user's app predates it and must be started again), and the Tauri window.
+- **agy review** (read-only, `--mode plan`): six findings, five confirmed in the code and fixed:
+  - `Untrust` built a runtime provider it never used, so a WSL runtime on a Mac (or a `native` one off Linux) failed `RUNTIME_UNAVAILABLE` and could not be removed. It now passes no provider; `TestUntrustAnUnusedRuntime` makes `newRuntime` fail.
+  - A hold found by untrust can only be one no bound profile owns, which the app cannot release, so "Disconnect the profile" was a dead end. Untrust now refuses with its own `RUNTIME_RESERVATION_HELD`, whose text names the lab CLI's `list-reservations`, `release-egress` and `recover-egress`.
+  - The refusal banner hid the warning of an unfinished untrust; they are now shown separately.
+  - A step `untrusted` after the mutating step meant a failed record write after the untrust turned it `failed`. The mutating step is now the last, as for a trust.
+  - Tests: the fake records the runtime it untrusts, the manager test uses an ID the fake does not invent, and the request shapes refuse a stage or a target alone.
+  - Logged, not fixed: a narrow race with a concurrent lab CLI `reserve-egress` (see `docs/NEXT_MILESTONES.md`).
+
+### Review list of 2026-12-04
+
+On `5891418`, uncommitted, with the untrust and trust form changes. macOS only; nothing ran in a runtime. A list pasted by the user; each item was checked in the code first.
+
+- **`TestServeReclaimsStalledHandshake` as root** (`network-agent/internal/helperipc`): confirmed. `Serve` refuses UID 0 and every other `serveTest` caller but `TestPeerRejection` (which never allows the caller's UID) calls `requireUnprivileged`; it now does too. A WSL distribution made with `wsl --import` runs as root by default. Not run as root here; `go vet` for Linux passed.
+- **SOCKS5 address sent as a name** (`ATYP=3`, `socks5/server.go`): confirmed. `93.184.216.34` passed `validHostname` and went to DoH, which has no answer for it, so the client got a failure; HTTP CONNECT parses the address first. A name that parses as an address is now dialed as one, after the port checks and through the same dial policy as `ATYP=1`; an IPv6 one, `::ffff:` form included, gets "address type not supported" as `ATYP=4` does. `TestConnectByIPv4Literal` and four rows of `TestDomainRefusals`; both failed with the fix disabled. Also written into "Isolated DNS for domain names" in `docs/PRIVILEGED-HELPER.md`, `docs/ARCHITECTURE.md` and the `ServeConnWithResolver` comment.
+- **README quickstart, step 7 (now 4)**: half confirmed. The desktop app at `5891418` does create endpoints (the Proxy endpoints page, `POST /endpoints`), but `scripts/build-release.sh` ships no desktop app. The step now gives the two HTTP calls, which were run as written against a controller on a scratch data directory (a `201` profile, then a `201` draft endpoint).
+- **CI**: confirmed and added. The 182 soak tests (`python3 -I -m unittest discover`, Python 3.12 as on Ubuntu 24.04; all pass here on 3.14 and on the system 3.9, stdlib only), the controlled-origin `gofmt`, `go vet` and `go test` (built from its files, as it has no module), `yarn build` in the desktop job, and the Rust supervisor job on `windows-latest` as well as macOS. The workflow files parse; the Windows job was not run.
+- **`release.yml`**: its default was `v0.3.0-alpha.4`; the version now has no default, so a run always names the one it builds.
+- **Keychain**: confirmed on a scratch keychain (created in the scratchpad, an item added with `security add-generic-password`, then deleted; the search list was unchanged): the item's `decrypt` access trusts only `/usr/bin/security`, with `don't-require-password`, and another process read it back with `find-generic-password -w` at once, with no dialog. Written into "Controller and runtimes" in `docs/PRIVILEGED-HELPER.md`. The real key was not read.
+- **Checks:** `gofmt`, `go vet` and `go test` for the changed packages (the full suites with the rest of this batch), and `git diff --check`.
+- **agy review:** three findings, all confirmed and fixed:
+  - on `windows-latest` the Rust job's steps ran in PowerShell, which splits `rustfmt,clippy` into two arguments and checks only a script's last exit code, so the failed install passed; the job now runs its steps in bash;
+  - the quickstart staged the WireGuard config for `PROFILE_ID` (step 4) before the profile existed (step 7), and the API picks the ID; profile and endpoint are now step 4, before the config;
+  - `010.0.0.1` and `93.184.216.34.` are not addresses to `netip.ParseAddr` and still went to DoH (for HTTP CONNECT too), since `validHostname` took an all-digit top-level label. No top-level domain is all digits, so such a name is now refused before any query (three rows of `TestIsolatedResolver`, which fail without the rule).
+
+### Trust form: detected runtime and its targets (2026-12-04)
+
+On `5891418`, uncommitted, with the untrust above. macOS only; only `limactl list` ran, against the Mac's two Lima instances, and no runtime was trusted.
+
+- **Request.** After "INVALID_REQUEST · HTTP 400" on a trust: "tu nhan dien xem he thong dang dung wls hay lima ma mac dinh chon cho no. thu 2 Trust a runtime lam sao m nguoi dung co the biet dang co cai j tren may ma Trust a runtime".
+- **Cause of the 400.** The form defaulted to `wsl` on the Mac; `labruntime.New("wsl")` fails off Windows, so admission refused the request as invalid. A name outside the controller's rule did the same.
+- **Controller:** `labruntime.ListTargets` (`limactl list --format '{{.Name}} {{.Status}}'`; `wsl.exe --list --quiet` and `--list --running --quiet`, UTF-8 or UTF-16LE with or without a BOM) and `GET /api/v1/runtime-targets` in the desktop controller, bounded to 5 s, added to the IPC allowlist.
+- **Frontend:** the trust form shows the detected provider and a choice of its targets not yet trusted, running or stopped. A stopped Lima instance shows `limactl start NAME` and cannot be trusted. A typed name only when the list cannot be read. Nothing installed, everything trusted and an unsupported platform each say so.
+- **Tests:** `TestParseLimaList`, `TestParseWSLNames`, `TestWSLTargets`, `TestListTargetsOfOtherKinds`, `TestRuntimeTargetsRoute`, `TestRuntimeTargetsView` (with a list that outlives its wait), `TestDesktopRoutesAllowed`. 11 mutations, each failed a test; the one dropping the 5 s bound hung the test until Go's 10 min timeout, so that case now gives up after 1 s and fails.
+- **Real IPC** (the controller built to the scratchpad, a scratch data directory): `GET /runtime-targets` answered `lima` with `egresslab` and `egresslab-b`, both running; `POST` was denied; with `limactl` off the `PATH` it answered `RUNTIME_TARGETS_UNAVAILABLE` with no items.
+- **Checks:** `gofmt`, `go vet` (macOS, Linux, Windows), `go test ./...`, `go test -race` for `desktop`, `labops`, `control` and `labruntime`; Prettier, `yarn run check` (0 errors, 328 keys), `yarn build`, the sidecar rebuilt. No `cargo test`: no Rust changed.
+- **In the browser** (Vite on 5199, an IPC stub with `egresslab` trusted): the form read "lima, detected on this machine" with `egresslab-b · running` and `lab-stopped · stopped`; choosing the stopped one showed the start command and disabled Trust; Trust sent `{"kind": "trust_runtime", "provider": "lima", "target": "egresslab-b"}`, after which only the stopped one remained. A WSL reply, a failed list (typed name, with the rule enforced), no targets, every target trusted, `native`, and a failed request each showed their own state, in Vietnamese, with no console error.
+- **Not run:** `wsl.exe` (no Windows here), and the real app, which must be started again.
+- **Then:** the list read is bounded hard, as the credentials read is: the reply goes out at 5 s even if the list ignores its context, and `limactl` and `wsl.exe` get a 1 s `WaitDelay`; the test's list now ignores the context and the view must answer within 0.5 s. A WSL runtime trusted as `ubuntu` no longer offers a listed `Ubuntu`, which the controller would refuse as already trusted. The stopped-instance hint ends with "then refresh", since the list is not polled. `operations.step.untrusted` is kept for untrusts the earlier build recorded.
+- **agy review** of the trust form: five findings, all confirmed. Two were already fixed above (the hard bound with `WaitDelay`; a test list that ignores its context). The rest:
+  - any non-zero exit of `wsl.exe --list --quiet` read as "no distributions", hiding a WSL that is not set up and parsing its message; now that is a failure, and the form takes a typed name. Only the running list's non-zero exit means none running (`wslList`, `TestWSLList`, six cases);
+  - each Refresh started another read, each up to 5 s on the controller's one request at a time; reads are now never two at once, and the first waits for the page's first reads;
+  - names now match in any case for Lima too, since the Mac's disk ignores case;
+  - `TestRuntimeTargetsRoute` now waits for its manager.
+- In the browser again: the WSL case, the hint, and an untrust refusal shown together with the last failed untrust (`RUNTIME_RESERVATION_HELD` and its new text).
 
 ### Review of `ab5f0cb`: one route read, one owner, unbind (2026-12-04)
 

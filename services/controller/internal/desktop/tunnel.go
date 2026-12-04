@@ -91,6 +91,7 @@ type labOps interface {
 	ReleaseEgress(reservationID string) (labops.ReleaseResult, error)
 	DeleteLab(profileID, namespace string) (control.LabInfo, error)
 	UnbindProfile(profileID string) (*control.RuntimeState, error)
+	UntrustUnusedRuntime(runtimeID string) (*control.RuntimeState, error)
 }
 
 type sessionOps struct{ *labops.Session }
@@ -149,6 +150,18 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 		}
 
 		return "", nil
+
+	case OpUntrust:
+		state, err := control.LoadRuntimeState(e.dataDir)
+		if err != nil {
+			return "", err
+		}
+
+		if err := unusedRuntime(state, r.RuntimeID); err != nil {
+			return "", err
+		}
+
+		return r.RuntimeID, nil
 
 	case OpConnect:
 		if _, err := labops.LoadProfile(e.dataDir, r.ProfileID); err != nil {
@@ -251,6 +264,64 @@ func (e *labEngine) TrustRuntime(ctx context.Context, kind, target string, step 
 	})
 
 	return rt.ID, err
+}
+
+func unusedRuntime(state *control.RuntimeState, runtimeID string) error {
+	if _, ok := trustedRuntime(state, runtimeID); !ok {
+		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
+	}
+
+	for _, b := range state.Bindings {
+		if b.RuntimeID == runtimeID {
+			return labruntime.Errorf(labops.CodeRuntimeInUse, fmt.Sprintf("profile %s is bound to the runtime; unbind it first", b.ProfileID))
+		}
+	}
+
+	return nil
+}
+
+// Untrust removes a runtime's trust while nothing uses it: no profile bound to it and no hold of it
+// in the journal. It never calls the runtime, so one that is gone can be removed too.
+func (e *labEngine) Untrust(ctx context.Context, runtimeID string, step Step) error {
+	if err := step("check_runtime", false); err != nil {
+		return err
+	}
+
+	state, err := control.LoadRuntimeState(e.dataDir)
+	if err != nil {
+		return err
+	}
+
+	if err := unusedRuntime(state, runtimeID); err != nil {
+		return err
+	}
+
+	// Only local files change, so a runtime this machine cannot start is untrusted too.
+	if err := e.within(ctx, nil, e.readTimeout, func(s labOps) error {
+		holds, err := s.ListReservations()
+		if err != nil {
+			return err
+		}
+
+		for _, hold := range holds.Reservations {
+			if hold.Owner.RuntimeID == runtimeID {
+				return labruntime.Errorf(CodeRuntimeHoldsAddress, "an address no bound profile owns is held on the runtime")
+			}
+		}
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := step("untrust_runtime", true); err != nil {
+		return err
+	}
+
+	return e.within(ctx, nil, e.stepTimeout, func(s labOps) error {
+		_, err := s.UntrustUnusedRuntime(runtimeID)
+		return err
+	})
 }
 
 // ImportConfig stages a WireGuard config as the profile's in the runtime's vault, only while the

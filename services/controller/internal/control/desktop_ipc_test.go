@@ -202,6 +202,8 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/snapshot"},
 		{"POST", "/runtime-status"},
 		{"POST", "/routes"},
+		{"POST", "/runtime-targets"},
+		{"GET", "/runtime-targets?x=1"},
 		{"GET", "/routes?profile_id=x"},
 		{"GET", "/routes/x"},
 		{"GET", "/managed-tunnels"},
@@ -434,7 +436,7 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 
 	for _, route := range [][2]string{
 		{"GET", "/operations"}, {"POST", "/operations"}, {"GET", "/operations/op_00000000000000000000000000000000"},
-		{"GET", "/runtime-status"}, {"GET", "/routes"}, {"GET", "/endpoint-status"},
+		{"GET", "/runtime-status"}, {"GET", "/runtime-targets"}, {"GET", "/routes"}, {"GET", "/endpoint-status"},
 		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"PATCH", "/profiles/" + profile.ID},
 	} {
@@ -450,8 +452,9 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 	}
 }
 
-func TestDesktopEndpointReadsAllowed(t *testing.T) {
+func TestDesktopRoutesAllowed(t *testing.T) {
 	for _, route := range [][2]string{
+		{"GET", "/runtime-targets"},
 		{"GET", "/endpoint-status"},
 		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"DELETE", "/endpoints/proxy_0123456789abcdef"},

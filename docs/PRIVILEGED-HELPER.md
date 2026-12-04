@@ -666,6 +666,13 @@ right before each signature.
   `dev.egresslab.controller-signing`, one account per data directory), written through
   `security -i` on stdin, never in argv. It protects the key against other macOS accounts, not
   against programs running as the same user. Only an unlocked Keychain has been tested.
+  - The item is created by `/usr/bin/security`, so its access list trusts that tool and no
+    other, with no password asked: any process of the same user can run
+    `security find-generic-password -s dev.egresslab.controller-signing -w` and read the key with
+    no dialog. While the Keychain is unlocked this protects the key like a mode 0600 file; the
+    difference is that it is encrypted at rest. Checked on 2026-12-04 on a scratch keychain with
+    an item added the same way (`dump-keychain -a`: `decrypt` lists only `/usr/bin/security`,
+    `don't-require-password`), not on the real key.
 - **Lima:** `limactl shell` forwards stdin, which `create-lab` and `connect-tunnel` need
   (verified with Lima 2.3.0). The command line reaches the guest through ssh, so the transport
   passes only plain tokens.
@@ -2683,7 +2690,9 @@ behaviour are in `docs/DEV-LINUX-VM.md`.
 ### Isolated DNS for domain names (Step 35)
 
 `serve-socks` and `serve-endpoint` accept domain names (SOCKS5 address type 3). Nothing asks the
-host's resolver.
+host's resolver. A name that is an IPv4 address in dotted form is not resolved: it is dialed as
+that address, as HTTP CONNECT does and as address type 1 is (since 2026-12-04; before, it went to
+DoH and failed). An IPv6 address sent as a name is refused as address type 4 is.
 
 - **Transport.** Each name is resolved by DNS over HTTPS through the same signed proxy stream
   transport as a CONNECT: one `OpenProxyStreamV1` to `8.8.8.8:443` per query, with the same trust,
@@ -2695,7 +2704,8 @@ host's resolver.
   fetch certificates over the host's own network. Any other CA fails closed.
 - **What is refused.**
   - Names: local and special names (`.local`, `.localhost`, `.internal`, `.home.arpa`, `.onion`,
-    `.invalid`, `.test`), and labels outside `a-z0-9-`.
+    `.invalid`, `.test`), labels outside `a-z0-9-`, and an all-digit last label, such as an
+    address with a leading zero or a trailing dot (since 2026-12-04).
   - Responses: a redirect, any status other than 200, a body over 64 KiB, a DNS status other than
     0, a truncated answer, or a question that does not match.
   - Aliases: more than eight CNAMEs, a loop, or a name that has an alias and also has a second

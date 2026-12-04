@@ -190,6 +190,7 @@ From the user's pasted plan (sections 2 to 11). The desktop controller can trust
   - Orchestration stays out of `control`, which `labruntime` imports.
 - **`internal/desktop`** is wired only in the `-desktop` controller (`desktop.Start`). The HTTP API serves none of its routes.
   - `GET /runtime-status`: the runtime observer's last snapshot.
+  - `GET /runtime-targets` (2026-12-04): `{provider, items: [{name, running}], error_code}` for the trust form. The provider is `labruntime.DefaultKind` (WSL on Windows, Lima on macOS, native on Linux); the items are `wsl.exe --list --quiet` and `--list --running --quiet` (with `WSL_UTF8=1`, read as UTF-16LE when it is ignored), or `limactl list --format '{{.Name}} {{.Status}}'`. Names a runtime would refuse are left out. A full WSL list that exits non-zero is a failure, since `wsl.exe` does so too when WSL is not set up; the running list exits non-zero when nothing runs, so that reads as none running. A list that fails or outlives 5 s answers `RUNTIME_TARGETS_UNAVAILABLE` with no items: the reply does not wait for a list that ignores its context, and each command is killed at the deadline, with 1 s (`WaitDelay`) for its pipes to close. It runs on each read, so the app reads it once the page's first reads are in and on Refresh, never in the poll and never two at once.
   - `GET /routes`: one reconcile as `{observed_at, tunnels, reservations, leases, error_code}`, so the three lists never come from different reads:
     - `tunnels`: one item per bound or held profile: runtime, namespace, lab state, tunnel generation, route state (`ready`, `disconnected`, `attention`, `unknown`) and an error code;
     - `reservations`: every hold in the journal: ID, owner (profile, runtime, namespace, generation), the reserved IPv4 and when it was reserved;
@@ -215,6 +216,7 @@ From the user's pasted plan (sections 2 to 11). The desktop controller can trust
 - **Operations** (`operations.go`, `operation_store.go`). The `Operation` type and its kinds and statuses are the plan's contract.
   - **Request.** The desktop sends only a kind and IDs:
     - `trust_runtime`: provider and target;
+    - `untrust_runtime`: runtime (2026-12-04, see below);
     - `connect_profile`: profile, runtime and optionally the stage it confirmed;
     - `disconnect_profile`: profile;
     - `unbind_profile`: profile;
@@ -225,6 +227,7 @@ From the user's pasted plan (sections 2 to 11). The desktop controller can trust
   - **Admission** reads local files only:
     - the profile must exist and the runtime must be trusted;
     - a disconnect or an unbind needs a binding;
+    - an untrust needs the runtime trusted and no profile bound to it (`RUNTIME_IN_USE`);
     - a trust target must be a name `labruntime` accepts, which refuses one that starts with `-`, and the provider's target must be exactly the one asked for.
   - **Recording.** The intent is written durably before the `202`. Without the record there is no `202` (`503 OPERATION_STORE_UNAVAILABLE`).
     - The history is `desktop-operations.json` in the data directory: the last 100 operations, written atomically through `control.ReplaceStateFile` (on Windows a reader never blocks the replace).
@@ -232,6 +235,12 @@ From the user's pasted plan (sections 2 to 11). The desktop controller can trust
     - An endpoint's operations are kept in memory only: what they change ends with the controller, and a controller built before them decodes the file strictly and would refuse a history with an `endpoint_id` in it. They are trimmed to the last 100 on their own count, so they never push a written operation out.
     - An unreadable history refuses new operations and is reconciled once.
   - **One at a time.** A second request while one is queued or running gets `409 OPERATION_ACTIVE`. Handlers never wait for the engine.
+  - **Untrust** (`labEngine.Untrust`, 2026-12-04, asked for by the user after untrusting `egresslab-b` from the CLI). It never calls the runtime, so a runtime that is gone can be removed too.
+    - `check_runtime`: the runtime is trusted, no profile is bound to it, and the journal holds nothing it owns (`RUNTIME_RESERVATION_HELD`: with no profile bound, only the lab CLI's `release-egress` or `recover-egress` can release it).
+    - `untrust_runtime` (mutating): `labops.UntrustUnusedRuntime` checks the bindings again under the runtime state's lock and removes the record. It is the last step, as for a trust, so a record write that fails after it cannot turn the untrust into a failure. The CLI's `untrust-runtime` keeps its old behaviour and drops the bindings with the runtime.
+    - No runtime provider is built, so a WSL runtime on a Mac, or one whose instance is gone, is removed too.
+    - The runtime's helper is left running, and the runtime returns by trusting it again.
+    - The Runtimes page offers **Untrust** on each runtime no profile is bound to, after a confirmation; a bound one shows how many profiles are bound instead. The last untrust that failed or did not finish shows above the list.
   - **Steps.** Each step is written to disk before it runs. A step that cannot be written stops the operation before that step, as `failed` with `OPERATION_STORE_UNAVAILABLE`.
   - **Outcome.**
     - On a mutating step, only a definite coded refusal is `failed`.
@@ -263,7 +272,7 @@ From the user's pasted plan (sections 2 to 11). The desktop controller can trust
   1. **Checks** (`check_route`). The profile's recovery lock and the listener checks, as for a disconnect. Then, from the binding's trusted runtime: its helper (`CurrentRuntime`, `RequireSigningRuntime`), and no hold for the profile in the journal, otherwise `RESERVATION_HELD`. A hold names the runtime that must release it, so it is never left without one.
   2. **`UnbindProfile`** (`unbind`, mutating), as the CLI's `unbind-profile`: under the binding lock, the runtime must still be the binding's (`OWNERSHIP_MISMATCH`) and its helper must list no lab for the profile (`LAB_EXISTS`).
 - **App screens** (`apps/desktop/src`, sections 7 to 9 of the plan). Five pages in the sidebar:
-  - **Runtimes** (`/`): each trusted runtime with its connectivity and helper epoch from `/runtime-status`, its ID and helper key, and a form that trusts a runtime (provider and target) as an operation. The profile bindings follow.
+  - **Runtimes** (`/`): each trusted runtime with its connectivity and helper epoch from `/runtime-status`, its ID and helper key, and a form that trusts a runtime as an operation. The form shows the provider `/runtime-targets` detected and offers its targets that are not trusted yet (a name matches in any case, as `wsl.exe` and the Mac's disk do), each running or stopped; a stopped Lima instance is refused until it is started (`limactl start`), since its helper cannot answer, while WSL starts a distribution itself. Only when the list cannot be read does the form take a typed name, checked against the controller's rule. A machine with nothing installed, or with every target trusted, says so and offers no trust. The profile bindings follow.
   - **Routing profiles** (`/profiles`): create and rename, and for each profile its runtime, route state, reserved IP, lease and monitor, the stage of its last connect and its last operation. Connect picks a trusted runtime; disconnect asks first. An `uncertain` or `interrupted` last operation shows a warning, and the app never retries it. Connect is offered again only while the reconcile reads the route `disconnected`, with no lab and no hold; the connect still refuses a hold it finds before any change, and the helper refuses a second lab for the profile (`LAB_EXISTS`). A bound profile connects only through its binding's runtime, which must still be trusted; otherwise the card says so and offers no runtime choice. A bound profile that reads `disconnected` offers Unbind, which asks first.
   - **VPN tunnels** (`/tunnels`): each managed lab with its route lifecycle (lab, tunnel, IP reserved, lease prepared, monitor healthy), namespace, generation, lab state, reserved IP and monitor, then every reserved IP in the journal.
   - **Proxy endpoints** (`/endpoints`): see "Proxy endpoint manager".
@@ -276,7 +285,7 @@ From the user's pasted plan (sections 2 to 11). The desktop controller can trust
     - The routes count as read only while the last read succeeded, carries an `observed_at` and no error code, and is at most 90 s old (`apiConfig.routeStaleMs`; a clock in `state/clock.svelte.ts` ticks every 5 s, so a view goes stale without a new request). Otherwise every profile reads `unknown`, with no reserved IP, lease or monitor, and offers no action, and `/tunnels` shows no route and no hold; a banner says which: failed, unread (with the code) or out of date. A failed read clears the last view. A profile with no route item reads `disconnected` only while the routes are read.
     - An operation holds the controller's lock, and the observer skips its rounds meanwhile, so during a long connect the routes age past 90 s and read `unknown` until the reconcile that follows it.
     - Connect offers only trusted runtimes. The stage shown is that of the profile's last connect, or of a successful import after it.
-  - **API.** `src/lib/api/services/` and `schemas/` add `runtime-status`, `routes`, `operations` and the profile create and rename. Every reply goes through a decoder. The new services call `request()` directly, since the IPC refuses a query string on these routes.
+  - **API.** `src/lib/api/services/` and `schemas/` add `runtime-status`, `runtime-targets`, `routes`, `operations` and the profile create and rename. Every reply goes through a decoder. The new services call `request()` directly, since the IPC refuses a query string on these routes.
   - **Not shown:** a stage before the first connect or import (the app reads none; a missing one fails the connect with `STAGE_NOT_FOUND`), and profile deletion.
 - **Limits:**
   - **Listeners.** The check sees stored endpoints, `-recover` supervisors and the app's own listeners only. An ad-hoc `serve-socks` on another port is invisible to it, and a `serve-endpoint` started after the check still fails at its first CONNECT, because the lease is revoked.
@@ -485,7 +494,7 @@ A loopback SOCKS5 endpoint on the controller host carries IPv4 TCP streams throu
 - The SOCKS parser never dials; the runtime transport is framed in both directions, since the launcher carries no close signal of its own.
 - Destinations:
   - In Step 34, IPv4 only.
-  - Since Step 35, also domain names. They are resolved by DNS over HTTPS through the reservation's own signed streams, to Google Public DNS, with built-in roots. There is no host resolver, no cache and no fallback.
+  - Since Step 35, also domain names. They are resolved by DNS over HTTPS through the reservation's own signed streams, to Google Public DNS, with built-in roots. There is no host resolver, no cache and no fallback. An IPv4 address sent as a SOCKS5 name is dialed as an address, as in HTTP CONNECT (2026-12-04).
 - One stream per runtime in Step 34; several since Step 35.
 
 Application networking as a whole remains disabled.

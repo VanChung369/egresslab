@@ -2,52 +2,123 @@
   import Button from '$lib/components/buttons/Button.svelte';
   import Card from '$lib/components/data/Card.svelte';
   import Table from '$lib/components/data/Table.svelte';
+  import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Skeleton from '$lib/components/feedback/Skeleton.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import TextInput from '$lib/components/inputs/TextInput.svelte';
+  import Modal from '$lib/components/overlays/Modal.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import Tag from '$lib/components/status/Tag.svelte';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import PageHeader from '$lib/features/PageHeader.svelte';
-  import { codeText, observedTone, shortId } from '$lib/features/presentation';
+  import {
+    codeText,
+    observedTone,
+    operationTone,
+    shortId,
+    stepText
+  } from '$lib/features/presentation';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
-  import { mutationsLocked, submit } from '$lib/state/operations.svelte';
+  import { mutationsLocked, operationsState, submit } from '$lib/state/operations.svelte';
   import { profileName, profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
   import {
     observation,
+    refreshRuntimeTargets,
     refreshRuntimes,
     runtimeLabel,
     runtimeState
   } from '$lib/state/runtime.svelte';
-  import { trustableProviders } from '$lib/types/operations';
+  import { isTrustable, runtimeTargetPattern } from '$lib/types/operations';
+  import type { TrustedRuntime } from '$lib/types/runtime-config';
 
   const runtimes = runtimeState();
   const profiles = profilesState();
 
-  let provider = $state<(typeof trustableProviders)[number]>('wsl');
-  let target = $state('');
+  let chosenTarget = $state('');
+  let typedTarget = $state('');
   let trustError = $state<ApiError | null>(null);
+  let untrusting = $state<TrustedRuntime | null>(null);
+  let untrustError = $state<ApiError | null>(null);
 
-  const providerOptions = trustableProviders.map((value) => ({ value, label: value }));
-  const canTrust = $derived(target.trim() !== '' && !mutationsLocked());
+  const discovered = $derived(runtimes.targets);
+  const provider = $derived(isTrustable(discovered?.provider) ? discovered.provider : undefined);
+  const listed = $derived(discovered !== null && discovered.error_code === undefined);
+  // wsl.exe takes a name in any case, and macOS keeps Lima's instances on a case-insensitive disk.
+  const sameTarget = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  const available = $derived(
+    discovered?.items.filter(
+      (item) =>
+        !runtimes.config?.runtimes.some(
+          (r) => r.provider === provider && sameTarget(r.target, item.name)
+        )
+    ) ?? []
+  );
+  const picked = $derived(
+    available.find((item) => item.name === chosenTarget) ??
+      available.find((item) => item.running) ??
+      available[0]
+  );
+  const targetOptions = $derived(
+    available.map((item) => ({
+      value: item.name,
+      label: `${item.name} · ${t(item.running ? 'runtimes.trust.running' : 'runtimes.trust.stopped')}`
+    }))
+  );
+  const target = $derived(listed ? (picked?.name ?? '') : typedTarget.trim());
+  const typedInvalid = $derived(!listed && target !== '' && !runtimeTargetPattern.test(target));
+  const stoppedLima = $derived(listed && provider === 'lima' && picked?.running === false);
+  const canTrust = $derived(
+    provider !== undefined &&
+      runtimeTargetPattern.test(target) &&
+      !stoppedLima &&
+      !mutationsLocked()
+  );
+  const lastUntrust = $derived(operationsState().items.find((op) => op.kind === 'untrust_runtime'));
+
+  const boundCount = (runtimeId: string) =>
+    runtimes.config?.bindings.filter((binding) => binding.runtime_id === runtimeId).length ?? 0;
 
   async function trust(): Promise<void> {
+    if (!provider) return;
     trustError = null;
     try {
-      await submit({ kind: 'trust_runtime', provider, target: target.trim() });
-      target = '';
+      await submit({ kind: 'trust_runtime', provider, target });
+      chosenTarget = '';
+      typedTarget = '';
     } catch (error) {
       trustError = toApiError(error);
+    }
+  }
+
+  async function confirmUntrust(): Promise<void> {
+    const runtime = untrusting;
+    untrusting = null;
+    if (!runtime) return;
+    untrustError = null;
+    try {
+      await submit({ kind: 'untrust_runtime', runtime_id: runtime.id });
+    } catch (error) {
+      untrustError = toApiError(error);
     }
   }
 
   function refresh(): void {
     void refreshRuntimes();
     void refreshProfiles();
+    void refreshRuntimeTargets();
   }
+
+  // After the first reads, so that a slow list does not hold up the app's start.
+  let targetsAsked = false;
+  $effect(() => {
+    if (runtimes.loaded && !targetsAsked) {
+      targetsAsked = true;
+      void refreshRuntimeTargets();
+    }
+  });
 </script>
 
 <PageHeader title={t('runtimes.title')} description={t('runtimes.description')}>
@@ -83,6 +154,30 @@
       {:else if runtimes.status?.error_code}
         <p class="text-secondary">{codeText(runtimes.status.error_code)}</p>
       {/if}
+      {#if untrustError}
+        <ErrorBanner error={untrustError} title={t('runtimes.untrust.failed')} />
+      {/if}
+      {#if lastUntrust && (lastUntrust.status === 'uncertain' || lastUntrust.status === 'interrupted')}
+        <Banner
+          tone={operationTone(lastUntrust.status)}
+          title={t(`operations.status.${lastUntrust.status}`)}
+        >
+          {t('runtimes.untrust.lastUnfinished', {
+            runtime: runtimeLabel(lastUntrust.runtime_id),
+            step: stepText(lastUntrust.step)
+          })}
+        </Banner>
+      {:else if lastUntrust?.status === 'failed' && lastUntrust.error_code}
+        <Banner
+          tone="critical"
+          title={t('runtimes.untrust.lastFailed', {
+            runtime: runtimeLabel(lastUntrust.runtime_id),
+            step: stepText(lastUntrust.step)
+          })}
+        >
+          {codeText(lastUntrust.error_code)}
+        </Banner>
+      {/if}
     </div>
     {#if runtimes.config.runtimes.length === 0}
       <EmptyState icon="server" title={t('runtimes.trusted.empty')} />
@@ -97,6 +192,7 @@
             <th>{t('runtimes.trusted.id')}</th>
             <th>{t('runtimes.trusted.helperKey')}</th>
             <th>{t('runtimes.trusted.trustedAt')}</th>
+            <th>{t('runtimes.trusted.actions')}</th>
           </tr>
         </thead>
         <tbody>
@@ -120,6 +216,23 @@
               <td
                 ><time datetime={runtime.trusted_at}>{formatDateTime(runtime.trusted_at)}</time></td
               >
+              <td>
+                {#if boundCount(runtime.id) > 0}
+                  <span class="text-secondary"
+                    >{t('runtimes.untrust.inUse', { count: boundCount(runtime.id) })}</span
+                  >
+                {:else}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon="shield-x"
+                    disabled={mutationsLocked()}
+                    onclick={() => (untrusting = runtime)}
+                  >
+                    {t('runtimes.untrust.submit')}
+                  </Button>
+                {/if}
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -136,32 +249,75 @@
       }}
     >
       <p class="text-secondary">{t('runtimes.trust.note')}</p>
-      <div class="fields">
-        <Field label={t('runtimes.trust.provider')} for="trust-provider">
-          <Select id="trust-provider" bind:value={provider} options={providerOptions} />
-        </Field>
-        <Field
-          label={t('runtimes.trust.target')}
-          for="trust-target"
-          hint={t('runtimes.trust.targetHint')}
-        >
-          <TextInput
-            id="trust-target"
-            bind:value={target}
-            mono
-            autocomplete="off"
-            spellcheck={false}
-          />
-        </Field>
-      </div>
+      {#if runtimes.targetsError}
+        <ErrorBanner error={runtimes.targetsError} title={t('runtimes.trust.listFailed')} />
+      {:else if !discovered}
+        <p class="text-secondary" role="status">{t('runtimes.trust.reading')}</p>
+      {:else if !provider}
+        <p class="text-secondary">{t('runtimes.trust.unsupported')}</p>
+      {:else}
+        <dl class="detected">
+          <dt class="text-label">{t('runtimes.trust.provider')}</dt>
+          <dd>
+            <Tag>{provider}</Tag>
+            <span class="text-secondary">{t('runtimes.trust.detected')}</span>
+          </dd>
+        </dl>
+        {#if discovered.error_code}
+          <Banner tone="warning" title={t('runtimes.trust.listUnavailable', { provider })}>
+            {codeText(discovered.error_code)}
+          </Banner>
+          <div class="target">
+            <Field
+              label={t('runtimes.trust.target')}
+              for="trust-target"
+              hint={t('runtimes.trust.targetHint')}
+              error={typedInvalid ? t('runtimes.trust.targetInvalid') : undefined}
+            >
+              <TextInput
+                id="trust-target"
+                bind:value={typedTarget}
+                invalid={typedInvalid}
+                mono
+                autocomplete="off"
+                spellcheck={false}
+              />
+            </Field>
+          </div>
+        {:else if discovered.items.length === 0}
+          <p class="text-secondary">{t(`runtimes.trust.noneFound.${provider}`)}</p>
+        {:else if available.length === 0}
+          <p class="text-secondary">{t('runtimes.trust.allTrusted', { provider })}</p>
+        {:else}
+          <div class="target">
+            <Field
+              label={t('runtimes.trust.target')}
+              for="trust-target"
+              hint={stoppedLima && picked
+                ? t('runtimes.trust.startFirst', { name: picked.name })
+                : undefined}
+            >
+              <Select
+                id="trust-target"
+                value={picked?.name}
+                options={targetOptions}
+                onchange={(event) =>
+                  (chosenTarget = (event.currentTarget as HTMLSelectElement).value)}
+              />
+            </Field>
+          </div>
+        {/if}
+      {/if}
       {#if trustError}
         <ErrorBanner error={trustError} title={t('runtimes.trust.failed')} />
       {/if}
-      <div>
-        <Button type="submit" variant="primary" icon="shield-check" disabled={!canTrust}>
-          {t('runtimes.trust.submit')}
-        </Button>
-      </div>
+      {#if provider && (!listed || available.length > 0)}
+        <div>
+          <Button type="submit" variant="primary" icon="shield-check" disabled={!canTrust}>
+            {t('runtimes.trust.submit')}
+          </Button>
+        </div>
+      {/if}
     </form>
   </Card>
 
@@ -208,6 +364,22 @@
   </Card>
 {/if}
 
+<Modal
+  open={untrusting !== null}
+  tone="warning"
+  icon="shield-x"
+  title={t('runtimes.untrust.title', { runtime: untrusting ? runtimeLabel(untrusting.id) : '' })}
+  description={t('runtimes.untrust.body')}
+  onclose={() => (untrusting = null)}
+>
+  {#snippet footer()}
+    <Button onclick={() => (untrusting = null)}>{t('common.cancel')}</Button>
+    <Button variant="danger" disabled={mutationsLocked()} onclick={confirmUntrust}
+      >{t('runtimes.untrust.submit')}</Button
+    >
+  {/snippet}
+</Modal>
+
 <style>
   .loading {
     display: flex;
@@ -229,9 +401,21 @@
     gap: var(--space-md);
   }
 
-  .fields {
-    display: grid;
-    grid-template-columns: minmax(140px, 200px) minmax(220px, 360px);
+  .detected {
+    display: flex;
+    align-items: center;
     gap: var(--space-md);
+    margin: 0;
+  }
+
+  .detected dd {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    margin: 0;
+  }
+
+  .target {
+    max-width: 360px;
   }
 </style>

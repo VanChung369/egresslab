@@ -69,7 +69,7 @@ func desktopRouteAllowed(method, path string) bool {
 
 		switch path {
 		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config",
-			"/runtime-status", "/routes", "/endpoint-status", "/operations":
+			"/runtime-status", "/runtime-targets", "/routes", "/endpoint-status", "/operations":
 			return true
 		}
 

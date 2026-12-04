@@ -20,6 +20,7 @@ type OperationKind string
 
 const (
 	OpTrustRuntime OperationKind = "trust_runtime"
+	OpUntrust      OperationKind = "untrust_runtime"
 	OpConnect      OperationKind = "connect_profile"
 	OpDisconnect   OperationKind = "disconnect_profile"
 	OpUnbind       OperationKind = "unbind_profile"
@@ -56,9 +57,6 @@ type Operation struct {
 
 func (o Operation) active() bool { return o.Status == OpQueued || o.Status == OpRunning }
 
-// OperationRequest is all the desktop may ask for: a kind and the IDs it names, and for an import
-// the config, which only the running operation keeps, in memory. Commands, capabilities, namespaces
-// and arguments never come from it.
 type OperationRequest struct {
 	Kind       OperationKind `json:"kind"`
 	ProfileID  string        `json:"profile_id,omitempty"`
@@ -83,6 +81,11 @@ func (r OperationRequest) validate() error {
 	switch r.Kind {
 	case OpTrustRuntime:
 		if r.ProfileID != "" || r.RuntimeID != "" || r.StageID != "" || r.Provider == "" {
+			return errInvalidRequest
+		}
+
+	case OpUntrust:
+		if !control.ValidRuntimeID(r.RuntimeID) || r.ProfileID != "" || r.StageID != "" || r.Provider != "" || r.Target != "" {
 			return errInvalidRequest
 		}
 
@@ -116,14 +119,13 @@ func (r OperationRequest) validate() error {
 	return nil
 }
 
-// Step records the step about to run before it runs; an error stops the operation there.
-// mutating marks a step whose failure may leave its change committed.
 type Step func(name string, mutating bool) error
 
 // Engine is what operations run on. Admit reads local files only, never a runtime.
 type Engine interface {
 	Admit(r OperationRequest) (runtimeID string, err error)
 	TrustRuntime(ctx context.Context, provider, target string, step Step) (runtimeID string, err error)
+	Untrust(ctx context.Context, runtimeID string, step Step) error
 	Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (usedStageID string, err error)
 	Disconnect(ctx context.Context, profileID string, step Step) error
 	Unbind(ctx context.Context, profileID string, step Step) error
@@ -136,15 +138,16 @@ type Engine interface {
 
 // Desktop codes, next to the engine's own.
 const (
-	CodeInvalidRequest     = labruntime.CodeInvalidRequest
-	CodeOperationActive    = "OPERATION_ACTIVE"
-	CodeOperationStore     = "OPERATION_STORE_UNAVAILABLE"
-	CodeOperationUnknown   = "OPERATION_NOT_FOUND"
-	CodeEndpointActive     = "ENDPOINT_ACTIVE"
-	CodeMonitorUnhealthy   = "MONITOR_UNHEALTHY"
-	CodeProfileNotFound    = "PROFILE_NOT_FOUND"
-	CodeProfileNotBound    = "PROFILE_NOT_BOUND"
-	CodeHelperIncompatible = "HELPER_INCOMPATIBLE"
+	CodeInvalidRequest      = labruntime.CodeInvalidRequest
+	CodeOperationActive     = "OPERATION_ACTIVE"
+	CodeOperationStore      = "OPERATION_STORE_UNAVAILABLE"
+	CodeOperationUnknown    = "OPERATION_NOT_FOUND"
+	CodeEndpointActive      = "ENDPOINT_ACTIVE"
+	CodeMonitorUnhealthy    = "MONITOR_UNHEALTHY"
+	CodeProfileNotFound     = "PROFILE_NOT_FOUND"
+	CodeProfileNotBound     = "PROFILE_NOT_BOUND"
+	CodeHelperIncompatible  = "HELPER_INCOMPATIBLE"
+	CodeRuntimeHoldsAddress = "RUNTIME_RESERVATION_HELD"
 )
 
 // freshRoutes is how long after a helper read the observer's round does not read the helpers again.
@@ -164,7 +167,7 @@ var definite = map[string]bool{
 	labruntime.CodeLabLimit: true, labruntime.CodeLabFaulted: true, labruntime.CodeOwnershipMismatch: true,
 	labruntime.CodeFirewallDrift: true, labruntime.CodeRecoveryRequired: true, labruntime.CodeKernelIncompatible: true,
 	labruntime.CodeStageNotFound: true, labruntime.CodeUnderlayUnavailable: true, labruntime.CodeEvidenceUnavailable: true,
-	labruntime.CodeRuntimeUntrusted: true, labruntime.CodeConfigInvalid: true,
+	labruntime.CodeRuntimeUntrusted: true, labruntime.CodeConfigInvalid: true, labops.CodeRuntimeInUse: true,
 
 	labops.CodeReservationBusy: true, labops.CodeReservationAuthorityExists: true, labops.CodeReservationAuthorityMismatch: true,
 	labops.CodeReservationCollision: true, labops.CodeReservationHeld: true, labops.CodeReservationLimit: true,
@@ -217,9 +220,6 @@ type Manager struct {
 	wg sync.WaitGroup
 }
 
-// NewManager marks the operations a stopped controller left queued or running as interrupted, never
-// to run again, and reconciles once in the background; if there were any, nothing is admitted
-// before that reconcile ends.
 func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func()) *Manager {
 	m := &Manager{engine: engine, now: now, gate: gate, reconcileTimeout: 2 * time.Minute, done: done}
 
@@ -230,7 +230,6 @@ func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time
 
 	m.store = store
 
-	// Unreadable history may hide an interrupted operation too.
 	blocking := interrupted > 0 || err != nil
 	m.active = blocking
 
@@ -377,6 +376,9 @@ func (m *Manager) run(op storedOperation, config []byte) {
 			if runtimeID, err = m.engine.TrustRuntime(ctx, op.Provider, op.Target, step); runtimeID != "" {
 				op.RuntimeID = runtimeID
 			}
+
+		case OpUntrust:
+			err = m.engine.Untrust(ctx, op.RuntimeID, step)
 
 		case OpConnect:
 			var stageID string
