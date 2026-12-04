@@ -136,6 +136,12 @@ func TestLabSignerGolden(t *testing.T) {
 				DestinationPort:  443},
 			"OA6DjJ3tdkupojWRhq0tTIwoT8uA-ix9D5Rl1NBIP2iPz6u11mp2lpzxtwnVCdmr0JOl1EZFvPYYSgKHrt5ECg",
 		},
+		// From TestStageConfigSigningMessageGolden in the network agent (cross-checked with OpenSSL 3).
+		"StageWireGuardConfigV1": {
+			LabIntent{Operation: LabStageConfigOp, ProfileID: "profile_0123456789abcdef",
+				ConfigSHA256: "abababababababababababababababababababababababababababababababab"},
+			"izOLBhiifzgJgcUXnfiZHCdajbnsuByIGPI7m4L7wwTyAGLagZmcCls_2JySzyYw2guFKqB3bthbwJoKjYFRDA",
+		},
 	}
 
 	for name, tt := range tests {

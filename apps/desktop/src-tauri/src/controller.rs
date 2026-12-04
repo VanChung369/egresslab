@@ -32,6 +32,19 @@ pub struct DesktopRequest {
 }
 
 impl DesktopRequest {
+    pub(crate) fn new(method: &str, path: &str, body: Value) -> Self {
+        Self {
+            method: method.into(),
+            path: path.into(),
+            body,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_body(self) -> Value {
+        self.body
+    }
+
     fn encode(self) -> Result<Vec<u8>, String> {
         let payload = json!({
             "version": 1,
@@ -220,7 +233,7 @@ impl Default for ControllerSupervisor {
 }
 
 impl ControllerSupervisor {
-    fn request(&self, app: &AppHandle, request: DesktopRequest) -> Reply {
+    pub(crate) fn request(&self, app: &AppHandle, request: DesktopRequest) -> Reply {
         self.request_with(|| ControllerSession::start(app), request)
     }
 
@@ -385,6 +398,33 @@ mod tests {
                 Instant::now() + REQUEST_TIMEOUT,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn carries_the_largest_import() {
+        let data = ScratchDir::new("import");
+        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+
+        let config = "a".repeat(16 * 1024);
+        let encoded = {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            STANDARD.encode(config.as_bytes())
+        };
+
+        let reply = call(
+            &mut session,
+            "POST",
+            "/operations",
+            json!({
+                "kind": "import_wireguard",
+                "profile_id": "profile_0123456789abcdef",
+                "runtime_id": "runtime_0123456789abcdef0123456789abcdef",
+                "config": encoded,
+            }),
+        );
+
+        assert_eq!(reply["status"], 404);
+        assert_eq!(reply["body"]["error"]["code"], "PROFILE_NOT_FOUND");
     }
 
     #[test]

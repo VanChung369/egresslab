@@ -209,6 +209,17 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/lease-status"},
 		{"DELETE", "/reservations"},
 		{"GET", "/reservations/reservation_00000000000000000000000000000001"},
+		{"POST", "/endpoint-status"},
+		{"GET", "/endpoint-status?limit=2&offset=0"},
+		{"GET", "/endpoint-status/proxy_0123456789abcdef"},
+		{"GET", "/endpoints/proxy_0123456789abcdef"},
+		{"GET", "/endpoints/proxy_0123456789abcdef/start"},
+		{"GET", "/endpoints/proxy_x/credentials"},
+		{"GET", "/endpoints/proxy_0123456789abcdef/credentials/"},
+		{"GET", "/endpoints/proxy_0123456789abcdef/credentials?rotate=1"},
+		{"GET", "/endpoints/../profiles/credentials"},
+		{"POST", "/endpoints/proxy_0123456789abcdef/credentials"},
+		{"DELETE", "/endpoints/proxy_0123456789abcdef/credentials"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
@@ -256,6 +267,24 @@ func TestDesktopIPCEndsOnMalformedRequest(t *testing.T) {
 
 	if len(api.Store.Profiles()) != 0 {
 		t.Fatal("a malformed request changed the store")
+	}
+}
+
+func TestDesktopIPCClearsEachLine(t *testing.T) {
+	api := desktopTestAPI(t)
+
+	for name, text := range map[string]string{
+		"answered":  `{"version":1,"method":"GET","path":"/profiles","body":null}`,
+		"malformed": `{"version":1,"method":"GET","path":"/profiles","body":null,"admin":true}`,
+		"trailing":  `{"version":1,"method":"GET","path":"/profiles","body":null} {"config":"secret"}`,
+	} {
+		line := []byte(text)
+
+		_, _ = serveDesktopLine(api.Handler(), line)
+
+		if !bytes.Equal(line, make([]byte, len(line))) {
+			t.Fatalf("%s: line kept", name)
+		}
 	}
 }
 
@@ -405,7 +434,8 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 
 	for _, route := range [][2]string{
 		{"GET", "/operations"}, {"POST", "/operations"}, {"GET", "/operations/op_00000000000000000000000000000000"},
-		{"GET", "/runtime-status"}, {"GET", "/routes"},
+		{"GET", "/runtime-status"}, {"GET", "/routes"}, {"GET", "/endpoint-status"},
+		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"PATCH", "/profiles/" + profile.ID},
 	} {
 		req := httptest.NewRequest(route[0], "http://127.0.0.1/api/v1"+route[1], strings.NewReader("{}"))
@@ -416,6 +446,19 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 
 		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s %s: %d", route[0], route[1], rec.Code)
+		}
+	}
+}
+
+func TestDesktopEndpointReadsAllowed(t *testing.T) {
+	for _, route := range [][2]string{
+		{"GET", "/endpoint-status"},
+		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
+		{"DELETE", "/endpoints/proxy_0123456789abcdef"},
+		{"POST", "/endpoints"},
+	} {
+		if !desktopRouteAllowed(route[0], route[1]) {
+			t.Errorf("%s %s refused", route[0], route[1])
 		}
 	}
 }

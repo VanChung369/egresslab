@@ -35,11 +35,91 @@ func Start(ctx context.Context, dataDir string, base http.Handler) http.Handler 
 
 	go observer.run(ctx)
 
-	return newHandler(manager, observer, base)
+	return newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.Open,
+		credentialsWait: 5 * time.Second}, base)
 }
 
-func newHandler(manager *Manager, observer *runtimeObserver, base http.Handler) http.Handler {
+// endpointAccess reads the stored endpoints, the listeners this controller serves and, on its own
+// request only, an endpoint's credentials.
+type endpointAccess struct {
+	dataDir  string
+	registry *endpointRegistry
+	openKeys func(dataDir string) (keystore.KeyStore, error)
+
+	// credentialsWait bounds a credentials read well under the supervisor's 15 s per request: a
+	// request it gives up on restarts the controller, and every listener with it.
+	credentialsWait time.Duration
+}
+
+type credentialsRead struct {
+	credentials control.EndpointCredentials
+	err         error
+}
+
+func (a endpointAccess) credentials(endpointID string) credentialsRead {
+	keys, err := a.openKeys(a.dataDir)
+	if err != nil {
+		return credentialsRead{err: labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")}
+	}
+
+	credentials, err := control.LoadEndpointCredentials(a.dataDir, keys, endpointID)
+
+	switch {
+	case errors.Is(err, control.ErrNotFound):
+		return credentialsRead{err: labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")}
+	case err != nil:
+		return credentialsRead{err: labruntime.Errorf(CodeKeysUnavailable, "the endpoint's credentials could not be derived")}
+	}
+
+	return credentialsRead{credentials: credentials}
+}
+
+func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointAccess, base http.Handler) http.Handler {
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/endpoint-status", func(w http.ResponseWriter, r *http.Request) {
+		storeCode := ""
+
+		stored, err := storedEndpoints(endpoints.dataDir)
+		if err != nil {
+			stored, storeCode = nil, CodeStateUnavailable
+		}
+
+		respond(w, http.StatusOK, endpoints.registry.view(stored, storeCode, manager.Snapshot()))
+	})
+
+	mux.HandleFunc("GET /api/v1/endpoints/{id}/credentials", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !control.ValidEndpointID(id) {
+			fail(w, labruntime.Errorf(CodeEndpointNotFound, "endpoint not found"))
+			return
+		}
+
+		read := make(chan credentialsRead, 1)
+		go func() { read <- endpoints.credentials(id) }()
+
+		timer := time.NewTimer(endpoints.credentialsWait)
+		defer timer.Stop()
+
+		select {
+		case result := <-read:
+			if result.err != nil {
+				fail(w, result.err)
+				return
+			}
+
+			respond(w, http.StatusOK, result.credentials)
+
+		case <-timer.C:
+			fail(w, labruntime.Errorf(CodeKeysUnavailable, "the controller key did not answer in time"))
+		}
+	})
+
+	mux.HandleFunc("DELETE /api/v1/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !endpoints.registry.whileIdle(r.PathValue("id"), func() { base.ServeHTTP(w, r) }) {
+			fail(w, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first"))
+		}
+	})
 
 	mux.HandleFunc("GET /api/v1/runtime-status", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, observer.Snapshot())
@@ -86,6 +166,7 @@ func newHandler(manager *Manager, observer *runtimeObserver, base http.Handler) 
 
 		op, err := manager.Submit(request)
 		if err != nil {
+			clear(request.Config)
 			fail(w, err)
 			return
 		}
@@ -98,12 +179,17 @@ func newHandler(manager *Manager, observer *runtimeObserver, base http.Handler) 
 	return mux
 }
 
+// maxOperationRequest fits an import's base64 config.
+const maxOperationRequest = 24 * 1024
+
 func decodeRequest(r *http.Request) (OperationRequest, error) {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		return OperationRequest{}, errInvalidRequest
 	}
 
-	data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 4096))
+	data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxOperationRequest))
+	defer clear(data)
+
 	if err != nil {
 		return OperationRequest{}, err
 	}
@@ -114,10 +200,12 @@ func decodeRequest(r *http.Request) (OperationRequest, error) {
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&request); err != nil {
+		clear(request.Config)
 		return OperationRequest{}, err
 	}
 
 	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		clear(request.Config)
 		return OperationRequest{}, errInvalidRequest
 	}
 
@@ -140,9 +228,9 @@ func fail(w http.ResponseWriter, err error) {
 	switch code {
 	case CodeInvalidRequest:
 		status = http.StatusBadRequest
-	case CodeOperationUnknown, CodeProfileNotFound:
+	case CodeOperationUnknown, CodeProfileNotFound, CodeEndpointNotFound:
 		status = http.StatusNotFound
-	case CodeOperationStore, labruntime.CodeInternal:
+	case CodeOperationStore, CodeKeysUnavailable, labruntime.CodeInternal:
 		status = http.StatusServiceUnavailable
 	}
 
@@ -163,6 +251,12 @@ func message(code string) string {
 		return "Profile not found"
 	case CodeProfileNotBound:
 		return "Profile has no runtime binding"
+	case CodeEndpointNotFound:
+		return "Endpoint not found"
+	case CodeEndpointActive:
+		return "The endpoint is served or the profile has a served endpoint; stop it first"
+	case CodeKeysUnavailable:
+		return "The controller key could not be opened"
 	case labruntime.CodeRuntimeUntrusted:
 		return "Runtime is not trusted"
 	default:

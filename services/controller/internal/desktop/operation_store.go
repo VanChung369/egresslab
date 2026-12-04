@@ -17,7 +17,8 @@ import (
 const (
 	operationsFile = "desktop-operations.json"
 
-	// keptOperations bounds the history, and with it the list reply under the IPC frame limit.
+	// keptOperations bounds the written history, and as many endpoint operations again in memory;
+	// with them the list reply stays under the IPC frame limit.
 	keptOperations = 100
 )
 
@@ -100,10 +101,14 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 }
 
 // put records op durably, replacing the record with its ID; memory changes only once the file did.
+// An endpoint's operations stay in memory: what they change ends with this process, and a controller
+// from before them could not read the history with their endpoint ID in it.
 func (s *operationStore) put(op storedOperation) error {
 	next := s.with(op)
-	if err := s.write(next); err != nil {
-		return err
+	if op.EndpointID == "" {
+		if err := s.write(next); err != nil {
+			return err
+		}
 	}
 
 	s.ops = next
@@ -123,8 +128,23 @@ func (s *operationStore) with(op storedOperation) []storedOperation {
 		next = append(next, op)
 	}
 
-	if extra := len(next) - keptOperations; extra > 0 {
-		next = next[extra:]
+	// Each kind is trimmed on its own count, so endpoint operations never push a written one out.
+	for _, endpoint := range []bool{false, true} {
+		extra := -keptOperations
+		for _, o := range next {
+			if (o.EndpointID != "") == endpoint {
+				extra++
+			}
+		}
+
+		next = slices.DeleteFunc(next, func(o storedOperation) bool {
+			if extra > 0 && (o.EndpointID != "") == endpoint {
+				extra--
+				return true
+			}
+
+			return false
+		})
 	}
 
 	return next
@@ -150,7 +170,9 @@ func (s *operationStore) get(id string) (Operation, bool) {
 }
 
 func (s *operationStore) write(ops []storedOperation) error {
-	contents, err := json.MarshalIndent(operationFile{Version: 1, Operations: ops}, "", "  ")
+	durable := slices.DeleteFunc(slices.Clone(ops), func(op storedOperation) bool { return op.EndpointID != "" })
+
+	contents, err := json.MarshalIndent(operationFile{Version: 1, Operations: durable}, "", "  ")
 	if err != nil {
 		return err
 	}

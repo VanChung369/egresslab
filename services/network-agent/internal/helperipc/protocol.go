@@ -39,6 +39,7 @@ type Request struct {
 	Operation  string                       `json:"operation"`
 	Intent     *helperauth.Intent           `json:"intent,omitempty"`
 	Capability *helperauth.SignedCapability `json:"capability,omitempty"`
+	Config     []byte                       `json:"config,omitempty"`
 }
 
 type RecoveryItem struct {
@@ -194,7 +195,7 @@ func callRequest(ctx context.Context, socketPath string, req Request) (Response,
 
 	receivedAt := time.Now()
 
-	if olderHelperDisabled(req, resp) {
+	if olderHelperDisabled(req, resp) || olderHelperRefusedConfig(req, resp) {
 		return Response{}, &Error{Code: CodeOperationDisabled, Message: "operation not enabled"}
 	}
 

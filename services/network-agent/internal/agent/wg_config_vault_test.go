@@ -333,3 +333,51 @@ func TestWGVaultConcurrentReplacement(t *testing.T) {
 		t.Fatalf("unexpected concurrent state: %+v, %v", all, err)
 	}
 }
+
+func TestWGVaultStageManagedConfig(t *testing.T) {
+	read := func(host string) []byte {
+		path, _ := writeVaultFixture(t, host)
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data
+	}
+
+	vault := NewWireGuardConfigVault()
+
+	data := read("vpn.example.com")
+	original := bytes.Clone(data)
+
+	staged, err := vault.StageManagedConfig(vaultProfileA, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !staged.Config.ManagedVPNCompatible || !bytes.Equal(data, original) {
+		t.Fatalf("staged %+v; input changed %v", staged, !bytes.Equal(data, original))
+	}
+
+	for name, refused := range map[string][]byte{
+		"not managed":  read("vpn.internal"),
+		"not a config": []byte("[Interface]\nPrivateKey: x\n"),
+		"empty":        nil,
+	} {
+		if _, err := vault.StageManagedConfig(vaultProfileA, refused); !errors.Is(err, ErrWGConfigRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+
+		if got, err := vault.Status(vaultProfileA); err != nil || got.StageID != staged.StageID {
+			t.Errorf("%s replaced the stage: %+v %v", name, got, err)
+		}
+	}
+
+	vault.Close()
+
+	if _, err := vault.StageManagedConfig(vaultProfileA, data); !errors.Is(err, ErrWGVaultClosed) ||
+		errors.Is(err, ErrWGConfigRefused) {
+		t.Fatalf("closed vault: %v", err)
+	}
+}

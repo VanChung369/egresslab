@@ -1,13 +1,17 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,6 +30,7 @@ type fakeEngine struct {
 
 	connect    func(ctx context.Context, step Step) (string, error)
 	disconnect func(ctx context.Context, step Step) error
+	stage      func(config []byte, step Step) (string, error)
 	reconcile  func()
 	snapshot   Snapshot
 	down       map[string]string
@@ -72,6 +77,24 @@ func (f *fakeEngine) Disconnect(ctx context.Context, profileID string, step Step
 func (f *fakeEngine) Unbind(ctx context.Context, profileID string, step Step) error {
 	f.record("unbind")
 	return step("unbind", true)
+}
+
+func (f *fakeEngine) StartEndpoint(ctx context.Context, endpointID string, step Step) error {
+	f.record("start_endpoint")
+	return step("listening", false)
+}
+
+func (f *fakeEngine) StopEndpoint(ctx context.Context, endpointID string, step Step) error {
+	f.record("stop_endpoint")
+	return step("stop_listener", true)
+}
+
+func (f *fakeEngine) ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (string, error) {
+	f.record("import")
+	if f.stage != nil {
+		return f.stage(config, step)
+	}
+	return "", step("stage_config", true)
 }
 
 func (f *fakeEngine) Reconcile(ctx context.Context) Snapshot {
@@ -258,6 +281,83 @@ func TestRestartInterruptsWithoutReplay(t *testing.T) {
 
 	if listed, _ := m.Operations(); listed[0].ID != ops[2].ID {
 		t.Fatalf("newest first: %+v", listed)
+	}
+}
+
+func TestEndpointOperationsAreNeverWritten(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(t, dir, &fakeEngine{})
+	m.Wait()
+
+	start, err := m.Submit(OperationRequest{Kind: OpStartProxy, EndpointID: testEndpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	connect, err := m.Submit(connectRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	failWrites(t)
+
+	stop, err := m.Submit(OperationRequest{Kind: OpStopProxy, EndpointID: testEndpoint})
+	if err != nil {
+		t.Fatal("an endpoint operation needs no write: ", err)
+	}
+	m.Wait()
+
+	listed, _ := m.Operations()
+	if len(listed) != 3 || listed[0].ID != stop.ID || listed[1].ID != connect.ID || listed[2].ID != start.ID ||
+		listed[0].Status != OpSucceeded || listed[2].EndpointID != testEndpoint {
+		t.Fatalf("listed %+v", listed)
+	}
+
+	data, err := control.ReadStateFile(filepath.Join(dir, operationsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(data), "endpoint") {
+		t.Fatalf("written: %s", data)
+	}
+
+	if stored := readStored(t, dir); len(stored) != 1 || stored[0].ID != connect.ID || stored[0].Status != OpSucceeded {
+		t.Fatalf("stored %+v", stored)
+	}
+}
+
+func TestEndpointOperationsKeepTheWrittenHistory(t *testing.T) {
+	dir := t.TempDir()
+
+	store, _, err := openOperationStore(dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id := func(n int) string { return fmt.Sprintf("op_%032x", n) }
+	put := func(n int, endpoint string) {
+		if err := store.put(storedOperation{Operation: Operation{ID: id(n), Kind: OpConnect, EndpointID: endpoint}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put(1, "")
+	for n := 2; n < 2+keptOperations+20; n++ {
+		put(n, testEndpoint)
+	}
+	put(500, "")
+
+	if stored := readStored(t, dir); len(stored) != 2 || stored[0].ID != id(1) || stored[1].ID != id(500) {
+		t.Fatalf("written %+v", stored)
+	}
+
+	listed := store.list()
+	if len(listed) != keptOperations+2 || listed[0].ID != id(500) || listed[len(listed)-1].ID != id(1) ||
+		listed[len(listed)-2].ID != id(22) {
+		t.Fatalf("listed %d, newest %s, oldest %s", len(listed), listed[0].ID, listed[len(listed)-1].ID)
 	}
 }
 
@@ -621,6 +721,9 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, StageID: stage},
 		{Kind: OpDisconnect, ProfileID: testProfile},
 		{Kind: OpUnbind, ProfileID: testProfile},
+		{Kind: OpStartProxy, EndpointID: testEndpoint},
+		{Kind: OpStopProxy, EndpointID: testEndpoint},
+		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: runtime, Config: []byte("[Interface]\n")},
 	}
 
 	invalid := []OperationRequest{
@@ -635,6 +738,20 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpDisconnect, ProfileID: testProfile, Target: "x"},
 		{Kind: OpUnbind},
 		{Kind: OpUnbind, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpStartProxy},
+		{Kind: OpStartProxy, EndpointID: "proxy_x"},
+		{Kind: OpStartProxy, EndpointID: testEndpoint, ProfileID: testProfile},
+		{Kind: OpStopProxy, EndpointID: testEndpoint, RuntimeID: runtime},
+		{Kind: OpDisconnect, ProfileID: testProfile, EndpointID: testEndpoint},
+		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, EndpointID: testEndpoint},
+		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, Config: []byte("[Interface]\n")},
+		{Kind: OpDisconnect, ProfileID: testProfile, Config: []byte("[Interface]\n")},
+		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpImportConfig, ProfileID: testProfile, Config: []byte("[Interface]\n")},
+		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: "wsl", Config: []byte("[Interface]\n")},
+		{Kind: OpImportConfig, RuntimeID: runtime, Config: []byte("[Interface]\n")},
+		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: runtime, StageID: stage, Config: []byte("[Interface]\n")},
+		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: runtime, Config: bytes.Repeat([]byte{'a'}, control.MaxWireGuardConfigBytes+1)},
 	}
 
 	for _, r := range valid {
@@ -646,6 +763,100 @@ func TestRequestShapes(t *testing.T) {
 	for _, r := range invalid {
 		if err := r.validate(); err == nil {
 			t.Errorf("%+v accepted", r)
+		}
+	}
+}
+
+func TestImportConfigIsNeverWritten(t *testing.T) {
+	dir := t.TempDir()
+	secret := "[Interface]\nPrivateKey = c2VjcmV0LWtleS1tYXRlcmlhbC1uZXZlci1lY2hvZWQ=\n"
+	config := []byte(secret)
+
+	var seen string
+	var onDisk []byte
+
+	engine := &fakeEngine{stage: func(config []byte, step Step) (string, error) {
+		seen = string(config)
+
+		if err := step("stage_config", true); err != nil {
+			return "", err
+		}
+
+		data, err := os.ReadFile(filepath.Join(dir, operationsFile))
+		if err != nil {
+			return "", err
+		}
+		onDisk = data
+
+		return "wgstage_00000000000000000000000000000001", nil
+	}}
+
+	m := newTestManager(t, dir, engine)
+	m.Wait()
+
+	op, err := m.Submit(OperationRequest{Kind: OpImportConfig, ProfileID: testProfile,
+		RuntimeID: "runtime_00000000000000000000000000000001", Config: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.Wait()
+
+	got, _, _ := m.Operation(op.ID)
+	if got.Status != OpSucceeded || got.StageID != "wgstage_00000000000000000000000000000001" || seen != secret {
+		t.Fatalf("import: %+v (engine saw the config: %v)", got, seen == secret)
+	}
+
+	final, err := os.ReadFile(filepath.Join(dir, operationsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	encoded := base64.StdEncoding.EncodeToString([]byte(secret))
+
+	for _, data := range [][]byte{onDisk, final} {
+		if len(data) == 0 || bytes.Contains(data, []byte("PrivateKey")) || bytes.Contains(data, []byte(encoded[:16])) ||
+			bytes.Contains(data, []byte(`"config"`)) {
+			t.Fatalf("the config reached the operation record: %s", data)
+		}
+	}
+
+	if !bytes.Equal(config, make([]byte, len(config))) {
+		t.Fatal("the config was kept after the operation")
+	}
+
+	raw, err := json.Marshal(got)
+	if err != nil || bytes.Contains(raw, []byte(`"config"`)) || bytes.Contains(raw, []byte("PrivateKey")) {
+		t.Fatalf("the operation reply names a config: %s", raw)
+	}
+}
+
+func TestImportConfigOutcomes(t *testing.T) {
+	for code, want := range map[string]OperationStatus{
+		labruntime.CodeConfigInvalid:      OpFailed,
+		labruntime.CodeLabExists:          OpFailed,
+		labruntime.CodeRuntimeUnavailable: OpUncertain,
+	} {
+		engine := &fakeEngine{stage: func(config []byte, step Step) (string, error) {
+			if err := step("stage_config", true); err != nil {
+				return "", err
+			}
+			return "", labruntime.Errorf(code, "refused")
+		}}
+
+		m := newTestManager(t, t.TempDir(), engine)
+		m.Wait()
+
+		op, err := m.Submit(OperationRequest{Kind: OpImportConfig, ProfileID: testProfile,
+			RuntimeID: "runtime_00000000000000000000000000000001", Config: []byte("[Interface]\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		m.Wait()
+
+		if got, _, _ := m.Operation(op.ID); got.Status != want || got.ErrorCode != code || got.Step != "stage_config" {
+			t.Errorf("%s: %+v", code, got)
 		}
 	}
 }

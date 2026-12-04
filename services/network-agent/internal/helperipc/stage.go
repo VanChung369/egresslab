@@ -39,6 +39,7 @@ func validStageIntent(in *helperauth.Intent) bool {
 		in.ProbeIPv4 == "" &&
 		in.TunnelGeneration == "" &&
 		in.EvidenceNonce == "" &&
+		in.ConfigSHA256 == "" &&
 		!in.HasLeaseFields()
 }
 
@@ -50,11 +51,18 @@ func validStageInfo(info *StageInfo, profileID string) bool {
 }
 
 func validStageResponse(req Request, resp Response) bool {
-	if req.Operation != OpStageInfo || !resp.OK {
+	if !resp.OK {
 		return resp.Stage == nil
 	}
 
-	return validStageIntent(req.Intent) && validStageInfo(resp.Stage, req.Intent.ProfileID)
+	switch req.Operation {
+	case OpStageInfo:
+		return validStageIntent(req.Intent) && validStageInfo(resp.Stage, req.Intent.ProfileID)
+	case helperauth.OpStageWireGuardConfig:
+		return validStageConfigRequest(req) && validStageInfo(resp.Stage, req.Intent.ProfileID)
+	default:
+		return resp.Stage == nil
+	}
 }
 
 func ReadStageInfo(ctx context.Context, socketPath, profileID string) (Response, error) {

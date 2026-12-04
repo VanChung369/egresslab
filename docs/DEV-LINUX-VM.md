@@ -2226,6 +2226,68 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Proxy endpoint manager in the desktop app (2026-12-04)
+
+On `8be6dcc`, uncommitted. macOS only; no runtime, VM, hold, authority or real profile was touched, and the app the user had open was left running.
+
+- **Request.** "lam 2 cai con lai": the two items the user's progress table marked not started, the WireGuard import and the proxy endpoint manager. This entry covers the endpoint manager; the import follows.
+- **The serve path moved into `labops`.** `LookupEndpoint`, `ReadEndpointRoute`, `ReadEndpointPlan`, `RequirePreparingHelper`, `RequirePreparedLease`, `EndpointLive` and `ListenProxy` (from `serveProxy`). Each body was compared with the old one after normalizing names; the differences are the receiver, exported names, and `ListenProxy` returning a listener instead of serving and printing. The CLI's tests pass (19.6 s).
+  - Mutations of the moved code: the dial guard, the lease's authority ID, the preparing helper's epoch and the live guard each failed a CLI test.
+  - Three survived that were already untested before the move, logged in `docs/NEXT_MILESTONES.md`: the hold's helper epoch in `ReadEndpointPlan`, empty credentials in `ListenProxy`, and the trust re-read on each CONNECT.
+- **Desktop controller:** the endpoint registry, `start_endpoint` and `stop_endpoint`, `GET /endpoint-status`, `GET /endpoints/{id}/credentials` (no-store) and the guarded `DELETE /endpoints/{id}`; Disconnect and Unbind refuse a served endpoint's profile.
+  - Tests: `TestEndpointServesUntilStopped` (seven route readings), `TestEndpointStartRefusals`, `TestEndpointFaultIsShownUntilTheNextStart`, `TestEndpointStopThatOutlastsItsWaitIsUncertain`, `TestServedEndpointBlocksDisconnectAndUnbind`, `TestAdmitEndpointOperations`, `TestDeletedWhileServedStaysListed`, `TestEndpointRoutes` (status keys pinned; the password is never in the status) and `TestDesktopEndpointReadsAllowed` in `control`.
+  - 17 mutations of the registry, the admission and the routes; all failed a test. "A fault only when the listener ends on its own" and "a start clears the fault" first survived and got cases of their own.
+  - **History.** An old controller decodes `desktop-operations.json` with `DisallowUnknownFields`, so one `endpoint_id` in it would stop every operation there. Endpoint operations are now kept in memory only. `TestEndpointOperationsAreNeverWritten` runs a start, a connect and a stop with writes failing; both mutations (always writing, not filtering) failed it.
+- **Frontend:** the `/endpoints` page, its state, schemas and services, the endpoint operations in the operations state, the profiles page's refusal note, and 56 keys in each language.
+- **Checks:** `go build`, `go vet` (macOS and Linux), `gofmt`, `go test ./...` for the controller and `go test -race` for `desktop`, `labops` and `control`, Prettier, `yarn run check` (0 errors, 292 keys) and `yarn build` passed.
+- **In the browser** (Vite on 5199, the IPC stub serving the endpoint routes, two endpoints: one on a ready profile, one on a disconnected one):
+  - Start on the ready one ran `check_endpoint`, then `listening`, and the row read Ready with its start time; Start on the other was disabled with "Its profile's route must be ready."
+  - With the routes 120 s old the served row read Listening; read again, Ready.
+  - Credentials opened a `dialog` with the listen address, the username and a masked password; the eye button (`aria-pressed`) showed it, and closing the dialog removed it from the page.
+  - The profile with the served endpoint offered Disconnect disabled, with "Proxy endpoint Browser socks is served from this profile. Stop it first."; the operations page named the endpoint.
+  - Stop, a fault (Faulted with its message), a failed start (the row notes "Start endpoint failed at Bind the local port: …" and a toast), Delete with its confirmation, and New endpoint: disabled until valid, the port conflict shown in the dialog, then the new row.
+  - A failed read cleared the table; `STATE_UNAVAILABLE` showed its banner and the unread state, no longer an empty list. Unreadable credentials showed `KEYS_UNAVAILABLE` in the dialog.
+  - The page read correctly in Vietnamese.
+- **Found and fixed during the run:** a failed or unfinished endpoint operation showed only a toast, now also in the row; an unreadable store showed "No proxy endpoint yet", now the unread state.
+- **agy review** (read-only, `--mode plan`, on the diff against `8be6dcc`; it changed no file). Seven findings, each checked in the code; all held:
+  1. The start ran the preparing-helper read and the busy-lease wait under one 45 s context, so a busy lease was cut short and failed uncoded. Each read now has its own bound, as in the CLI.
+  2. A delete could pass its check while a start was between reading the endpoint and claiming it. The check and the deletion now hold the registry's lock (`whileIdle`); the app also disables Delete while an operation on that endpoint is queued or runs.
+  3. An unreadable store answered no items and no `observed_at`: the endpoint settle waited its full 150 s with every button disabled, and served listeners vanished from the page. It now carries the snapshot's `observed_at` and lists the endpoints starting or served.
+  4. An endpoint deleted after its claim showed no name, port or start time, `degraded` even while starting, and `listening` once the routes were stale. The registry keeps what it claimed, the state follows `starting`/served, and an item with its own error code keeps its state on the page; its credentials button is hidden.
+  5. In-memory endpoint operations counted toward the 100 kept, so a busy session pushed written operations out of `desktop-operations.json` at the next write. Each kind is now trimmed on its own count.
+  6. The startup reads did not wait for the endpoint view; now they do.
+  7. `TestEndpointRoutes` pinned the status keys only for a stopped endpoint; it now pins them for a served one and an unreadable store too.
+  - Also from the advisor: the credentials read could wait 10 s on the credentials lock, or longer on the key store, past the supervisor's 15 s, which restarts the controller and drops every listener. It is now bounded at 5 s (`503 KEYS_UNAVAILABLE`).
+  - Tests: `TestDeletedWhileServedStaysListed` (now three readings), `TestDeleteKeepsStartsOut`, `TestCredentialsReadIsBounded`, `TestEndpointOperationsKeepTheWrittenHistory`, and the served and unreadable cases in `TestEndpointRoutes`. Nine mutations of the fixes (unlocked delete, missing degraded, store code ignored, no `observed_at`, no claimed metadata, total trim, unbounded credentials, unguarded delete, unread code dropped) each failed a test. The context fix has no test (see the gap in `docs/NEXT_MILESTONES.md`).
+  - Checks again: `go vet` (macOS, Linux, Windows), `go test ./...`, `go test -race` for `desktop`, `labops` and `control`, Prettier, `yarn run check` and `yarn build` passed. The frontend fixes were not checked in the browser again.
+- **Not run:** a real runtime, a real endpoint, and the Tauri window.
+
+### WireGuard import in the desktop app (2026-12-04)
+
+On `8be6dcc` with the endpoint manager, uncommitted. macOS and the `egresslab` Lima VM (tests in a temp dir only); no runtime was reinstalled, and no helper, hold, authority or real profile was touched.
+
+- **Request.** The other half of "lam 2 cai con lai". The user chose a new signed helper operation and a native picker in Rust.
+- **Helper (interface 2):** `StageWireGuardConfigV1`, with the config in the request frame and its SHA-256 in the signed intent. The helper takes the profile's guard, refuses while the profile has a lab or the runtime is closing, then consumes the capability and stages. A refused config answers `CONFIG_INVALID` and keeps the previous stage. `helperctl stage-config PROFILE_ID` reads `{capability, config}` on stdin.
+  - An older helper answers "invalid request frame" without naming the operation, and an older helperctl its usage; both are read as `OPERATION_DISABLED`.
+- **Controller:** `MintStageConfig` (the CreateLab policy plus the config's size and digest; a golden vector pins the signed bytes), `labops.Session.StageConfig` (binding lock, trusted runtime, interface 2, no lab), and the desktop's `import_wireguard` operation with its steps `validate` and `stage_config`. The config is passed in memory to the operation's run and cleared after; it is never in `desktop-operations.json`, a log or an error.
+- **Desktop:** the Rust command `import_wireguard_config` opens the native picker, reads at most 16 KiB of a regular file, and sends the operation itself, so the file never reaches the webview. **Import config** on a disconnected profile asks first; a cancelled picker does nothing.
+- **Checks:**
+  - In the VM, `go test -race` for `helperipc`, `helperauth`, `agent`, `egresslab-helperctl` and `egresslab-helper` passed.
+  - On macOS: `go test ./...` for the network agent and the controller; `go vet` for macOS, Linux and Windows; `gofmt`.
+  - Rust: 15 tests (with the largest import passing the supervisor's 32 KiB limit) and `cargo clippy` clean.
+  - Prettier, `yarn run check` (0 errors, 302 keys) and `yarn build` passed.
+- **In the browser** (Vite on 5199, a stand-in for the Rust command): a staged import shows the new stage on the profile; a cancelled picker sends nothing; a file over 16 KiB and `CONFIG_INVALID` each show their message, and the controller still reads as reachable after a file error.
+- **agy review** (read-only, `--mode plan`, on the import's diff against `8be6dcc`; it changed no file). Six findings, each checked in the code; all held:
+  1. Copies of the config stayed in memory: the controller's IPC scanner kept the line in a buffer reused for the process's life (and a regrowing buffer left older copies), and decode errors and the helper's early returns skipped the clear. Now the scanner buffer is allocated at full size, the line and request body are cleared once answered (`TestDesktopIPCClearsEachLine`), the decoded config is cleared on a decode error, and the helper clears the request's config on every return. The Rust supervisor's encoded request and the Go decoders' own copies are not cleared; logged in `docs/NEXT_MILESTONES.md`.
+  2. `validate` checked neither that the profile still exists nor the helper key, so an untrusted interface-1 helper read `HELPER_INCOMPATIBLE`, and a profile deleted while queued became `uncertain`/`INTERNAL` in `stage_config`. It now checks both, in Connect's order; three new cases in `TestImportConfigRefusalsBeforeStaging`.
+  3. The stage, lifecycle and probe intent checks accepted a `config_sha256`, so an unsigned `StageInfo`, `VerifyLab`, `DeleteLab` or `Disconnect` carrying one was served. They now refuse it, and the foreign-field test has a config digest row.
+  4. The picker's file was opened before its type was checked: a FIFO named `.conf` would hang the open and keep every mutation locked. The type is now checked first; the Rust test makes a FIFO.
+  5. `TestImportConfigIsNeverWritten` looked for the base64 of the cleared (zeroed) config. It now encodes the secret; a mutation writing the base64 into the step name failed the new test and passed the old one.
+  6. **Import config** stayed enabled beside a served endpoint (admission refused it only after the file was read). It is now disabled, like Disconnect and Unbind.
+  - Mutations: removing each new `validate` check, each of the three digest checks and the IPC line clear failed a test.
+  - Checks again: in the VM `go test -race` for the same five packages; on macOS `go test ./...` and `go vet` (macOS, Linux, Windows) for both modules, `go test -race` for `control`, `desktop` and `labops`, `gofmt`; the sidecar rebuilt, then 15 Rust tests and `cargo clippy -D warnings`; Prettier, `yarn run check` and `yarn build`. The screen change was not checked in the browser again.
+- **Not run:** the native picker, the Tauri window, a real runtime and a real config. Both Limas run helper `799aad78` (interface 1), so an import there answers `HELPER_INCOMPATIBLE` until the runtime is reinstalled with this build; the reinstall (both Limas and WSL) needs the user's go-ahead.
+
 ### Review of `ab5f0cb`: one route read, one owner, unbind (2026-12-04)
 
 On `ab5f0cb`, with the fixes uncommitted. macOS only; no runtime, VM, hold or authority was touched, and the app the user had open was left running.

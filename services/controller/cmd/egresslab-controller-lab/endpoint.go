@@ -7,132 +7,28 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
-	"github.com/VanChung369/egresslab/services/controller/internal/socks5"
 )
 
-// endpointRoute is what the stored endpoint, the profile's runtime binding and the trusted runtime
-// say, without the reservation journal.
-type endpointRoute struct {
-	EndpointID      string
-	Protocol        string
-	Port            int
-	ProfileID       string
-	RuntimeID       string
-	Namespace       string
-	HelperEpoch     string
-	Provider        string
-	Target          string
-	PublicKeySHA256 string
-}
-
-// endpointPlan is a route resolved to the profile's current durable hold. It authorizes nothing by
-// itself.
-type endpointPlan struct {
-	endpointRoute
-	ReservationID string
-	Owner         control.LeaseOwner
-	IPv4          string
-}
-
-func lookupEndpoint(dataDir, endpointID string) (control.ProxyEndpoint, error) {
-	if !control.ValidEndpointID(endpointID) {
-		return control.ProxyEndpoint{}, control.ErrValidation
-	}
-
-	store, err := control.NewStore(filepath.Join(dataDir, "state.json"))
-	if err != nil {
-		return control.ProxyEndpoint{}, err
-	}
-
-	for _, item := range store.Endpoints() {
-		if item.ID == endpointID {
-			return item, nil
-		}
-	}
-
-	return control.ProxyEndpoint{}, control.ErrNotFound
-}
+type (
+	endpointRoute = labops.EndpointRoute
+	endpointPlan  = labops.EndpointPlan
+	endpointLive  = labops.EndpointLive
+)
 
 func readEndpointRoute(dataDir, endpointID string) (endpointRoute, error) {
-	endpoint, err := lookupEndpoint(dataDir, endpointID)
-	if err != nil {
-		return endpointRoute{}, err
-	}
-
-	if (endpoint.Protocol != "socks5" && endpoint.Protocol != "http-connect") || endpoint.ListenHost != "127.0.0.1" ||
-		!validSocksPort(strconv.Itoa(endpoint.Port)) {
-		return endpointRoute{}, errors.New("unsupported proxy endpoint: only SOCKS5 or HTTP CONNECT on 127.0.0.1 is served")
-	}
-
-	state, err := control.LoadRuntimeState(dataDir)
-	if err != nil {
-		return endpointRoute{}, err
-	}
-
-	binding, exists := state.Binding(endpoint.ProfileID)
-	if !exists {
-		return endpointRoute{}, errors.New("profile has no runtime binding")
-	}
-
-	for _, rt := range state.Runtimes {
-		if rt.ID == binding.RuntimeID {
-			return endpointRoute{
-				EndpointID:      endpoint.ID,
-				Protocol:        endpoint.Protocol,
-				Port:            endpoint.Port,
-				ProfileID:       endpoint.ProfileID,
-				RuntimeID:       binding.RuntimeID,
-				Namespace:       binding.Namespace,
-				HelperEpoch:     binding.HelperEpoch,
-				Provider:        rt.Provider,
-				Target:          rt.Target,
-				PublicKeySHA256: rt.PublicKeySHA256,
-			}, nil
-		}
-	}
-
-	return endpointRoute{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime not trusted")
+	return labops.ReadEndpointRoute(dataDir, endpointID)
 }
 
-// readEndpointPlan resolves the route and the profile's hold; both must agree.
 func readEndpointPlan(dataDir, endpointID string, authority *control.ReservationAuthority) (endpointPlan, error) {
-	route, err := readEndpointRoute(dataDir, endpointID)
-	if err != nil {
-		return endpointPlan{}, err
-	}
-
-	if route.PublicKeySHA256 != authority.Info().PublicKeySHA256 {
-		return endpointPlan{}, errors.New("runtime key mismatch")
-	}
-
-	holds, err := authority.List()
-	if err != nil {
-		return endpointPlan{}, err
-	}
-
-	for _, hold := range holds {
-		if hold.Owner.ProfileID != route.ProfileID {
-			continue
-		}
-
-		if hold.Owner.RuntimeID != route.RuntimeID || hold.Owner.Namespace != route.Namespace ||
-			hold.Owner.HelperEpoch != route.HelperEpoch || hold.PublicKeySHA256 != route.PublicKeySHA256 {
-			return endpointPlan{}, errors.New("reservation and runtime binding disagree")
-		}
-
-		return endpointPlan{endpointRoute: route, ReservationID: hold.ID, Owner: hold.Owner, IPv4: hold.IPv4.String()}, nil
-	}
-
-	return endpointPlan{}, control.ErrReservationNotFound
+	return labops.ReadEndpointPlan(dataDir, endpointID, authority)
 }
 
 // serveEndpoint serves a stored endpoint on its own runtime, pinned to the hold and generation
@@ -203,7 +99,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 
 	route := func() *proxyRoute {
 		if live := current.Load(); live != nil {
-			return &live.route
+			return &live.Route
 		}
 
 		return nil
@@ -264,7 +160,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 // endpointCredentials prints a stored endpoint's credentials, after replacing them when rotate is
 // set. Local only: it reaches neither a runtime nor the reservation authority.
 func (s *session) endpointCredentials(endpointID string, rotate bool) error {
-	endpoint, err := lookupEndpoint(s.dataDir, endpointID)
+	endpoint, err := labops.LookupEndpoint(s.dataDir, endpointID)
 	if err != nil {
 		return err
 	}
@@ -300,120 +196,14 @@ func (s *session) endpointCredentials(endpointID string, rotate bool) error {
 	return err
 }
 
-// requirePreparingHelper requires the runtime's helper to be the one that prepared the hold.
 func (s *session) requirePreparingHelper(ctx context.Context, owner control.LeaseOwner, publicKeySHA256 string) error {
-	readCtx, cancel := context.WithTimeout(ctx, proxySetupTimeout)
-	info, err := s.provider.Transport().HelperInfo(readCtx)
-	cancel()
-
-	if err != nil {
-		return err
-	}
-
-	if !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != owner.RuntimeID ||
-		info.HelperID != owner.HelperEpoch || info.PublicKeySHA256 != publicKeySHA256 {
-		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the helper that prepared the reservation is required")
-	}
-
-	return nil
+	return s.ops().RequirePreparingHelper(ctx, owner, publicKeySHA256)
 }
 
-// requirePreparedLease requires the helper to hold the prepared lease of the hold before a port is
-// bound: without it, the helper refuses every CONNECT. Only a busy answer is read again, for up to
-// recoveryBusyWait. With recovering, a faulted lab passes: the supervisor's first reading replaces it.
 func (s *session) requirePreparedLease(profileID, namespace, reservationID, authorityID string, recovering bool) error {
-	ctx := s.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	var deadline time.Time
-
-	for {
-		readCtx, cancel := context.WithTimeout(ctx, proxySetupTimeout)
-		lease, err := s.provider.Transport().LeaseInfo(readCtx, profileID, namespace)
-		cancel()
-
-		code := labruntime.ErrorCode(err)
-
-		switch {
-		case err == nil:
-			if lease.Prepared && lease.ProfileID == profileID && lease.Namespace == namespace &&
-				lease.ReservationID == reservationID && lease.AuthorityID == authorityID {
-				return nil
-			}
-
-			return labruntime.Errorf(codeLeasePreparationUnconfirmed, "the helper holds no prepared lease for reservation "+
-				reservationID+"; release it and reserve again")
-
-		case code == labruntime.CodeLabFaulted && recovering:
-			return nil
-
-		// An earlier helperctl answers with its usage, an earlier helper as to any unknown operation.
-		case code == labruntime.CodeInvalidRequest || code == labruntime.CodeOperationDisabled:
-			return labruntime.Errorf(labruntime.CodeOperationDisabled,
-				"the runtime's helper does not report leases; install the runtime from this build ("+err.Error()+")")
-
-		case code != labruntime.CodeLabBusy:
-			return err
-		}
-
-		if deadline.IsZero() {
-			deadline = time.Now().Add(recoveryBusyWait)
-		}
-
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return err
-		}
-
-		timer := time.NewTimer(min(recoveryBusyGap, remaining))
-
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-// endpointLive is one immutable route of a served endpoint: the plan, its hold and what a CONNECT
-// needs. A recovery replaces it as a whole.
-type endpointLive struct {
-	plan  endpointPlan
-	hold  control.EgressReservation
-	route proxyRoute
+	return s.ops().RequirePreparedLease(profileID, namespace, reservationID, authorityID, recovering)
 }
 
 func (s *session) endpointLive(endpointID string, plan endpointPlan, authority *control.ReservationAuthority) (*endpointLive, error) {
-	// The hold itself is looked up again when each stream is minted, just before this check; a hold
-	// never changes owner.
-	guard := func() error {
-		current, err := readEndpointRoute(s.dataDir, endpointID)
-		if err != nil {
-			return err
-		}
-
-		if current != plan.endpointRoute {
-			return errors.New("endpoint binding changed; restart it with a new approval")
-		}
-
-		return nil
-	}
-
-	if err := guard(); err != nil {
-		return nil, reservationCommandError(err)
-	}
-
-	hold, err := authority.Lookup(plan.ReservationID)
-	if err != nil {
-		return nil, reservationCommandError(err)
-	}
-
-	return &endpointLive{
-		plan:  plan,
-		hold:  hold,
-		route: proxyRoute{reservationID: plan.ReservationID, identIPv4: hold.IdentIPv4, guard: guard, dns: socks5.NewDNSCache()},
-	}, nil
+	return s.ops().EndpointLive(endpointID, plan, authority)
 }

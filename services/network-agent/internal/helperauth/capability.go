@@ -56,6 +56,10 @@ const (
 	// The helper picks the namespace, so a CreateLab intent signs "namespace":"".
 	OpCreateLab = "CreateLab"
 
+	// OpStageWireGuardConfig replaces a profile's staged WireGuard config with the exact bytes whose
+	// SHA-256 it names, while the profile has no lab. Like CreateLab it signs "namespace":"".
+	OpStageWireGuardConfig = "StageWireGuardConfigV1"
+
 	maxLiveNonces = 4096
 )
 
@@ -74,6 +78,7 @@ var (
 	noncePattern   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 	tunnelGenerationPattern = regexp.MustCompile(`^tunnelgen_[0-9a-f]{32}$`)
+	configDigestPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // Intent describes exactly what is authorized. The helper compares it with the intent supplied
@@ -103,6 +108,9 @@ type Intent struct {
 	// OpenProxyStreamV1 only: the one destination of the stream.
 	DestinationIPv4 string `json:"destination_ipv4,omitempty"`
 	DestinationPort uint16 `json:"destination_port,omitempty"`
+
+	// StageWireGuardConfigV1 only: the lowercase hex SHA-256 of the config bytes.
+	ConfigSHA256 string `json:"config_sha256,omitempty"`
 }
 
 type Claims struct {
@@ -139,8 +147,20 @@ func ValidCapabilityNonce(nonce string) bool {
 	return noncePattern.MatchString(nonce)
 }
 
+func ValidConfigSHA256(digest string) bool {
+	return configDigestPattern.MatchString(digest)
+}
+
+func ValidStageConfigIntent(intent Intent) bool {
+	return intent.Operation == OpStageWireGuardConfig && validateIntent(intent) == nil
+}
+
 func validateIntent(in Intent) error {
 	if in.Operation != OpRecoverRetiredGeneration && in.OriginalHelperID != "" {
+		return ErrInvalidCapability
+	}
+
+	if in.Operation != OpStageWireGuardConfig && in.ConfigSHA256 != "" {
 		return ErrInvalidCapability
 	}
 
@@ -204,6 +224,14 @@ func validateIntent(in Intent) error {
 
 	if in.Operation == OpCreateLab {
 		if in.Namespace != "" || in.StageID != "" || in.ProbeIPv4 != "" {
+			return ErrInvalidCapability
+		}
+
+		return nil
+	}
+
+	if in.Operation == OpStageWireGuardConfig {
+		if in.Namespace != "" || in.StageID != "" || in.ProbeIPv4 != "" || !ValidConfigSHA256(in.ConfigSHA256) {
 			return ErrInvalidCapability
 		}
 

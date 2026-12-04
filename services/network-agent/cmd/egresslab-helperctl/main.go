@@ -19,7 +19,16 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperipc"
 )
 
-const maxCapabilityBytes = 8192
+const (
+	maxCapabilityBytes = 8192
+	maxStageInputBytes = 32 * 1024
+)
+
+// stageInput is stage-config's stdin: the config travels base64-encoded beside its capability.
+type stageInput struct {
+	Capability helperauth.SignedCapability `json:"capability"`
+	Config     []byte                      `json:"config"`
+}
 
 // socketPath is a variable only so tests can point it at a socket that does not exist.
 var socketPath = helperipc.SocketPath
@@ -214,6 +223,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 
 		result, err = helperipc.ReadStageInfo(ctx, socketPath, args[1])
 
+	case "stage-config":
+		if len(args) != 2 || !helperauth.ValidProfileID(args[1]) {
+			return usageError()
+		}
+
+		input, readErr := readStageInput(stdin)
+		if readErr != nil {
+			return readErr
+		}
+
+		result, err = helperipc.StageWireGuardConfig(ctx, socketPath, args[1], input.Config, input.Capability)
+		clear(input.Config)
+
 	case "lease-info":
 		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) {
 			return usageError()
@@ -281,10 +303,39 @@ func readCapability(r io.Reader) (helperauth.SignedCapability, error) {
 	return capability, nil
 }
 
+// readStageInput never echoes its input: every refusal is a fixed message.
+func readStageInput(r io.Reader) (stageInput, error) {
+	var input stageInput
+
+	data, err := io.ReadAll(io.LimitReader(r, maxStageInputBytes+1))
+	defer clear(data)
+
+	if err != nil || len(data) == 0 || len(data) > maxStageInputBytes {
+		return stageInput{}, invalid("invalid stage input")
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+
+	var extra any
+	if decoder.Decode(&input) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+		clear(input.Config)
+		return stageInput{}, invalid("invalid stage input JSON")
+	}
+
+	if len(input.Config) == 0 || len(input.Config) > helperipc.MaxStagedConfigBytes {
+		clear(input.Config)
+		return stageInput{}, invalid("WireGuard config missing or larger than 16 KiB")
+	}
+
+	return input, nil
+}
+
 func usageError() error {
 	return invalid("usage: egresslab-helperctl ping|helper-info|helper-interface|recover-scan|list-labs|multi-probe-policy\n" +
 		"       egresslab-helperctl create-lab PROFILE_ID < capability.json\n" +
 		"       egresslab-helperctl stage-info PROFILE_ID\n" +
+		"       egresslab-helperctl stage-config PROFILE_ID < {\"capability\":...,\"config\":\"<base64>\"}\n" +
 		"       egresslab-helperctl verify-lab PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl delete-lab PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl connect-tunnel PROFILE_ID NAMESPACE STAGE_ID < capability.json\n" +

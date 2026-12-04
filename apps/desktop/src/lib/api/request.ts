@@ -1,6 +1,6 @@
 import { reportConnection } from './connection';
 import { DecodeError, type Decoder } from './decode';
-import { ApiError, clientErrorCodes, errorFromResponse, toApiError } from './errors';
+import { ApiError, clientErrorCodes, errorFromResponse, isUnreachable, toApiError } from './errors';
 import { currentTransport } from './transport';
 import type { ApiResponse, HttpMethod } from './transport/types';
 
@@ -14,25 +14,20 @@ function isResponse(value: unknown): value is ApiResponse {
   );
 }
 
-export async function request<T>(
-  path: string,
-  decode: Decoder<T>,
-  options: RequestOptions = {}
-): Promise<T> {
+async function receive(send: () => Promise<unknown>): Promise<unknown> {
   let response: unknown;
   try {
-    response = await currentTransport()({
-      method: options.method ?? 'GET',
-      path,
-      body: options.body
-    });
+    response = await send();
   } catch (error) {
     const failure = toApiError(error);
-    reportConnection({ reachable: false, error: failure });
+    if (isUnreachable(failure)) reportConnection({ reachable: false, error: failure });
     throw failure;
   }
-  reportConnection({ reachable: true });
+  if (response !== null) reportConnection({ reachable: true });
+  return response;
+}
 
+function settle<T>(response: unknown, decode: Decoder<T>): T {
   if (!isResponse(response))
     throw new ApiError(clientErrorCodes.invalidResponse, '', 0, 'reply: expected status');
   if (response.status < 200 || response.status >= 300)
@@ -45,4 +40,24 @@ export async function request<T>(
       throw new ApiError(clientErrorCodes.invalidResponse, '', response.status, error.message);
     throw error;
   }
+}
+
+export async function request<T>(
+  path: string,
+  decode: Decoder<T>,
+  options: RequestOptions = {}
+): Promise<T> {
+  const response = await receive(() =>
+    currentTransport()({ method: options.method ?? 'GET', path, body: options.body })
+  );
+  return settle(response, decode);
+}
+
+// For a native command that may end without asking the controller anything: null then.
+export async function requestOptional<T>(
+  send: () => Promise<ApiResponse | null>,
+  decode: Decoder<T>
+): Promise<T | null> {
+  const response = await receive(send);
+  return response === null ? null : settle(response, decode);
 }

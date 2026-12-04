@@ -65,6 +65,8 @@ func labCode(err error) string {
 		return CodeInvalidRequest
 	case errors.Is(err, ErrStageNotFound):
 		return CodeStageNotFound
+	case errors.Is(err, ErrConfigRefused):
+		return CodeConfigInvalid
 	case errors.Is(err, ErrUnderlayUnavailable):
 		return CodeUnderlayUnavailable
 	case errors.Is(err, errEvidenceUnavailable):
@@ -91,6 +93,7 @@ var labMessages = map[string]string{
 	CodeStageNotFound:       "WireGuard stage not found; read stage-info and sign again",
 	CodeUnderlayUnavailable: "VPN endpoint or the route to it unavailable; nothing was changed, try again",
 	CodeEvidenceUnavailable: "no matching fresh verified egress evidence",
+	CodeConfigInvalid:       "WireGuard config refused: not one the managed tunnel can use",
 	CodeOwnershipMismatch:   "lab ownership mismatch",
 	CodeLabExists:           "profile already owns a lab",
 	CodeLabLimit:            "lab limit reached",
@@ -314,6 +317,7 @@ func validLifecycleIntent(op string, in *helperauth.Intent) bool {
 		in.ProbeIPv4 != "" ||
 		in.TunnelGeneration != "" ||
 		in.EvidenceNonce != "" ||
+		in.ConfigSHA256 != "" ||
 		in.HasLeaseFields() {
 		return false
 	}

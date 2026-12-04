@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -416,7 +418,7 @@ func TestHelperInfoKeepsItsOldShape(t *testing.T) {
 	}
 
 	full, err := json.Marshal(shaped("helper-interface", result))
-	if err != nil || !bytes.Contains(full, []byte(`"interface":1`)) {
+	if err != nil || !bytes.Contains(full, []byte(fmt.Sprintf(`"interface":%d`, helperipc.HelperInterface))) {
 		t.Fatalf("helper-interface: %s %v", full, err)
 	}
 
@@ -435,5 +437,76 @@ func TestHelperInterfaceCommandReachesHelper(t *testing.T) {
 	err := run([]string{"helper-interface"}, strings.NewReader(""), &out)
 	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
 		t.Fatalf("helper-interface did not reach the helper socket: %v", err)
+	}
+}
+
+func TestReadStageInput(t *testing.T) {
+	secret := "[Interface]\nPrivateKey = c2VjcmV0LWtleS1tYXRlcmlhbC1uZXZlci1lY2hvZWQ=\n"
+	config := base64.StdEncoding.EncodeToString([]byte(secret))
+	stage := func(config string) string {
+		return `{"capability":` + validCapability + `,"config":"` + config + `"}`
+	}
+
+	input, err := readStageInput(strings.NewReader(stage(config) + "\n"))
+	if err != nil || string(input.Config) != secret || input.Capability.Claims.Intent.ProfileID != "profile_0123456789abcdef" {
+		t.Fatalf("valid stage input: %v", err)
+	}
+
+	large := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{'a'}, helperipc.MaxStagedConfigBytes+1))
+
+	for name, raw := range map[string]string{
+		"empty":         "",
+		"no config":     `{"capability":` + validCapability + `}`,
+		"empty config":  stage(""),
+		"large config":  stage(large),
+		"not base64":    stage("%%%" + secret[:9]),
+		"unknown field": `{"capability":` + validCapability + `,"config":"` + config + `","path":"/tmp/x"}`,
+		"trailing":      stage(config) + `{}`,
+		"oversized":     stage(config) + strings.Repeat(" ", maxStageInputBytes),
+	} {
+		_, err := readStageInput(strings.NewReader(raw))
+		if helperipc.ErrorCode(err) != helperipc.CodeInvalidRequest {
+			t.Fatalf("%s accepted: %v", name, err)
+		}
+
+		if strings.Contains(err.Error(), "PrivateKey") || strings.Contains(err.Error(), config[:12]) {
+			t.Fatalf("%s echoed its input: %v", name, err)
+		}
+	}
+}
+
+func TestStageConfigCommandReachesHelper(t *testing.T) {
+	previous := socketPath
+	socketPath = filepath.Join(t.TempDir(), "missing.sock")
+	t.Cleanup(func() { socketPath = previous })
+
+	config := []byte("[Interface]\n")
+	digest := helperipc.ConfigSHA256(config)
+
+	var capability helperauth.SignedCapability
+	if err := json.Unmarshal([]byte(validCapability), &capability); err != nil {
+		t.Fatal(err)
+	}
+
+	capability.Claims.Intent = helperauth.Intent{
+		Operation: helperauth.OpStageWireGuardConfig, ProfileID: "profile_0123456789abcdef", ConfigSHA256: digest,
+	}
+
+	input, err := json.Marshal(stageInput{Capability: capability, Config: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+
+	err = run([]string{"stage-config", "profile_0123456789abcdef"}, bytes.NewReader(input), &out)
+	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
+		t.Fatalf("stage-config did not reach the helper socket: %v", err)
+	}
+
+	for _, args := range [][]string{{"stage-config"}, {"stage-config", "profile_0123"}, {"stage-config", "profile_0123456789abcdef", "x"}} {
+		if err := run(args, bytes.NewReader(input), &out); helperipc.ErrorCode(err) != helperipc.CodeInvalidRequest {
+			t.Fatalf("%v accepted: %v", args, err)
+		}
 	}
 }

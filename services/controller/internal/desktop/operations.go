@@ -23,6 +23,9 @@ const (
 	OpConnect      OperationKind = "connect_profile"
 	OpDisconnect   OperationKind = "disconnect_profile"
 	OpUnbind       OperationKind = "unbind_profile"
+	OpStartProxy   OperationKind = "start_endpoint"
+	OpStopProxy    OperationKind = "stop_endpoint"
+	OpImportConfig OperationKind = "import_wireguard"
 )
 
 type OperationStatus string
@@ -43,6 +46,7 @@ type Operation struct {
 	ProfileID   string          `json:"profile_id,omitempty"`
 	RuntimeID   string          `json:"runtime_id,omitempty"`
 	StageID     string          `json:"stage_id,omitempty"`
+	EndpointID  string          `json:"endpoint_id,omitempty"`
 	Step        string          `json:"step"`
 	ErrorCode   string          `json:"error_code,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
@@ -52,19 +56,30 @@ type Operation struct {
 
 func (o Operation) active() bool { return o.Status == OpQueued || o.Status == OpRunning }
 
-// OperationRequest is all the desktop may ask for: a kind and the IDs it names. Commands,
-// capabilities, namespaces and arguments never come from it.
+// OperationRequest is all the desktop may ask for: a kind and the IDs it names, and for an import
+// the config, which only the running operation keeps, in memory. Commands, capabilities, namespaces
+// and arguments never come from it.
 type OperationRequest struct {
-	Kind      OperationKind `json:"kind"`
-	ProfileID string        `json:"profile_id,omitempty"`
-	RuntimeID string        `json:"runtime_id,omitempty"`
-	StageID   string        `json:"stage_id,omitempty"`
-	Provider  string        `json:"provider,omitempty"`
-	Target    string        `json:"target,omitempty"`
+	Kind       OperationKind `json:"kind"`
+	ProfileID  string        `json:"profile_id,omitempty"`
+	RuntimeID  string        `json:"runtime_id,omitempty"`
+	StageID    string        `json:"stage_id,omitempty"`
+	EndpointID string        `json:"endpoint_id,omitempty"`
+	Provider   string        `json:"provider,omitempty"`
+	Target     string        `json:"target,omitempty"`
+	Config     []byte        `json:"config,omitempty"`
 }
 
 // validate checks the shape only; Engine.Admit checks the request against local state.
 func (r OperationRequest) validate() error {
+	if r.EndpointID != "" && r.Kind != OpStartProxy && r.Kind != OpStopProxy {
+		return errInvalidRequest
+	}
+
+	if len(r.Config) != 0 && r.Kind != OpImportConfig {
+		return errInvalidRequest
+	}
+
 	switch r.Kind {
 	case OpTrustRuntime:
 		if r.ProfileID != "" || r.RuntimeID != "" || r.StageID != "" || r.Provider == "" {
@@ -79,6 +94,18 @@ func (r OperationRequest) validate() error {
 
 	case OpDisconnect, OpUnbind:
 		if !control.ValidProfileID(r.ProfileID) || r.RuntimeID != "" || r.StageID != "" || r.Provider != "" || r.Target != "" {
+			return errInvalidRequest
+		}
+
+	case OpStartProxy, OpStopProxy:
+		if !control.ValidEndpointID(r.EndpointID) || r.ProfileID != "" || r.RuntimeID != "" || r.StageID != "" ||
+			r.Provider != "" || r.Target != "" {
+			return errInvalidRequest
+		}
+
+	case OpImportConfig:
+		if !control.ValidProfileID(r.ProfileID) || !control.ValidRuntimeID(r.RuntimeID) || r.StageID != "" ||
+			r.Provider != "" || r.Target != "" || len(r.Config) == 0 || len(r.Config) > control.MaxWireGuardConfigBytes {
 			return errInvalidRequest
 		}
 
@@ -100,6 +127,9 @@ type Engine interface {
 	Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (usedStageID string, err error)
 	Disconnect(ctx context.Context, profileID string, step Step) error
 	Unbind(ctx context.Context, profileID string, step Step) error
+	StartEndpoint(ctx context.Context, endpointID string, step Step) error
+	StopEndpoint(ctx context.Context, endpointID string, step Step) error
+	ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (stageID string, err error)
 	Reconcile(ctx context.Context) Snapshot
 	Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot
 }
@@ -134,7 +164,7 @@ var definite = map[string]bool{
 	labruntime.CodeLabLimit: true, labruntime.CodeLabFaulted: true, labruntime.CodeOwnershipMismatch: true,
 	labruntime.CodeFirewallDrift: true, labruntime.CodeRecoveryRequired: true, labruntime.CodeKernelIncompatible: true,
 	labruntime.CodeStageNotFound: true, labruntime.CodeUnderlayUnavailable: true, labruntime.CodeEvidenceUnavailable: true,
-	labruntime.CodeRuntimeUntrusted: true,
+	labruntime.CodeRuntimeUntrusted: true, labruntime.CodeConfigInvalid: true,
 
 	labops.CodeReservationBusy: true, labops.CodeReservationAuthorityExists: true, labops.CodeReservationAuthorityMismatch: true,
 	labops.CodeReservationCollision: true, labops.CodeReservationHeld: true, labops.CodeReservationLimit: true,
@@ -142,7 +172,7 @@ var definite = map[string]bool{
 	labops.CodeReservationOwnerRetired: true, labops.CodeReservationReleaseInvalid: true,
 
 	CodeOperationStore: true, CodeEndpointActive: true, CodeMonitorUnhealthy: true, CodeProfileNotFound: true,
-	CodeProfileNotBound: true, CodeHelperIncompatible: true,
+	CodeProfileNotBound: true, CodeHelperIncompatible: true, CodeEndpointNotFound: true,
 }
 
 func classify(err error, mutating bool) (OperationStatus, string) {
@@ -243,7 +273,7 @@ func (m *Manager) Submit(r OperationRequest) (Operation, error) {
 	op := storedOperation{
 		Operation: Operation{
 			ID: newOperationID(), Kind: r.Kind, Status: OpQueued, ProfileID: r.ProfileID, RuntimeID: runtimeID,
-			StageID: r.StageID, Step: "queued", CreatedAt: m.now().UTC(),
+			StageID: r.StageID, EndpointID: r.EndpointID, Step: "queued", CreatedAt: m.now().UTC(),
 		},
 		Provider: r.Provider,
 		Target:   r.Target,
@@ -256,7 +286,7 @@ func (m *Manager) Submit(r OperationRequest) (Operation, error) {
 	}
 
 	m.active = true
-	m.wg.Go(func() { m.run(op) })
+	m.wg.Go(func() { m.run(op, r.Config) })
 
 	return op.Operation, nil
 }
@@ -310,7 +340,8 @@ func (m *Manager) save(op storedOperation) error {
 	return err
 }
 
-func (m *Manager) run(op storedOperation) {
+func (m *Manager) run(op storedOperation, config []byte) {
+	defer clear(config)
 	defer m.notify()
 	m.gate.Lock()
 	defer m.gate.Unlock()
@@ -358,6 +389,18 @@ func (m *Manager) run(op storedOperation) {
 
 		case OpUnbind:
 			err = m.engine.Unbind(ctx, op.ProfileID, step)
+
+		case OpStartProxy:
+			err = m.engine.StartEndpoint(ctx, op.EndpointID, step)
+
+		case OpStopProxy:
+			err = m.engine.StopEndpoint(ctx, op.EndpointID, step)
+
+		case OpImportConfig:
+			var stageID string
+			if stageID, err = m.engine.ImportConfig(ctx, op.ProfileID, op.RuntimeID, config, step); stageID != "" {
+				op.StageID = stageID
+			}
 
 		default:
 			err = errInvalidRequest

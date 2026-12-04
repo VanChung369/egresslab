@@ -1,12 +1,23 @@
 import { apiConfig } from '$lib/api/config';
 import { isUnreachable, toApiError, type ApiError } from '$lib/api/errors';
-import { getOperation, getOperations, submitOperation } from '$lib/api/services/operations';
+import {
+  getOperation,
+  getOperations,
+  importWireGuardConfig,
+  submitOperation
+} from '$lib/api/services/operations';
 import { showToast } from '$lib/components/feedback/toasts.svelte';
 import { t } from '$lib/i18n/index.svelte';
 import { createRefreshGate } from '$lib/refresh';
-import { isActive, type Operation, type OperationRequest } from '$lib/types/operations';
+import {
+  endpointKinds,
+  isActive,
+  type Operation,
+  type OperationRequest
+} from '$lib/types/operations';
 import { operationTone } from '$lib/features/presentation';
 import { profilesState, refreshProfiles } from './profiles.svelte';
+import { endpointsState, refreshEndpoints } from './proxy-endpoints.svelte';
 import { refreshRuntimes, runtimeState } from './runtime.svelte';
 
 type OperationsState = {
@@ -51,8 +62,19 @@ export function latestFor(profileId: string): Operation | undefined {
   return state.items.find((op) => op.profile_id === profileId);
 }
 
-export function latestConnectFor(profileId: string): Operation | undefined {
-  return state.items.find((op) => op.profile_id === profileId && op.kind === 'connect_profile');
+export function latestForEndpoint(endpointId: string): Operation | undefined {
+  return state.items.find((op) => op.endpoint_id === endpointId);
+}
+
+// The stage a connect used, or one an import staged since.
+export function latestStageFor(profileId: string): string | undefined {
+  return state.items.find(
+    (op) =>
+      op.profile_id === profileId &&
+      op.stage_id !== undefined &&
+      (op.kind === 'connect_profile' ||
+        (op.kind === 'import_wireguard' && op.status === 'succeeded'))
+  )?.stage_id;
 }
 
 export async function refreshOperations(quiet = false): Promise<void> {
@@ -79,13 +101,15 @@ export async function refreshOperations(quiet = false): Promise<void> {
   if (active) void follow(active.id);
 }
 
-export async function submit(request: OperationRequest): Promise<Operation> {
+async function launch<T extends Operation | null>(send: () => Promise<T>): Promise<T> {
   state.submitting = true;
   try {
-    const op = await submitOperation(request);
-    submitted += 1;
-    upsert(op);
-    void follow(op.id);
+    const op = await send();
+    if (op) {
+      submitted += 1;
+      upsert(op);
+      void follow(op.id);
+    }
     return op;
   } catch (error) {
     if (toApiError(error).code === 'OPERATION_ACTIVE') void refreshOperations();
@@ -93,6 +117,15 @@ export async function submit(request: OperationRequest): Promise<Operation> {
   } finally {
     state.submitting = false;
   }
+}
+
+export function submit(request: OperationRequest): Promise<Operation> {
+  return launch(() => submitOperation(request));
+}
+
+// Mutations stay locked while the picker is open. Null: the user cancelled it.
+export function importConfig(profileId: string, runtimeId: string): Promise<Operation | null> {
+  return launch(() => importWireGuardConfig(profileId, runtimeId));
 }
 
 function upsert(op: Operation): void {
@@ -165,17 +198,19 @@ async function settle(op: Operation): Promise<void> {
   state.settling = true;
   try {
     for (;;) {
-      await Promise.all([refreshProfiles(), refreshRuntimes()]);
+      await Promise.all([refreshProfiles(), refreshRuntimes(), refreshEndpoints()]);
 
       const routes = profilesState();
       const runtimes = runtimeState();
+      const endpoints = endpointsState();
       const trust = op.kind === 'trust_runtime';
-      const failed = trust ? runtimes.statusError : routes.routesError;
+      const proxy = endpointKinds.includes(op.kind);
+      const failed = trust ? runtimes.statusError : proxy ? endpoints.error : routes.routesError;
       if (failed || Date.now() > deadline) return;
 
       const settled = trust
         ? fresh(runtimes.status?.observed_at)
-        : fresh(routes.routes?.observed_at);
+        : fresh((proxy ? endpoints.view : routes.routes)?.observed_at);
       if (settled) return;
 
       await delay(apiConfig.operationPollMs);

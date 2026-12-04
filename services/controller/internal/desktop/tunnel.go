@@ -22,6 +22,9 @@ type labEngine struct {
 	newRuntime func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error)
 	listening  func(port int) bool
 	open       func(ctx context.Context, provider labruntime.RuntimeProvider) labOps
+	endpoints  *endpointRegistry
+	listen     func(ctx context.Context, endpointID string, step Step) (endpointListener, error)
+	stopWait   time.Duration
 
 	stepTimeout time.Duration // per labops call, as per CLI command
 	readTimeout time.Duration
@@ -50,8 +53,11 @@ func newLabEngine(dataDir string, deps labops.Deps) *labEngine {
 		busyGap:       time.Second,
 		healthWait:    30 * time.Second, // the helper monitor's renewal budget
 		healthGap:     2 * time.Second,
+		endpoints:     newEndpointRegistry(),
+		stopWait:      10 * time.Second,
 	}
 	e.open = e.openSession
+	e.listen = e.listenEndpoint
 
 	return e
 }
@@ -75,6 +81,7 @@ type labOps interface {
 	CurrentRuntime(state *control.RuntimeState) (control.TrustedRuntime, control.LabHelperInfo, error)
 	ListLabs() ([]control.LabInfo, error)
 	StageInfo(profileID string) (control.LabStageInfo, error)
+	StageConfig(profileID string, config []byte) (control.LabStageInfo, error)
 	CreateLab(profileID string) (control.LabInfo, error)
 	ConnectTunnel(profileID, namespace, stageID string) (control.LabInfo, error)
 	ProbeEgressMulti(profileID, namespace string) (control.LabMultiProbeInfo, error)
@@ -170,7 +177,45 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 			return "", labruntime.Errorf(CodeProfileNotBound, "profile has no runtime binding")
 		}
 
+		if id, ok := e.endpoints.activeFor(r.ProfileID); ok {
+			return "", labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
+		}
+
 		return binding.RuntimeID, nil
+
+	case OpStartProxy:
+		return e.admitEndpoint(r.EndpointID)
+
+	case OpImportConfig:
+		if _, err := labops.LoadProfile(e.dataDir, r.ProfileID); err != nil {
+			return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		state, err := control.LoadRuntimeState(e.dataDir)
+		if err != nil {
+			return "", err
+		}
+
+		if _, ok := trustedRuntime(state, r.RuntimeID); !ok {
+			return "", labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
+		}
+
+		if binding, bound := state.Binding(r.ProfileID); bound && binding.RuntimeID != r.RuntimeID {
+			return "", labruntime.Errorf(labruntime.CodeOwnershipMismatch, "profile is bound to another runtime")
+		}
+
+		if id, ok := e.endpoints.activeFor(r.ProfileID); ok {
+			return "", labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
+		}
+
+		return r.RuntimeID, nil
+
+	case OpStopProxy:
+		if _, err := labops.LookupEndpoint(e.dataDir, r.EndpointID); err != nil && !e.endpoints.active(r.EndpointID) {
+			return "", labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
+		}
+
+		return "", nil
 	}
 
 	return "", errInvalidRequest
@@ -206,6 +251,80 @@ func (e *labEngine) TrustRuntime(ctx context.Context, kind, target string, step 
 	})
 
 	return rt.ID, err
+}
+
+// ImportConfig stages a WireGuard config as the profile's in the runtime's vault, only while the
+// profile has no lab and holds no address. The config never leaves memory on this side.
+func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (string, error) {
+	if err := step("validate", false); err != nil {
+		return "", err
+	}
+
+	state, err := control.LoadRuntimeState(e.dataDir)
+	if err != nil {
+		return "", err
+	}
+
+	rt, ok := trustedRuntime(state, runtimeID)
+	if !ok {
+		return "", labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
+	}
+
+	provider, err := e.runtimeFor(rt)
+	if err != nil {
+		return "", err
+	}
+
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
+		if _, err := labops.LoadProfile(e.dataDir, profileID); err != nil {
+			return labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		current, info, err := s.CurrentRuntime(state)
+		if err != nil {
+			return err
+		}
+
+		if current.ID != rt.ID {
+			return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the selected runtime is not the trusted one")
+		}
+
+		if err := labops.RequireSigningRuntime(current, info); err != nil {
+			return err
+		}
+
+		if info.Interface < control.LabStageConfigInterface {
+			return labruntime.Errorf(CodeHelperIncompatible, "the runtime's helper predates WireGuard import; reinstall the runtime")
+		}
+
+		holds, err := s.ListReservations()
+		if err != nil {
+			return err
+		}
+
+		for _, hold := range holds.Reservations {
+			if hold.Owner.ProfileID == profileID {
+				return labruntime.Errorf(labops.CodeReservationHeld, "the profile holds an address; disconnect it first")
+			}
+		}
+
+		return nil
+	}); err != nil {
+		return "", err
+	}
+
+	if err := step("stage_config", true); err != nil {
+		return "", err
+	}
+
+	var stage control.LabStageInfo
+
+	err = e.within(ctx, provider, e.readTimeout, func(s labOps) (err error) {
+		stage, err = s.StageConfig(profileID, config)
+		return err
+	})
+
+	return stage.StageID, err
 }
 
 func pause(ctx context.Context, d time.Duration) error {
@@ -646,9 +765,13 @@ func (e *labEngine) boundRuntime(profileID string) (*control.RuntimeState, contr
 }
 
 // holdRecovery keeps any serve-endpoint -recover from rebuilding the profile's route until release.
-// It refuses while one supervises the profile, or while one of its endpoints listens: the app
-// manages no listener yet, so one it can see is left running.
+// It refuses while one supervises the profile, or while one of its endpoints listens, whether this
+// controller serves it or another process does: nothing here stops a listener.
 func (e *labEngine) holdRecovery(profileID string) (func(), error) {
+	if id, ok := e.endpoints.activeFor(profileID); ok {
+		return nil, labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
+	}
+
 	if e.deps.ReservationRoot == nil {
 		return nil, labops.ReservationError(control.ErrReservationUnavailable)
 	}

@@ -114,7 +114,7 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 
 		live := current.Load()
 
-		state, err := s.routeState(ctx, live.plan)
+		state, err := s.routeState(ctx, live.Plan)
 
 		var terminal *recoveryStop
 		if errors.As(err, &terminal) {
@@ -170,7 +170,7 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 
 		// Every step of the recovery acts only on the helper that prepared the faulted hold.
 		recovering := *s
-		recovering.expectHelper = live.plan.Owner.HelperEpoch
+		recovering.expectHelper = live.Plan.Owner.HelperEpoch
 
 		next, err := recovering.recoverEndpoint(ctx, endpointID, authority, live, policy, budget)
 		if err != nil {
@@ -180,7 +180,7 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 
 		current.Store(next)
 		logRecovery("route replaced: reservation %s, same address %t, attempts used %d of %d%s",
-			next.plan.ReservationID, next.hold.IPv4 == live.hold.IPv4, budget.used(time.Now()), policy.attempts,
+			next.Plan.ReservationID, next.Hold.IPv4 == live.Hold.IPv4, budget.used(time.Now()), policy.attempts,
 			windowNote(policy.window))
 	}
 }
@@ -245,9 +245,9 @@ func (s *session) operation(ctx context.Context) (*session, context.CancelFunc) 
 // allows. Any release failure, uncertain state or exhausted budget stops it, leaving what it holds.
 func (s *session) recoverEndpoint(ctx context.Context, endpointID string, authority *control.ReservationAuthority,
 	faulted *endpointLive, policy recoveryPolicy, budget *recoveryBudget) (*endpointLive, error) {
-	profileID := faulted.plan.ProfileID
+	profileID := faulted.Plan.ProfileID
 
-	released, err := s.releaseFaulted(ctx, faulted.plan.ReservationID)
+	released, err := s.releaseFaulted(ctx, faulted.Plan.ReservationID)
 	if err != nil {
 		return nil, fmt.Errorf("release of the faulted hold: %w", err)
 	}
@@ -258,7 +258,7 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 
 	logRecovery("faulted hold released")
 
-	if err := s.dropLeftover(ctx, authority, profileID, faulted.plan.Owner.Namespace); err != nil {
+	if err := s.dropLeftover(ctx, authority, profileID, faulted.Plan.Owner.Namespace); err != nil {
 		return nil, fmt.Errorf("delete the faulted lab: %w", err)
 	}
 
@@ -392,7 +392,7 @@ func recoveryTerminal(err error) bool {
 // hold is made, then reserves it. It returns the namespace it leaves behind on failure.
 func (s *session) recoveryAttempt(ctx context.Context, endpointID string, authority *control.ReservationAuthority,
 	faulted *endpointLive, policy recoveryPolicy) (*endpointLive, string, error) {
-	profileID := faulted.plan.ProfileID
+	profileID := faulted.Plan.ProfileID
 
 	// The binding lock first, outside the operation's timeout: a manual command of the profile may
 	// hold it through its helper call, and waiting for it must not eat the rebuild's time. Held for
@@ -457,7 +457,7 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 	}
 
 	// Before any hold: a different address costs no reservation.
-	if policy.sameIP && probe.IPv4 != faulted.hold.IPv4 {
+	if policy.sameIP && probe.IPv4 != faulted.Hold.IPv4 {
 		return nil, namespace, errAddressChanged
 	}
 
@@ -489,7 +489,7 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 
 	logRecovery("new hold %s prepared", reserved.Reservation.ID)
 
-	if policy.sameIP && reserved.Reservation.IPv4 != faulted.hold.IPv4 {
+	if policy.sameIP && reserved.Reservation.IPv4 != faulted.Hold.IPv4 {
 		if _, err := op.releaseEgress(reserved.Reservation.ID, false); err != nil {
 			return nil, namespace, &recoveryStop{fmt.Errorf("release of a hold with another address: %w", err)}
 		}
@@ -502,11 +502,11 @@ func (s *session) recoveryAttempt(ctx context.Context, endpointID string, author
 		return nil, namespace, &recoveryStop{fmt.Errorf("read the recovered route: %w", err)}
 	}
 
-	if plan.ReservationID != reserved.Reservation.ID || plan.Owner.HelperEpoch != faulted.plan.Owner.HelperEpoch {
+	if plan.ReservationID != reserved.Reservation.ID || plan.Owner.HelperEpoch != faulted.Plan.Owner.HelperEpoch {
 		return nil, namespace, &recoveryStop{errors.New("the recovered route names another hold or helper")}
 	}
 
-	if !sameServedEndpoint(plan.endpointRoute, faulted.plan.endpointRoute) {
+	if !sameServedEndpoint(plan.EndpointRoute, faulted.Plan.EndpointRoute) {
 		return nil, namespace, &recoveryStop{errors.New("the endpoint or its runtime changed")}
 	}
 
@@ -538,7 +538,7 @@ func (s *session) attemptPreflight(ctx context.Context, endpointID string, fault
 		return &recoveryStop{fmt.Errorf("endpoint: %w", err)}
 	}
 
-	if !sameServedEndpoint(route, faulted.plan.endpointRoute) {
+	if !sameServedEndpoint(route, faulted.Plan.EndpointRoute) {
 		return &recoveryStop{errors.New("the endpoint or its runtime changed")}
 	}
 
@@ -550,8 +550,8 @@ func (s *session) attemptPreflight(ctx context.Context, endpointID string, fault
 		return fmt.Errorf("helper: %w", err)
 	}
 
-	if !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != faulted.plan.Owner.RuntimeID ||
-		info.HelperID != faulted.plan.Owner.HelperEpoch || info.PublicKeySHA256 != faulted.plan.PublicKeySHA256 {
+	if !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != faulted.Plan.Owner.RuntimeID ||
+		info.HelperID != faulted.Plan.Owner.HelperEpoch || info.PublicKeySHA256 != faulted.Plan.PublicKeySHA256 {
 		return &recoveryStop{labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the helper changed during the recovery")}
 	}
 

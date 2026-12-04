@@ -33,6 +33,70 @@ func (s *Session) StageInfo(profileID string) (control.LabStageInfo, error) {
 	return s.Provider.Transport().StageInfo(s.Ctx, profileID)
 }
 
+// StageConfig replaces the profile's WireGuard stage in the current runtime's vault with config,
+// only while the profile has no lab there and is bound to no other runtime. The helper checks the
+// config; nothing here reads it. It never retries.
+func (s *Session) StageConfig(profileID string, config []byte) (control.LabStageInfo, error) {
+	profile, err := LoadProfile(s.DataDir, profileID)
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+
+	if len(config) == 0 || len(config) > control.MaxWireGuardConfigBytes {
+		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "WireGuard config missing or larger than 16 KiB")
+	}
+
+	// A create-lab of this profile waits until the stage is written.
+	unlock, err := s.LockBinding(s.Ctx, profile.ID, s.bindingWait())
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+	defer unlock()
+
+	state, err := control.LoadRuntimeState(s.DataDir)
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+
+	rt, info, err := s.CurrentRuntime(state)
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+
+	if err := RequireSigningRuntime(rt, info); err != nil {
+		return control.LabStageInfo{}, err
+	}
+
+	if info.Interface < control.LabStageConfigInterface {
+		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeOperationDisabled,
+			"the runtime's helper predates WireGuard import; reinstall the runtime")
+	}
+
+	if binding, bound := state.Binding(profile.ID); bound {
+		if binding.RuntimeID != rt.ID {
+			return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch,
+				fmt.Sprintf("profile is bound to runtime %s", binding.RuntimeID))
+		}
+
+		if binding.Namespace != "" && binding.HelperEpoch == info.HelperID {
+			return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeLabExists,
+				fmt.Sprintf("profile has lab %s; delete it first", binding.Namespace))
+		}
+	}
+
+	keys, err := s.OpenKeys(s.DataDir)
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+
+	capability, err := control.MintStageConfig(keys, profile, config, info, s.Now())
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+
+	return s.Provider.Transport().StageConfig(s.Ctx, profile.ID, config, capability)
+}
+
 // ConnectTunnel signs a ConnectTunnel only for the profile's own lab in the current helper
 // process, and only for the vault's current, compatible stage. It never retries.
 func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.LabInfo, error) {

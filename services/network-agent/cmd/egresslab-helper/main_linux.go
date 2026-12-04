@@ -5,7 +5,8 @@
 // read-only operations: Ping, RecoverScan and HelperInfo. With -auth-public-key-file it also
 // answers the AuthorizeCheck dry-run, under a random helper ID (epoch) generated at every start.
 // With -enable-lab-lifecycle as well, it creates (signed), verifies and deletes sealed lab
-// namespaces; -enable-vault adds the managed WireGuard vault (StageInfo), and -enable-tunnel the
+// namespaces; -enable-vault adds the managed WireGuard vault (StageInfo and the signed
+// StageWireGuardConfigV1, which stages a config for a profile without a lab), and -enable-tunnel the
 // signed ConnectTunnel and Disconnect of a vault stage in a sealed lab (one tunnel per helper; 2, 4
 // or 8 with -experimental-tunnel-slots, and 2 with the older -experimental-dual-tunnel), and
 // -enable-probe (with -probe-uid and -probe-gid) the signed PermitProbe, one diagnostic egress probe
@@ -302,6 +303,7 @@ func run(
 	}
 
 	var readStage helperipc.StageReader
+	var stageConfig helperipc.ConfigStager
 
 	if enableVault {
 		if !enableLifecycle || verifier == nil {
@@ -316,6 +318,7 @@ func run(
 		defer vault.Close()
 
 		readStage = vault.readStage
+		stageConfig = vault.stageConfig
 
 		if enableTunnel {
 			var tunnels *agent.ManagedTunnelBackend
@@ -463,6 +466,7 @@ func run(
 		Labs:              labs,
 		RuntimeID:         runtimeID,
 		ReadStage:         readStage,
+		StageConfig:       stageConfig,
 		ReadEpochRecovery: readEpochRecovery,
 		ProxyUID:          proxyUID(proxy),
 		ProxyDial:         proxyDial,

@@ -84,6 +84,9 @@ type LabIntent struct {
 	// OpenProxyStreamV1 only, in helperauth.Intent's order.
 	DestinationIPv4 string `json:"destination_ipv4,omitempty"`
 	DestinationPort uint16 `json:"destination_port,omitempty"`
+
+	// StageWireGuardConfigV1 only, last as in helperauth.Intent.
+	ConfigSHA256 string `json:"config_sha256,omitempty"`
 }
 
 type LabClaims struct {

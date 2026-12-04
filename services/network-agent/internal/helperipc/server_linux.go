@@ -30,13 +30,14 @@ var echoableOperation = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,31}$`)
 type RecoveryScanner func(context.Context) ([]RecoveryItem, error)
 
 // ServerOptions selects what the helper answers. A nil Verifier disables authorization, a nil
-// Labs the lab lifecycle, a nil ReadStage the managed vault.
+// Labs the lab lifecycle, a nil ReadStage the managed vault, a nil StageConfig the online import.
 type ServerOptions struct {
-	Scan      RecoveryScanner
-	Verifier  *helperauth.Verifier
-	Labs      *LabLifecycle
-	RuntimeID string
-	ReadStage StageReader
+	Scan        RecoveryScanner
+	Verifier    *helperauth.Verifier
+	Labs        *LabLifecycle
+	RuntimeID   string
+	ReadStage   StageReader
+	StageConfig ConfigStager
 
 	ReadEpochRecovery EpochRecoveryReader
 
@@ -82,6 +83,10 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 
 	if opts.ReadStage != nil && (opts.Labs == nil || opts.Verifier == nil) {
 		return errors.New("managed vault requires authorized lab lifecycle")
+	}
+
+	if opts.StageConfig != nil && opts.ReadStage == nil {
+		return errors.New("config staging requires the managed vault")
 	}
 
 	if opts.RuntimeID != "" && !ValidRuntimeID(opts.RuntimeID) {
@@ -211,6 +216,7 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 	}
 
 	var req Request
+	defer func() { clear(req.Config) }()
 
 	readErr := ReadFrame(conn, &req)
 
@@ -237,6 +243,11 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 	if req.Operation == helperauth.OpOpenProxyStream {
 		if opts.ProxyDial == nil || opts.Labs == nil || opts.Verifier == nil {
 			_ = WriteFrame(conn, ProxyStreamAck{Version: Version, Operation: req.Operation, Code: CodeOperationDisabled})
+			return
+		}
+
+		if len(req.Config) != 0 {
+			_ = WriteFrame(conn, ProxyStreamAck{Version: Version, Operation: req.Operation, Code: CodeInvalidRequest})
 			return
 		}
 
@@ -310,6 +321,10 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 
 	if req.Version != Version {
 		return refuse(CodeInvalidRequest, "unsupported protocol version")
+	}
+
+	if len(req.Config) != 0 && req.Operation != helperauth.OpStageWireGuardConfig {
+		return refuse(CodeInvalidRequest, "unexpected config")
 	}
 
 	hasAuthFields := req.Intent != nil || req.Capability != nil
@@ -446,6 +461,30 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		if err != nil || !validStageInfo(&stage, req.Intent.ProfileID) {
 			log.Printf("stage info: %v", err)
 			return refuse(CodeInternal, "stage metadata unavailable")
+		}
+
+		resp.OK = true
+		resp.Stage = &stage
+
+	case helperauth.OpStageWireGuardConfig:
+		if opts.StageConfig == nil || labs == nil || v == nil {
+			return refuse(CodeOperationDisabled, "operation not enabled")
+		}
+
+		if ctx.Err() != nil {
+			return refuse(CodeRuntimeUnavailable, "helper is shutting down")
+		}
+
+		stage, err := labs.stageConfig(req, v, opts.StageConfig)
+		clear(req.Config)
+
+		if err != nil {
+			code := labCode(err)
+			if code == CodeInternal || code == CodeStateUncertain {
+				log.Printf("config staging: %s: %v", code, err)
+			}
+
+			return refuse(code, labMessages[code])
 		}
 
 		resp.OK = true

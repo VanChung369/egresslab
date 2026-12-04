@@ -356,6 +356,8 @@ func (s *session) ops() *labops.Session {
 		ExpectHelper:    s.expectHelper,
 		BindingWait:     bindingWait,
 		LongBindingWait: longBindingWait,
+		LeaseBusyWait:   recoveryBusyWait,
+		LeaseBusyGap:    recoveryBusyGap,
 	}
 }
 

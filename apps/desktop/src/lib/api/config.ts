@@ -1,5 +1,6 @@
 export const apiConfig = {
   desktopCommand: 'controller_request',
+  importCommand: 'import_wireguard_config',
   httpRoot: (import.meta.env.VITE_EGRESSLAB_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, ''),
   httpPrefix: '/api/v1',
   httpTimeoutMs: 15_000,

@@ -198,6 +198,20 @@ func (v *managedVault) readStage(profileID string) (helperipc.StageInfo, error) 
 	}, nil
 }
 
+// stageConfig answers only that a config was refused, never why: the importer's reasons stay with the
+// offline vault-stage.
+func (v *managedVault) stageConfig(profileID string, config []byte) (helperipc.StageInfo, error) {
+	if _, err := v.StageManagedConfig(profileID, config); err != nil {
+		if errors.Is(err, agent.ErrWGConfigRefused) {
+			return helperipc.StageInfo{}, helperipc.ErrConfigRefused
+		}
+
+		return helperipc.StageInfo{}, err
+	}
+
+	return v.readStage(profileID)
+}
+
 // runVaultAdmin runs the local, root-only vault commands. They are never reachable through the
 // helper socket.
 func runVaultAdmin(args []string) error {

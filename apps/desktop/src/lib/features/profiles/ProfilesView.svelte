@@ -26,8 +26,9 @@
   import { t } from '$lib/i18n/index.svelte';
   import {
     activeOperation,
-    latestConnectFor,
+    importConfig,
     latestFor,
+    latestStageFor,
     mutationsLocked,
     submit
   } from '$lib/state/operations.svelte';
@@ -40,6 +41,7 @@
     routeStateOf,
     type ProfileRoute
   } from '$lib/state/profiles.svelte';
+  import { servedFor } from '$lib/state/proxy-endpoints.svelte';
   import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import type { RoutingProfile } from '$lib/types/profile';
 
@@ -54,6 +56,7 @@
 
   let disconnecting = $state<RoutingProfile | null>(null);
   let unbinding = $state<RoutingProfile | null>(null);
+  let importing = $state<RoutingProfile | null>(null);
   let actionError = $state<{ profileId: string; error: ApiError } | null>(null);
   let chosenRuntime = $state<Record<string, string>>({});
 
@@ -139,6 +142,15 @@
     void act(profile.id, () => submit({ kind: 'unbind_profile', profile_id: profile.id }));
   }
 
+  function confirmImport(): void {
+    const profile = importing;
+    importing = null;
+    if (!profile) return;
+    const runtimeId = runtimeFor(profile.id);
+    if (!runtimeId) return;
+    void act(profile.id, () => importConfig(profile.id, runtimeId));
+  }
+
   function refresh(): void {
     void refreshProfiles();
     void refreshRuntimes();
@@ -220,7 +232,8 @@
       {@const binding = bindingOf(profile.id)}
       {@const routeState = routeStateOf(profile.id)}
       {@const last = latestFor(profile.id)}
-      {@const stage = latestConnectFor(profile.id)?.stage_id}
+      {@const stage = latestStageFor(profile.id)}
+      {@const proxy = servedFor(profile.id)}
       <Card title={profile.name}>
         {#snippet actions()}
           <Badge tone={routeTone[routeState]}>{t(`routes.state.${routeState}`)}</Badge>
@@ -302,11 +315,19 @@
               >
                 {t('profiles.connect')}
               </Button>
+              <Button
+                variant="ghost"
+                icon="upload"
+                disabled={mutationsLocked() || !runtimeFor(profile.id) || proxy !== undefined}
+                onclick={() => (importing = profile)}
+              >
+                {t('profiles.importConfig')}
+              </Button>
               {#if binding}
                 <Button
                   variant="ghost"
                   icon="link"
-                  disabled={mutationsLocked()}
+                  disabled={mutationsLocked() || proxy !== undefined}
                   onclick={() => (unbinding = profile)}
                 >
                   {t('profiles.unbind')}
@@ -319,13 +340,18 @@
               <Button
                 variant="danger"
                 icon="unplug"
-                disabled={mutationsLocked()}
+                disabled={mutationsLocked() || proxy !== undefined}
                 onclick={() => (disconnecting = profile)}
               >
                 {t('profiles.disconnect')}
               </Button>
             {:else}
               <p class="note text-secondary">{t('profiles.stateUnknown')}</p>
+            {/if}
+            {#if proxy}
+              <p class="note text-secondary">
+                {t('profiles.endpointServed', { name: proxy.name })}
+              </p>
             {/if}
           </div>
         </div>
@@ -397,6 +423,24 @@
     <Button onclick={() => (unbinding = null)}>{t('common.cancel')}</Button>
     <Button variant="primary" disabled={mutationsLocked()} onclick={confirmUnbind}
       >{t('profiles.unbind')}</Button
+    >
+  {/snippet}
+</Modal>
+
+<Modal
+  open={importing !== null}
+  tone="warning"
+  icon="upload"
+  title={t('profiles.importTitle', { name: importing?.name ?? '' })}
+  description={t('profiles.importBody', {
+    runtime: importing ? runtimeLabel(runtimeFor(importing.id) ?? '') : ''
+  })}
+  onclose={() => (importing = null)}
+>
+  {#snippet footer()}
+    <Button onclick={() => (importing = null)}>{t('common.cancel')}</Button>
+    <Button variant="primary" icon="upload" disabled={mutationsLocked()} onclick={confirmImport}
+      >{t('profiles.importChoose')}</Button
     >
   {/snippet}
 </Modal>

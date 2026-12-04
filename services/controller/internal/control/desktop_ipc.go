@@ -69,12 +69,17 @@ func desktopRouteAllowed(method, path string) bool {
 
 		switch path {
 		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config",
-			"/runtime-status", "/routes", "/operations":
+			"/runtime-status", "/routes", "/endpoint-status", "/operations":
 			return true
 		}
 
 		if id, ok := strings.CutPrefix(path, "/operations/"); ok {
 			return ValidDesktopOperationID(id)
+		}
+
+		if rest, ok := strings.CutPrefix(path, "/endpoints/"); ok {
+			id, tail, _ := strings.Cut(rest, "/")
+			return tail == "credentials" && endpointIDPattern.MatchString(id)
 		}
 
 	case http.MethodPost:
@@ -140,31 +145,14 @@ func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopRespo
 // ServeDesktopIPC answers one request per line, one at a time, with one line each. EOF means the
 // desktop parent closed its pipe. A malformed request ends the session without a reply.
 func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) error {
+	// Full size from the start: a growing buffer would leave copies of an imported config behind.
 	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 4096), maxDesktopRequest)
+	scanner.Buffer(make([]byte, maxDesktopRequest), maxDesktopRequest)
 
 	encoder := json.NewEncoder(output)
 
 	for scanner.Scan() {
-		var request DesktopRequest
-
-		decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
-		decoder.DisallowUnknownFields()
-
-		if err := decoder.Decode(&request); err != nil {
-			return errors.New("malformed desktop request")
-		}
-
-		var extra json.RawMessage
-		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-			return errors.New("trailing desktop request data")
-		}
-
-		if request.Version != desktopIPCVersion {
-			return errors.New("unsupported desktop IPC version")
-		}
-
-		response, err := desktopDispatch(handler, request)
+		response, err := serveDesktopLine(handler, scanner.Bytes())
 		if err != nil {
 			return err
 		}
@@ -175,4 +163,30 @@ func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) er
 	}
 
 	return scanner.Err()
+}
+
+func serveDesktopLine(handler http.Handler, line []byte) (DesktopResponse, error) {
+	defer clear(line)
+
+	var request DesktopRequest
+	defer func() { clear(request.Body) }()
+
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&request); err != nil {
+		return DesktopResponse{}, errors.New("malformed desktop request")
+	}
+
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		clear(extra)
+		return DesktopResponse{}, errors.New("trailing desktop request data")
+	}
+
+	if request.Version != desktopIPCVersion {
+		return DesktopResponse{}, errors.New("unsupported desktop IPC version")
+	}
+
+	return desktopDispatch(handler, request)
 }

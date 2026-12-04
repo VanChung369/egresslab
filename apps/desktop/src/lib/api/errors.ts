@@ -6,6 +6,13 @@ export const clientErrorCodes = {
   unknown: 'UNKNOWN_ERROR'
 } as const;
 
+// The desktop app's own refusals of a picked config file, before anything is sent.
+export const configFileCodes: ReadonlySet<string> = new Set([
+  'CONFIG_EMPTY',
+  'CONFIG_TOO_LARGE',
+  'CONFIG_UNREADABLE'
+]);
+
 const unreachableCodes: ReadonlySet<string> = new Set([
   clientErrorCodes.desktopUnavailable,
   clientErrorCodes.desktopRequired,

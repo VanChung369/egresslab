@@ -492,6 +492,7 @@ func TestPreparedLeaseFieldsRefusedElsewhere(t *testing.T) {
 		"authority":         func(i *helperauth.Intent) { i.AuthorityID = testLeaseAuthority },
 		"reservation":       func(i *helperauth.Intent) { i.ReservationID = testLeaseReservation },
 		"egress":            func(i *helperauth.Intent) { i.EgressIPv4 = "8.8.4.4" },
+		"config digest":     func(i *helperauth.Intent) { i.ConfigSHA256 = ConfigSHA256([]byte("[Interface]\n")) },
 	}
 
 	for name, tc := range cases {
@@ -505,7 +506,7 @@ func TestPreparedLeaseFieldsRefusedElsewhere(t *testing.T) {
 			set(&bad)
 
 			if tc.valid(&bad) {
-				t.Errorf("%s accepted the lease %s field", name, field)
+				t.Errorf("%s accepted the foreign %s field", name, field)
 			}
 		}
 	}

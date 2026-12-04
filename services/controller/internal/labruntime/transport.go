@@ -211,7 +211,8 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 		return helperResponse{}, errors.New("unexpected helper identity metadata")
 	}
 
-	if (expected == "StageInfo") != (resp.Stage != nil) || (resp.Stage != nil && !resp.Stage.Valid()) {
+	stage := expected == "StageInfo" || expected == control.LabStageConfigOp
+	if stage != (resp.Stage != nil) || (resp.Stage != nil && !resp.Stage.Valid()) {
 		return helperResponse{}, errors.New("unexpected WireGuard stage metadata")
 	}
 
@@ -275,7 +276,7 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 	}
 
 	switch expected {
-	case "HelperInfo", "Ping", "StageInfo", "PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
+	case "HelperInfo", "Ping", "StageInfo", control.LabStageConfigOp, "PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
 		control.LabMultiProbeV2Op, control.LabMultiProbeTargetOp, control.LabReserveEgressCandidateOp, "LeaseInfo",
 		control.LabPrepareEgressLeaseOp, control.LabRevokeEgressLeaseOp, control.LabRecoverRetiredGenerationOp:
 		if resp.Lab != nil || resp.Labs != nil {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,7 @@ var stageIDPattern = regexp.MustCompile(`^wgstage_[0-9a-f]{32}$`)
 var (
 	ErrWGVaultClosed   = errors.New("WireGuard vault is closed")
 	ErrWGStageNotFound = errors.New("staged WireGuard configuration not found")
+	ErrWGConfigRefused = errors.New("WireGuard config refused")
 )
 
 const redactedWGVault = "<WireGuard config vault: redacted>"
@@ -108,19 +110,38 @@ func (*WireGuardConfigVault) MarshalJSON() ([]byte, error) {
 }
 
 func (v *WireGuardConfigVault) StageFile(profileID, path string) (WireGuardStageStatus, error) {
-	return v.stageFile(profileID, path, nil)
+	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) { return LoadWireGuardConfig(path) }, nil)
 }
 
 // StageManagedFile stages only a config the managed tunnel can use, checked before anything is
 // encrypted or saved: an incompatible file never replaces the profile's current stage.
 func (v *WireGuardConfigVault) StageManagedFile(profileID, path string) (WireGuardStageStatus, error) {
-	return v.stageFile(profileID, path, func(cfg *ImportedWireGuardConfig) error {
-		_, err := planManagedVPNTunnel(cfg)
-		return err
-	})
+	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) { return LoadWireGuardConfig(path) }, checkManaged)
 }
 
-func (v *WireGuardConfigVault) stageFile(profileID, path string, check func(*ImportedWireGuardConfig) error) (WireGuardStageStatus, error) {
+// StageManagedConfig is StageManagedFile for config bytes received by the helper. It does not keep
+// or clear data; the caller clears it.
+func (v *WireGuardConfigVault) StageManagedConfig(profileID string, data []byte) (WireGuardStageStatus, error) {
+	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) {
+		cfg, err := ParseWireGuardConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrWGConfigRefused, err)
+		}
+
+		return cfg, nil
+	}, checkManaged)
+}
+
+func checkManaged(cfg *ImportedWireGuardConfig) error {
+	if _, err := planManagedVPNTunnel(cfg); err != nil {
+		return fmt.Errorf("%w: %w", ErrWGConfigRefused, err)
+	}
+
+	return nil
+}
+
+func (v *WireGuardConfigVault) stage(profileID string, load func() (*ImportedWireGuardConfig, error),
+	check func(*ImportedWireGuardConfig) error) (WireGuardStageStatus, error) {
 	if v == nil {
 		return WireGuardStageStatus{}, errors.New("nil WireGuard vault")
 	}
@@ -137,7 +158,7 @@ func (v *WireGuardConfigVault) stageFile(profileID, path string, check func(*Imp
 		return WireGuardStageStatus{}, ErrWGVaultClosed
 	}
 
-	cfg, err := LoadWireGuardConfig(path)
+	cfg, err := load()
 	if err != nil {
 		return WireGuardStageStatus{}, err
 	}

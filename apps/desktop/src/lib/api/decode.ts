@@ -30,6 +30,9 @@ export const integer: Decoder<number> = (value, path) =>
 export const timestamp: Decoder<string> = (value, path) =>
   typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : fail(path, 'timestamp');
 
+export const noContent: Decoder<null> = (value, path) =>
+  value === null ? null : fail(path, 'no content');
+
 export function oneOf<const T extends readonly string[]>(values: T): Decoder<T[number]> {
   return (value, path) =>
     values.includes(value as string) ? (value as T[number]) : fail(path, values.join(' | '));

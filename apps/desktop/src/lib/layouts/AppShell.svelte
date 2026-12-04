@@ -20,6 +20,7 @@
   import { startClock } from '$lib/state/clock.svelte';
   import { refreshUntil, startPolling } from '$lib/state/polling';
   import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
+  import { endpointsState, refreshEndpoints } from '$lib/state/proxy-endpoints.svelte';
   import { refreshRuntimes, runtimeState } from '$lib/state/runtime.svelte';
   import type { IconName } from '$lib/components/icons';
 
@@ -31,6 +32,7 @@
     { href: '/', icon: 'server', label: 'runtimes.title' },
     { href: '/profiles', icon: 'route', label: 'profiles.title' },
     { href: '/tunnels', icon: 'network', label: 'tunnels.title' },
+    { href: '/endpoints', icon: 'shuffle', label: 'endpoints.title' },
     { href: '/operations', icon: 'list', label: 'operations.title' }
   ];
 
@@ -42,21 +44,25 @@
       startHealthMonitor(),
       startPolling(refreshRuntimes),
       startPolling(refreshProfiles),
+      startPolling(refreshEndpoints),
       startPolling(refreshOperations),
       refreshUntil(
         () => {
           const routes = profilesState();
           const runtimes = runtimeState();
           const operations = operationsState();
+          const endpoints = endpointsState();
           return Boolean(
             routes.routes?.observed_at &&
             runtimes.status?.observed_at &&
+            endpoints.view?.observed_at &&
+            !endpoints.error &&
             operations.loaded &&
             !operations.error
           );
         },
         () => {
-          const reads = [refreshProfiles(), refreshRuntimes()];
+          const reads = [refreshProfiles(), refreshRuntimes(), refreshEndpoints()];
           if (operationsState().error) reads.push(refreshOperations(true));
           return Promise.all(reads);
         }

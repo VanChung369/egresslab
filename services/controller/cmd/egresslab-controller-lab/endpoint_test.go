@@ -92,7 +92,7 @@ func TestEndpointPlanLifecycle(t *testing.T) {
 		t.Fatal("incorrect endpoint resolution")
 	}
 
-	if route, err := readEndpointRoute(h.dir, endpoint.ID); err != nil || route != plan.endpointRoute {
+	if route, err := readEndpointRoute(h.dir, endpoint.ID); err != nil || route != plan.EndpointRoute {
 		t.Fatalf("route disagrees with the plan: %v", err)
 	}
 
@@ -112,7 +112,7 @@ func TestEndpointPlanLifecycle(t *testing.T) {
 	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
 
 	next, err := readEndpointPlan(h.dir, endpoint.ID, authority)
-	if err != nil || next.ReservationID == plan.ReservationID || next.endpointRoute != plan.endpointRoute {
+	if err != nil || next.ReservationID == plan.ReservationID || next.EndpointRoute != plan.EndpointRoute {
 		t.Fatalf("unexpected plan for the later hold: %v", err)
 	}
 

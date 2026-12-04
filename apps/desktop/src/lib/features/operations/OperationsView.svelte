@@ -13,6 +13,7 @@
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
   import { operationsState, refreshOperations } from '$lib/state/operations.svelte';
   import { profileName } from '$lib/state/profiles.svelte';
+  import { endpointName } from '$lib/state/proxy-endpoints.svelte';
   import { runtimeLabel } from '$lib/state/runtime.svelte';
   import { isActive, type Operation } from '$lib/types/operations';
 
@@ -46,6 +47,7 @@
   );
 
   function subject(op: Operation): string {
+    if (op.endpoint_id) return endpointName(op.endpoint_id);
     if (op.profile_id) return profileName(op.profile_id);
     if (op.runtime_id) return runtimeLabel(op.runtime_id);
     return t('common.empty');
@@ -99,7 +101,7 @@
           {#each shown as op (op.id)}
             <tr>
               <td title={op.id}>{t(`operations.kind.${op.kind}`)}</td>
-              <td title={op.profile_id ?? op.runtime_id}>{subject(op)}</td>
+              <td title={op.endpoint_id ?? op.profile_id ?? op.runtime_id}>{subject(op)}</td>
               <td>
                 <Badge tone={operationTone(op.status)} busy={isActive(op)}>
                   {t(`operations.status.${op.status}`)}

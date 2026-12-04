@@ -1,0 +1,518 @@
+package desktop
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+)
+
+const testEndpoint = "proxy_0123456789abcdef"
+
+type fakeListener struct {
+	reservationID string
+	ended         chan error
+	linger        time.Duration
+	stopErr       error
+}
+
+func (l *fakeListener) ReservationID() string { return l.reservationID }
+func (l *fakeListener) Close() error          { return nil }
+
+func (l *fakeListener) Serve(ctx context.Context, clientError func(error)) error {
+	select {
+	case <-ctx.Done():
+		time.Sleep(l.linger)
+		return l.stopErr
+	case err := <-l.ended:
+		return err
+	}
+}
+
+type fakeKeys struct{ seed byte }
+
+func (k fakeKeys) Initialize() error { return nil }
+
+func (k fakeKeys) key() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{k.seed}, ed25519.SeedSize))
+}
+
+func (k fakeKeys) PublicKey() (ed25519.PublicKey, error) {
+	return k.key().Public().(ed25519.PublicKey), nil
+}
+
+func (k fakeKeys) Sign(message []byte) ([]byte, error) { return ed25519.Sign(k.key(), message), nil }
+
+func testEndpointAccess(t *testing.T) endpointAccess {
+	return endpointAccess{dataDir: t.TempDir(), registry: newEndpointRegistry(),
+		openKeys: func(string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil }, credentialsWait: time.Second}
+}
+
+// endpointFixture is an engine fixture whose listener is a stand-in: labops serves the real one.
+type endpointFixture struct {
+	*engineFixture
+	endpointID string
+	listener   *fakeListener
+	listens    int
+	listenErr  error
+}
+
+func newEndpointFixture(t *testing.T) *endpointFixture {
+	f := &endpointFixture{engineFixture: newEngineFixture(t, testNamespace)}
+
+	stored, err := storedEndpoints(f.dataDir)
+	if err != nil || len(stored) != 1 {
+		t.Fatal(stored, err)
+	}
+
+	f.endpointID = stored[0].ID
+	f.listener = &fakeListener{reservationID: testHold, ended: make(chan error, 1)}
+	f.engine.listen = func(ctx context.Context, endpointID string, step Step) (endpointListener, error) {
+		f.listens++
+		if f.listenErr != nil {
+			return nil, f.listenErr
+		}
+
+		return f.listener, step("listen", false)
+	}
+	f.engine.stopWait = time.Second
+
+	t.Cleanup(func() { _, _ = f.engine.endpoints.stop(f.endpointID, time.Second) })
+
+	return f
+}
+
+func (f *endpointFixture) start() error {
+	return f.engine.StartEndpoint(context.Background(), f.endpointID, f.step)
+}
+
+func (f *endpointFixture) stop() error {
+	return f.engine.StopEndpoint(context.Background(), f.endpointID, f.step)
+}
+
+func (f *endpointFixture) state(t *testing.T, snapshot Snapshot) EndpointStatus {
+	t.Helper()
+
+	stored, err := storedEndpoints(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	view := f.engine.endpoints.view(stored, "", snapshot)
+	if len(view.Items) != 1 {
+		t.Fatalf("items %+v", view.Items)
+	}
+
+	return view.Items[0]
+}
+
+func readRoutes(profileID, state, reservationID string) Snapshot {
+	at := time.Unix(100, 0).UTC()
+	return Snapshot{ObservedAt: &at, Routes: []ProfileRoute{{ProfileID: profileID, State: state, ReservationID: reservationID}}}
+}
+
+func TestEndpointServesUntilStopped(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if got := f.state(t, readRoutes(f.profileID, RouteReady, testHold)); got.State != EndpointStopped || got.StartedAt != nil {
+		t.Fatalf("before: %+v", got)
+	}
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"check_endpoint", "listen", "listening"}; !slices.Equal(f.steps, want) {
+		t.Fatalf("steps %v", f.steps)
+	}
+
+	cases := []struct {
+		name     string
+		snapshot Snapshot
+		want     string
+	}{
+		{"ready on its hold", readRoutes(f.profileID, RouteReady, testHold), EndpointReady},
+		{"ready on another hold", readRoutes(f.profileID, RouteReady, "reservation_other"), EndpointDegraded},
+		{"route needs attention", readRoutes(f.profileID, RouteAttention, testHold), EndpointDegraded},
+		{"route gone", readRoutes("profile_ffffffffffffffff", RouteReady, testHold), EndpointDegraded},
+		{"route unread", readRoutes(f.profileID, RouteUnknown, testHold), EndpointListening},
+		{"no reconcile yet", Snapshot{}, EndpointListening},
+		{"journal unread", func() Snapshot {
+			s := readRoutes(f.profileID, RouteReady, testHold)
+			s.JournalErrorCode = "RESERVATION_BUSY"
+			return s
+		}(), EndpointListening},
+	}
+
+	for _, c := range cases {
+		got := f.state(t, c.snapshot)
+		if got.State != c.want || got.ReservationID != testHold || got.StartedAt == nil {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+
+	f.steps = nil
+	if err := f.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"stop_listener!", "stopped"}; !slices.Equal(f.steps, want) {
+		t.Fatalf("stop steps %v", f.steps)
+	}
+
+	if got := f.state(t, readRoutes(f.profileID, RouteReady, testHold)); got.State != EndpointStopped {
+		t.Fatalf("after: %+v", got)
+	}
+
+	if err := f.stop(); err != nil {
+		t.Fatalf("stopping a stopped endpoint: %v", err)
+	}
+}
+
+func TestEndpointStartRefusals(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if err := f.engine.StartEndpoint(context.Background(), "proxy_ffffffffffffffff", f.step); code(err) != CodeEndpointNotFound {
+		t.Fatalf("unknown endpoint: %v", err)
+	}
+
+	f.listenErr = labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "x")
+	if err := f.start(); code(err) != labruntime.CodeRuntimeUntrusted {
+		t.Fatalf("listen failure: %v", err)
+	}
+
+	if f.engine.endpoints.active(f.endpointID) {
+		t.Fatal("a failed start stays claimed")
+	}
+
+	f.listenErr = nil
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.start(); code(err) != CodeEndpointActive || f.listens != 2 {
+		t.Fatalf("second start: %v after %d listens", err, f.listens)
+	}
+}
+
+func TestEndpointFaultIsShownUntilTheNextStart(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	f.listener.ended <- errors.New("accept failed")
+	waitFor(t, "the listener to end", func() bool { return !f.engine.endpoints.active(f.endpointID) })
+
+	if got := f.state(t, readRoutes(f.profileID, RouteReady, testHold)); got.State != EndpointFaulted ||
+		got.ErrorCode != CodeEndpointFailed {
+		t.Fatalf("faulted: %+v", got)
+	}
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.state(t, readRoutes(f.profileID, RouteReady, testHold)); got.State != EndpointReady || got.ErrorCode != "" {
+		t.Fatalf("restarted: %+v", got)
+	}
+
+	f.listener.stopErr = errors.New("closed by stop")
+	if err := f.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.state(t, readRoutes(f.profileID, RouteReady, testHold)); got.State != EndpointStopped || got.ErrorCode != "" {
+		t.Fatalf("stopped: %+v", got)
+	}
+}
+
+func TestEndpointStopThatOutlastsItsWaitIsUncertain(t *testing.T) {
+	f := newEndpointFixture(t)
+	f.listener.linger = 200 * time.Millisecond
+	f.engine.stopWait = 10 * time.Millisecond
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	err := f.stop()
+	if status, c := classify(err, true); status != OpUncertain || c != labruntime.CodeStateUncertain {
+		t.Fatalf("stop: %v (%s %s)", err, status, c)
+	}
+
+	waitFor(t, "the listener to end", func() bool { return !f.engine.endpoints.active(f.endpointID) })
+}
+
+func TestServedEndpointBlocksDisconnectAndUnbind(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, kind := range []OperationKind{OpDisconnect, OpUnbind} {
+		if _, err := f.engine.Admit(OperationRequest{Kind: kind, ProfileID: f.profileID}); code(err) != CodeEndpointActive {
+			t.Errorf("admit %s: %v", kind, err)
+		}
+	}
+
+	if err := f.disconnect(); code(err) != CodeEndpointActive || slices.Contains(f.ops.calls, "ReleaseEgress") {
+		t.Fatalf("disconnect: %v %v", err, f.ops.calls)
+	}
+
+	if err := f.engine.Unbind(context.Background(), f.profileID, f.step); code(err) != CodeEndpointActive ||
+		slices.Contains(f.ops.calls, "UnbindProfile") {
+		t.Fatalf("unbind: %v %v", err, f.ops.calls)
+	}
+
+	if err := f.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.engine.Admit(OperationRequest{Kind: OpDisconnect, ProfileID: f.profileID}); err != nil {
+		t.Fatalf("admit after stop: %v", err)
+	}
+}
+
+func TestAdmitEndpointOperations(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if runtime, err := f.engine.Admit(OperationRequest{Kind: OpStartProxy, EndpointID: f.endpointID}); err != nil ||
+		runtime != testRuntime {
+		t.Fatalf("start: %q %v", runtime, err)
+	}
+
+	for _, kind := range []OperationKind{OpStartProxy, OpStopProxy} {
+		if _, err := f.engine.Admit(OperationRequest{Kind: kind, EndpointID: "proxy_ffffffffffffffff"}); code(err) != CodeEndpointNotFound {
+			t.Errorf("%s unknown: %v", kind, err)
+		}
+	}
+
+	if _, err := control.UpdateRuntimeState(f.dataDir, func(s *control.RuntimeState) error {
+		s.RemoveBinding(f.profileID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.engine.Admit(OperationRequest{Kind: OpStartProxy, EndpointID: f.endpointID}); code(err) != CodeProfileNotBound {
+		t.Fatalf("unbound: %v", err)
+	}
+}
+
+var claimedEndpoint = control.ProxyEndpoint{ID: testEndpoint, Name: "Gone", ProfileID: testProfile, Protocol: "socks5", Port: 18080}
+
+func TestDeletedWhileServedStaysListed(t *testing.T) {
+	r := newEndpointRegistry()
+	if err := r.claim(claimedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	routes := readRoutes(testProfile, RouteReady, testHold)
+	shown := func(item EndpointStatus) bool {
+		return item.EndpointID == testEndpoint && item.Name == "Gone" && item.Port == 18080 && item.Protocol == "socks5"
+	}
+
+	if view := r.view(nil, "", routes); len(view.Items) != 1 || !shown(view.Items[0]) ||
+		view.Items[0].State != EndpointStarting || view.Items[0].ErrorCode != CodeEndpointNotFound {
+		t.Fatalf("deleted while starting: %+v", view.Items)
+	}
+
+	listener := &fakeListener{reservationID: testHold, ended: make(chan error, 1)}
+	r.serve(testEndpoint, listener, time.Unix(5, 0))
+	t.Cleanup(func() { _, _ = r.stop(testEndpoint, time.Second) })
+
+	view := r.view(nil, "", routes)
+	if len(view.Items) != 1 || !shown(view.Items[0]) || view.Items[0].State != EndpointDegraded ||
+		view.Items[0].ErrorCode != CodeEndpointNotFound || view.Items[0].StartedAt == nil {
+		t.Fatalf("deleted while served: %+v", view.Items)
+	}
+
+	view = r.view(nil, CodeStateUnavailable, routes)
+	if view.ErrorCode != CodeStateUnavailable || view.ObservedAt == nil || len(view.Items) != 1 || !shown(view.Items[0]) ||
+		view.Items[0].State != EndpointReady || view.Items[0].ErrorCode != "" {
+		t.Fatalf("store unread: %+v %+v", view, view.Items)
+	}
+}
+
+func TestDeleteKeepsStartsOut(t *testing.T) {
+	r := newEndpointRegistry()
+	claimed := make(chan error, 1)
+
+	if !r.whileIdle(testEndpoint, func() {
+		go func() { claimed <- r.claim(claimedEndpoint) }()
+
+		select {
+		case <-claimed:
+			t.Error("a start claimed the endpoint while it was being deleted")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}) {
+		t.Fatal("an idle endpoint refused")
+	}
+
+	if err := <-claimed; err != nil {
+		t.Fatal(err)
+	}
+
+	ran := false
+	if r.whileIdle(testEndpoint, func() { ran = true }) || ran {
+		t.Fatal("a claimed endpoint was deleted")
+	}
+}
+
+func TestEndpointRoutes(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	access := testEndpointAccess(t)
+
+	store, err := control.NewStore(access.dataDir + "/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := store.CreateProfile("Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint, err := store.CreateEndpoint("Local", "socks5", profile.ID, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deleted := 0
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deleted++
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, base)
+
+	rec := serve(t, h, http.MethodGet, "/endpoint-status", "")
+
+	var view struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != http.StatusOK || len(view.Items) != 1 {
+		t.Fatalf("status: %d %s", rec.Code, rec.Body)
+	}
+
+	if got := slices.Sorted(maps.Keys(view.Items[0])); !slices.Equal(got,
+		[]string{"endpoint_id", "name", "port", "profile_id", "protocol", "state"}) {
+		t.Fatalf("status keys: %v", got)
+	}
+
+	rec = serve(t, h, http.MethodGet, "/endpoints/"+endpoint.ID+"/credentials", "")
+
+	var credentials control.EndpointCredentials
+	if err := json.Unmarshal(rec.Body.Bytes(), &credentials); err != nil || rec.Code != http.StatusOK ||
+		credentials.Username == "" || credentials.Password == "" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("credentials: %d %s", rec.Code, rec.Body)
+	}
+
+	if strings.Contains(serve(t, h, http.MethodGet, "/endpoint-status", "").Body.String(), credentials.Password) {
+		t.Fatal("the status names the password")
+	}
+
+	if rec := serve(t, h, http.MethodGet, "/endpoints/proxy_ffffffffffffffff/credentials", ""); rec.Code != http.StatusNotFound ||
+		errorCode(t, rec) != CodeEndpointNotFound {
+		t.Fatalf("unknown credentials: %d %s", rec.Code, rec.Body)
+	}
+
+	if err := access.registry.claim(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusConflict ||
+		errorCode(t, rec) != CodeEndpointActive || deleted != 0 {
+		t.Fatalf("delete while starting: %d %s", rec.Code, rec.Body)
+	}
+
+	access.registry.serve(endpoint.ID, &fakeListener{reservationID: testHold, ended: make(chan error, 1)}, time.Unix(5, 0))
+
+	rec = serve(t, h, http.MethodGet, "/endpoint-status", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || len(view.Items) != 1 {
+		t.Fatalf("served status: %d %s", rec.Code, rec.Body)
+	}
+
+	if got := slices.Sorted(maps.Keys(view.Items[0])); !slices.Equal(got,
+		[]string{"endpoint_id", "name", "port", "profile_id", "protocol", "reservation_id", "started_at", "state"}) ||
+		strings.Contains(rec.Body.String(), credentials.Password) || strings.Contains(rec.Body.String(), credentials.Username) {
+		t.Fatalf("served status keys: %v", got)
+	}
+
+	statePath := filepath.Join(access.dataDir, "state.json")
+
+	saved, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(statePath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var unread EndpointView
+	rec = serve(t, h, http.MethodGet, "/endpoint-status", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &unread); err != nil || rec.Code != http.StatusOK ||
+		unread.ErrorCode != CodeStateUnavailable || len(unread.Items) != 1 || unread.Items[0].EndpointID != endpoint.ID ||
+		unread.Items[0].Name != "Local" {
+		t.Fatalf("unreadable store: %d %s", rec.Code, rec.Body)
+	}
+
+	if _, err := access.registry.stop(endpoint.ID, time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(statePath, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusNoContent || deleted != 1 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestCredentialsReadIsBounded(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	blocked, release := blocker()
+	t.Cleanup(release)
+
+	access := testEndpointAccess(t)
+	access.credentialsWait = 50 * time.Millisecond
+	access.openKeys = func(string) (keystore.KeyStore, error) {
+		<-blocked
+		return fakeKeys{seed: 7}, nil
+	}
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, http.NotFoundHandler())
+
+	started := time.Now()
+	rec := serve(t, h, http.MethodGet, "/endpoints/"+testEndpoint+"/credentials", "")
+
+	if rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != CodeKeysUnavailable || time.Since(started) > 5*time.Second {
+		t.Fatalf("blocked key: %d %s after %v", rec.Code, rec.Body, time.Since(started))
+	}
+}

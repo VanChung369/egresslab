@@ -22,6 +22,7 @@ const (
 	CodeStageNotFound       = "STAGE_NOT_FOUND"
 	CodeUnderlayUnavailable = "UNDERLAY_UNAVAILABLE"
 	CodeEvidenceUnavailable = "EVIDENCE_UNAVAILABLE"
+	CodeConfigInvalid       = "CONFIG_INVALID"
 	CodeInternal            = "INTERNAL"
 )
 
@@ -30,7 +31,7 @@ var knownCodes = map[string]bool{
 	CodeInvalidRequest: true, CodeLabBusy: true, CodeLabNotFound: true, CodeLabExists: true,
 	CodeLabLimit: true, CodeLabFaulted: true, CodeOwnershipMismatch: true, CodeFirewallDrift: true,
 	CodeRecoveryRequired: true, CodeKernelIncompatible: true, CodeStateUncertain: true, CodeStageNotFound: true,
-	CodeUnderlayUnavailable: true, CodeEvidenceUnavailable: true, CodeInternal: true,
+	CodeUnderlayUnavailable: true, CodeEvidenceUnavailable: true, CodeConfigInvalid: true, CodeInternal: true,
 }
 
 // Error is a refusal as the client sees it.

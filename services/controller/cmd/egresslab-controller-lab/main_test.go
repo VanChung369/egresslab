@@ -270,6 +270,12 @@ func (f *fakeRuntime) StageInfo(_ context.Context, profileID string) (control.La
 	return f.stage, nil
 }
 
+func (f *fakeRuntime) StageConfig(context.Context, string, []byte, control.LabCapability) (control.LabStageInfo, error) {
+	f.record("StageConfig")
+
+	return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeOperationDisabled, "not used by the lab CLI")
+}
+
 func (f *fakeRuntime) ConnectTunnel(_ context.Context, profileID, namespace, stageID string, c control.LabCapability) (control.LabInfo, error) {
 	f.record("ConnectTunnel")
 	f.tunnelCalls = append(f.tunnelCalls, c)

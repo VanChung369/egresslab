@@ -2,6 +2,7 @@ import type { Tone } from '$lib/components/tone';
 import { hasMessage, t } from '$lib/i18n/index.svelte';
 import type { OperationStatus } from '$lib/types/operations';
 import type { ObservedStatus } from '$lib/types/runtime-status';
+import type { EndpointState } from '$lib/types/proxy-endpoints';
 import type { RouteState } from '$lib/types/routes';
 
 export function shortId(value: string, length = 16): string {
@@ -24,6 +25,15 @@ export const routeTone: Record<RouteState, Tone> = {
   attention: 'warning',
   unknown: 'neutral',
   disconnected: 'neutral'
+};
+
+export const endpointTone: Record<EndpointState, Tone> = {
+  ready: 'success',
+  listening: 'info',
+  starting: 'info',
+  degraded: 'warning',
+  faulted: 'critical',
+  stopped: 'neutral'
 };
 
 export const observedTone: Record<ObservedStatus, Tone> = {

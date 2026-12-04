@@ -2,7 +2,10 @@ export const operationKinds = [
   'trust_runtime',
   'connect_profile',
   'disconnect_profile',
-  'unbind_profile'
+  'unbind_profile',
+  'start_endpoint',
+  'stop_endpoint',
+  'import_wireguard'
 ] as const;
 
 export type OperationKind = (typeof operationKinds)[number];
@@ -25,6 +28,7 @@ export type Operation = {
   profile_id?: string;
   runtime_id?: string;
   stage_id?: string;
+  endpoint_id?: string;
   step: string;
   error_code?: string;
   created_at: string;
@@ -38,6 +42,10 @@ export type OperationRequest =
   | { kind: 'trust_runtime'; provider: (typeof trustableProviders)[number]; target: string }
   | { kind: 'connect_profile'; profile_id: string; runtime_id: string }
   | { kind: 'disconnect_profile'; profile_id: string }
-  | { kind: 'unbind_profile'; profile_id: string };
+  | { kind: 'unbind_profile'; profile_id: string }
+  | { kind: 'start_endpoint'; endpoint_id: string }
+  | { kind: 'stop_endpoint'; endpoint_id: string };
+
+export const endpointKinds: readonly OperationKind[] = ['start_endpoint', 'stop_endpoint'];
 
 export const isActive = (op: Operation) => op.status === 'queued' || op.status === 'running';

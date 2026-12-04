@@ -44,9 +44,11 @@ type Session struct {
 	// ExpectHelper is set during a recovery: the helper epoch that prepared the faulted hold.
 	ExpectHelper string
 
-	// Zero means the defaults above.
+	// Zero means the defaults.
 	BindingWait     time.Duration
 	LongBindingWait time.Duration
+	LeaseBusyWait   time.Duration
+	LeaseBusyGap    time.Duration
 }
 
 func (s *Session) bindingWait() time.Duration {

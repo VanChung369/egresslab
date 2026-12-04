@@ -1,0 +1,471 @@
+<script lang="ts">
+  import Button from '$lib/components/buttons/Button.svelte';
+  import Card from '$lib/components/data/Card.svelte';
+  import Table from '$lib/components/data/Table.svelte';
+  import Banner from '$lib/components/feedback/Banner.svelte';
+  import EmptyState from '$lib/components/feedback/EmptyState.svelte';
+  import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
+  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Field from '$lib/components/inputs/Field.svelte';
+  import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
+  import Select from '$lib/components/inputs/Select.svelte';
+  import TextInput from '$lib/components/inputs/TextInput.svelte';
+  import Modal from '$lib/components/overlays/Modal.svelte';
+  import Badge from '$lib/components/status/Badge.svelte';
+  import CopyButton from '$lib/components/status/CopyButton.svelte';
+  import { toApiError, type ApiError } from '$lib/api/errors';
+  import { getEndpointCredentials } from '$lib/api/services/proxy-endpoints';
+  import PageHeader from '$lib/features/PageHeader.svelte';
+  import { codeText, endpointTone, shortId, stepText } from '$lib/features/presentation';
+  import { formatDateTime, t } from '$lib/i18n/index.svelte';
+  import {
+    activeOperation,
+    latestForEndpoint,
+    mutationsLocked,
+    submit
+  } from '$lib/state/operations.svelte';
+  import { profileName, profilesState, routeStateOf } from '$lib/state/profiles.svelte';
+  import {
+    addProxyEndpoint,
+    endpointsState,
+    isServed,
+    refreshEndpoints,
+    removeProxyEndpoint,
+    shownState
+  } from '$lib/state/proxy-endpoints.svelte';
+  import {
+    proxyPortRange,
+    proxyProtocols,
+    type EndpointCredentials,
+    type EndpointStatus,
+    type ProxyProtocol
+  } from '$lib/types/proxy-endpoints';
+
+  const endpoints = endpointsState();
+  const profiles = profilesState();
+
+  const running = $derived(activeOperation());
+  const items = $derived(endpoints.view?.items ?? []);
+  const profileOptions = $derived(profiles.profiles.map((p) => ({ value: p.id, label: p.name })));
+  const protocolOptions = proxyProtocols.map((value) => ({
+    value,
+    label: t(`endpoints.protocol.${value}`)
+  }));
+
+  let creating = $state(false);
+  let draft = $state({ name: '', profileId: '', protocol: 'socks5' as ProxyProtocol, port: '' });
+  let createError = $state<ApiError | null>(null);
+  let saving = $state(false);
+
+  let deleting = $state<EndpointStatus | null>(null);
+  let actionError = $state<{ endpointId: string; error: ApiError } | null>(null);
+
+  let revealing = $state<EndpointStatus | null>(null);
+  let credentials = $state<EndpointCredentials | null>(null);
+  let credentialsError = $state<ApiError | null>(null);
+  let passwordShown = $state(false);
+
+  const port = $derived(Number(draft.port));
+  const draftValid = $derived(
+    draft.name.trim().length >= 2 &&
+      draft.profileId !== '' &&
+      Number.isInteger(port) &&
+      port >= proxyPortRange.min &&
+      port <= proxyPortRange.max
+  );
+
+  function openCreate(): void {
+    draft = { name: '', profileId: profileOptions[0]?.value ?? '', protocol: 'socks5', port: '' };
+    createError = null;
+    creating = true;
+  }
+
+  async function create(): Promise<void> {
+    saving = true;
+    createError = null;
+    try {
+      await addProxyEndpoint({
+        name: draft.name.trim(),
+        protocol: draft.protocol,
+        profile_id: draft.profileId,
+        port
+      });
+      creating = false;
+    } catch (error) {
+      createError = toApiError(error);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function act(endpointId: string, run: () => Promise<unknown>): Promise<void> {
+    actionError = null;
+    try {
+      await run();
+    } catch (error) {
+      actionError = { endpointId, error: toApiError(error) };
+    }
+  }
+
+  function start(item: EndpointStatus): void {
+    void act(item.endpoint_id, () =>
+      submit({ kind: 'start_endpoint', endpoint_id: item.endpoint_id })
+    );
+  }
+
+  function stop(item: EndpointStatus): void {
+    void act(item.endpoint_id, () =>
+      submit({ kind: 'stop_endpoint', endpoint_id: item.endpoint_id })
+    );
+  }
+
+  function confirmDelete(): void {
+    const item = deleting;
+    deleting = null;
+    if (!item) return;
+    void act(item.endpoint_id, () => removeProxyEndpoint(item.endpoint_id));
+  }
+
+  async function reveal(item: EndpointStatus): Promise<void> {
+    revealing = item;
+    credentials = null;
+    credentialsError = null;
+    passwordShown = false;
+    try {
+      const read = await getEndpointCredentials(item.endpoint_id);
+      if (revealing === item) credentials = read;
+    } catch (error) {
+      if (revealing === item) credentialsError = toApiError(error);
+    }
+  }
+
+  function closeCredentials(): void {
+    revealing = null;
+    credentials = null;
+    credentialsError = null;
+    passwordShown = false;
+  }
+
+  const listen = (item: EndpointStatus) => `127.0.0.1:${item.port}`;
+</script>
+
+<PageHeader title={t('endpoints.title')} description={t('endpoints.description')}>
+  {#snippet actions()}
+    <Button icon="refresh" onclick={() => void refreshEndpoints()}>{t('common.refresh')}</Button>
+    <Button
+      icon="plus"
+      variant="primary"
+      disabled={profileOptions.length === 0}
+      onclick={openCreate}
+    >
+      {t('endpoints.create')}
+    </Button>
+  {/snippet}
+</PageHeader>
+
+{#if running}
+  <Banner tone="info" icon="loader" title={t(`operations.kind.${running.kind}`)}>
+    {t('profiles.operationRunning', { step: stepText(running.step) })}
+  </Banner>
+{/if}
+
+{#if endpoints.error}
+  <ErrorBanner error={endpoints.error} title={t('endpoints.loadFailed')} />
+{:else if endpoints.view?.error_code}
+  <Banner tone="warning" icon="alert-triangle" title={t('endpoints.unread')}>
+    {codeText(endpoints.view.error_code)}
+  </Banner>
+{/if}
+
+<Card
+  title={t('endpoints.title')}
+  count={endpoints.view && !endpoints.view.error_code ? items.length : undefined}
+  flush
+>
+  {#if !endpoints.loaded}
+    <div class="loading" role="status" aria-label={t('endpoints.loading')}>
+      <Skeleton width="40%" />
+      <Skeleton />
+    </div>
+  {:else if !endpoints.view || (endpoints.view.error_code && items.length === 0)}
+    <EmptyState icon="shuffle" title={t('endpoints.unreadEmpty')} />
+  {:else if items.length === 0}
+    <EmptyState icon="shuffle" title={t('endpoints.empty')} />
+  {:else}
+    <Table label={t('endpoints.title')}>
+      <thead>
+        <tr>
+          <th>{t('endpoints.name')}</th>
+          <th>{t('endpoints.profile')}</th>
+          <th>{t('endpoints.listen')}</th>
+          <th>{t('endpoints.protocol')}</th>
+          <th>{t('endpoints.state')}</th>
+          <th>{t('endpoints.started')}</th>
+          <th><span class="visually-hidden">{t('endpoints.actions')}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each items as item (item.endpoint_id)}
+          {@const state = shownState(item)}
+          {@const served = isServed(item)}
+          {@const routeReady = routeStateOf(item.profile_id) === 'ready'}
+          {@const last = latestForEndpoint(item.endpoint_id)}
+          <tr>
+            <td title={item.endpoint_id}>{item.name || shortId(item.endpoint_id)}</td>
+            <td title={item.profile_id}>{profileName(item.profile_id)}</td>
+            <td class="text-code">{listen(item)}</td>
+            <td>
+              {proxyProtocols.includes(item.protocol as ProxyProtocol)
+                ? t(`endpoints.protocol.${item.protocol as ProxyProtocol}`)
+                : item.protocol || t('common.empty')}
+            </td>
+            <td>
+              <Badge tone={endpointTone[state]}>{t(`endpoints.state.${state}`)}</Badge>
+              {#if item.error_code}
+                <span class="note text-secondary">{codeText(item.error_code)}</span>
+              {:else if last && (last.status === 'uncertain' || last.status === 'interrupted')}
+                <span class="note text-secondary">
+                  {t('endpoints.lastUnfinished', {
+                    kind: t(`operations.kind.${last.kind}`),
+                    step: stepText(last.step)
+                  })}
+                </span>
+              {:else if last?.status === 'failed'}
+                <span class="note text-secondary">
+                  {t('endpoints.lastFailed', {
+                    kind: t(`operations.kind.${last.kind}`),
+                    step: stepText(last.step)
+                  })}{last.error_code ? ` ${codeText(last.error_code)}` : ''}
+                </span>
+              {/if}
+            </td>
+            <td>
+              {#if item.started_at}
+                <time datetime={item.started_at}>{formatDateTime(item.started_at)}</time>
+              {:else}
+                {t('common.empty')}
+              {/if}
+            </td>
+            <td>
+              <div class="actions">
+                {#if served}
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon="stop"
+                    disabled={mutationsLocked() || item.state === 'starting'}
+                    onclick={() => stop(item)}
+                  >
+                    {t('endpoints.stop')}
+                  </Button>
+                {:else}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="play"
+                    disabled={mutationsLocked() || !routeReady || !item.name}
+                    title={routeReady ? undefined : t('endpoints.needsReadyRoute')}
+                    onclick={() => start(item)}
+                  >
+                    {t('endpoints.start')}
+                  </Button>
+                {/if}
+                {#if item.name && item.error_code !== 'ENDPOINT_NOT_FOUND'}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="key"
+                    label={t('endpoints.credentials')}
+                    onclick={() => void reveal(item)}
+                  />
+                {/if}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  label={t('endpoints.delete')}
+                  disabled={served || !item.name || running?.endpoint_id === item.endpoint_id}
+                  onclick={() => (deleting = item)}
+                />
+              </div>
+            </td>
+          </tr>
+          {#if actionError?.endpointId === item.endpoint_id}
+            <tr>
+              <td colspan="7">
+                <ErrorBanner error={actionError.error} title={t('endpoints.actionFailed')} />
+              </td>
+            </tr>
+          {/if}
+        {/each}
+      </tbody>
+    </Table>
+  {/if}
+</Card>
+
+<p class="text-secondary footnote">{t('endpoints.footnote')}</p>
+
+<Modal open={creating} title={t('endpoints.createTitle')} onclose={() => (creating = false)}>
+  <form
+    id="endpoint-form"
+    class="form"
+    onsubmit={(event) => {
+      event.preventDefault();
+      if (draftValid && !saving) void create();
+    }}
+  >
+    <Field label={t('endpoints.name')} for="endpoint-name" hint={t('profiles.nameHint')}>
+      <TextInput id="endpoint-name" bind:value={draft.name} maxlength={64} autocomplete="off" />
+    </Field>
+    <Field label={t('endpoints.profile')} for="endpoint-profile">
+      <Select id="endpoint-profile" bind:value={draft.profileId} options={profileOptions} />
+    </Field>
+    <SegmentedControl
+      label={t('endpoints.protocol')}
+      bind:value={draft.protocol}
+      options={protocolOptions}
+    />
+    <Field
+      label={t('endpoints.port')}
+      for="endpoint-port"
+      hint={t('endpoints.portHint', { min: proxyPortRange.min, max: proxyPortRange.max })}
+    >
+      <TextInput
+        id="endpoint-port"
+        type="number"
+        inputmode="numeric"
+        min={proxyPortRange.min}
+        max={proxyPortRange.max}
+        bind:value={draft.port}
+      />
+    </Field>
+    {#if createError}
+      <ErrorBanner error={createError} />
+    {/if}
+  </form>
+  {#snippet footer()}
+    <Button onclick={() => (creating = false)}>{t('common.cancel')}</Button>
+    <Button
+      type="submit"
+      form="endpoint-form"
+      variant="primary"
+      busy={saving}
+      disabled={!draftValid || saving}
+    >
+      {t('endpoints.create')}
+    </Button>
+  {/snippet}
+</Modal>
+
+<Modal
+  open={deleting !== null}
+  tone="critical"
+  icon="trash"
+  title={t('endpoints.deleteTitle', { name: deleting?.name ?? '' })}
+  description={t('endpoints.deleteBody')}
+  onclose={() => (deleting = null)}
+>
+  {#snippet footer()}
+    <Button onclick={() => (deleting = null)}>{t('common.cancel')}</Button>
+    <Button variant="danger" onclick={confirmDelete}>{t('endpoints.delete')}</Button>
+  {/snippet}
+</Modal>
+
+<Modal
+  open={revealing !== null}
+  icon="key"
+  title={t('endpoints.credentialsTitle', { name: revealing?.name ?? '' })}
+  description={t('endpoints.credentialsBody')}
+  onclose={closeCredentials}
+>
+  {#if credentialsError}
+    <ErrorBanner error={credentialsError} />
+  {:else if !credentials || !revealing}
+    <div role="status" aria-label={t('common.loading')}><Skeleton /></div>
+  {:else}
+    <dl class="credentials">
+      <dt>{t('endpoints.listen')}</dt>
+      <dd>
+        <span class="text-code">{listen(revealing)}</span><CopyButton value={listen(revealing)} />
+      </dd>
+      <dt>{t('endpoints.username')}</dt>
+      <dd>
+        <span class="text-code">{credentials.username}</span><CopyButton
+          value={credentials.username}
+        />
+      </dd>
+      <dt>{t('endpoints.password')}</dt>
+      <dd>
+        <span class="text-code"
+          >{passwordShown ? credentials.password : t('endpoints.passwordHidden')}</span
+        >
+        <CopyButton value={credentials.password} />
+        <Button
+          size="xs"
+          variant="ghost"
+          icon={passwordShown ? 'eye-off' : 'eye'}
+          label={passwordShown ? t('endpoints.hidePassword') : t('endpoints.showPassword')}
+          aria-pressed={passwordShown}
+          onclick={() => (passwordShown = !passwordShown)}
+        />
+      </dd>
+    </dl>
+  {/if}
+  {#snippet footer()}
+    <Button onclick={closeCredentials}>{t('common.close')}</Button>
+  {/snippet}
+</Modal>
+
+<style>
+  .loading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+    padding: var(--space-lg);
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-xs);
+  }
+
+  .note {
+    margin-left: var(--space-sm);
+    font-size: 12px;
+  }
+
+  .footnote {
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+  }
+
+  .credentials {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 9px 16px;
+    align-items: center;
+    margin: 0;
+    font-size: 13px;
+  }
+
+  .credentials dt {
+    color: var(--color-text-secondary);
+  }
+
+  .credentials dd {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+</style>

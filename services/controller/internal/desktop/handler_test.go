@@ -56,7 +56,7 @@ func TestOperationRoutes(t *testing.T) {
 		release()
 		m.Wait()
 	})
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), http.NotFoundHandler())
 
 	connect := `{"kind":"connect_profile","profile_id":"` + testProfile + `","runtime_id":"` + testRuntime + `"}`
 
@@ -126,7 +126,7 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
 	t.Cleanup(m.Wait)
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), http.NotFoundHandler())
 
 	lines := []string{
 		`{"version":1,"method":"POST","path":"/operations","body":{"kind":"disconnect_profile","profile_id":"` + testProfile + `"}}`,
@@ -178,7 +178,7 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 		m.Wait()
 	})
 
-	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), http.NotFoundHandler())
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), http.NotFoundHandler())
 
 	want := map[string][]string{
 		"tunnels":      {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},
@@ -214,5 +214,36 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 		if got := slices.Sorted(maps.Keys(items[0])); !slices.Equal(got, keys) {
 			t.Fatalf("%s keys: %v", section, got)
 		}
+	}
+}
+
+func TestLargestImportFitsTheLimits(t *testing.T) {
+	config := bytes.Repeat([]byte{'a'}, control.MaxWireGuardConfigBytes)
+
+	body, err := json.Marshal(OperationRequest{Kind: OpImportConfig, ProfileID: testProfile,
+		RuntimeID: "runtime_00000000000000000000000000000001", Config: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envelope, err := json.Marshal(control.DesktopRequest{Version: 1, Method: http.MethodPost, Path: "/operations", Body: body})
+	if err != nil || len(body) > maxOperationRequest || len(envelope) >= 32*1024 {
+		t.Fatalf("request %d bytes, frame %d: %v", len(body), len(envelope), err)
+	}
+
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/operations", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+
+	request, err := decodeRequest(r)
+	if err != nil || !bytes.Equal(request.Config, config) || request.validate() != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	tooLarge := httptest.NewRequest(http.MethodPost, "/api/v1/operations",
+		bytes.NewReader(append(body[:len(body)-1], []byte(`,"stage_id":"`+strings.Repeat("x", 4096)+`"}`)...)))
+	tooLarge.Header.Set("Content-Type", "application/json")
+
+	if _, err := decodeRequest(tooLarge); err == nil {
+		t.Fatal("a request over the limit decoded")
 	}
 }

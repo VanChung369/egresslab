@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -198,12 +199,31 @@ func TestInvalidIntents(t *testing.T) {
 		{Operation: OpCreateLab, ProfileID: testProfile, ProbeIPv4: "1.1.1.1"},
 		{Operation: OpCreateLab, ProfileID: "profile_0123"},
 		{Operation: OpCreateLab},
+		{Operation: OpCreateLab, ProfileID: testProfile, ConfigSHA256: strings.Repeat("ab", 32)},
+		{Operation: OpConnectTunnel, ProfileID: testProfile, Namespace: testLab, StageID: testStage, ConfigSHA256: strings.Repeat("ab", 32)},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile, ConfigSHA256: strings.Repeat("AB", 32)},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile, ConfigSHA256: strings.Repeat("ab", 31)},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile, Namespace: testLab, ConfigSHA256: strings.Repeat("ab", 32)},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile, StageID: testStage, ConfigSHA256: strings.Repeat("ab", 32)},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile, ProbeIPv4: "1.1.1.1", ConfigSHA256: strings.Repeat("ab", 32)},
+		{Operation: OpStageWireGuardConfig, ProfileID: testProfile, RuntimeID: "runtime_00000000000000000000000000000001", ConfigSHA256: strings.Repeat("ab", 32)},
+		{Operation: OpStageWireGuardConfig, ProfileID: "profile_0123", ConfigSHA256: strings.Repeat("ab", 32)},
 	}
 
 	for _, in := range bad {
 		if _, err := NewClaims(in, testHelper, now); !errors.Is(err, ErrInvalidCapability) {
 			t.Fatalf("invalid intent accepted: %+v", in)
 		}
+
+		if ValidStageConfigIntent(in) {
+			t.Fatalf("invalid stage intent accepted: %+v", in)
+		}
+	}
+
+	stage := Intent{Operation: OpStageWireGuardConfig, ProfileID: testProfile, ConfigSHA256: strings.Repeat("ab", 32)}
+	if !ValidStageConfigIntent(stage) {
+		t.Fatal("stage intent rejected")
 	}
 
 	if _, err := NewClaims(connectIntent(), "helper_1234", now); err == nil {
@@ -272,6 +292,45 @@ func TestCreateLabSigningMessageGolden(t *testing.T) {
 
 	// Cross-checked with OpenSSL 3 (openssl pkeyutl -sign -rawin) using the same seed.
 	const wantSignature = "jYuiWZqwyviLOxTYGLcz_UXkxmrO-Gk_Q2kEc0-hKtSTm4r59a1u-a0QFI44sYJPe6XL8EuKbS0_5kjA_o-NDw"
+	if token.Signature != wantSignature {
+		t.Fatalf("signature changed: %s", token.Signature)
+	}
+}
+
+func TestStageConfigSigningMessageGolden(t *testing.T) {
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
+
+	claims := Claims{
+		Version:  Version,
+		Intent:   Intent{Operation: OpStageWireGuardConfig, ProfileID: "profile_0123456789abcdef", ConfigSHA256: strings.Repeat("ab", 32)},
+		HelperID: testHelper,
+		Nonce:    "00112233445566778899aabbccddeeff",
+		IssuedAt: 1795500000,
+		NotAfter: 1795500030,
+	}
+
+	wantMessage := "egresslab/helper-capability/v1\x00" +
+		`{"version":1,"intent":{"operation":"StageWireGuardConfigV1","profile_id":"profile_0123456789abcdef","namespace":"",` +
+		`"config_sha256":"abababababababababababababababababababababababababababababababab"},` +
+		`"helper_id":"helper_0123456789abcdef0123456789abcdef","nonce":"00112233445566778899aabbccddeeff",` +
+		`"issued_at":1795500000,"not_after":1795500030}`
+
+	msg, err := signingMessage(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(msg) != wantMessage {
+		t.Fatalf("signing message changed:\n got %q\nwant %q", msg, wantMessage)
+	}
+
+	token, err := Mint(private, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cross-checked with OpenSSL 3 (openssl pkeyutl -sign -rawin) using the same seed.
+	const wantSignature = "izOLBhiifzgJgcUXnfiZHCdajbnsuByIGPI7m4L7wwTyAGLagZmcCls_2JySzyYw2guFKqB3bthbwJoKjYFRDA"
 	if token.Signature != wantSignature {
 		t.Fatalf("signature changed: %s", token.Signature)
 	}

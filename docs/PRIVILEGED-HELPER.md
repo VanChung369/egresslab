@@ -59,7 +59,8 @@ design.
 - Public-key SHA-256 fingerprints.
 - `HelperInfo`, a read-only IPC operation that returns the helper ID, the key fingerprint, the
   runtime ID and `interface`: the level of the operations a controller may call
-  (`HelperInterface`, raised with each one a controller starts to need; 1 adds `LeaseInfo`). A
+  (`HelperInterface`, raised with each one a controller starts to need; 1 adds `LeaseInfo`, 2 adds
+  `StageWireGuardConfigV1`). A
   helper older than the field reports none. The desktop app reads a helper below the level it
   needs as `incompatible` and connects nothing through it.
   - `egresslab-helperctl helper-info` prints the reply without `interface`, the shape that
@@ -88,9 +89,11 @@ design.
   anything.
 - `egresslab-helperctl` covers every helper operation except `AuthorizeCheck`, including
   `stage-info`, `connect-tunnel`, `disconnect`, `probe-egress`, `multi-probe-policy`,
-  `multi-probe-target` and `probe-egress-multi` (V2 only). `create-lab`, `connect-tunnel`, `probe-egress` and `probe-egress-multi`
-  read the capability from stdin only, never from argv. It refuses to run as root.
-- The managed WireGuard vault and `StageInfo` (see "Managed WireGuard vault").
+  `multi-probe-target`, `probe-egress-multi` (V2 only) and `stage-config`. `create-lab`, `connect-tunnel`,
+  `probe-egress`, `probe-egress-multi` and `stage-config` read the capability (and `stage-config` the
+  config) from stdin only, never from argv. It refuses to run as root.
+- The managed WireGuard vault, `StageInfo` and, since 2026-12-04, the signed
+  `StageWireGuardConfigV1` (see "Managed WireGuard vault").
 - Signed `ConnectTunnel` and `Disconnect` behind `-enable-tunnel` (see "Signed tunnel lifecycle"),
   on the managed tunnel kernel backend (see "Managed tunnel backend").
 - Signed `PermitProbe` behind `-enable-probe`, with a dedicated probe UID and GID: one diagnostic
@@ -630,6 +633,7 @@ Every refusal carries a `code`. Clients act on it; the message is for people. On
 | `STAGE_NOT_FOUND` | the vault holds no such stage for the profile (`StageInfo`, `ConnectTunnel`); the lab is untouched |
 | `UNDERLAY_UNAVAILABLE` | `ConnectTunnel` only: the endpoint did not resolve to an acceptable address, or the route lookup for the derived MTU failed; nothing was changed, the lab stays sealed, try again with a new capability |
 | `EVIDENCE_UNAVAILABLE` | no fresh, unconsumed V2 evidence matches the reservation (none, expired or already consumed); since Step 36 also a multi-source probe whose source gave no answer, with the lab left configured: approve a new attempt |
+| `CONFIG_INVALID` | `StageWireGuardConfigV1` only: the config does not parse or the managed tunnel cannot use it; nothing was saved and the current stage stays. The reason is not given; `vault-stage` on the same file prints it |
 | `INTERNAL` | anything else; details are in the helper log |
 
 The controller adds `RUNTIME_UNTRUSTED`, and reports a `CreateLab` or `ConnectTunnel` that failed
@@ -826,6 +830,26 @@ The helper can hold one encrypted WireGuard config per profile, inside the Linux
   holds the vault lock for its lifetime, so the offline commands refuse with "vault is in use".
   The kernel releases the lock when the helper exits, crash included; never delete
   `vault.lock` to get around it.
+- Since 2026-12-04 the vault is no longer written offline only. A helper with `-enable-vault` also
+  answers the signed `StageWireGuardConfigV1` (interface 2; `egresslab-helperctl stage-config
+  PROFILE_ID`), the desktop app's import:
+  - The request carries the config itself (at most 16 KiB) beside a capability whose intent names
+    the profile and the config's SHA-256 (`config_sha256`, signed last; `"namespace":""`, like
+    `CreateLab`). `helperctl` reads both from stdin as `{"capability":…,"config":"<base64>"}`,
+    never from argv, and prints only the stage metadata.
+  - The helper checks the shape and that the bytes hash to the signed digest, then takes the
+    profile's guard (`LAB_BUSY` otherwise) and refuses a profile that owns a lab (`LAB_EXISTS`).
+    Only then is the capability consumed, so a refusal leaves it usable once the lab is gone.
+  - It parses and checks the config as `vault-stage` does, and saves it as a new stage, replacing
+    the old one. A refused config answers `CONFIG_INVALID` with a fixed message: no reason, line
+    or value crosses the socket or reaches the helper log. Other failures are logged as
+    `config staging` and answer `INTERNAL`.
+  - The config field is refused on every other operation, and so is the config digest in any other
+    intent, signed or not. A helper before interface 2 cannot parse the request and answers an
+    invalid frame; the client reads that as `OPERATION_DISABLED`.
+  - On the controller side the config is held in memory only: never in the operation history,
+    logs, errors or argv. The desktop app's webview never sees it; the Rust shell picks and reads
+    the file (see `docs/ARCHITECTURE.md`).
 - `StageInfo` (`egresslab-helperctl stage-info PROFILE_ID`) returns the profile ID, stage ID and
   `vpn_lab_compatible`, nothing else: no endpoint, key or config crosses the socket. For the
   helper the field means compatible with the managed tunnel (the import summary's

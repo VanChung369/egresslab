@@ -8,6 +8,7 @@ export const decodeOperation = object<Operation>({
   profile_id: optional(string),
   runtime_id: optional(string),
   stage_id: optional(string),
+  endpoint_id: optional(string),
   step: string,
   error_code: optional(string),
   created_at: timestamp,

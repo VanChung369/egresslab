@@ -1,6 +1,7 @@
 package labruntime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -134,6 +135,29 @@ func TestFakeHelperctl(t *testing.T) {
 			respond("StageInfo", "")
 		}
 		respond("StageInfo", fmt.Sprintf(",\n  \"stage\": {\"profile_id\": %q, \"stage_id\": %q, \"vpn_lab_compatible\": true}", testProfile, testStageID))
+	case "stage-config":
+		var input struct {
+			Capability control.LabCapability `json:"capability"`
+			Config     []byte                `json:"config"`
+		}
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil || json.Unmarshal(data, &input) != nil || len(args) != 2 ||
+			input.Capability.Claims.Intent.ConfigSHA256 != control.WireGuardConfigSHA256(input.Config) {
+			fail("invalid stage input JSON")
+		}
+		switch mode {
+		case "old-helperctl":
+			fail("usage: egresslab-helperctl ping|helper-info|helper-interface|recover-scan|list-labs|multi-probe-policy")
+		case "config-refused":
+			failWith(CodeConfigInvalid, "WireGuard config refused: not one the managed tunnel can use")
+		case "old-helper":
+			failWith(CodeOperationDisabled, "operation not enabled")
+		case "foreign-stage":
+			respond(control.LabStageConfigOp, fmt.Sprintf(",\n  \"stage\": {\"profile_id\": \"profile_ffffffffffffffff\", \"stage_id\": %q, \"vpn_lab_compatible\": true}", testStageID))
+		case "stage-with-lab":
+			respond(control.LabStageConfigOp, fmt.Sprintf(",\n  \"stage\": {\"profile_id\": %q, \"stage_id\": %q, \"vpn_lab_compatible\": true}%s", testProfile, testStageID, lab("sealed")))
+		}
+		respond(control.LabStageConfigOp, fmt.Sprintf(",\n  \"stage\": {\"profile_id\": %q, \"stage_id\": %q, \"vpn_lab_compatible\": true}", testProfile, testStageID))
 	case "connect-tunnel":
 		var capability control.LabCapability
 		data, err := io.ReadAll(os.Stdin)
@@ -891,6 +915,62 @@ func TestTunnelTransport(t *testing.T) {
 
 	if _, err := newCommandProvider(&fakeLauncher{mode: "stage-on-connect"}).Transport().ConnectTunnel(ctx, testProfile, testNamespace, testStageID, capability); err == nil {
 		t.Error("stage metadata accepted on ConnectTunnel")
+	}
+}
+
+func TestStageConfigTransport(t *testing.T) {
+	ctx := context.Background()
+	launcher := &fakeLauncher{mode: "ok"}
+	tr := newCommandProvider(launcher).Transport()
+	config := []byte("[Interface]\nPrivateKey = c2VjcmV0LWtleS1tYXRlcmlhbC1uZXZlci1lY2hvZWQ=\n")
+
+	capability := control.LabCapability{Claims: control.LabClaims{Version: 1, Intent: control.LabIntent{
+		Operation: control.LabStageConfigOp, ProfileID: testProfile, ConfigSHA256: control.WireGuardConfigSHA256(config),
+	}}}
+
+	stage, err := tr.StageConfig(ctx, testProfile, config, capability)
+	if err != nil || stage.StageID != testStageID || stage.ProfileID != testProfile {
+		t.Fatalf("stage: %+v %v", stage, err)
+	}
+
+	if last := launcher.calls[len(launcher.calls)-1]; strings.Join(last, " ") != "stage-config "+testProfile {
+		t.Fatalf("helperctl arguments: %q", last)
+	}
+
+	before := len(launcher.calls)
+	other := []byte("[Interface]\nPrivateKey = other\n")
+
+	for name, tc := range map[string]struct {
+		profile    string
+		config     []byte
+		capability control.LabCapability
+	}{
+		"other bytes":       {testProfile, other, capability},
+		"other profile":     {"profile_ffffffffffffffff", config, capability},
+		"empty config":      {testProfile, nil, capability},
+		"oversized config":  {testProfile, bytes.Repeat([]byte{'a'}, control.MaxWireGuardConfigBytes+1), capability},
+		"create capability": {testProfile, config, capabilityFor(testProfile)},
+	} {
+		if _, err := tr.StageConfig(ctx, tc.profile, tc.config, tc.capability); ErrorCode(err) != CodeInvalidRequest {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	if len(launcher.calls) != before {
+		t.Fatal("a mismatched request reached helperctl")
+	}
+
+	for mode, code := range map[string]string{
+		"old-helperctl":  CodeOperationDisabled,
+		"old-helper":     CodeOperationDisabled,
+		"config-refused": CodeConfigInvalid,
+		"foreign-stage":  CodeInternal,
+		"stage-with-lab": CodeInternal,
+	} {
+		_, err := newCommandProvider(&fakeLauncher{mode: mode}).Transport().StageConfig(ctx, testProfile, config, capability)
+		if ErrorCode(err) != code || strings.Contains(fmt.Sprint(err), "PrivateKey") {
+			t.Errorf("%s: %v", mode, err)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/netip"
@@ -55,6 +56,8 @@ type fakeOps struct {
 	release labops.ReleaseResult
 
 	helperBehind int    // levels the helper's interface is below the app's
+	helperAhead  int    // levels above it
+	staged       []byte // the config StageConfig was given
 	reached      string // the runtime CurrentRuntime finds, when not testRuntime
 	helperID     string // when not testHelper
 	helperKey    string // when not testKey
@@ -92,7 +95,7 @@ func or(value, fallback string) string {
 func (f *fakeOps) CurrentRuntime(*control.RuntimeState) (control.TrustedRuntime, control.LabHelperInfo, error) {
 	rt := control.TrustedRuntime{ID: or(f.reached, testRuntime), PublicKeySHA256: testKey}
 	info := control.LabHelperInfo{RuntimeID: rt.ID, HelperID: or(f.helperID, testHelper), PublicKeySHA256: or(f.helperKey, testKey),
-		AuthorizationConfigured: true, Interface: control.LabHelperInterface - f.helperBehind}
+		AuthorizationConfigured: true, Interface: control.LabHelperInterface - f.helperBehind + f.helperAhead}
 	return rt, info, f.call("CurrentRuntime")
 }
 
@@ -100,6 +103,11 @@ func (f *fakeOps) ListLabs() ([]control.LabInfo, error) { return f.labs, f.call(
 
 func (f *fakeOps) StageInfo(string) (control.LabStageInfo, error) {
 	return f.stage, f.call("StageInfo")
+}
+
+func (f *fakeOps) StageConfig(profileID string, config []byte) (control.LabStageInfo, error) {
+	f.staged = bytes.Clone(config)
+	return control.LabStageInfo{ProfileID: profileID, StageID: testStage, Compatible: true}, f.call("StageConfig")
 }
 
 func (f *fakeOps) CreateLab(profileID string) (control.LabInfo, error) {
@@ -946,5 +954,117 @@ func TestRefreshRetriesAnUnreadableJournal(t *testing.T) {
 	refreshed := f.engine.Refresh(context.Background(), last, nil)
 	if f.ops.count("ListReservations") != 2 || refreshed.JournalErrorCode != "" || refreshed.Routes[0].State != RouteReady {
 		t.Fatalf("refreshed %+v, calls %v", refreshed, f.ops.calls)
+	}
+}
+
+func (f *engineFixture) importConfig(config []byte) (string, error) {
+	return f.engine.ImportConfig(context.Background(), f.profileID, testRuntime, config, f.step)
+}
+
+func TestImportConfigStages(t *testing.T) {
+	f := newEngineFixture(t, "")
+	f.ops.helperAhead = control.LabStageConfigInterface - control.LabHelperInterface
+	config := []byte("[Interface]\n")
+
+	stage, err := f.importConfig(config)
+	if err != nil || stage != testStage || !bytes.Equal(f.ops.staged, config) {
+		t.Fatalf("import: %q %v", stage, err)
+	}
+
+	if want := []string{"validate", "stage_config!"}; !slices.Equal(f.steps, want) {
+		t.Fatalf("steps %v", f.steps)
+	}
+}
+
+func TestImportConfigRefusalsBeforeStaging(t *testing.T) {
+	cases := map[string]func(f *engineFixture) string{
+		"helper before interface 2": func(f *engineFixture) string {
+			f.ops.helperAhead = 0
+			return CodeHelperIncompatible
+		},
+		"profile holds an address": func(f *engineFixture) string {
+			f.ops.holds = [][]control.EgressReservation{{f.hold("")}}
+			return labops.CodeReservationHeld
+		},
+		"another runtime reached": func(f *engineFixture) string {
+			f.ops.reached = "runtime_00000000000000000000000000000002"
+			return labruntime.CodeRuntimeUntrusted
+		},
+		"another helper key": func(f *engineFixture) string {
+			f.ops.helperKey = "2222222222222222222222222222222222222222222222222222222222222222"
+			return labruntime.CodeRuntimeUntrusted
+		},
+		"another helper key before interface 2": func(f *engineFixture) string {
+			f.ops.helperAhead = 0
+			f.ops.helperKey = "2222222222222222222222222222222222222222222222222222222222222222"
+			return labruntime.CodeRuntimeUntrusted
+		},
+		"profile deleted after admission": func(f *engineFixture) string {
+			f.profileID = "profile_ffffffffffffffff"
+			return CodeProfileNotFound
+		},
+		"journal unreadable": func(f *engineFixture) string {
+			f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationUnavailable, "x")}
+			return labops.CodeReservationUnavailable
+		},
+	}
+
+	for name, prepare := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newEngineFixture(t, "")
+			f.ops.helperAhead = control.LabStageConfigInterface - control.LabHelperInterface
+			want := prepare(f)
+
+			if _, err := f.importConfig([]byte("[Interface]\n")); code(err) != want {
+				t.Fatalf("%v, want %s", err, want)
+			}
+
+			if f.ops.count("StageConfig") != 0 || slices.Contains(f.steps, "stage_config!") {
+				t.Fatalf("staged: %v %v", f.ops.calls, f.steps)
+			}
+		})
+	}
+}
+
+func TestImportConfigAdmission(t *testing.T) {
+	f := newEngineFixture(t, "")
+	config := []byte("[Interface]\n")
+	request := OperationRequest{Kind: OpImportConfig, ProfileID: f.profileID, RuntimeID: testRuntime, Config: config}
+
+	if runtimeID, err := f.engine.Admit(request); err != nil || runtimeID != testRuntime {
+		t.Fatalf("admit: %q %v", runtimeID, err)
+	}
+
+	missing := request
+	missing.ProfileID = "profile_ffffffffffffffff"
+
+	untrusted := request
+	untrusted.RuntimeID = "runtime_00000000000000000000000000000002"
+
+	for name, tc := range map[string]struct {
+		request OperationRequest
+		code    string
+	}{
+		"unknown profile":   {missing, CodeProfileNotFound},
+		"untrusted runtime": {untrusted, labruntime.CodeRuntimeUntrusted},
+	} {
+		if _, err := f.engine.Admit(tc.request); code(err) != tc.code {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	if _, err := control.UpdateRuntimeState(f.dataDir, func(s *control.RuntimeState) error {
+		if err := s.Trust(control.TrustedRuntime{ID: "runtime_00000000000000000000000000000002", Provider: "wsl",
+			Target: "Ubuntu-B", PublicKeySHA256: testKey, TrustedAt: time.Unix(1, 0)}); err != nil {
+			return err
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.engine.Admit(untrusted); code(err) != labruntime.CodeOwnershipMismatch {
+		t.Fatalf("another runtime than the binding's: %v", err)
 	}
 }
