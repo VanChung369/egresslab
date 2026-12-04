@@ -47,8 +47,6 @@ func newConcurrentTrafficFixture(t *testing.T) (*registryFixture, map[string]*tr
 	return f, gates
 }
 
-// Two namespaces hold their windows open at the same time; a second window of one is refused, and a
-// topology writer waits for both.
 func TestManagedConcurrentTrafficWindows(t *testing.T) {
 	f, gates := newConcurrentTrafficFixture(t)
 
@@ -144,8 +142,7 @@ func TestManagedConcurrentTrafficWindows(t *testing.T) {
 	}
 }
 
-// Both windows fail to confirm their close at the same time: each namespace is marked drifted, and the
-// drift state takes concurrent writers.
+// Both windows fail to confirm their close at once, so the drift state takes concurrent writers.
 func TestManagedConcurrentTrafficWindowsDrift(t *testing.T) {
 	f, gates := newConcurrentTrafficFixture(t)
 

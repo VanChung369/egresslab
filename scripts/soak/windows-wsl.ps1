@@ -1,11 +1,9 @@
-# Soak run on Windows with a WSL runtime: one approved hold served by serve-endpoint with automatic
-# recovery, polite load, one optional injected fault, a sample every minute, and a teardown at the
-# end. Start it detached (Start-Process) so that it outlives the shell that started it. A file named
-# "stop" in OutDir ends it early, with the same teardown.
+# Soak run on Windows with a WSL runtime: one approved hold served with automatic recovery, polite
+# load, one optional injected fault and a teardown at the end. Start it detached (Start-Process). A file
+# named "stop" in OutDir ends it early, with the same teardown.
 #
-# It never prints or records an egress address, a key or the SOCKS password: addresses are only
-# compared. The SOCKS credentials sit in OutDir and in a curl config under TEMP while the run lasts,
-# and are deleted at teardown.
+# It never prints or records an egress address, a key or the SOCKS password. The SOCKS credentials sit
+# in OutDir and in a curl config under TEMP while the run lasts, and are deleted at teardown.
 param(
     [Parameter(Mandatory)][string]$ControllerDir,   # egresslab-controller-lab.exe and egresslab-controller.exe
     [Parameter(Mandatory)][string]$ProfileId,
@@ -51,7 +49,7 @@ function Invoke-Lab([string[]]$LabArgs, [switch]$Local) {
     $text = ($out | ForEach-Object { "$_" }) -join "`n"
     $json = $null
     if ($LASTEXITCODE -eq 0) { try { $json = $text | ConvertFrom-Json } catch { } }
-    # Codes only: a helper error names no address, but keep the line short anyway.
+    # Codes only: a helper error names no address, but the line stays short.
     $code = if ($LASTEXITCODE -eq 0) { 'ok' } elseif ($text -cmatch 'controller-lab: (?:[a-z][a-z -]*: )*([A-Z][A-Z_]{2,}):') { $Matches[1] } else { 'error' }
     return @{ ok = ($LASTEXITCODE -eq 0); json = $json; code = $code }
 }

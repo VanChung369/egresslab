@@ -130,8 +130,6 @@ func TestReleaseFlowSuccess(t *testing.T) {
 	}
 }
 
-// Every refusal before the receipt leaves the hold, and the early ones stop before the helper
-// call or the signature.
 func TestReleaseFlowRefusalPreservesHold(t *testing.T) {
 	otherSigner := &seedSigner{private: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x24}, ed25519.SeedSize))}
 
@@ -210,8 +208,6 @@ func TestReleaseFlowRefusalPreservesHold(t *testing.T) {
 	}
 }
 
-// The helper retired the generation, the controller was canceled before the commit: the address
-// stays held, and a newly approved release confirms the retirement.
 func TestReleaseFlowCanceledAfterRetirement(t *testing.T) {
 	f := newReleaseTestFixture(t)
 
@@ -239,8 +235,6 @@ func TestReleaseFlowCanceledAfterRetirement(t *testing.T) {
 	}
 }
 
-// The cleanup holds no journal lock, so another transaction may hold it when the receipt arrives:
-// no waiting, no retry, the hold stays.
 func TestReleaseFlowBusyAfterRetirement(t *testing.T) {
 	f := newReleaseTestFixture(t)
 
@@ -270,7 +264,6 @@ func TestReleaseFlowBusyAfterRetirement(t *testing.T) {
 	}
 }
 
-// Another process released the same hold while this one waited for its helper.
 func TestReleaseFlowReleasedMeanwhile(t *testing.T) {
 	f := newReleaseTestFixture(t)
 	before := f.journalBytes(t)

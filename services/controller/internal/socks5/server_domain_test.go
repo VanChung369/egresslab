@@ -100,7 +100,6 @@ func TestConnectByIPv4Literal(t *testing.T) {
 	}
 }
 
-// A lookup that fails after the original handshake deadline still gets its reply out.
 func TestDomainFailureReplyAfterHandshakeDeadline(t *testing.T) {
 	saved := handshakeTimeout
 	handshakeTimeout = 600 * time.Millisecond

@@ -44,8 +44,7 @@ func logDetached(format string, args ...any) {
 	}
 }
 
-// egressMonitorHealth belongs to the prepared lease's generation. It never renews the original
-// evidence or authorization.
+// egressMonitorHealth never renews the original evidence or authorization.
 type egressMonitorHealth struct {
 	observedAt time.Time
 	checkedAt  time.Time
@@ -58,13 +57,10 @@ func (h egressMonitorHealth) fresh(now time.Time) bool {
 	return freshSince(h.checkedAt, h.observedAt, h.expiresAt, now)
 }
 
-// renewBy is the last moment a renewal can start with its whole probe budget before the health
-// expires.
 func (h egressMonitorHealth) renewBy() time.Time {
 	return h.expiresAt.Add(-egressMonitorBudget)
 }
 
-// nextDue: one interval after the last check, or earlier at renewBy.
 func (h egressMonitorHealth) nextDue() time.Time {
 	next := h.checkedAt.Add(egressMonitorInterval)
 	if renewal := h.renewBy(); renewal.Before(next) {
@@ -112,14 +108,11 @@ func (l *LabLifecycle) monitorOverlayLocked(state *profileTunnelState, p *prepar
 	return MonitorTrafficOverlay{UID: plane.uid, HealthUntil: p.monitor.expiresAt, Alive: alive}, true
 }
 
-// monitorDueLocked: while the reservation's plane has work (streams, a dial in flight, or requests
-// waiting for a window), the check is due as soon as no traffic window may open any more
-// (trafficWindowMinHealth before renewBy), so that the overlay follows the last window instead of
-// leaving the streams without a gate until the routine interval, and a waiting request gets its next
-// window sooner; a pause of several seconds sets TCP's retransmission back off further. Only running
-// streams get the overlay (monitorOverlayLocked). The caller holds l.mu,
-// exclusive or shared with the profile's guard. A check that itself ended past that point leaves no
-// window to follow, and goes by the routine schedule.
+// monitorDueLocked: while the plane has work (streams, a dial in flight or waiting requests), the
+// check is due once no traffic window may open any more, so the overlay follows the last window
+// without a gap (a pause of seconds backs TCP's retransmission off further). A check that itself
+// ended past that point goes by the routine schedule. The caller holds l.mu, exclusive or shared
+// with the profile's guard.
 func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEgressLease, now time.Time) bool {
 	// After a check without an answer, the next one is due at its recheck, streams or not.
 	if !p.monitor.recheckAt.IsZero() {
@@ -137,8 +130,7 @@ func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEg
 		p.monitor.checkedAt.Before(windowsEnd) && !now.Before(windowsEnd)
 }
 
-// probeMonitoredGenerationLocked runs the monitor's probe, with the overlay when there is one and the
-// backend supports it. The caller holds l.mu, exclusive or shared with the profile's guard.
+// The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state *profileTunnelState,
 	p *preparedEgressLease, namespace, generation string) (MultiProbeObservation, error) {
 	if overlay, ok := l.monitorOverlayLocked(state, p, time.Now()); ok {
@@ -150,9 +142,8 @@ func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state
 	return l.generationProbes.ProbeConfiguredMultiForGeneration(ctx, namespace, generation)
 }
 
-// faultMonitoredTunnelLocked faults the lab and removes its tunnel. Only a confirmed cleanup
-// retires the generation; the durable hold stays with the controller. The caller holds l.mu,
-// exclusive or shared with the profile's guard.
+// Only a confirmed cleanup retires the generation; the durable hold stays with the controller. The
+// caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) error {
 	if l.safety.hasLostOwnership() {
 		return errors.Join(errLabUncertain, cause)
@@ -171,8 +162,7 @@ func (l *LabLifecycle) faultMonitoredTunnelLocked(lab LabInfo, cause error) erro
 	return fmt.Errorf("%w: egress monitor: %v", errLabFaulted, cause)
 }
 
-// monitorPreparedOnce runs one dispatch and waits for its checks; tests use it, the helper's monitor
-// does not. A busy profile is skipped and renews nothing; one profile's fault stops no other check.
+// monitorPreparedOnce is for tests: one dispatch, then a wait for its checks.
 func (l *LabLifecycle) monitorPreparedOnce(ctx context.Context) error {
 	var (
 		scheduler egressMonitorScheduler
@@ -226,8 +216,8 @@ func (l *LabLifecycle) containMonitorRegistryDivergence(ctx context.Context) err
 	return nil
 }
 
-// monitorProfilePreparedLocked checks state's prepared lease. The caller holds l.mu, exclusive or
-// shared with the profile's guard. Under quarantine it renews and schedules nothing.
+// The caller holds l.mu, exclusive or shared with the profile's guard. Under quarantine it renews
+// and schedules nothing.
 func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *profileTunnelState) (*PreparedLeaseInfo, error) {
 	if l.safety.isClosed() || ctx.Err() != nil {
 		return nil, nil
@@ -434,9 +424,8 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	return &renewed, nil
 }
 
-// monitorUnansweredLocked: a source gave no answer, or the wall clock stepped during the check, and
-// the backend verified the tunnel unchanged. Nothing is renewed: the health keeps its expiry, which
-// still cuts the tunnel if no check succeeds before it, and the check runs again after
+// No source answered, or the clock stepped, and the tunnel verified unchanged: nothing is renewed,
+// so the expiry still cuts the tunnel unless a later check succeeds, and the check runs again after
 // egressMonitorRecheck. The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) monitorUnansweredLocked(ctx context.Context, state *profileTunnelState, p *preparedEgressLease,
 	lab LabInfo, generation string, deadline time.Time, cause error) error {
@@ -472,8 +461,7 @@ func (l *LabLifecycle) monitorUnansweredLocked(ctx context.Context, state *profi
 	return nil
 }
 
-// RunEgressMonitor runs until ctx ends. Only the helper's startup owns it. It ticks every second
-// but probes only when the health is due.
+// Only the helper's startup owns RunEgressMonitor. It probes only when a health is due.
 func (l *LabLifecycle) RunEgressMonitor(ctx context.Context) {
 	ticker := time.NewTicker(egressMonitorTick)
 	defer ticker.Stop()
@@ -481,7 +469,7 @@ func (l *LabLifecycle) RunEgressMonitor(ctx context.Context) {
 	l.runEgressMonitor(ctx, ticker.C)
 }
 
-// runEgressMonitor dispatches on every tick and returns only after every check it started ended.
+// runEgressMonitor returns only after every check it started ended.
 func (l *LabLifecycle) runEgressMonitor(ctx context.Context, ticks <-chan time.Time) {
 	if l == nil {
 		return

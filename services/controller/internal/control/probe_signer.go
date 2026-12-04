@@ -113,8 +113,7 @@ func validateProbeTarget(profile RoutingProfile, binding RuntimeBinding, info La
 	return nil
 }
 
-// MintPermitProbe signs one probe of the profile's own configured tunnel, in the helper process
-// the binding names, for the fixed destination only. It authorizes no lease and no proxy.
+// MintPermitProbe signs for the fixed destination only; it authorizes no lease and no proxy.
 func MintPermitProbe(
 	signer LabSigner,
 	profile RoutingProfile,

@@ -17,15 +17,13 @@ const (
 
 var ErrEndpointResolution = errors.New("WireGuard endpoint resolution failed")
 
-// ErrManagedUnderlayUnavailable wraps a connect refused before any kernel change because the
-// endpoint, or the route to it, is unavailable (ErrEndpointResolution, ErrManagedUnderlayMTU).
-// Nothing is left to clean up, and a later connect may succeed.
+// ErrManagedUnderlayUnavailable: a connect refused before any kernel change, so nothing is left to
+// clean up and a later connect may succeed.
 var ErrManagedUnderlayUnavailable = errors.New("managed tunnel underlay unavailable")
 
 type endpointLookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
-// newEndpointLookup uses the Linux runtime's own resolver configuration; no DNS server is
-// hardcoded.
+// newEndpointLookup uses the runtime's own resolver configuration; no DNS server is hardcoded.
 func newEndpointLookup() endpointLookup {
 	r := &net.Resolver{PreferGo: true, StrictErrors: true}
 
@@ -63,9 +61,8 @@ func allowedDNSAddress(ip netip.Addr) bool {
 	return true
 }
 
-// validateManagedEndpoint is static: it never performs network I/O. An IPv4 literal (staged by
-// root) keeps the earlier policy and is returned as is; a zero endpoint with no error means the
-// hostname must be resolved.
+// validateManagedEndpoint never performs network I/O. A zero endpoint with no error means the hostname
+// must be resolved.
 func validateManagedEndpoint(host string, port uint16) (netip.AddrPort, error) {
 	if port == 0 {
 		return netip.AddrPort{}, fmt.Errorf("%w: endpoint port missing", ErrUnsupportedTunnelConfig)
@@ -100,9 +97,8 @@ func validateManagedEndpoint(host string, port uint16) (netip.AddrPort, error) {
 	return netip.AddrPort{}, nil
 }
 
-// resolveManagedEndpoint resolves a hostname once, before a tunnel is created, and pins the
-// lowest acceptable IPv4 answer. Any refused answer refuses the whole response. Errors name the
-// cause, never an address.
+// resolveManagedEndpoint pins the lowest acceptable IPv4 answer; any refused answer refuses the whole
+// response. Errors name the cause, never an address.
 func resolveManagedEndpoint(
 	ctx context.Context,
 	host string,
@@ -152,8 +148,7 @@ func resolveManagedEndpoint(
 	return netip.AddrPortFrom(selected, port), nil
 }
 
-// planManagedVPNTunnel is the managed tunnel's static compatibility check: it never performs
-// network I/O, and leaves a hostname endpoint zero until resolveManagedEndpoint runs.
+// planManagedVPNTunnel never performs network I/O; a hostname endpoint stays zero until resolved.
 func planManagedVPNTunnel(cfg *ImportedWireGuardConfig) (vpnTunnelPlan, error) {
 	plan, err := planVPNNetwork(cfg)
 	if err != nil {

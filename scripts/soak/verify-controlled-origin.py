@@ -4,10 +4,8 @@ address, completed, and was served the way its mode says.
 
 usage: verify-controlled-origin.py [--require isolation,workload,lifecycle] RUN_DIRECTORY ORIGIN_LOG
 
-The run's summary.json (dual-tunnel-load.py --controlled) holds each profile's expected peer tag, an
-HMAC of its reserved address, and requests.csv one request ID per row. The origin log is
-controlled-origin's stdout: JSON lines with the tag it saw for each ID. Neither an address nor the
-token is read or printed here.
+RUN_DIRECTORY is a dual-tunnel-load.py --controlled run, ORIGIN_LOG controlled-origin's stdout. Neither
+an address nor the token is read or printed here.
 
 Each row is one of:
   verified          accepted once, with its own profile's tag;
@@ -19,31 +17,15 @@ Each row is one of:
   missing-evidence  reached the origin (an HTTP status or a TLS handshake) or downloaded, but never logged;
   not-reached       failed with no HTTP status and no TLS handshake, a dial failure for one: not an egress fault.
 
-Three verdicts, each PASS or FAIL:
-  isolation  no row in a fault class, and each profile has a verified row;
-  workload   the rows are the run's whole plan, each client of its profile once a round (A clients
-             1..layout[0], B the rest), planned_bytes their total and planned_requests and
-             completed_requests their count; the load passed every final check of its own
-             (validation_pass, absent from runs before Step 46D.6F); and every row downloaded in full
-             with verified egress;
-  lifecycle  every verified row has the origin's accept and close (close-start, then close-return), and
-             every completed one its mode's whole sequence and timing on the origin's clock: close, the
-             close within 1 s of body-sent; delay, the client's end, then the close 2 s after body-sent;
-             hold, the client's end, hold-start, 75 s to hold-end, then the close. At least one
-             completed row is needed.
+Verdicts: isolation (no fault row, and a verified row per profile), workload (the rows are the run's
+whole plan, the load passed its own final checks, and every row downloaded in full) and lifecycle (every
+verified row has its mode's origin events and timing). The step is complete only when all three pass;
+the exit code follows --require, so a capacity run, where dial failures are expected, can still check
+isolation and lifecycle. Verify a hold run once its 75 s holds have ended. The report goes to
+origin-verification.json in the run directory.
 
-The step is complete only when all three pass. The exit code follows --require (all three by default):
-a capacity run, where dial failures are expected, can still check isolation and lifecycle. Origin IDs
-absent from the run belong to other runs of the same log, and are only counted; so are connections the
-origin dropped before their request with one of this run's tags. A cut last line of the log is skipped.
-A verified row without close-start yet is reported as open: verify a hold run once its 75 s holds have
-ended. The report, with isolation_pass, workload_pass and lifecycle_pass, goes to origin-verification.json
-in the run directory.
-
-How the origin saw the client end (client-close-notify, client-fin, ...) is inferred from whether raw
-bytes arrived during its last read. TLS may already have read a close_notify along with the request,
-and another record may come before a bare FIN, so it is a diagnostic, never proof of how the client
-closed.
+The client end the origin reports (client-close-notify, client-fin, ...) is inferred from its last
+read: a diagnostic, never proof of how the client closed.
 """
 
 import argparse
@@ -120,7 +102,6 @@ def load_events(path):
 
 
 def reached(row):
-    """An HTTP status or a finished TLS handshake: the connection got to the origin."""
     try:
         handshake = float(row.get("tls_ready_s") or 0) > 0
     except ValueError:
@@ -154,8 +135,7 @@ def classify(row, mine, expected, mode):
 
 
 def lifecycle_fault(row, mine):
-    """None when the origin's events for a verified row follow its mode, otherwise why not. Log order is
-    the origin's order within one request; the timing is on its wall clock."""
+    """None when the origin's events for a verified row follow its mode, otherwise why not."""
     names = tuple("client-end" if e.get("event") in CLIENT_ENDS else e.get("event") for e in mine)
     sequence = "sequence " + ",".join(map(str, names))
 
@@ -187,7 +167,6 @@ def lifecycle_fault(row, mine):
 
 
 def close_seconds(mine):
-    """From body-sent to close-start, on the origin's own clock only."""
     times = {e.get("event"): parse_at(e.get("at")) for e in mine}
 
     if times.get("body-sent") is None or times.get("close-start") is None:
@@ -197,7 +176,6 @@ def close_seconds(mine):
 
 
 def workload_shape_fault(summary, rows):
-    # rounds is the summary's per-round list, one entry for each planned round in order.
     layout, rounds, size = summary.get("layout"), summary.get("rounds"), summary.get("bytes")
 
     if (not isinstance(layout, list) or len(layout) != 2 or any(type(n) is not int or n < 1 for n in layout)

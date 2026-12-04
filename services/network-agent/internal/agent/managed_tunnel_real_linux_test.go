@@ -12,18 +12,14 @@ import (
 	"time"
 )
 
-// This opt-in test uses the real Linux ip, wg, nft and sysctl commands.
-// Run only as root in a dedicated, disposable Linux VM with no EgressLab
-// helper, labs, or soak test running:
+// Opt-in: real ip, wg, nft and sysctl commands. Run only as root in a dedicated, disposable Linux VM
+// with no EgressLab helper, labs, or soak test running:
 //
 //	go test -c -o /tmp/egresslab-agent.test ./internal/agent
 //	sudo env EGRESSLAB_TEST_REAL_KERNEL=1 /tmp/egresslab-agent.test -test.run '^TestManagedTunnelRegistryRealKernel$' -test.v
 //
-// The two configs have synthetic keys, TEST-NET endpoints, and no keepalive.
-// No probe, lease or proxy stream runs. The concurrent part opens real traffic
-// gates for two unused UIDs, with no process in either namespace, so nothing
-// can pass. This test proves kernel configuration, gates and retirement, not
-// a WireGuard handshake or distinct public egress addresses.
+// No probe, lease or proxy stream runs, and the traffic gates are for UIDs with no process. It proves
+// kernel configuration, gates and retirement, not a handshake or distinct public egress addresses.
 func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 	if os.Getenv("EGRESSLAB_TEST_REAL_KERNEL") != "1" {
 		t.Skip("requires an explicitly selected disposable Linux VM")
@@ -213,8 +209,7 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 	}
 	verify(b)
 
-	// Inspect the real kernel's table inventory after cleanup. A's table
-	// must be gone while B's remains; final cleanup checks for no leftovers.
+	// A's table must be gone while B's remains; final cleanup checks for no leftovers.
 	items, err := sealed.recovery.Scan(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -57,7 +57,6 @@ func TestStickyIPRejectsChangedObservation(t *testing.T) {
 		t.Fatalf("changed IP not blocked: %+v %v", result, err)
 	}
 
-	// The lease survives the mismatch; the profile stays pinned to its original IP.
 	if snap := registry.Snapshot(candidateProfileA); snap.Status != "active" || snap.PinnedIP != "1.1.1.1" {
 		t.Fatalf("lease lost after mismatch: %+v", snap)
 	}
@@ -84,7 +83,7 @@ func TestActiveLeaseOutlivesCandidateTTL(t *testing.T) {
 		t.Fatalf("leased IP was handed to another profile: %v", err)
 	}
 
-	// An invalid refresh drops the candidate (existing fail-closed rule) but never the lease.
+	// An invalid refresh drops the candidate but never the lease.
 	if _, err := registry.Evaluate(EgressObservation{
 		ProfileID: candidateProfileA, ObservedIP: "10.0.0.1", ObservedAt: *now,
 	}); !errors.Is(err, ErrInvalidObservation) {
@@ -256,7 +255,6 @@ func TestFailedLeasePersistRollsBack(t *testing.T) {
 	}
 }
 
-// Deactivating a lease whose candidate is still fresh frees the address at once, not after the TTL.
 func TestDeactivateFreesAFreshCandidate(t *testing.T) {
 	registry, now := newTestCandidateRegistry(t)
 

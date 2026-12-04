@@ -24,8 +24,7 @@ func machineTargets() runtimeTargets {
 		helper: helperAnswers, helperWait: 3 * time.Second}
 }
 
-// helperAnswers reads the helper's identity on the target, as a trust's first step does. A target
-// without a helper cannot be trusted.
+// helperAnswers: a target without a helper cannot be trusted.
 func helperAnswers(ctx context.Context, kind, name string) bool {
 	// An empty WSL name would run in the default distribution, starting it.
 	if name == "" {
@@ -88,9 +87,8 @@ func (t runtimeTargets) view(parent context.Context) TargetsView {
 	return TargetsView{Provider: kind, Items: got.items}
 }
 
-// askHelpers asks each running target's helper at once, bounded by helperWait: one that has not
-// answered by then reads as having none. A stopped target is not asked, which would start it, and no
-// helper runs in it.
+// askHelpers asks every running target at once; one that has not answered by helperWait reads as
+// having none. A stopped target is not asked, which would start it.
 func (t runtimeTargets) askHelpers(parent context.Context, kind string, items []labruntime.Target) {
 	ctx, cancel := context.WithTimeout(parent, t.helperWait)
 	defer cancel()

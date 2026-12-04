@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// testRealConcurrentWindows opens the real nftables traffic gates of A and B at the same time, then
-// retires A while B's gate stays open. Part of TestManagedTunnelRegistryRealKernel. A gate lives
+// testRealConcurrentWindows retires A while B's real traffic gate stays open. A gate lives
 // trafficGateTTL (10 s): B's window must outlast A's close and cleanup.
 func testRealConcurrentWindows(t *testing.T, parent context.Context, b *ManagedTunnelBackend, nsA, nsB string) {
 	t.Helper()
@@ -44,7 +43,6 @@ func testRealConcurrentWindows(t *testing.T, parent context.Context, b *ManagedT
 
 	manager.mu.Unlock()
 
-	// A wrong generation or sticky address opens no gate and leaves the tunnel alone.
 	for _, test := range []struct {
 		name       string
 		generation string
@@ -145,7 +143,6 @@ func testRealConcurrentWindows(t *testing.T, parent context.Context, b *ManagedT
 		t.Fatal("topology writer bypassed open gates")
 	}
 
-	// End A's window, keep B's gate open.
 	close(wa.finish)
 
 	select {
@@ -214,7 +211,7 @@ func testRealConcurrentWindows(t *testing.T, parent context.Context, b *ManagedT
 }
 
 // testRealConcurrentCleanup retires A and B at the same time: both cleanups must reach their link
-// deletion before either goes on. Every command still runs on the real kernel.
+// deletion before either goes on.
 func testRealConcurrentCleanup(t *testing.T, parent context.Context, b *ManagedTunnelBackend, nsA, nsB string) {
 	t.Helper()
 

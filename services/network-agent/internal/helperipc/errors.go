@@ -2,8 +2,7 @@ package helperipc
 
 import "errors"
 
-// Error codes carried in Response.Code on every refusal. Clients act on the code; the message is
-// for people.
+// Clients act on Response.Code; the message is for people.
 const (
 	CodeAuthorizationDenied = "AUTHORIZATION_DENIED"
 	CodeRuntimeUnavailable  = "RUNTIME_UNAVAILABLE"
@@ -34,7 +33,6 @@ var knownCodes = map[string]bool{
 	CodeUnderlayUnavailable: true, CodeEvidenceUnavailable: true, CodeConfigInvalid: true, CodeInternal: true,
 }
 
-// Error is a refusal as the client sees it.
 type Error struct {
 	Code    string
 	Message string
@@ -42,7 +40,6 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// ErrorCode returns the code of err, or CodeInternal.
 func ErrorCode(err error) string {
 	var e *Error
 	if errors.As(err, &e) && knownCodes[e.Code] {

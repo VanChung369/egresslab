@@ -12,9 +12,8 @@ type proxyCapacitySnapshot struct {
 	byProfile map[string]int32
 }
 
-// proxyStreamCapacity counts each stream request from its admission until its handler returns:
-// queued, dialing and relaying alike. A slot belongs to the handler, not to a tunnel or plane, so a
-// recovered profile's old streams still hold its slots until they end.
+// proxyStreamCapacity counts each stream request from admission until its handler returns. A slot
+// belongs to the handler, not a tunnel or plane: a recovered profile's old streams keep theirs.
 type proxyStreamCapacity struct {
 	mu        sync.Mutex
 	total     int32

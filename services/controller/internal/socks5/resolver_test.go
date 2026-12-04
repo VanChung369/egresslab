@@ -23,7 +23,6 @@ import (
 	"time"
 )
 
-// testCertificate is a self-signed certificate for name, and a pool trusting only it.
 func testCertificate(t *testing.T, name string) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 
@@ -60,8 +59,7 @@ func testCertificate(t *testing.T, name string) (tls.Certificate, *x509.CertPool
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, pool
 }
 
-// dohServer serves handler over TLS with cert on a loopback port; tls false accepts TCP and never
-// answers.
+// dohServer with useTLS false accepts TCP and never answers.
 func dohServer(t *testing.T, cert tls.Certificate, handler http.HandlerFunc, useTLS bool) string {
 	t.Helper()
 
@@ -339,7 +337,6 @@ func TestIsolatedResolver(t *testing.T) {
 	}
 }
 
-// The built-in roots are the only trust: a certificate the test trusts elsewhere is refused.
 func TestIsolatedResolverBuiltInRoots(t *testing.T) {
 	files, _ := dohRootFiles.ReadDir("dohroots")
 	if roots, err := dohRoots(); err != nil || roots == nil || len(files) != 3 {
@@ -403,7 +400,6 @@ func TestDoHRootsVerifyServedChain(t *testing.T) {
 	}
 }
 
-// accept skips answers the destination policy would refuse, and a later allowed one is taken.
 func TestIsolatedResolverSkipsRefusedAnswers(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 	via := &route{server: dohServer(t, cert, func(w http.ResponseWriter, _ *http.Request) {
@@ -453,7 +449,6 @@ func (s *exitingStream) Exited() <-chan struct{} {
 	return s.exited
 }
 
-// The query returns only once its stream has ended in the runtime, so its slot is free for the CONNECT.
 func TestIsolatedResolverWaitsForStreamExit(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 	via := &route{server: dohServer(t, cert, func(w http.ResponseWriter, _ *http.Request) {
@@ -484,8 +479,6 @@ func TestIsolatedResolverWaitsForStreamExit(t *testing.T) {
 	}
 }
 
-// A failed query is followed by no CONNECT and does not wait for its stream; a waiting query stops
-// when its client leaves.
 func TestIsolatedResolverWaitsOnlyForAnswers(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 
@@ -536,7 +529,6 @@ func TestIsolatedResolverWaitsOnlyForAnswers(t *testing.T) {
 	}
 }
 
-// A dial that completes only once the query was cancelled leaves no stream behind.
 func TestIsolatedResolverDialAfterCancel(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 	via := &route{server: dohServer(t, cert, nil, false)}
@@ -558,7 +550,6 @@ func TestIsolatedResolverDialAfterCancel(t *testing.T) {
 	}
 }
 
-// A resolver that never completes its TLS handshake gives up with its query, and its stream is closed.
 func TestIsolatedResolverStalledHandshake(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 	via := &route{server: dohServer(t, cert, nil, false)}
@@ -577,7 +568,6 @@ func TestIsolatedResolverStalledHandshake(t *testing.T) {
 	}
 }
 
-// The stream ends during the query, as a release ends it: the query fails, nothing falls back.
 func TestIsolatedResolverStreamEndsDuringQuery(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 
@@ -612,7 +602,6 @@ func TestIsolatedResolverStreamEndsDuringQuery(t *testing.T) {
 	}
 }
 
-// Two routes resolve at once, each through its own streams only, and get their own answers.
 func TestIsolatedResolversKeepTheirRoutes(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 

@@ -18,7 +18,6 @@ var (
 	connectLine = regexp.MustCompile(`^dialtrace connect [1-9][0-9]* [1-9][0-9]* ok\n$`)
 )
 
-// runWorker calls run with args and returns its stderr and error.
 func runWorker(t *testing.T, traced bool, args ...string) (string, error) {
 	t.Helper()
 
@@ -84,7 +83,6 @@ func TestConnectLineOnlyWhenTraced(t *testing.T) {
 	}
 }
 
-// A worker that fails its privilege check never connects, so it prints no connect line.
 func TestTracedWorkerWithoutItsPrivilegesNeverConnects(t *testing.T) {
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// The server's shutdown ends a topology operation's wait, although the operation's own context lives on.
 func TestTopologyServerShutdownEndsWait(t *testing.T) {
 	f, other := newTopologyFixture(t)
 	holdTopologyReader(t, f.labs, f.lab.ProfileID)

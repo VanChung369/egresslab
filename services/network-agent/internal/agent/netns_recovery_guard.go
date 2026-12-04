@@ -13,12 +13,9 @@ var (
 	ErrRecoveryMarkerNotStale = errors.New("marker is not provably stale")
 )
 
-// requireRecoverableLinksLocked reads the namespace's interfaces from the kernel before an
-// orphan is deleted. Only loopback and the known lab veth ends (ev-a, ev-b) qualify. Any
-// WireGuard interface (even down), an unknown device, or a listing that cannot be read or
-// parsed blocks automatic deletion. Its encrypted socket may live in the root namespace,
-// so a dead owner process is not enough to call it safe.
-//
+// requireRecoverableLinksLocked accepts only loopback and the known lab veth ends (ev-a, ev-b). Any
+// WireGuard interface, even down, blocks automatic deletion: its encrypted socket may live in the root
+// namespace, so a dead owner process is not enough to call it safe.
 // The caller must hold r.manager.mu.
 func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespace string) error {
 	if r.env.inspectLinks == nil {
@@ -76,10 +73,7 @@ func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespa
 	return nil
 }
 
-// removeStaleMarker re-checks, under the manager lock, that the marker is still stale: its
-// namespace did not appear and its owner did not come back since the scan.
-//
-// The caller must not hold r.manager.mu.
+// removeStaleMarker re-checks staleness under the manager lock; the caller must not hold r.manager.mu.
 func (r *LabRecovery) removeStaleMarker(name string) error {
 	if !labNamePattern.MatchString(name) {
 		return fmt.Errorf("%w: invalid name", ErrRecoveryMarkerNotStale)

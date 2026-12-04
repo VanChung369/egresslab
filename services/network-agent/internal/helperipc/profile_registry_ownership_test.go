@@ -50,7 +50,6 @@ func TestProfileRegistryRetirementRequiresInvalidation(t *testing.T) {
 	}
 }
 
-// A check holding an older attempt of the same profile and namespace leaves the registered one alone.
 func TestProfileMonitorRejectsRetiredAttempt(t *testing.T) {
 	f, backend, preparation := newPreparedLeaseFixture(t)
 
@@ -130,8 +129,6 @@ func TestProfileRegistryEmptyHasNoAuthorization(t *testing.T) {
 	}
 }
 
-// While the lifecycle has one tunnel slot, a second registered attempt makes the registry
-// inconsistent, even when it is published.
 func TestProfileRegistryRefusesASecondAttempt(t *testing.T) {
 	l := &LabLifecycle{}
 	r := &l.tunnelStates
@@ -171,7 +168,6 @@ func TestProfileRegistryRefusesASecondAttempt(t *testing.T) {
 	}
 }
 
-// A monitor pass contains a diverged publication even when no attempt holds a lease.
 func TestProfileMonitorContainsDivergenceWithoutLease(t *testing.T) {
 	f := newTunnelFixture(t)
 
@@ -190,7 +186,6 @@ func TestProfileMonitorContainsDivergenceWithoutLease(t *testing.T) {
 	}
 }
 
-// Both window entry points contain a diverged publication before opening anything.
 func TestProfileTrafficWindowContainsDivergence(t *testing.T) {
 	for _, keeper := range []bool{true, false} {
 		f, windows, _, result := newTrafficWindowFixture(t)
@@ -224,7 +219,6 @@ func TestProfileTrafficWindowContainsDivergence(t *testing.T) {
 	}
 }
 
-// A keeper whose attempt has no lease left still has a diverged copy contained, not just refused.
 func TestProfileTrafficWindowContainsDivergenceWithoutLease(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 

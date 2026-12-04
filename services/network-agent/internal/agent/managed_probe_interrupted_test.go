@@ -69,9 +69,8 @@ func TestProbeHandshakeRefusedAtTheDeadline(t *testing.T) {
 	}
 }
 
-// On a pinned generation, one source's handshake cut short is outweighed by every other source
-// answering the pin in the same attempt: nothing is renewed and the tunnel stays. Anything less, or
-// anything more, faults as before.
+// On a pinned generation, one source's cut handshake is outweighed by every other source answering the
+// pin: nothing is renewed and the tunnel stays. Anything less, or anything more, faults.
 func TestManagedMultiProbeInterrupted(t *testing.T) {
 	cut := probeSourceFailure("HTTPS_TLS_INTERRUPTED", ErrManagedProbeFailed)
 

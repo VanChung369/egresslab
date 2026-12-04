@@ -112,7 +112,6 @@ func TestManagedEgressProbe(t *testing.T) {
 					kernel.failDelete = true
 				}
 
-				// Synthetic trace body; no request is made.
 				return []byte("fl=1\nip=8.8.4.4\nts=1\n"), nil
 			}
 

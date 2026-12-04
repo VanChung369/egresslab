@@ -33,7 +33,7 @@ type egressLeaseEntry struct {
 	PinnedAt  time.Time `json:"pinned_at"`
 }
 
-// loadEgressLeases reads and re-validates a lease file. A missing file means no leases.
+// A missing file means no leases.
 func loadEgressLeases(path string) (map[string]egressLease, error) {
 	leases := make(map[string]egressLease)
 

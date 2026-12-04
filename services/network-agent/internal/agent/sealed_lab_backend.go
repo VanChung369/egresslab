@@ -77,8 +77,7 @@ func (b *SealedLabBackend) Seal(ctx context.Context, name string) error {
 	return b.disableIPv6Locked(ctx, name, false)
 }
 
-// Verify only reads: the topology, the intended sealed firewall and the IPv6 switches. It holds
-// name's guard with the read lock, so other namespaces' operations go on.
+// Verify only reads. It holds name's guard with the read lock, so other namespaces' operations go on.
 func (b *SealedLabBackend) Verify(ctx context.Context, name string) error {
 	release, err := b.manager.lockProbeNamespace(ctx, name)
 	if err != nil {

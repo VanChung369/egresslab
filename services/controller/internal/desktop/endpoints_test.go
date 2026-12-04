@@ -62,7 +62,7 @@ func testEndpointAccess(t *testing.T) endpointAccess {
 		openKeys: func(string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil }, credentialsWait: time.Second}
 }
 
-// endpointFixture is an engine fixture whose listener is a stand-in: labops serves the real one.
+// endpointFixture's listener is a stand-in: labops serves the real one.
 type endpointFixture struct {
 	*engineFixture
 	endpointID string
@@ -259,7 +259,7 @@ func TestEndpointStopThatOutlastsItsWaitIsUncertain(t *testing.T) {
 	waitFor(t, "the listener to end", func() bool { return !f.engine.endpoints.active(f.endpointID) })
 }
 
-// A connect or an import admitted before an endpoint of the profile started is refused under the gate.
+// Even one admitted before the endpoint started is refused under the gate.
 func TestServedEndpointBlocksConnectAndImport(t *testing.T) {
 	f := newEndpointFixture(t)
 

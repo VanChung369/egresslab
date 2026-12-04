@@ -12,10 +12,8 @@ import (
 
 var errEvidenceUnavailable = errors.New("no matching fresh verified egress evidence")
 
-// CandidateInfo is a local reservation receipt: one consumed V2 attempt's address, bound to its
-// tunnel generation and helper. It is neither a global reservation nor a lease, and permits no
-// traffic. ExpiresAt is the evidence's deadline as wall-clock metadata; the helper keeps the
-// monotonic one.
+// CandidateInfo is a local receipt, neither a global reservation nor a lease; it permits no traffic.
+// ExpiresAt is wall-clock metadata; the helper keeps the monotonic deadline.
 type CandidateInfo struct {
 	MultiProbeTargetInfo
 
@@ -27,8 +25,7 @@ type CandidateInfo struct {
 	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
-// localEgressCandidate keeps the original evidence, and with it the monotonic deadline: a
-// reservation never makes the evidence younger.
+// A reservation never makes the evidence younger: the candidate keeps its monotonic deadline.
 type localEgressCandidate struct {
 	info     CandidateInfo
 	evidence verifiedMultiProbeEvidence
@@ -71,8 +68,7 @@ func validCandidateIntent(intent *helperauth.Intent) bool {
 	return err == nil && *intent == expected
 }
 
-// candidateIntentFromEvidence rebuilds the only reservation intent the evidence can back. The
-// request never chooses the address.
+// The address comes from the evidence, never from the request.
 func candidateIntentFromEvidence(e *verifiedMultiProbeEvidence) (helperauth.Intent, error) {
 	if e == nil || e.intent.Operation != helperauth.OpPermitMultiProbeV2 || !helperauth.ValidPublicProbeIPv4(e.ipv4) {
 		return helperauth.Intent{}, errEvidenceUnavailable
@@ -82,8 +78,7 @@ func candidateIntentFromEvidence(e *verifiedMultiProbeEvidence) (helperauth.Inte
 		e.intent.TunnelGeneration, e.nonce)
 }
 
-// matchesCapability binds the receipt to the request structurally; the helper verified the
-// signature.
+// Structural only: the helper verified the signature.
 func (c *CandidateInfo) matchesCapability(intent *helperauth.Intent, capability *helperauth.SignedCapability) bool {
 	if !c.valid() || !validCandidateIntent(intent) || capability == nil {
 		return false
@@ -102,13 +97,9 @@ func (c *CandidateInfo) matchesCapability(intent *helperauth.Intent, capability 
 		claims.Nonce == c.ReservationNonce
 }
 
-// reserveEgressCandidate consumes the helper's V2 evidence, once, under the lifecycle lock, and
-// publishes a local candidate after a fresh tunnel verification. It opens no firewall, activates no
-// lease and reserves nothing across runtimes.
-//
-// Refusals before the capability is accepted leave the evidence untouched. Once it is accepted,
-// the evidence is gone for good: a failure never restores it, and a verification failure faults
-// the lab and removes the tunnel as VerifyLab does.
+// reserveEgressCandidate opens no firewall, activates no lease and reserves nothing across runtimes.
+// Refusals before the capability is accepted leave the evidence untouched; once accepted, it is
+// gone for good, and a failed verification faults the lab and removes the tunnel.
 func (l *LabLifecycle) reserveEgressCandidate(
 	ctx context.Context,
 	req Request,
@@ -169,7 +160,6 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabBusy
 	}
 
-	// The helper's evidence is the only source of the address.
 	evidence := state.verifiedEvidence
 	if !evidence.fresh(time.Now()) {
 		return CandidateInfo{}, errEvidenceUnavailable
@@ -237,9 +227,8 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	verifyCtx, cancel := context.WithDeadline(ctx, evidence.expiresAt)
 	defer cancel()
 
-	// Expired since the last check: nothing has run against the kernel, so the tunnel is left as
-	// it is rather than faulted for a timing reason. A deadline passing during the verification
-	// below does fault the lab, like any failed verification.
+	// Expired before any kernel work: the tunnel is left as it is, not faulted for a timing reason. A
+	// deadline passing during the verification below does fault the lab.
 	if verifyCtx.Err() != nil || !evidence.fresh(time.Now()) {
 		return CandidateInfo{}, errEvidenceUnavailable
 	}
@@ -252,7 +241,6 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, err
 	}
 
-	// The tunnel verified; it must still be the generation the evidence names.
 	current, err := l.currentGenerationLocked(lab)
 	if err == nil && current != generation {
 		err = errors.New("tunnel generation changed during the reservation")
@@ -327,8 +315,7 @@ func validCandidateResponse(req Request, resp Response, receivedAt time.Time) bo
 		receivedAt.Before(resp.Candidate.ExpiresAt)
 }
 
-// ReserveEgressCandidate asks for a local candidate from one verified attempt. It takes no
-// observed address: only the helper's evidence names one.
+// ReserveEgressCandidate takes no address: only the helper's evidence names one.
 func ReserveEgressCandidate(
 	ctx context.Context,
 	socketPath, profileID, namespace string,

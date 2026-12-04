@@ -29,7 +29,11 @@
   import { routesReadFresh } from '$lib/state/freshness';
   import { dashboard, topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
-  import { liveTelemetry, startLiveTelemetry, telemetryIntervals } from '$lib/state/telemetry.svelte';
+  import {
+    liveTelemetry,
+    startLiveTelemetry,
+    telemetryIntervals
+  } from '$lib/state/telemetry.svelte';
   import { trafficPoints } from '$lib/telemetry/traffic';
   import { incidentLevel } from '$lib/types/dashboard';
   import { buildGraph } from '$lib/features/topology/graph';
@@ -107,7 +111,7 @@
 {#if read.error}
   <ErrorBanner error={read.error} title={t('overview.loadFailed')} />
 {:else}
-  <RoutesFreshness view={view} />
+  <RoutesFreshness {view} />
 {/if}
 
 {#if !read.loaded}
@@ -293,7 +297,9 @@
           {#each view.recent as event (event.id)}
             {@const subject = subjectText(event)}
             <li>
-              <time class="text-code-small text-secondary" datetime={event.timestamp}
+              <time
+                class="text-code-small text-secondary"
+                datetime={event.timestamp}
                 title={formatDateTime(event.timestamp)}>{clockTime(event.timestamp)}</time
               >
               <StatusDot tone={levelTone[event.level]} />
@@ -309,7 +315,6 @@
       {/if}
     </Card>
   </div>
-
 {/if}
 
 <style>

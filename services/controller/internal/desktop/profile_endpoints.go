@@ -59,9 +59,8 @@ func (e *labEngine) admitProfileStart(profileID string) (string, error) {
 	return binding.RuntimeID, nil
 }
 
-// StartProfileEndpoints starts each stopped endpoint of the profile on its one hold, in ID order. It
-// stops at the first that fails: the profile's others would fail on the same hold, and those already
-// started stay served.
+// StartProfileEndpoints stops at the first that fails: the profile's others would fail on the same
+// hold, and those already started stay served.
 func (e *labEngine) StartProfileEndpoints(ctx context.Context, profileID string, step Step) error {
 	if err := step("check_profile", false); err != nil {
 		return err
@@ -81,8 +80,7 @@ func (e *labEngine) StartProfileEndpoints(ctx context.Context, profileID string,
 	return nil
 }
 
-// StopProfileEndpoints stops every served endpoint of the profile at once and reports them together;
-// the last one ends its supervisor.
+// StopProfileEndpoints stops them all at once; the last one ends the profile's supervisor.
 func (e *labEngine) StopProfileEndpoints(ctx context.Context, profileID string, step Step) error {
 	if err := step("check_profile", false); err != nil {
 		return err

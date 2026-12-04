@@ -184,8 +184,7 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 		listTables: func(context.Context) ([]string, error) {
 			return append([]string(nil), f.tables...), nil
 		},
-		// Synthetic default: every namespace holds only loopback, no WireGuard. Real recovery
-		// reads this with iproute2.
+		// Synthetic default: every namespace holds only loopback, no WireGuard.
 		inspectLinks: func(context.Context, string) ([]byte, error) {
 			return []byte(`[{"ifname":"lo"}]`), nil
 		},

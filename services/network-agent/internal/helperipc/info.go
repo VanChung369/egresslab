@@ -8,7 +8,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// OpHelperInfo reads the helper's current epoch, public-key fingerprint and runtime ID.
 const OpHelperInfo = "HelperInfo"
 
 // HelperInterface is the level of the operations a controller may call: raise it with each one a
@@ -20,12 +19,9 @@ var runtimeIDPattern = regexp.MustCompile(`^runtime_[0-9a-f]{32}$`)
 
 func ValidRuntimeID(id string) bool { return runtimeIDPattern.MatchString(id) }
 
-// HelperInfo is public metadata only: no private key, WireGuard config or vault content.
-//
-// AuthorizationConfigured means a public key is loaded. It does not mean every capability will be
-// accepted (an observed clock rollback, for example, disables authorization). RuntimeID names the
-// Linux installation, not the process; images cloned from one installation share it. None of this
-// is authenticated to the client: the controller compares it with what it pinned.
+// HelperInfo is public metadata only. AuthorizationConfigured means a public key is loaded, not that
+// every capability will be accepted. RuntimeID names the Linux installation, not the process; cloned
+// images share it. None of it is authenticated: the controller compares it with what it pinned.
 type HelperInfo struct {
 	AuthorizationConfigured bool   `json:"authorization_configured"`
 	HelperID                string `json:"helper_id,omitempty"`

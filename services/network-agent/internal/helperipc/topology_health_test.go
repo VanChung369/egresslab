@@ -113,7 +113,6 @@ func TestTopologyHealthRefusesDueForeignLease(t *testing.T) {
 	}
 }
 
-// Each refusal on its own, read at a chosen moment.
 func TestTopologyHealthConditions(t *testing.T) {
 	f, _, a, b := newTwoAdmittedProfiles(t)
 	p := a.state.preparedLease
@@ -276,7 +275,6 @@ func TestTopologyHealthMonitorWaitsForAdmittedWriter(t *testing.T) {
 	}
 }
 
-// A profile's own check waits while its own teardown waits; another profile's check enters.
 func TestTopologyHealthOwnMonitorWaitsForItsTeardown(t *testing.T) {
 	f, backend, a, b := newTwoAdmittedProfiles(t)
 
@@ -314,7 +312,6 @@ func TestTopologyHealthOwnMonitorWaitsForItsTeardown(t *testing.T) {
 	}
 }
 
-// A connect refused for another profile's health keeps its capability.
 func TestTopologyHealthRefusedConnectKeepsCapability(t *testing.T) {
 	f, backend, a, b := newTwoAdmittedProfiles(t)
 	ctx := context.Background()
@@ -349,8 +346,7 @@ func TestTopologyHealthRefusedConnectKeepsCapability(t *testing.T) {
 	}
 }
 
-// Another profile's check enters beside a waiting ticket only. Refusing it beside an admitted ticket
-// needs the running flag, not only the held coordinator.
+// Refusing a check beside an admitted ticket needs the running flag, not only the held coordinator.
 func TestTopologyAdmissionMonitorReader(t *testing.T) {
 	var admission topologyAdmission
 	var coordinator sync.RWMutex
@@ -391,7 +387,6 @@ func TestTopologyAdmissionMonitorReader(t *testing.T) {
 	coordinator.RUnlock()
 }
 
-// With one slot no health is read: a sealed lab's teardown goes ahead beside a due lease.
 func TestTopologyHealthOnlyWithSeveralSlots(t *testing.T) {
 	f := newTunnelFixture(t)
 	sealed := f.createLab(t, tunnelTestProfile)

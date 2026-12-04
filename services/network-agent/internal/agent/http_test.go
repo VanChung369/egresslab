@@ -228,7 +228,6 @@ func TestHealthEndpointMethodNotAllowed(t *testing.T) {
 	}
 }
 
-// Checks the Content-Type of the JSON response.
 func TestNetworkInterfacesContentType(t *testing.T) {
 	handler := newHTTPHandler(
 		func() ([]NetworkInterface, error) {

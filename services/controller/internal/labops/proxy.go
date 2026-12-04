@@ -34,9 +34,8 @@ func ValidProxyPort(raw string) bool {
 		strconv.FormatUint(port, 10) == raw
 }
 
-// ProxyRoute is what one CONNECT is minted for: the hold, its ident pin for the resolver's answers,
-// and the guard that must hold after the mint and before the capability is sent. Its DNS answers
-// live and end with it.
+// ProxyRoute's guard must hold after the mint and before the capability is sent. Its DNS answers live
+// and end with it.
 type ProxyRoute struct {
 	ReservationID string
 	IdentIPv4     string
@@ -47,8 +46,7 @@ type ProxyRoute struct {
 	Clients *RouteClients
 }
 
-// RouteClients are the clients served on one route. Once closed, none joins; ending them cancels
-// those that joined.
+// Once RouteClients is closed, none joins; ending them cancels those that joined.
 type RouteClients struct {
 	mu     sync.Mutex
 	count  int64
@@ -63,8 +61,7 @@ func NewRouteClients() *RouteClients {
 	return &RouteClients{ended: ended, end: end}
 }
 
-// Join counts one client unless the route is closed. The client's context also ends with the route's
-// clients; leave uncounts it.
+// Join's context also ends with the route's clients; leave uncounts the client.
 func (c *RouteClients) Join(ctx context.Context) (context.Context, func(), bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -95,7 +92,6 @@ func (c *RouteClients) Close() {
 	c.mu.Unlock()
 }
 
-// End closes the route and cancels every client that joined it.
 func (c *RouteClients) End() {
 	c.Close()
 	c.end()
@@ -108,8 +104,7 @@ func (c *RouteClients) Count() int64 {
 	return c.count
 }
 
-// ProxyMetrics counts what one listener served, on this side of the tunnel. Bytes are those of every
-// stream it opened, the resolver's DNS streams included.
+// ProxyMetrics counts on this side of the tunnel, the resolver's DNS streams included.
 type ProxyMetrics struct {
 	active, accepted, failed, sent, received atomic.Int64
 }
@@ -127,7 +122,6 @@ func (m *ProxyMetrics) View() ProxyMetricsView {
 		BytesSent: m.sent.Load(), BytesReceived: m.received.Load()}
 }
 
-// countedStream counts a stream's bytes into its listener's metrics.
 type countedStream struct {
 	socks5.Stream
 	metrics *ProxyMetrics
@@ -147,8 +141,7 @@ func (c countedStream) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// endingStream is a runtime stream that says when the runtime ended it, which the relay and the
-// resolver read.
+// endingStream says when the runtime ended a stream; the relay and the resolver read it.
 type endingStream interface {
 	socks5.Stream
 	Done() <-chan struct{}
@@ -176,7 +169,7 @@ func countStream(stream socks5.Stream, metrics *ProxyMetrics) socks5.Stream {
 	return counted
 }
 
-// TrustedRuntime is the trust record of the session's runtime, read again on every call.
+// TrustedRuntime reads the trust record again on every call.
 func (s *Session) TrustedRuntime() (control.TrustedRuntime, error) {
 	state, err := control.LoadRuntimeState(s.DataDir)
 	if err != nil {
@@ -202,10 +195,9 @@ type ProxyListener struct {
 	metrics     *ProxyMetrics
 }
 
-// ListenProxy binds the port for protocol, once the route, the trust record and the runtime's stream
-// transport are there. Every CONNECT is authorized on its own: the runtime's current helper epoch, a
-// fresh signed capability for that one destination, and the helper's prepared lease and monitoring
-// health. It changes no global readiness and opens nothing on the LAN.
+// ListenProxy authorizes every CONNECT on its own: the runtime's current helper epoch, a fresh signed
+// capability for that one destination, and the helper's prepared lease and monitoring health. It
+// changes no global readiness and opens nothing on the LAN.
 func (s *Session) ListenProxy(port int, protocol string, credentials func() (control.EndpointCredentials, error),
 	authority *control.ReservationAuthority, keys control.LabSigner, route func() *ProxyRoute) (*ProxyListener, error) {
 	serveConn := socks5.ServeConnWithResolver

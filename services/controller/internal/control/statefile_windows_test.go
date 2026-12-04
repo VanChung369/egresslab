@@ -55,7 +55,7 @@ func holdExclusive(t *testing.T, path string, hold time.Duration) {
 	time.AfterFunc(hold, func() { syscall.CloseHandle(handle) })
 }
 
-// A reader keeps its handle for the whole save: neither side may wait for the other.
+// A reader keeps its handle for the whole save.
 func TestStateFileReplacedWhileOpen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")

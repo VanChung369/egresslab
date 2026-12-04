@@ -1,7 +1,6 @@
-// Package socks5 serves one SOCKS5 CONNECT (RFC 1928) with username/password authentication
-// (RFC 1929), or one HTTP CONNECT with Basic proxy authentication (httpconnect.go), to an IPv4
-// address or a domain name. It never dials and never asks the host's resolver: every connection, DNS
-// queries included, goes through DialFunc, which the trusted runtime transport provides.
+// Package socks5 serves SOCKS5 CONNECT (RFC 1928, 1929) and HTTP CONNECT. It never dials and never
+// asks the host's resolver: every connection, DNS queries included, goes through DialFunc, which the
+// trusted runtime transport provides.
 package socks5
 
 import (
@@ -51,14 +50,13 @@ type Stream interface {
 
 type DialFunc func(context.Context, netip.AddrPort) (Stream, error)
 
-// ServeConn serves one client and closes it. Domain names, IPv6, BIND and UDP ASSOCIATE are refused.
+// ServeConn closes client. Domain names, IPv6, BIND and UDP ASSOCIATE are refused.
 func ServeConn(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc) error {
 	return ServeConnWithResolver(ctx, client, username, password, dial, nil)
 }
 
-// ServeConnWithResolver is ServeConn that also accepts domain names, resolved by resolve; the
-// resolved address then goes through dial like any IPv4 destination. A name that is an IPv4
-// address is dialed without a lookup. Without resolve, domain names are refused.
+// ServeConnWithResolver: a resolved address goes through dial like any IPv4 destination, and a name
+// that is an IPv4 address is dialed without a lookup. Without resolve, domain names are refused.
 func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
 	resolve ResolveFunc) (err error) {
 	// The callback stays registered through closeClient's drain, so a cancel ends that too.
@@ -196,17 +194,14 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	return nil
 }
 
-// refuseLinger bounds how long a refused client is still read before its connection is closed.
 var refuseLinger = time.Second
 
 const refuseDrainLimit = 64 << 10
 
-// closeClient closes a client connection; after a refusal (err set), without a reset. A socket
-// closed with unread input sends RST (Windows always does), and the client may then lose the
-// refusal it has not read yet: the request's unparsed rest, or data it sent early. So a refused
-// client first gets a FIN, and what it still sends is read and dropped until it closes, for at most
-// refuseLinger and refuseDrainLimit bytes; past those, a reset is still possible. The drain keeps
-// the client's serving slot, far less long than the handshake timeout already allows.
+// closeClient closes a client; after a refusal (err set), without a reset. A socket closed with
+// unread input sends RST (Windows always does), and the client may then lose the refusal it has not
+// read yet. So a refused client first gets a FIN, and what it still sends is dropped until it
+// closes, for at most refuseLinger and refuseDrainLimit bytes; past those, a reset is still possible.
 func closeClient(client *net.TCPConn, err error) {
 	if err != nil {
 		_ = client.CloseWrite()
@@ -222,8 +217,8 @@ func refusedPort(port uint16) bool {
 	return port == 0 || port == 53 || port == 853
 }
 
-// resolveDomain resolves a CONNECT's name. Resolution starts client's handshake budget over, so that
-// even a failure still gets its reply out, and the dial then keeps the budget it had without a name.
+// resolveDomain starts client's handshake budget over, so that even a failure still gets its reply
+// out, and the dial then keeps the budget it had without a name.
 func resolveDomain(ctx context.Context, client net.Conn, resolve ResolveFunc, domain string) (netip.Addr, error) {
 	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 
@@ -270,10 +265,9 @@ func closeTracer(client *net.TCPConn) func(string) {
 	}
 }
 
-// relay carries an accepted CONNECT both ways until both directions end, after sending early, the
-// bytes the client sent before its CONNECT was answered. Each side's finish is forwarded, and a
-// half-closed relay is bounded: by uploadIdleAfterFin after the destination finished, and by
-// downloadIdleAfterFin of silence after the client finished. The caller closes target.
+// relay sends early (what the client sent before its CONNECT was answered) first. Each side's finish
+// is forwarded, and a half-closed relay is bounded by uploadIdleAfterFin and downloadIdleAfterFin.
+// The caller closes target.
 func relay(client *net.TCPConn, target Stream, early []byte) {
 	_ = client.SetDeadline(time.Time{})
 

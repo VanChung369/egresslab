@@ -20,7 +20,6 @@ const (
 	HealthIdle = "idle"
 )
 
-// TopologyNode is one resource on a path from an endpoint to its exit address.
 type TopologyNode struct {
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`
@@ -40,9 +39,8 @@ type TopologyEdge struct {
 	Health string `json:"health"`
 }
 
-// TopologyView draws what the bindings, the routes read at ObservedAt and the endpoint registry say:
-// endpoint, profile, runtime, tunnel, exit address. Two profiles may share a runtime, never a hold.
-// Nothing stands for an application: nothing says which uses an endpoint.
+// TopologyView: two profiles may share a runtime, never a hold. Nothing stands for an application:
+// nothing says which uses an endpoint.
 type TopologyView struct {
 	ObservedAt *time.Time     `json:"observed_at,omitempty"`
 	ErrorCode  string         `json:"error_code,omitempty"`

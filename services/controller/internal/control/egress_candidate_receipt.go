@@ -76,11 +76,9 @@ func (c LabCandidateInfo) MatchesCapability(capability LabCapability) bool {
 		claims.Nonce == c.ReservationNonce
 }
 
-// candidateAdmission is internal controller input. The trusted orchestration path assembles it
-// from the current runtime transport, controller state and the capabilities this controller
-// issued, with timestamps from time.Now (monotonic, never reloaded from storage). It must never be
-// built from an HTTP request body or a user-supplied receipt: the receipt carries no helper
-// signature, so only the transport it arrived on vouches for it.
+// candidateAdmission must never be built from an HTTP request body or a user-supplied receipt: the
+// receipt carries no helper signature, so only the transport it arrived on vouches for it. Its
+// timestamps come from time.Now (monotonic), never reloaded from storage.
 type candidateAdmission struct {
 	profile RoutingProfile
 	binding RuntimeBinding
@@ -109,8 +107,7 @@ type admittedCandidate struct {
 	eligibleUntil time.Time
 }
 
-// verifyIssuedLabCapability checks a capability against the pinned controller public key. It does
-// not prove that the helper consumed it.
+// verifyIssuedLabCapability does not prove that the helper consumed the capability.
 func verifyIssuedLabCapability(public ed25519.PublicKey, capability LabCapability) bool {
 	if len(public) != ed25519.PublicKeySize {
 		return false
@@ -153,12 +150,8 @@ func eligibleAt(eligibleUntil, candidateExpiresAt, at time.Time) bool {
 		wall.Before(candidateExpiresAt.Add(-labProbeClockSkew))
 }
 
-// validateCandidateAdmission requires every identity and piece of evidence to agree: the trusted
-// runtime and its pinned key, the strict profile and its configured lab, the helper epoch, the
-// original V2 probe (target, nonce, address, observation time), the reservation request, both
-// controller signatures and a consistent controller clock. The eligibility deadline never extends
-// the evidence: it is the earlier of 60 s after the probe was sent and the helper's deadline minus
-// the 5 s clock-skew margin.
+// validateCandidateAdmission: the eligibility deadline never extends the evidence. It is the earlier
+// of 60 s after the probe was sent and the helper's deadline minus the 5 s clock-skew margin.
 func validateCandidateAdmission(a candidateAdmission, now time.Time) (admittedCandidate, error) {
 	invalid := ErrReservationCandidateInvalid
 
@@ -255,9 +248,8 @@ func candidateEvidenceFresh(probeSentAt, observedAt, at time.Time) bool {
 		at.Round(0).Before(observedAt.Add(labGenerationProbeFreshness-labProbeClockSkew))
 }
 
-// mintReserveEgressCandidate signs a request to consume exactly the V2 attempt this trusted
-// controller operation just made and validated; it never signs from a generation ID alone or from
-// user-supplied JSON.
+// mintReserveEgressCandidate signs only the V2 attempt this controller operation just made and
+// validated, never from a generation ID alone or from user-supplied JSON.
 func mintReserveEgressCandidate(
 	signer LabSigner,
 	profile RoutingProfile,

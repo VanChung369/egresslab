@@ -26,20 +26,17 @@ const (
 var (
 	ErrTrafficGate = errors.New("managed traffic gate not verified")
 
-	// ErrTrafficGateTooLate: too little health is left to open the gate. Nothing was written.
+	// ErrTrafficGateTooLate: nothing was written.
 	ErrTrafficGateTooLate = errors.New("too little monitoring health left to open the traffic gate")
 
-	// ErrTrafficGateBusy: the namespace has a window open, or the topology is changing. Nothing was
-	// checked or written, and the tunnel is not at fault.
+	// ErrTrafficGateBusy: nothing was checked or written, and the tunnel is not at fault.
 	ErrTrafficGateBusy = errors.New("managed traffic namespace or topology is busy")
 )
 
-// managedTrafficRules opens the data-plane gate as one nft transaction: a one-element set holding
-// "wg0", which the kernel expires on its own, and two permits that both match through it. Only
-// IPv4 TCP of the dedicated UID leaves over wg0, marking its connections, and only the established
-// replies of marked connections come back: no general "ct state established" rule survives the
-// element, and a flow admitted earlier (a probe's, say) stays closed. The sealed IPv6 and DNS drops
-// still come first.
+// managedTrafficRules opens the gate as one nft transaction: a one-element set holding "wg0", which the
+// kernel expires on its own, and two permits that both match through it. Only marked connections'
+// replies come back: no general "ct state established" rule survives the element, and a flow admitted
+// earlier (a probe's, say) stays closed.
 func managedTrafficRules(uid uint32) (string, error) {
 	if uid == 0 || uid == ^uint32(0) {
 		return "", ErrTrafficGate
@@ -52,8 +49,7 @@ add rule inet %[1]s input meta nfproto ipv4 iifname @%[2]s meta l4proto tcp ct s
 `, labNFTTable, managedTrafficSet, trafficGateTTLSeconds, uid, trafficGateConnMark), nil
 }
 
-// expectedTrafficRules is the canonical form of the two permits as nft prints them; another
-// rendering is refused, as for the seal and the probe window.
+// Another rendering of the permits is refused, as for the seal and the probe window.
 func expectedTrafficRules(uid uint32) map[string]string {
 	return map[string]string{
 		"output": fmt.Sprintf(`[{"match":{"left":{"meta":{"key":"nfproto"}},"op":"==","right":"ipv4"}},`+
@@ -69,8 +65,7 @@ func expectedTrafficRules(uid uint32) map[string]string {
 	}
 }
 
-// verifyTrafficSet requires the reserved set exactly as the gate creates it. An active gate holds
-// "wg0" with time left; once it expired the kernel lists no "elem", which only cleanup accepts.
+// verifyTrafficSet: once the element expired the kernel lists no "elem", which only cleanup accepts.
 func verifyTrafficSet(raw []byte, requireActive bool) error {
 	var set managedProbeSetInfo
 
@@ -125,8 +120,7 @@ func verifyTrafficGatePolicy(data []byte, uid uint32, requireActive bool) (probe
 	return handles, nil
 }
 
-// closeTrafficGateLocked removes only the verified gate, in one transaction, and requires the
-// sealed policy afterwards. The caller must hold manager.mu.
+// The caller must hold manager.mu.
 func (f *LabFirewall) closeTrafficGateLocked(ctx context.Context, namespace string, uid uint32) error {
 	data, err := f.readProbeRulesetLocked(ctx, namespace)
 	if err != nil {
@@ -155,11 +149,10 @@ func (f *LabFirewall) closeTrafficGateLocked(ctx context.Context, namespace stri
 	return f.requireSealedPolicyLocked(ctx, namespace)
 }
 
-// withTrafficGateLocked opens the gate for uid only while healthUntil leaves the whole kernel
-// timeout and the close budget, runs run within the element's lifetime, and always closes the gate
-// with its own context. The gate is never recorded as a session script or baseline, so a Reconcile cannot
-// bring it back; an unconfirmed close marks the namespace drifted. The caller must hold manager.mu,
-// or its read lock with the namespace's window; run must not take it.
+// withTrafficGateLocked opens the gate only while healthUntil leaves the whole kernel timeout and the
+// close budget, and always closes it with its own context. The gate is never recorded, so a Reconcile
+// cannot bring it back; an unconfirmed close marks the namespace drifted. The caller must hold
+// manager.mu, or its read lock with the namespace's window; run must not take it.
 func (f *LabFirewall) withTrafficGateLocked(
 	ctx context.Context,
 	namespace string,
@@ -233,10 +226,9 @@ func (f *LabFirewall) withTrafficGateLocked(
 	return errors.Join(runErr, runCtx.Err())
 }
 
-// WithTrafficWindow opens the data-plane gate for one trusted, context-bounded worker of the exact
-// namespace, generation and sticky address. No IPC operation or application listener calls it yet.
-// The namespace must hold no process before the gate opens and after run returns: run starts its
-// workers and stops them before it returns.
+// WithTrafficWindow is for one trusted, context-bounded worker of the exact namespace, generation and
+// sticky address. The namespace must hold no process before the gate opens and after run returns: run
+// starts its workers and stops them before it returns.
 func (b *ManagedTunnelBackend) WithTrafficWindow(
 	ctx context.Context,
 	namespace, generation string,

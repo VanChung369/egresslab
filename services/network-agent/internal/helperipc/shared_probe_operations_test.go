@@ -246,8 +246,7 @@ func TestSharedProbeOutcomes(t *testing.T) {
 	}
 }
 
-// A verification that meets a containment neither faults nor cleans up: its lab stays as it was until
-// the finalization, which another profile's reader holds off here.
+// Another profile's reader holds the finalization off here.
 func TestSharedVerifyRefusesContainment(t *testing.T) {
 	for _, mode := range []string{"configured", "sealed"} {
 		t.Run(mode, func(t *testing.T) {
@@ -312,7 +311,6 @@ func TestSharedSingleSourceProbeInterrupted(t *testing.T) {
 	}
 }
 
-// A creation block alone does not stop a verification, sealed or configured.
 func TestSharedVerifyIgnoresBlock(t *testing.T) {
 	f, backend, other := newGenerationProbeFixtureBeside(t)
 	f.labs.safety.blockNewCreation()

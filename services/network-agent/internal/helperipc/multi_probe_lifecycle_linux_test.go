@@ -83,8 +83,6 @@ func TestMultiProbeFallbackDisabledOverIPC(t *testing.T) {
 	}
 }
 
-// The client binds the evidence to its own request: a helper answering with evidence that is
-// otherwise valid, but older than the request or finishing after the answer, is refused.
 func TestProbeEgressMultiBindsEvidenceToRequest(t *testing.T) {
 	requireUnprivileged(t)
 
@@ -132,7 +130,7 @@ func TestProbeEgressMultiBindsEvidenceToRequest(t *testing.T) {
 	}
 }
 
-// A helper from before Step 29C.4a refuses the operation without echoing its name.
+// An older helper refuses the operation without echoing its name.
 func TestOlderHelperRefusesMultiProbe(t *testing.T) {
 	requireUnprivileged(t)
 

@@ -270,7 +270,6 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 	}
 }
 
-// A request the controller cannot trust ends the session with no reply; the parent sees EOF.
 func TestDesktopIPCEndsOnMalformedRequest(t *testing.T) {
 	api := desktopTestAPI(t)
 
@@ -343,7 +342,6 @@ func TestControllerWriterLock(t *testing.T) {
 	defer third.Close()
 }
 
-// A reply too large for one frame is answered with an error, and the session goes on.
 func TestDesktopIPCOversizedReply(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/profiles" {
@@ -375,7 +373,6 @@ func TestDesktopIPCOversizedReply(t *testing.T) {
 	}
 }
 
-// Lists come page by page, so that no reply outgrows the desktop frame.
 func TestDesktopIPCListPages(t *testing.T) {
 	api := desktopTestAPI(t)
 
@@ -448,7 +445,6 @@ func TestListPageRefusals(t *testing.T) {
 	}
 }
 
-// The operation routes are the desktop controller's own; the HTTP API has none of them.
 func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 	api := desktopTestAPI(t)
 

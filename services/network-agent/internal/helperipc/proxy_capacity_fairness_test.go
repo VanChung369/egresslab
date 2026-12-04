@@ -28,7 +28,6 @@ func TestProxyCapacityFairShares(t *testing.T) {
 
 			profile := func(i int) string { return fmt.Sprintf("profile_%016x", i) }
 
-			// One profile takes its reserved share and the whole shared pool.
 			for range reserved + burst {
 				acquire(profile(1))
 			}

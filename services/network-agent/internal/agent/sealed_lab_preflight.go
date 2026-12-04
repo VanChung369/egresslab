@@ -23,9 +23,8 @@ const (
 // net.core.fb_tunnels_only_for_init_net is 1 or 2 (Documentation/admin-guide/sysctl/net.rst).
 var fallbackTunnelDevices = []string{"tunl0", "gre0", "gretap0", "erspan0", "sit0", "ip6tnl0", "ip6gre0", "ip_vti0", "ip6_vti0"}
 
-// CheckSealedLabKernel reports, without changing anything, whether new namespaces will get
-// devices besides lo. The helper runs in the initial namespace, so the fallback devices it sees
-// are the ones every new namespace would get while the sysctl is 0.
+// CheckSealedLabKernel changes nothing. The helper runs in the initial namespace, so the fallback
+// devices it sees are the ones every new namespace would get while the sysctl is 0.
 func CheckSealedLabKernel() error {
 	return checkFallbackTunnels(sysClassNet, fallbackTunnelsSysctl)
 }
@@ -59,10 +58,8 @@ func checkFallbackTunnels(netDir, sysctlPath string) error {
 		"the tunnel modules (EgressLab changes neither)", ErrKernelIncompatible, strings.Join(present, ", "))
 }
 
-// Preflight blocks lab creation when the kernel would add devices to new namespaces, or when any
-// lab resource exists that this backend does not own: leftovers of a crashed session, labs of
-// other live processes, unmarked namespaces, stale markers and underlay tables. It never cleans.
-// The caller must not hold manager.mu.
+// Preflight blocks lab creation when the kernel would add devices to new namespaces, or when any lab
+// resource exists that this backend does not own. It never cleans. The caller must not hold manager.mu.
 func (b *SealedLabBackend) Preflight(ctx context.Context) error {
 	return b.preflight(ctx, nil)
 }
@@ -103,8 +100,7 @@ func (b *SealedLabBackend) scanPreflightLocked(ctx context.Context) ([]LabRecove
 	return items, nil
 }
 
-// checkPreflightItemsLocked refuses any scanned resource that is neither an owned namespace nor
-// attributed. The caller holds manager.mu.
+// The caller holds manager.mu.
 func (b *SealedLabBackend) checkPreflightItemsLocked(items []LabRecoveryItem, attributed func(LabRecoveryItem) bool) error {
 	var leftovers []string
 

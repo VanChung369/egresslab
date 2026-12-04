@@ -14,11 +14,10 @@ import (
 	"time"
 )
 
-// An endpoint's credentials are derived, never stored: the controller key signs a message naming the
-// endpoint and a random rotation nonce, and both values are a hash of that signature (Ed25519 signs
-// deterministically). Only the nonce, worthless without the key, is kept on disk; the credentials
-// are as protected as the key itself. The domain keeps the message from ever reading as a helper
-// capability, and the signature never leaves this process.
+// An endpoint's credentials are derived, never stored: both values are a hash of the controller
+// key's signature over the endpoint and a random rotation nonce (Ed25519 signs deterministically).
+// Only the nonce, worthless without the key, is kept on disk. The domain keeps the message from ever
+// reading as a helper capability, and the signature never leaves this process.
 const endpointCredentialDomain = "egresslab/endpoint-credentials/v1\x00"
 
 const (
@@ -38,7 +37,6 @@ var (
 	ErrEndpointServed             = errors.New("the endpoint is served; stop it first")
 )
 
-// EndpointCredentials authenticate the local clients of one served endpoint.
 type EndpointCredentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -52,22 +50,20 @@ const (
 	credentialsServe
 )
 
-// LoadEndpointCredentials returns endpointID's credentials, choosing its first nonce if it has none.
+// LoadEndpointCredentials chooses the endpoint's first nonce if it has none.
 func LoadEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
 	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRead)
 	return credentials, err
 }
 
-// RotateEndpointCredentials replaces endpointID's nonce and returns the new credentials. It is
-// refused with ErrEndpointServed while any process serves the endpoint.
+// RotateEndpointCredentials is refused with ErrEndpointServed while any process serves the endpoint.
 func RotateEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
 	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRotate)
 	return credentials, err
 }
 
-// ServedEndpointCredentials returns endpointID's credentials for a listener with the endpoint's
-// serving lock: until the listener closes it, no process rotates them or serves the endpoint again,
-// so what the listener checks is what the store says. A held lock is ErrEndpointServed.
+// ServedEndpointCredentials also returns the endpoint's serving lock: until the listener closes it,
+// no process rotates the credentials or serves the endpoint again. A held lock is ErrEndpointServed.
 func ServedEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, io.Closer, error) {
 	credentials, serving, err := endpointCredentials(dataDir, signer, endpointID, credentialsServe)
 	if err != nil {

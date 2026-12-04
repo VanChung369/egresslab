@@ -19,8 +19,7 @@ func (l *VPNEgressLab) trackedUnderlay(namespace string) (underlayTunnel, bool) 
 	return policy, exists
 }
 
-// retireManagedRecords forgets t and its underlay policy together, once the kernel confirmed both
-// gone.
+// retireManagedRecords forgets t and its underlay policy together, once the kernel confirmed both gone.
 func (b *ManagedTunnelBackend) retireManagedRecords(t *managedTunnel, expected underlayTunnel) error {
 	m := b.sealed.manager
 

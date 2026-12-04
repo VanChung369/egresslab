@@ -203,7 +203,6 @@ func TestControllerReserveWithoutAuthority(t *testing.T) {
 	}
 }
 
-// A profile bound on Ubuntu-A cannot be reserved through Ubuntu-B's transport.
 func TestControllerReserveWrongRuntime(t *testing.T) {
 	h := newHarness(t)
 	h.now = time.Now
@@ -315,7 +314,7 @@ func TestReservationCommandError(t *testing.T) {
 	}
 }
 
-// A sealed lab is refused before anything is signed or probed.
+// Refused before anything is signed or probed.
 func TestControllerReserveSealedLab(t *testing.T) {
 	h := newHarness(t)
 	h.now = time.Now

@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// A state whose namespace no longer matches its lab authorizes nothing, and the refusals consume no
-// capability.
 func TestProfileAwareProbeRefusesNamespaceMismatch(t *testing.T) {
 	f, backend, reserve := newVerifiedCandidateFixture(t)
 
@@ -48,7 +46,6 @@ func TestProfileAwareProbeRefusesNamespaceMismatch(t *testing.T) {
 	}
 }
 
-// The lookup goes by profile: the active state alone, without its registry entry, authorizes nothing.
 func TestProfileAwareLookupNeedsTheRegistryEntry(t *testing.T) {
 	f, _, reserve := newVerifiedCandidateFixture(t)
 	r := &f.labs.tunnelStates
@@ -67,8 +64,6 @@ func TestProfileAwareLookupNeedsTheRegistryEntry(t *testing.T) {
 	}
 }
 
-// A faulted lab's unreadable generation is tolerated by a revocation, but not a wrong owner: the
-// capability must survive that refusal.
 func TestProfileAwareRevocationRefusesWrongOwner(t *testing.T) {
 	f, backend, preparation := newPreparedLeaseFixture(t)
 
@@ -165,7 +160,6 @@ func TestProfileAwareSingleSourceProbeRefusesNamespaceMismatch(t *testing.T) {
 	}
 }
 
-// A state claiming another profile is not cleaned up, so nothing proves its retirement.
 func TestProfileAwareCleanupRefusesWrongOwner(t *testing.T) {
 	f := newTunnelFixture(t)
 

@@ -25,12 +25,10 @@ const (
 	maxCheckReply = 64
 )
 
-// checkProxySchemes is the proxy URL Go's transport is given for each endpoint protocol; it sends
-// names to a SOCKS5 proxy unresolved.
+// Go's transport sends names to a "socks5" proxy unresolved.
 var checkProxySchemes = map[string]string{control.ProxyProtocolSOCKS5: "socks5", control.ProxyProtocolHTTPConnect: "http"}
 
-// validCheckURL accepts an HTTPS address answering one plain-text IPv4 address, with nothing that
-// could carry a credential.
+// validCheckURL accepts HTTPS only, with nothing that could carry a credential.
 func validCheckURL(raw string) bool {
 	if raw == "" || len(raw) > maxCheckURL {
 		return false
@@ -49,7 +47,6 @@ type checkTarget struct {
 	runtimeID     string
 }
 
-// checkTarget is a served endpoint whose route is published, with the address of its hold.
 func (r *endpointRegistry) checkTarget(endpointID string) (checkTarget, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -73,9 +70,7 @@ func (r *endpointRegistry) checkTarget(endpointID string) (checkTarget, error) {
 		runtimeID: live.Plan.RuntimeID}, nil
 }
 
-// CheckConnection asks checkURL for this machine's public address through the endpoint's own
-// listener, as a client of it would, and compares the answer with the address its hold reserved.
-// The transport dials the listener only: no byte of the check leaves outside the tunnel.
+// The transport dials the endpoint's listener only: no byte of the check leaves outside the tunnel.
 func (e *labEngine) CheckConnection(ctx context.Context, endpointID, checkURL string, step Step) (string, error) {
 	if err := step("check_endpoint", false); err != nil {
 		return "", err

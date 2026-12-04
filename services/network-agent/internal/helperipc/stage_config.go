@@ -10,7 +10,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// MaxStagedConfigBytes bounds the WireGuard config of one StageWireGuardConfigV1 request.
 const MaxStagedConfigBytes = 16 * 1024
 
 // ErrConfigRefused: the config is not one the managed tunnel can use. The stager keeps nothing, and
@@ -96,7 +95,7 @@ func olderHelperRefusedConfig(req Request, resp Response) bool {
 		resp.Lease == nil
 }
 
-// StageWireGuardConfig stages config for profileID; capability signs the config's SHA-256.
+// The capability signs the config's SHA-256.
 func StageWireGuardConfig(
 	ctx context.Context,
 	socketPath string,

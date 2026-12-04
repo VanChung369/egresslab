@@ -14,9 +14,8 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// multiProbeFixture is a configured tunnel whose firewall fake serves each window a capture holding
-// the destination its script names, over any number of attempts; it fails the test if a window
-// opens before the previous one closed, or for a destination that is no source's.
+// multiProbeFixture fails the test if a window opens before the previous one closed, or for a
+// destination that is no source's.
 func multiProbeFixture(t *testing.T) (*ManagedTunnelBackend, *managedTestKernel, *probeWindowKernel, *[]string) {
 	t.Helper()
 
@@ -199,7 +198,6 @@ func TestManagedMultiProbeLifecycle(t *testing.T) {
 						return nil, errors.New("second source unavailable")
 					}
 
-					// Synthetic bodies; no request is made.
 					return syntheticSourceBody(source, "8.8.4.4"), nil
 				},
 			}
@@ -299,7 +297,6 @@ func TestManagedMultiProbeLifecycle(t *testing.T) {
 	}
 }
 
-// Refusals before the attempt starts leave the tunnel as it was.
 func TestManagedMultiProbeRefusals(t *testing.T) {
 	ctx := context.Background()
 	b, kernel, window, _ := multiProbeFixture(t)
@@ -347,7 +344,6 @@ func TestManagedMultiProbeRefusals(t *testing.T) {
 		t.Fatalf("cancelled multi-source probe: %v", err)
 	}
 
-	// A multi-source configuration does not enable the single-source operation.
 	if _, err := b.ProbeConfigured(ctx, vpnTestNS); !errors.Is(err, ErrManagedProbeUnavailable) {
 		t.Fatalf("legacy probe ran on a multi-source backend: %v", err)
 	}

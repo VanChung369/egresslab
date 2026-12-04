@@ -7,18 +7,16 @@ import (
 	"time"
 )
 
-// MonitorTrafficOverlay keeps the proxy's existing streams flowing while a monitor check probes. UID
-// and Alive come from the trusted data plane, never from a request; HealthUntil is the monitoring
-// health the streams were admitted on, not the one the check is renewing.
+// MonitorTrafficOverlay's UID and Alive come from the trusted data plane, never from a request;
+// HealthUntil is the health the streams were admitted on, not the one the check is renewing.
 type MonitorTrafficOverlay struct {
 	UID         uint32
 	HealthUntil time.Time
 	Alive       func() bool
 }
 
-// monitorOverlayOpenBudget is the least time an eligible overlay has to open and be verified: a
-// window that misses its opening deadline faults the generation, so a check that would leave less
-// probes without the overlay.
+// monitorOverlayOpenBudget: a window that misses its opening deadline faults the generation, so a
+// check with less time left probes without the overlay.
 const monitorOverlayOpenBudget = 2 * time.Second
 
 // eligible: the overlay must open in time, and its element expire and the window close, before
@@ -28,9 +26,8 @@ func (o *MonitorTrafficOverlay) eligible(now time.Time) bool {
 		now.Add(monitorOverlayOpenBudget+trafficGateTTL+trafficGateCloseBudget).Before(o.HealthUntil)
 }
 
-// managedMonitorTrafficRules is the traffic gate as reopened around a monitor's probe window: the
-// same set, the same input permit, and an output permit that keeps only the established connections
-// the gate already marked. It marks nothing, so no new connection leaves.
+// managedMonitorTrafficRules is the traffic gate with an output permit that keeps only the established
+// connections the gate already marked. It marks nothing, so no new connection leaves.
 func managedMonitorTrafficRules(uid uint32) (string, error) {
 	rules, err := managedTrafficRules(uid)
 	if err != nil {
@@ -47,8 +44,7 @@ func managedMonitorTrafficRules(uid uint32) (string, error) {
 	return strings.Replace(rules, old, replacement, 1), nil
 }
 
-// expectedMonitorTrafficRules is the canonical form of the overlay's permits; nil, which accepts
-// nothing, if the gate's own form changed.
+// expectedMonitorTrafficRules is nil, which accepts nothing, if the gate's own form changed.
 func expectedMonitorTrafficRules(uid uint32) map[string]string {
 	rules := expectedTrafficRules(uid)
 

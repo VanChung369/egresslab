@@ -9,8 +9,7 @@ import (
 
 var _ control.LeasePreparationTransport = HelperTransport(nil)
 
-// PrepareEgressLease submits exactly one signed preparation, on stdin only. It never retries or
-// falls back to another operation.
+// PrepareEgressLease submits one signed preparation on stdin only, never retried and with no fallback.
 func (t *commandTransport) PrepareEgressLease(
 	ctx context.Context,
 	profileID, namespace string,

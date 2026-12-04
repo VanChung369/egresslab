@@ -61,8 +61,7 @@ func (b *boundedProbeOutput) Write(data []byte) (int, error) {
 	return b.buf.Write(data)
 }
 
-// managedProbeFailureReason maps the worker's fixed error lines to codes; its raw stderr never
-// reaches the helper log.
+// The worker's raw stderr never reaches the helper log.
 func managedProbeFailureReason(stderr string) string {
 	line := strings.TrimSpace(stderr)
 
@@ -85,16 +84,14 @@ func managedProbeFailureReason(stderr string) string {
 	}
 }
 
-// managedProbeWorkerError keeps a worker whose source gave no answer apart from one that failed.
 func managedProbeWorkerError(stderr string) error {
 	return probeSourceFailure(managedProbeFailureReason(stderr), ErrManagedProbeFailed)
 }
 
 type managedProbeProcessRunner func(ctx context.Context, namespace string, workerArgs ...string) ([]byte, error)
 
-// newSystemManagedProbeProcessRunner runs egresslab-probe in the lab namespace as probeUID:probeGID,
-// with no supplementary groups, no capabilities and no_new_privs ("ip netns exec" enters the
-// namespace, setpriv then drops everything). Only the trusted wrappers below choose workerArgs.
+// newSystemManagedProbeProcessRunner runs the worker as probeUID:probeGID with no supplementary groups,
+// no capabilities and no_new_privs. Only the trusted wrappers below choose workerArgs.
 func newSystemManagedProbeProcessRunner(uid, gid int) (managedProbeProcessRunner, error) {
 	if uid <= 0 || gid <= 0 || uint64(uid) >= uint64(^uint32(0)) || uint64(gid) >= uint64(^uint32(0)) {
 		return nil, ErrManagedProbeUnavailable
@@ -170,8 +167,7 @@ func newSystemManagedProbeProcessRunner(uid, gid int) (managedProbeProcessRunner
 	}, nil
 }
 
-// newSystemManagedProbeRunner is the legacy single-source runner: the worker without arguments,
-// for the fixed trace URL only.
+// newSystemManagedProbeRunner is the single-source runner, for the fixed trace URL only.
 func newSystemManagedProbeRunner(uid, gid int) (egressProbeRunner, error) {
 	run, err := newSystemManagedProbeProcessRunner(uid, gid)
 	if err != nil {
@@ -187,7 +183,6 @@ func newSystemManagedProbeRunner(uid, gid int) (egressProbeRunner, error) {
 	}, nil
 }
 
-// newSystemManagedMultiProbeRunner passes the worker one built-in source ID and its numeric pin.
 func newSystemManagedMultiProbeRunner(uid, gid int) (managedMultiProbeRunner, error) {
 	run, err := newSystemManagedProbeProcessRunner(uid, gid)
 	if err != nil {
@@ -203,8 +198,7 @@ func newSystemManagedMultiProbeRunner(uid, gid int) (managedMultiProbeRunner, er
 	}, nil
 }
 
-// NewManagedProbeTunnelBackend is the explicit opt-in for the signed probe lifecycle (Step 29B.2).
-// NewManagedTunnelBackend stays probe-disabled.
+// NewManagedProbeTunnelBackend is the explicit opt-in; NewManagedTunnelBackend stays probe-disabled.
 func NewManagedProbeTunnelBackend(
 	sealed *SealedLabBackend,
 	vault *WireGuardConfigVault,
@@ -225,8 +219,7 @@ func NewManagedProbeTunnelBackend(
 	return backend, nil
 }
 
-// NewManagedMultiProbeTunnelBackend is the explicit opt-in for the multi-source lifecycle. identPin
-// comes from trusted local provisioning, never from the controller or an IPC request. The legacy
+// identPin comes from trusted local provisioning, never from the controller or an IPC request. The
 // single-source runner stays disabled, so a failed multi-source attempt has nothing to fall back to.
 func NewManagedMultiProbeTunnelBackend(
 	sealed *SealedLabBackend,

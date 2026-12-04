@@ -10,8 +10,7 @@ import (
 	"strings"
 )
 
-// ErrFirewallDrift means the kernel ruleset of a lab namespace no longer matches what this session
-// installed. Operations that open traffic are refused until Reconcile succeeds.
+// After ErrFirewallDrift, operations that open traffic are refused until Reconcile succeeds.
 var ErrFirewallDrift = errors.New("lab firewall drifted from the installed ruleset")
 
 type nftRulesetLister func(ctx context.Context, namespace string) ([]byte, error)
@@ -42,11 +41,8 @@ type nftObject struct {
 	Metainfo json.RawMessage `json:"metainfo"`
 }
 
-// labRulesetFingerprint parses `nft -j list ruleset` output from a lab namespace, checks the
-// structure every sealed lab must have, and returns a stable fingerprint of all rules.
-//
-// Structure: exactly one table (inet egresslab_lab), exactly the input/output/forward filter base
-// chains at priority 0 with policy drop, and nothing else (no sets, maps, objects or other tables).
+// labRulesetFingerprint requires exactly one table (inet egresslab_lab) with the input, output and
+// forward filter base chains at priority 0 with policy drop, and nothing else: no sets, maps or objects.
 func labRulesetFingerprint(data []byte) (string, error) {
 	var doc struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
@@ -178,7 +174,6 @@ func canonicalJSON(raw json.RawMessage) (string, error) {
 	return string(out), nil
 }
 
-// readbackLocked reads the kernel ruleset of a lab namespace and returns its fingerprint.
 func (f *LabFirewall) readbackLocked(ctx context.Context, name string) (string, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
@@ -191,8 +186,7 @@ func (f *LabFirewall) readbackLocked(ctx context.Context, name string) (string, 
 	return labRulesetFingerprint(data)
 }
 
-// recordLocked remembers a script that was applied and captures the resulting kernel state as the
-// baseline. If the state cannot be read back, the namespace is marked drifted (fail closed).
+// recordLocked marks the namespace drifted if the new state cannot be read back (fail closed).
 func (f *LabFirewall) recordLocked(ctx context.Context, name, script string) error {
 	f.applied[name] = append(f.applied[name], script)
 
@@ -212,8 +206,6 @@ func (f *LabFirewall) recordLocked(ctx context.Context, name, script string) err
 	return nil
 }
 
-// verifyLocked re-reads the kernel ruleset and compares it with the baseline captured after the
-// last change made by this session. Any difference marks the namespace drifted.
 func (f *LabFirewall) verifyLocked(ctx context.Context, name string) error {
 	if f.isDrifted(name) {
 		return fmt.Errorf("%w in %s; call Reconcile before opening traffic", ErrFirewallDrift, name)
@@ -250,7 +242,6 @@ func (f *LabFirewall) requireVerifiedLocked(ctx context.Context, name string) er
 	return f.verifyLocked(ctx, name)
 }
 
-// Verify checks that the kernel ruleset still matches what this session installed.
 func (f *LabFirewall) Verify(ctx context.Context, name string) error {
 	if !labNamePattern.MatchString(name) {
 		return errors.New("invalid lab namespace name")
@@ -262,8 +253,7 @@ func (f *LabFirewall) Verify(ctx context.Context, name string) error {
 	return f.requireVerifiedLocked(ctx, name)
 }
 
-// Reconcile atomically replaces the lab table with every rule this session applied, then
-// re-captures the baseline. It never touches other tables.
+// Reconcile atomically rebuilds the lab table from this session's rules and never touches other tables.
 func (f *LabFirewall) Reconcile(ctx context.Context, name string) error {
 	if !labNamePattern.MatchString(name) {
 		return errors.New("invalid lab namespace name")

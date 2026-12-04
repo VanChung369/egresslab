@@ -94,9 +94,8 @@ func (s *Session) CreateNamespace() (string, error) {
 	return name, s.Err()
 }
 
-// OnCleanup registers teardown that runs (last registered first) before namespaces are deleted.
-// A cleanup that fails is retried once after the namespaces are gone, because deleting a namespace
-// can remove what blocked it (for example the tunnel link inside it).
+// Cleanups run last registered first, before namespaces are deleted. A failed one is retried once after
+// them, because deleting a namespace can remove what blocked it (such as the tunnel link inside it).
 func (s *Session) OnCleanup(title string, run func(context.Context) error) {
 	s.cleanups = append(s.cleanups, cleanup{title: title, run: run})
 }
@@ -126,8 +125,7 @@ func (s *Session) Step(title string, run func(context.Context) error) error {
 	}
 
 	if err := run(context.WithoutCancel(s.ctx)); err != nil {
-		// A step that fails while the user is interrupting is reported as an interruption, so
-		// Close turns it into a clean exit instead of a fatal error.
+		// Reported as an interruption so that Close makes it a clean exit, not a fatal error.
 		if s.Err() != nil {
 			return fmt.Errorf("%s: %w", title, errors.Join(err, ErrInterrupted))
 		}
@@ -138,7 +136,6 @@ func (s *Session) Step(title string, run func(context.Context) error) error {
 	return s.Err()
 }
 
-// Pause waits for d, returning ErrInterrupted as soon as the session is interrupted.
 func (s *Session) Pause(d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()

@@ -87,8 +87,6 @@ func newRelayEnds(t *testing.T) relayEnds {
 	return e
 }
 
-// The relay reports the first cause that ended a stream; without one, whether both sides closed or
-// its context ended from outside.
 func TestRelayProxyEndCause(t *testing.T) {
 	for _, tt := range []struct {
 		mode string

@@ -21,9 +21,8 @@ const (
 	foreverLifetime   = 4294967295
 )
 
-// managedNetworkPolicy is the IPv4 network state the lab namespace must report, written down before
-// the tunnel exists, from the vault config and, for an MTU it does not name, from the underlay's
-// route; never learned from the tunnel itself.
+// managedNetworkPolicy comes from the vault config and, for an MTU it does not name, the underlay's
+// route; never from the tunnel itself.
 type managedNetworkPolicy struct {
 	addresses []netip.Prefix
 	mtu       int
@@ -99,8 +98,7 @@ type managedIPv4Address struct {
 	PreferredLifetime uint64 `json:"preferred_life_time"`
 }
 
-// verifyManagedAddresses reads "ip -4 -json addr show": only wg0 may carry IPv4 addresses, exactly
-// the planned ones, with the planned MTU, and up as a point-to-point link without ARP. UP is the
+// verifyManagedAddresses reads "ip -4 -json addr show": only wg0 may carry IPv4 addresses. UP is the
 // administrative state only; it says nothing about a handshake.
 func verifyManagedAddresses(data []byte, p managedNetworkPolicy) error {
 	var entries []json.RawMessage
@@ -246,10 +244,8 @@ func derivedBroadcast(dst, src netip.Addr, p managedNetworkPolicy) bool {
 	return false
 }
 
-// verifyManagedRoutes reads "ip -4 -json route show table all". Every route must use wg0. The main
-// table holds one default route and the kernel's connected route for each planned prefix shorter
-// than /32; the local table holds only the routes the kernel derives from the planned addresses.
-// No other table, gateway or route attribute is accepted.
+// verifyManagedRoutes reads "ip -4 -json route show table all": one default route and the routes the
+// kernel derives from the planned addresses, all over wg0. No other table, gateway or attribute passes.
 func verifyManagedRoutes(data []byte, p managedNetworkPolicy) error {
 	routes, err := strictNetworkList[managedIPv4Route](data)
 	if err != nil {
@@ -359,9 +355,8 @@ func verifyManagedRoutes(data []byte, p managedNetworkPolicy) error {
 	return nil
 }
 
-// verifyManagedRouteSelection reads "ip -4 -json route get <destination>", a kernel lookup that
-// sends no packet: it must choose wg0 with a planned source address. It does not prove that traffic
-// flows.
+// verifyManagedRouteSelection reads "ip -4 -json route get <destination>", a kernel lookup that sends
+// no packet. It does not prove that traffic flows.
 func verifyManagedRouteSelection(data []byte, p managedNetworkPolicy, destination netip.Addr) error {
 	type selection struct {
 		Destination     string   `json:"dst"`
@@ -397,8 +392,8 @@ func verifyManagedRouteSelection(data []byte, p managedNetworkPolicy, destinatio
 	return nil
 }
 
-// verifyNetworkLocked reads addresses, rules, routes and the route lookup back from the lab
-// namespace. A value read is never put in an error. The caller must hold manager.mu.
+// A value read back is never put in an error.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) verifyNetworkLocked(ctx context.Context, t *managedTunnel) error {
 	checks := []struct {
 		name   string
@@ -429,8 +424,7 @@ func (b *ManagedTunnelBackend) verifyNetworkLocked(ctx context.Context, t *manag
 	return nil
 }
 
-// verifyRouteSelectionLocked checks the kernel's route lookup for one public IPv4 destination, such
-// as a probe source's pin. The caller must hold manager.mu.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) verifyRouteSelectionLocked(
 	ctx context.Context,
 	t *managedTunnel,
@@ -451,8 +445,8 @@ func (b *ManagedTunnelBackend) verifyRouteSelectionLocked(
 	return nil
 }
 
-// applyDefaultMTULocked sets the MTU derived from the underlay when the config names none, so the
-// expected value never depends on the kernel's own default. The caller must hold manager.mu.
+// applyDefaultMTULocked sets the derived MTU so the expected value never depends on the kernel's default.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) applyDefaultMTULocked(
 	ctx context.Context,
 	t *managedTunnel,

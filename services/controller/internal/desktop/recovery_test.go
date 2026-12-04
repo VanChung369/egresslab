@@ -932,7 +932,6 @@ func TestLostListenersAreReported(t *testing.T) {
 	}
 }
 
-// A record that cannot be cleared at startup still reports what it names.
 func TestLostListenersAreReportedWhenTheRecordStays(t *testing.T) {
 	f := newEndpointFixture(t)
 	f.engine.endpoints.record = newServedRecord(f.dataDir)

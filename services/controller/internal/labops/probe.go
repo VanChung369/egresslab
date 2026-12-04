@@ -8,9 +8,8 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
-// ProbeEgress signs one PermitProbe for the profile's own configured tunnel in the current helper
-// process and checks the observation it returns. The result is returned only: it is not stored,
-// activates no lease and changes no binding. Nothing is retried.
+// ProbeEgress signs only for the profile's own tunnel in the current helper process. Its result is
+// returned only: it is not stored, activates no lease and changes no binding. Nothing is retried.
 func (s *Session) ProbeEgress(profileID, namespace string) (control.LabProbeInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
@@ -91,10 +90,9 @@ func (s *Session) ProbeEgress(profileID, namespace string) (control.LabProbeInfo
 	return result, nil
 }
 
-// ProbeEgressMulti signs one PermitMultiProbeV2 for the tunnel generation the current helper process
-// reports for the profile's own configured tunnel, and checks the evidence it returns. The result
-// is returned only: no profile, binding, routing or lease state changes. Nothing is retried, and
-// nothing falls back to PermitMultiProbeV1 or PermitProbe.
+// ProbeEgressMulti signs only for the generation the current helper reports for the profile's own
+// tunnel. Its result is returned only: no profile, binding, routing or lease state changes. Nothing
+// is retried, and nothing falls back to PermitMultiProbeV1 or PermitProbe.
 func (s *Session) ProbeEgressMulti(profileID, namespace string) (control.LabMultiProbeInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {

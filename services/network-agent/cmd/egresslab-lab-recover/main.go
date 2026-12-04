@@ -102,8 +102,8 @@ func run(remove bool) error {
 	return cleanErr
 }
 
-// printUnderlayHint explains how to remove an orphan underlay table by hand, only after the
-// tunnel is proven gone. Recovery never removes these tables itself.
+// Recovery never removes underlay tables itself; the hint is for removing one by hand once the
+// tunnel is proven gone.
 func printUnderlayHint(items []agent.LabRecoveryItem) {
 	var orphans []string
 	for _, item := range items {

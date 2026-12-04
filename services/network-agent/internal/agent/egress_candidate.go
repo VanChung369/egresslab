@@ -60,10 +60,7 @@ type candidateRecord struct {
 }
 
 // EgressCandidateRegistry is a uniqueness precheck, never proof that traffic left through a VPN.
-//
-// Candidates are short-lived (TTL) and in memory. Active leases pin one IP to one profile until
-// Deactivate; they block every other profile from that IP and make any different observation for
-// the pinned profile fail with ErrEgressIPChanged. With a lease file, leases survive restarts.
+// An active lease pins one IP to one profile until Deactivate and survives restarts with a lease file.
 type EgressCandidateRegistry struct {
 	mu        sync.Mutex
 	ttl       time.Duration
@@ -90,8 +87,7 @@ func NewEgressCandidateRegistry(ttl time.Duration) (*EgressCandidateRegistry, er
 	}, nil
 }
 
-// OpenEgressCandidateRegistry is NewEgressCandidateRegistry with active leases persisted to
-// leaseFile (created 0600 on first write). Existing leases are loaded and fully re-validated.
+// OpenEgressCandidateRegistry creates leaseFile 0600 on first write and re-validates existing leases.
 func OpenEgressCandidateRegistry(ttl time.Duration, leaseFile string) (*EgressCandidateRegistry, error) {
 	if leaseFile == "" {
 		return nil, errors.New("lease file path is required")
@@ -196,8 +192,7 @@ func (r *EgressCandidateRegistry) Evaluate(obs EgressObservation) (EgressCandida
 	return result, nil
 }
 
-// Activate pins the profile's current candidate IP as its active lease. It is idempotent for the
-// same IP and fails with ErrEgressIPChanged if the profile is already pinned to a different IP.
+// Activate is idempotent for the same IP.
 func (r *EgressCandidateRegistry) Activate(profileID string) (EgressCandidateStatus, error) {
 	result := EgressCandidateStatus{ProfileID: profileID, Status: "rejected"}
 
@@ -244,7 +239,6 @@ func (r *EgressCandidateRegistry) Activate(profileID string) (EgressCandidateSta
 	return r.activeStatusLocked(profileID), nil
 }
 
-// Deactivate removes the profile's active lease, freeing its IP for other profiles.
 func (r *EgressCandidateRegistry) Deactivate(profileID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

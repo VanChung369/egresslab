@@ -1,7 +1,6 @@
-# dual-wsl-run.ps1's start refusal and locks, owned teardown, adoption of a recovered hold and the
-# run's verdicts, taken from the script itself, against stubbed Invoke-Root, Invoke-Lab and
-# Get-Listing that record every call. No runtime or controller is touched; the host lock is a
-# temporary file. It prints ok or FAIL per case and "failed: N", and exits 1 on a failure.
+# Tests dual-wsl-run.ps1's own functions against stubbed Invoke-Root, Invoke-Lab and Get-Listing that
+# record every call. No runtime or controller is touched; the host lock is a temporary file. It exits 1
+# on a failure.
 $ErrorActionPreference = 'Stop'
 $path = Join-Path $PSScriptRoot 'dual-wsl-run.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)

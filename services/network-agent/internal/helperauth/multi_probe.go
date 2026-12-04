@@ -28,7 +28,6 @@ var reservedMultiProbeIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
-// ValidPublicProbeIPv4 is the public IPv4 policy for probe destinations and observed addresses.
 func ValidPublicProbeIPv4(ip netip.Addr) bool {
 	if !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return false
@@ -43,15 +42,13 @@ func ValidPublicProbeIPv4(ip netip.Addr) bool {
 	return true
 }
 
-// ValidMultiProbePin checks the one variable destination of PermitMultiProbeV1: a canonical public
-// IPv4 address other than Cloudflare's. It does not establish that ident.me operates it.
+// ValidMultiProbePin does not establish that ident.me operates the address.
 func ValidMultiProbePin(raw string) bool {
 	ip, err := netip.ParseAddr(raw)
 
 	return err == nil && ValidPublicProbeIPv4(ip) && ip.String() == raw && raw != MultiProbeCloudflareIPv4
 }
 
-// NewMultiProbeIntent binds the V1 policy to one profile, namespace and ident.me pin.
 func NewMultiProbeIntent(profileID, namespace, identPin string) (Intent, error) {
 	intent := Intent{
 		Operation: OpPermitMultiProbe,
@@ -67,7 +64,6 @@ func NewMultiProbeIntent(profileID, namespace, identPin string) (Intent, error) 
 	return intent, nil
 }
 
-// NewGenerationProbeIntent binds the V1 policy and its ident.me pin to exactly one tunnel generation.
 func NewGenerationProbeIntent(profileID, namespace, identPin, generation string) (Intent, error) {
 	intent := Intent{
 		Operation:        OpPermitMultiProbeV2,

@@ -14,15 +14,13 @@ const labPreparationBudget = 5 * time.Second
 
 var ErrLeasePreparationUnconfirmed = errors.New("durable reservation committed; lease preparation unconfirmed")
 
-// LeasePreparationTransport extends ReservationTransport; labruntime.HelperTransport implements it.
 type LeasePreparationTransport interface {
 	ReservationTransport
 
 	PrepareEgressLease(ctx context.Context, profileID, namespace string, capability LabCapability) (LabPreparedLeaseInfo, error)
 }
 
-// PreparedEgressResult reports one uninterrupted controller operation. It is not a reusable
-// activation capability.
+// PreparedEgressResult is not a reusable activation capability.
 type PreparedEgressResult struct {
 	Reservation   EgressReservation
 	PreparedLease LabPreparedLeaseInfo
@@ -44,8 +42,8 @@ func preparationHoldValid(authority ReservationAuthorityInfo, hold EgressReserva
 		hold.Owner.Namespace == trust.Binding.Namespace
 }
 
-// confirmPreparationHold requires the hold to be in this authority's journal. The stored record is
-// only compared, never used as the source of an authorization.
+// confirmPreparationHold only compares the stored record, never uses it as the source of an
+// authorization.
 func confirmPreparationHold(journal reservationJournalSpec, hold EgressReservation) error {
 	if journal.authority == nil || hold.recovered {
 		return ErrReservationCandidateInvalid
@@ -73,9 +71,7 @@ func confirmPreparationHold(journal reservationJournalSpec, hold EgressReservati
 
 // mintPreparedLeaseAfterCommit is the signing gate: both the live hold of this operation and its
 // matching durable record. It is unexported: nothing signs a preparation for a reservation ID taken
-// from the CLI, the HTTP API or the journal. With no release yet, a cooperating controller cannot
-// free the hold between this check and the submission; release (Steps 31D.3c and 31D.3d) must also
-// revoke outstanding preparations.
+// from the CLI, the HTTP API or the journal.
 func mintPreparedLeaseAfterCommit(journal reservationJournalSpec, hold EgressReservation, signer LabSigner,
 	trust ReservationContext, now time.Time) (LabCapability, error) {
 	if journal.authority == nil || signer == nil {
@@ -111,9 +107,7 @@ func mintPreparedLeaseAfterCommit(journal reservationJournalSpec, hold EgressRes
 	return capability, nil
 }
 
-// ReserveAndPrepareEgress runs verification, candidate consumption, the durable reservation and
-// the signed lease preparation as one approved operation. Nothing is retried, released or
-// activated.
+// ReserveAndPrepareEgress is one approved operation: nothing is retried, released or activated.
 func (a *ReservationAuthority) ReserveAndPrepareEgress(
 	ctx context.Context,
 	transport LeasePreparationTransport,
@@ -157,9 +151,8 @@ func (a *ReservationAuthority) reserveAndPrepareEgressAt(
 	return PreparedEgressResult{Reservation: hold, PreparedLease: receipt}, nil
 }
 
-// prepareCommittedEgressLease signs and submits one preparation for the hold this operation just
-// committed. An error here does not prove the helper made no prepared lease, only that the
-// controller did not receive and verify it.
+// prepareCommittedEgressLease: an error does not prove the helper made no prepared lease, only that
+// the controller did not receive and verify it.
 func prepareCommittedEgressLease(
 	ctx context.Context,
 	journal reservationJournalSpec,

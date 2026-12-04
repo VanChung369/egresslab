@@ -22,14 +22,11 @@ const (
 
 	managedProbeMaxHeaderBytes = 16 * 1024
 
-	// managedProbeConnectTimeout bounds the TCP connection to a source, which leaves more rechecks
-	// within the monitor's health when a source does not answer: the failures seen so far all came
-	// before TCP connected. TLS and the response keep egressProbeTimeout.
+	// The source failures seen so far all came before TCP connected, so a short connect timeout leaves
+	// more rechecks within the monitor's health. TLS and the response keep egressProbeTimeout.
 	managedProbeConnectTimeout = 4 * time.Second
 )
 
-// managedProbeHTTPSource is one mandatory HTTPS source: its HTTPS identity (host and path) and the
-// numeric IPv4 destination that TCP is pinned to.
 type managedProbeHTTPSource struct {
 	managedProbeSourceSpec
 
@@ -37,9 +34,8 @@ type managedProbeHTTPSource struct {
 	path string
 }
 
-// managedProbeHTTPSources builds the mandatory source policy. identPin comes from trusted
-// provisioning only: never from an IPC request, an environment variable or an automatic DNS lookup.
-// Cloudflare's destination is its literal address.
+// identPin comes from trusted provisioning only: never from an IPC request, an environment variable or
+// an automatic DNS lookup.
 func managedProbeHTTPSources(identPin netip.Addr) ([]managedProbeHTTPSource, error) {
 	cloudflare, err := managedProbeHTTPSourceFor(managedCloudflareSourceID, netip.MustParseAddr("1.1.1.1"))
 	if err != nil {
@@ -59,8 +55,7 @@ func managedProbeHTTPSources(identPin netip.Addr) ([]managedProbeHTTPSource, err
 	return []managedProbeHTTPSource{cloudflare, ident}, nil
 }
 
-// managedProbeHTTPSourceFor rebuilds a known source from its ID and numeric destination. The
-// caller stays responsible for where that destination came from and for authorizing it.
+// The caller stays responsible for where destination came from and for authorizing it.
 func managedProbeHTTPSourceFor(id string, destination netip.Addr) (managedProbeHTTPSource, error) {
 	var source managedProbeHTTPSource
 
@@ -98,9 +93,8 @@ func managedProbeHTTPSourceFor(id string, destination netip.Addr) (managedProbeH
 	return source, nil
 }
 
-// FetchManagedProbeSource makes one HTTPS request to a built-in source; it is the worker's entry
-// point. It opens no firewall window and its result is not managed tunnel evidence: the privileged
-// parent chooses the destination from trusted policy and parses the body itself.
+// FetchManagedProbeSource is the worker's entry point. It opens no firewall window and its result is
+// not managed tunnel evidence: the privileged parent chooses the destination and parses the body itself.
 func FetchManagedProbeSource(ctx context.Context, sourceID string, destination netip.Addr) ([]byte, error) {
 	source, err := managedProbeHTTPSourceFor(sourceID, destination)
 	if err != nil {
@@ -110,7 +104,6 @@ func FetchManagedProbeSource(ctx context.Context, sourceID string, destination n
 	return fetchManagedProbeBody(ctx, source)
 }
 
-// validate accepts only the two known sources, exactly as built in.
 func (s managedProbeHTTPSource) validate() error {
 	if _, err := parseCandidateIPv4(s.destination.String()); err != nil {
 		return ErrManagedProbeSourcePolicy
@@ -140,8 +133,7 @@ func (s managedProbeHTTPSource) url() string {
 }
 
 // newManagedProbeHTTPClient keeps the HTTPS identity (SNI, certificate name, Host header) while TCP
-// goes to the pinned IPv4 address. It uses the system trust store, takes no proxy, follows no
-// redirect and reuses no connection.
+// goes to the pinned address. It takes no proxy, follows no redirect and reuses no connection.
 func newManagedProbeHTTPClient(host string, destination netip.Addr, dial probeDialFunc) *http.Client {
 	transport := &http.Transport{
 		Proxy:                  nil,
@@ -167,8 +159,6 @@ func newManagedProbeDialer() *net.Dialer {
 	return &net.Dialer{Timeout: managedProbeConnectTimeout}
 }
 
-// fetchManagedProbeBody makes one request to a validated source. The worker runs it inside the
-// source's own firewall window.
 func fetchManagedProbeBody(ctx context.Context, source managedProbeHTTPSource) ([]byte, error) {
 	if err := source.validate(); err != nil {
 		return nil, err
@@ -180,19 +170,16 @@ func fetchManagedProbeBody(ctx context.Context, source managedProbeHTTPSource) (
 	return readManagedProbeHTTPS(ctx, client, source.url())
 }
 
-// managedProbeReason is how the worker reports one class of source failure: its fixed line, whether
-// the failure says nothing about the egress (it then renews nothing and faults nothing), and whether
-// on a pinned generation the other sources answering the pin in the same attempt outweigh it.
+// managedProbeReason: noAnswer says nothing about the egress (it renews nothing and faults nothing);
+// confirmable is outweighed on a pinned generation by the other sources answering the pin.
 type managedProbeReason struct {
 	line        string
 	noAnswer    bool
 	confirmable bool
 }
 
-// managedProbeReasons are the worker's failure classes; the helper maps the lines back. Only a source
-// that sent nothing, or the verified host answering a service error or cutting its reply short, has
-// no answer; anything unverified or refused faults, except a handshake that began like TLS and was
-// then cut short, which the other sources may outweigh (managed_multi_probe.go).
+// Only a source that sent nothing, or the verified host answering a service error or cutting its reply
+// short, has no answer. A handshake that began like TLS and was then cut short is confirmable.
 var managedProbeReasons = map[string]managedProbeReason{
 	"HTTPS_NO_ANSWER":          {line: "HTTPS probe got no answer", noAnswer: true},
 	"HTTPS_SOURCE_UNAVAILABLE": {line: "HTTPS probe source unavailable", noAnswer: true},
@@ -205,7 +192,6 @@ var managedProbeReasons = map[string]managedProbeReason{
 	"HTTPS_REQUEST_FAILED":     {line: "HTTPS probe failed"},
 }
 
-// managedProbeSourceFailure is one source failure with its reason.
 type managedProbeSourceFailure struct {
 	reason string
 	err    error
@@ -246,7 +232,6 @@ func ManagedProbeFailureLine(err error) string {
 	return managedProbeReasons[managedProbeReasonOf(err)].line
 }
 
-// readManagedProbeHTTPS requires HTTP 200, no content encoding and a body of 1 to 4096 bytes.
 func readManagedProbeHTTPS(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
 	// Once the source sent a byte, at any layer, its reply counts; only one from the verified host may
 	// fail without saying anything about the egress.
@@ -337,8 +322,7 @@ func readManagedProbeHTTPS(ctx context.Context, client *http.Client, rawURL stri
 	return body, nil
 }
 
-// identityEncodingOnly checks every Content-Encoding field and every comma-separated coding in it,
-// not only the first: each must be "identity". No field at all is identity too.
+// identityEncodingOnly checks every field and coding, not only the first; no field at all is identity.
 func identityEncodingOnly(values []string) bool {
 	for _, value := range values {
 		for _, coding := range strings.Split(value, ",") {
@@ -351,8 +335,6 @@ func identityEncodingOnly(values []string) bool {
 	return true
 }
 
-// parseManagedProbeBody reads the address in the source's own response format and applies the
-// public IPv4 policy.
 func parseManagedProbeBody(source managedProbeHTTPSource, body []byte) (netip.Addr, error) {
 	if err := source.validate(); err != nil {
 		return netip.Addr{}, err
@@ -423,8 +405,7 @@ func tlsAlertReceived(err error) bool {
 
 type probeReceivedKey struct{}
 
-// probeConnTrace records, below TLS, whether the source sent a byte, its first bytes, and whether it
-// closed or reset the connection.
+// probeConnTrace records what the source sent below TLS, and whether it closed or reset the connection.
 type probeConnTrace struct {
 	received atomic.Bool
 	closed   atomic.Bool
@@ -451,7 +432,6 @@ func (t *probeConnTrace) tlsPrefix() bool {
 	return len(t.prefix) == 2 && t.prefix[0] == 22 && t.prefix[1] == 3
 }
 
-// recordingProbeDial traces the connection in the request's context.
 func recordingProbeDial(dial probeDialFunc) probeDialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)

@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Checks that WSL2 can run the EgressLab lab CLIs: network namespaces, a WireGuard
-# kernel interface plus wg(8), and nftables check/apply/readback.
+# Checks that WSL2 can run the EgressLab lab CLIs: network namespaces, WireGuard plus wg(8), and
+# nftables. All kernel changes stay in a temporary namespace; the root namespace is never changed.
 #
-# All kernel changes stay in a temporary network namespace. This script never
-# changes the WSL root namespace routes or firewall.
-#
-# Run it as your normal WSL user (it asks for your sudo password):
-#   bash scripts/wsl-preflight.sh
+# Run it as your normal WSL user (it asks for sudo): bash scripts/wsl-preflight.sh
 
 if [[ "$EUID" -eq 0 ]]; then
   echo "Run as a normal WSL user, not root." >&2
@@ -91,8 +87,7 @@ trap cleanup EXIT
 
 echo '[1/5] Create temporary network namespace'
 
-# Set before the add: if the add is interrupted after the kernel created it,
-# cleanup still finds and deletes it.
+# Set before the add, so cleanup finds a namespace that an interrupted add still created.
 created=1
 sudo "$ip_bin" netns add "$namespace"
 

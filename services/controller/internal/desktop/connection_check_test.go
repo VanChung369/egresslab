@@ -75,8 +75,7 @@ func (p *connectProxy) handle(conn net.Conn) {
 	_, _ = io.Copy(conn, upstream)
 }
 
-// socksProxy plays the endpoint's SOCKS5 listener: it checks the endpoint's credentials, resolves
-// names itself and sends every stream to upstream.
+// socksProxy checks the endpoint's credentials and resolves names itself.
 type socksProxy struct {
 	listener net.Listener
 	upstream string
@@ -237,7 +236,7 @@ func TestConnectionCheckGoesThroughTheEndpoint(t *testing.T) {
 	}
 }
 
-// Over SOCKS5 the name goes to the endpoint unresolved, and the endpoint's credentials pass its check.
+// The name goes to the endpoint unresolved, and the endpoint's credentials pass its check.
 func TestConnectionCheckOverSOCKS5(t *testing.T) {
 	f := newProtocolCheckFixture(t, control.ProxyProtocolSOCKS5)
 

@@ -8,8 +8,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 )
 
-// ProbeEgress sends the capability on stdin only, and only for the exact intent it signs. The
-// helper runs one whole probe; nothing is retried.
+// ProbeEgress sends the capability on stdin only, for the exact intent it signs; nothing is retried.
 func (t *commandTransport) ProbeEgress(
 	ctx context.Context,
 	profileID, namespace string,

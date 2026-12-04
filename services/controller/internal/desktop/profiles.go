@@ -10,8 +10,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
-// profileStore is the controller's own store: the one its HTTP handlers write, so a deletion here is
-// never undone by their next save.
+// profileStore is the HTTP handlers' own, so a deletion here is never undone by their next save.
 type profileStore interface {
 	Profiles() []control.RoutingProfile
 	Endpoints() []control.ProxyEndpoint
@@ -57,9 +56,8 @@ func (e *labEngine) admitProfileDelete(profileID string) error {
 	return nil
 }
 
-// DeleteProfile removes a profile once nothing of it is served, bound, held or supervised. It runs
-// under the operation gate, so no start, connect or import of the profile runs meanwhile; labops holds
-// the profile's recovery and binding locks through the delete against the lab CLI.
+// DeleteProfile runs under the operation gate; labops holds the profile's recovery and binding locks
+// through the delete against the lab CLI.
 func (e *labEngine) DeleteProfile(ctx context.Context, profileID string, step Step) error {
 	if err := step("check_profile", false); err != nil {
 		return err

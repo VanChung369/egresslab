@@ -3,22 +3,17 @@
 
 usage: dial-trace-summary.py [--lines FROM:TO] [--destination-port PORT] [--json OUT] HELPER_LOG
 
-Each line times one proxy stream request in stages (internal/dialtrace): admit, window_wait,
-authorize, verify, spawn, exec, init, connect, handoff, exit, with dial, ack and total around them.
-This prints, by result, the percentiles of each stage and a histogram of connect times, with the
-worker's connect result. --lines takes a 1-based, inclusive range of log lines, such as one load
-phase's (wsl-root.sh loglines before and after it). A gap in the seq numbers is a line the helper's
-detached log dropped; the gaps are counted over every line in the range, before the port filter.
---destination-port keeps only the requests for that port (dest_port, set once the capability was
-checked), such as the origin's, without a client's DNS or egress checks; it needs a trace with
-dest_port. inflight is the helper's traced dials in progress when the dial started, itself included,
-over every port: dial workers running, not SYNs outstanding. The log holds no address, and neither
-does the summary.
+Prints, by result, each stage's percentiles (internal/dialtrace) and a histogram of connect times.
+--lines takes a 1-based, inclusive range of log lines, such as one load phase's (wsl-root.sh loglines).
+A gap in the seq numbers is a line the helper's detached log dropped, counted before the port filter.
+--destination-port keeps one port's requests, such as the origin's, without a client's DNS or egress
+checks. inflight counts dial workers running over every port, not SYNs outstanding. No address is read
+or written.
 
 The worker connects with a 3 s limit inside the helper's 4 s dial. Linux 6.5 and later (WSL2's 6.6)
-sends a lost SYN again 1 s, 2 s and 3 s after the first (tcp_syn_linear_timeouts, 4 by default); older
-kernels after 1 s and 3 s. A connect about 1 s or 2 s plus the round trip therefore points to one or
-two lost SYNs (or SYN-ACKs), and a timeout at 3 s to the worker's own limit, after three.
+sends a lost SYN again 1 s, 2 s and 3 s after the first; older kernels after 1 s and 3 s. A connect of
+about 1 s or 2 s plus the round trip points to one or two lost SYNs (or SYN-ACKs), and a timeout at 3 s
+to the worker's own limit.
 """
 
 import argparse

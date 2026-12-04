@@ -63,7 +63,6 @@ func TestEventLogIsBounded(t *testing.T) {
 	none.emit(LevelInfo, "ignored", Event{})
 }
 
-// A read of every event, each with every field at its largest, stays under the IPC's 1 MiB.
 func TestTheLargestEventReadFitsTheIPCReply(t *testing.T) {
 	const ipcReply = 1 << 20 // control's maxDesktopReply
 
@@ -507,7 +506,6 @@ func TestObservabilityRoutes(t *testing.T) {
 	}
 }
 
-// Without its parts (as in the tests of other routes), every route still answers.
 func TestObservabilityRoutesWithoutParts(t *testing.T) {
 	h := observedHandler(t, nil)
 
@@ -523,7 +521,6 @@ func TestObservabilityRoutesWithoutParts(t *testing.T) {
 	}
 }
 
-// A recovery records what it saw: the fault, then the route replaced on the new hold.
 func TestRecoveryEvents(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.engine.endpoints.events = newEventLog(time.Now)

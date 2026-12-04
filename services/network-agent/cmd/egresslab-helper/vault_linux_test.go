@@ -19,7 +19,6 @@ import (
 
 const vaultTestProfile = "profile_0123456789abcdef"
 
-// testLayout builds root/etc/vault and root/var/vault, owned by the current user.
 func testLayout(t *testing.T) vaultLayout {
 	t.Helper()
 

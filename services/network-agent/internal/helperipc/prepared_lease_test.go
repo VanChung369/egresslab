@@ -15,8 +15,6 @@ const (
 	testLeaseReservation = "reservation_0123456789abcdef0123456789abcdef"
 )
 
-// newPreparedLeaseFixture runs the signed V2 probe and candidate reservation (Step 31A fixture) and
-// mints the preparation that candidate backs.
 func newPreparedLeaseFixture(t *testing.T) (*tunnelFixture, *fakeGenerationProbeBackend, Request) {
 	t.Helper()
 
@@ -259,7 +257,6 @@ func TestPreparedLeaseGenerationChange(t *testing.T) {
 	}
 }
 
-// Neither a new probe nor a new candidate replaces a prepared lease, fresh or expired.
 func TestPreparedLeaseBlocksNewProbe(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
 
@@ -337,8 +334,7 @@ func TestPreparedLeaseLifecycleInvalidation(t *testing.T) {
 	}
 }
 
-// An old, never-used preparation capability, still inside its 30 s lifetime, cannot bind the next
-// generation's candidate.
+// The old preparation capability is unused and still inside its 30 s lifetime.
 func TestPreparedLeaseRejectsPreviousGeneration(t *testing.T) {
 	f, backend, old := newPreparedLeaseFixture(t)
 
@@ -440,7 +436,6 @@ func TestPreparedLeaseResponseValidation(t *testing.T) {
 	}
 }
 
-// Every earlier operation's IPC validator refuses each lease field, before any capability check.
 func TestPreparedLeaseFieldsRefusedElsewhere(t *testing.T) {
 	const (
 		profile   = "profile_0123456789abcdef"

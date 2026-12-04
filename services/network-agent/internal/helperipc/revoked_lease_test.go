@@ -348,7 +348,6 @@ func TestRevokeLeasePreservesNewGeneration(t *testing.T) {
 	}
 }
 
-// Every candidate of a generation retires with it.
 func TestRevokeSecondCandidateOfGeneration(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
 
@@ -392,7 +391,6 @@ func TestRevokeSecondCandidateOfGeneration(t *testing.T) {
 	}
 }
 
-// blockCreation stops new resources, not the removal of a tunnel by its owner.
 func TestRevokeWhileCreationBlocked(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 	f.labs.safety.blockNewCreation()
@@ -452,7 +450,6 @@ func TestPreparationRevocationRace(t *testing.T) {
 	}
 }
 
-// Refused, never evicted: an old record may still back a durable hold.
 func TestCandidateRetirementLimit(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
 	f.labs.candidateRetirements = make(map[string]*candidateRetirementRecord)
@@ -499,8 +496,6 @@ func TestRevocationRejectsGenerationDrift(t *testing.T) {
 	}
 }
 
-// A backend that names another generation fails DeleteLab after a successful cleanup: the slot is
-// free, no proof is given, and a second DeleteLab removes the namespace.
 func TestDeleteLabWithContradictoryGeneration(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
 
@@ -558,8 +553,6 @@ func TestRevocationInconsistentGeneration(t *testing.T) {
 	}
 }
 
-// A contradiction seen by a failed cleanup survives into the retry, when the faulted tunnel no
-// longer names any generation.
 func TestContradictionSurvivesCleanupRetry(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
 	unreadable := &unreadableGenerationBackend{fakeGenerationProbeBackend: backend}
@@ -762,8 +755,6 @@ func TestRetirementStateGuards(t *testing.T) {
 	})
 }
 
-// Once the backend contradicted the tracked generation, nothing new is authorized on it, even when
-// the backend names it again.
 func TestContradictedGenerationGetsNoAuthorization(t *testing.T) {
 	t.Run("preparation", func(t *testing.T) {
 		f, backend, preparation := newPreparedLeaseFixture(t)
@@ -865,7 +856,6 @@ func TestRevocationReceiptAfterDeadlineInSealedCheck(t *testing.T) {
 	}
 }
 
-// A stalled log delays neither the receipt nor other lifecycle operations.
 func TestRevocationFaultLogOffResponsePath(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 	f.backend.verifyErr = errors.New("synthetic firewall drift")

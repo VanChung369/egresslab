@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Sample EgressLab's resource use through one benchmark phase on macOS with Lima.
 
-The controller's serve-endpoint processes are read on this Mac with ps and lsof. The runtime's
-helper, workers, lab namespaces and underlay tables are read by resource-snapshot-linux.py, run as
-root in the Lima instance. CPU is the change in CPU time between two samples over the time between
-them, so 100% is one core fully used. It starts, stops and changes nothing, and writes no address.
+serve-endpoint processes are read on this Mac with ps and lsof; the runtime's helper, workers, labs
+and tables by resource-snapshot-linux.py as root in the instance. CPU is CPU time over wall time
+between two samples, so 100% is one core. It changes nothing and writes no address.
 """
 
 import argparse

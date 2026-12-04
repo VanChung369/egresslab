@@ -1,8 +1,7 @@
 package helperipc
 
-// requestOwnershipContainmentLocked is phase one: under l.mu, shared or exclusive, it stops every new
-// authorization and closes every plane, by their own synchronization. It changes no profile's
-// mutable lease state.
+// Phase one: under l.mu, shared or exclusive, stop every new authorization and close every plane,
+// by their own synchronization. No profile's mutable lease state changes.
 func (l *LabLifecycle) requestOwnershipContainmentLocked() error {
 	l.safety.beginOwnershipContainment()
 
@@ -15,10 +14,9 @@ func (l *LabLifecycle) requestOwnershipContainmentLocked() error {
 	return errLabUncertain
 }
 
-// blockNewAuthorizationLocked blocks every new authorization helper-wide, cancels every running window
-// and closes every plane. It drops no other profile's lease and proves no retirement. For helper-wide
-// incidents only; one profile's VPN failure stays that profile's. The caller holds l.mu, shared or
-// exclusive.
+// blockNewAuthorizationLocked drops no other profile's lease and proves no retirement. For
+// helper-wide incidents only; one profile's VPN failure stays that profile's. The caller holds
+// l.mu, shared or exclusive.
 func (l *LabLifecycle) blockNewAuthorizationLocked() {
 	l.safety.blockNewCreation()
 

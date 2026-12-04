@@ -170,7 +170,6 @@ func TestSignedMultiProbeLifecycle(t *testing.T) {
 	}
 }
 
-// Refusals before the nonce is consumed leave the capability usable and the lab untouched.
 func TestMultiProbeRefusals(t *testing.T) {
 	ctx := context.Background()
 
@@ -335,7 +334,6 @@ func TestMultiProbeFailureFaultsLab(t *testing.T) {
 	}
 }
 
-// A multi-source lifecycle refuses the single-source probe even when a legacy backend is present.
 func TestMultiProbeNoSingleSourceFallback(t *testing.T) {
 	f, multi := newMultiProbeFixture(t)
 	legacy := &fakeProbeTunnelBackend{fakeTunnelBackend: f.tunnels}

@@ -22,7 +22,6 @@ const (
 
 var ErrControllerRunning = errors.New("another EgressLab controller is using this data directory")
 
-// ExitControllerRunning is the controller's exit status when ErrControllerRunning stops it.
 const ExitControllerRunning = 3
 
 // desktopPageQuery is the only query desktop IPC passes on: a page of a list.
@@ -49,8 +48,7 @@ type DesktopResponse struct {
 	Body    json.RawMessage `json:"body"`
 }
 
-// LockControllerStore admits one writer of root's Store, HTTP or desktop. The lock is released
-// when the file is closed or the process exits; the file itself stays.
+// LockControllerStore admits one writer of root's Store, HTTP or desktop.
 func LockControllerStore(root string) (*os.File, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err

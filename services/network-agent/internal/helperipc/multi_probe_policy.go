@@ -6,11 +6,9 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// OpMultiProbePolicy reads the multi-source policy of the running helper generation.
 const OpMultiProbePolicy = "MultiProbePolicy"
 
-// MultiProbePolicyInfo is public metadata: the policy version and its ident.me pin, bound to the
-// helper epoch, runtime ID and public-key fingerprint they apply to. Reading it authorizes nothing.
+// MultiProbePolicyInfo is public metadata; reading it authorizes nothing.
 type MultiProbePolicyInfo struct {
 	Policy          string `json:"policy"`
 	IdentIPv4       string `json:"ident_ipv4"`
@@ -110,8 +108,8 @@ func (l *LabLifecycle) readMultiProbePolicy(
 	return result, nil
 }
 
-// multiProbePolicyLocked reports the one operation this lifecycle enables: V2 in a generation
-// lifecycle, V1 otherwise. The caller must hold l.mu, shared or exclusive, and have checked the lifecycle state.
+// V2 in a generation lifecycle, V1 otherwise. The caller holds l.mu, shared or exclusive, and has
+// checked the lifecycle state.
 func (l *LabLifecycle) multiProbePolicyLocked(v *helperauth.Verifier, runtimeID string) (MultiProbePolicyInfo, error) {
 	pin, err := l.multiProbes.MultiProbePolicyPin()
 	if err != nil {

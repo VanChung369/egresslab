@@ -12,7 +12,7 @@ const (
 	minManagedProbeSources = 2
 	maxManagedProbeSources = 8
 
-	// The helper's operation context; the budget for several sources is revisited in Step 29C.3.
+	// The helper's operation context.
 	maxManagedVerificationSpan = 80 * time.Second
 )
 
@@ -24,32 +24,28 @@ var (
 	managedProbeNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
-// managedProbeSourceSpec is trusted local policy; an untrusted caller must never supply it. A
-// distinct operator name is a declaration, not proof of independence: no code checks who runs a
-// source, which is reviewed by hand when a destination is provisioned (docs/DEV-LINUX-VM.md).
+// managedProbeSourceSpec is trusted local policy; an untrusted caller must never supply it. A distinct
+// operator name is a declaration, not proof of independence: no code checks who runs a source.
 type managedProbeSourceSpec struct {
 	id          string
 	operator    string
 	destination netip.Addr
 }
 
-// managedProbeSample is one observation made during the current verification attempt.
 type managedProbeSample struct {
 	sourceID   string
 	ipv4       netip.Addr
 	observedAt time.Time
 }
 
-// managedProbeConsensus is diagnostic evidence only. It authorizes neither an egress lease nor
-// application traffic, and says nothing about the address after the verification interval.
+// managedProbeConsensus authorizes neither an egress lease nor application traffic, and says nothing
+// about the address after the verification interval.
 type managedProbeConsensus struct {
 	ipv4       netip.Addr
 	observedAt time.Time
 	sourceIDs  []string
 }
 
-// validateManagedProbeSources requires 2 to 8 sources, each with its own ID, operator and public
-// IPv4 destination.
 func validateManagedProbeSources(sources []managedProbeSourceSpec) error {
 	if len(sources) < minManagedProbeSources || len(sources) > maxManagedProbeSources {
 		return fmt.Errorf("%w: between %d and %d sources required", ErrManagedProbeSourcePolicy,
@@ -86,10 +82,8 @@ func validateManagedProbeSources(sources []managedProbeSourceSpec) error {
 	return nil
 }
 
-// verifyManagedProbeConsensus requires exactly one observation from every required source, each
-// a valid public IPv4 address observed inside [startedAt, finishedAt], and all of them the same
-// address. There is no majority vote and no fallback to fewer sources. The evidence carries the
-// earliest observation time, so its freshness is that of its oldest part.
+// verifyManagedProbeConsensus has no majority vote and no fallback to fewer sources. The evidence
+// carries the earliest observation time, so its freshness is that of its oldest part.
 func verifyManagedProbeConsensus(
 	sources []managedProbeSourceSpec,
 	samples []managedProbeSample,

@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// Recorded evidence is timed on the monotonic clock, and bounded by its wall-clock age too: a wall
-// clock far ahead ends it, a step back never extends it, and a step of a VM's time sync alone
-// neither ends nor extends it.
 func TestFreshSinceClockSteps(t *testing.T) {
 	base := time.Now()
 	observed := base.Round(0).Add(-10 * time.Second)
@@ -48,8 +45,6 @@ func TestFreshSinceClockSteps(t *testing.T) {
 	}
 }
 
-// A wall-clock step during a monitor check renews nothing and faults nothing, like a source without
-// an answer; a step on top of an invalid observation still faults.
 func TestEgressMonitorClockStepped(t *testing.T) {
 	for _, tt := range []struct {
 		mode    string
@@ -116,8 +111,6 @@ func TestEgressMonitorClockStepped(t *testing.T) {
 	}
 }
 
-// An on-demand probe across a clock step yields no evidence and restores the lab; with an
-// observation that the step cannot explain, it still faults the lab.
 func TestGenerationProbeClockStepped(t *testing.T) {
 	ctx := context.Background()
 	f, backend := newGenerationProbeFixture(t)

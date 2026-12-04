@@ -23,11 +23,10 @@ type API struct {
 	Started time.Time
 	Agent   *AgentClient
 
-	// ProfileDelete deletes a profile once its runtime state allows it; without it nothing is deleted.
+	// Without ProfileDelete nothing is deleted.
 	ProfileDelete func(ctx context.Context, profileID string) error
 }
 
-// ProfileRefusal is a profile deletion refused for the profile's runtime state, with the engine's code.
 type ProfileRefusal struct{ Code, Message string }
 
 func (e *ProfileRefusal) Error() string { return e.Message }
@@ -37,7 +36,6 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-// The API's error codes.
 const (
 	CodeBadJSON                  = "BAD_JSON"
 	CodeValidation               = "VALIDATION_ERROR"
@@ -330,8 +328,6 @@ func protectBrowserAccess(next http.Handler) http.Handler {
 	})
 }
 
-// isLoopbackHost reports whether a Host header value ("host" or "host:port")
-// names localhost or a loopback IP address.
 func isLoopbackHost(hostport string) bool {
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {

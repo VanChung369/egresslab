@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Soak run on macOS with a Lima runtime, as windows-wsl.ps1 does on Windows: one approved hold served
-# with automatic recovery, polite load, one optional injected fault, a sample every minute, and a
-# teardown at the end. wsl-root.sh is the root side. Start it detached:
+# Soak run on macOS with a Lima runtime, as windows-wsl.ps1 does on Windows; wsl-root.sh is the root
+# side. Start it detached:
 #
 #   nohup scripts/soak/macos-lima.sh -c DIR -p PROFILE -o OUT [-i INSTANCE] [-h HOURS] [-f MINUTES] \
 #     [-a ATTEMPTS] [-P PORT | -e ENDPOINT] > /dev/null 2>&1 &
 #
-# The profile's WireGuard config must already be staged in the instance's vault. A file named "stop"
-# in OUT ends the run early, with the same teardown. No egress address, key or proxy password is
-# printed or kept after the run.
+# The profile's config must already be staged in the vault. A file named "stop" in OUT ends the run
+# early, with the same teardown. No egress address, key or proxy password is printed or kept.
 set -u
 umask 077
 
@@ -131,9 +129,8 @@ EOF
 
 fail() { exit_reason="error: $*"; event "$exit_reason"; exit 1; }
 
-# Before the teardown trap: a run refused the runtime's lock or its precheck touches nothing but its
-# own copy, since the teardown acts on whatever the profile has, which a refused precheck says is not
-# this run's.
+# Before the teardown trap: a refused run touches nothing but its own copy, since the teardown acts
+# on whatever the profile has.
 if ! lock_out=$(root lock "$run_id"); then
   event "refused: runner lock: $lock_out"
   case $root_dir in /tmp/tmp.*) limactl shell --workdir / "$instance" rm -rf "$root_dir" < /dev/null ;; esac

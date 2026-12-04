@@ -47,12 +47,14 @@
   // A round ceiling in the value's own binary unit, so that the ticks read as whole numbers.
   const top = $derived.by(() => {
     const max = Math.max(0, ...shown.flatMap((point) => point.values));
-    if (max <= 0) return 1;
+    if (max <= 0) return yTicks;
     let unit = 1;
     while (max / unit >= bytesStep) unit *= bytesStep;
     const scaled = max / unit;
     const magnitude = 10 ** Math.floor(Math.log10(scaled));
     const step = [1, 2, 2.5, 5, 10].find((candidate) => candidate * magnitude >= scaled) ?? 10;
+    // Below a kibibyte a tick cannot be a fraction of a byte.
+    if (unit === 1) return Math.ceil((step * magnitude) / yTicks) * yTicks;
     return step * magnitude * unit;
   });
 
@@ -129,13 +131,15 @@
     >
       {#each yAxis as tick (tick.value)}
         <line class="grid" x1={margin.left} x2={width - margin.right} y1={tick.y} y2={tick.y} />
-        <text
-          class="tick"
-          x={margin.left - 8}
-          y={tick.y}
-          text-anchor="end"
-          dominant-baseline="middle">{formatValue(tick.value)}</text
-        >
+        {#if shown.length > 0}
+          <text
+            class="tick"
+            x={margin.left - 8}
+            y={tick.y}
+            text-anchor="end"
+            dominant-baseline="middle">{formatValue(tick.value)}</text
+          >
+        {/if}
       {/each}
       {#each xAxis as tick (tick.at)}
         <text class="tick" x={tick.x} y={height - 6} text-anchor="middle"

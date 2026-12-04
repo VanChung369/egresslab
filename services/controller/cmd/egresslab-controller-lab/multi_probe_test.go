@@ -246,7 +246,6 @@ func TestControllerMultiProbeLifecycle(t *testing.T) {
 	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "delete-lab", p, labNS)
 }
 
-// A capability that is already dead on the controller's clock is never sent.
 func TestMultiProbeExpiredBeforeSubmission(t *testing.T) {
 	h := newHarness(t)
 	a := h.runtimes["Ubuntu-A"]
@@ -362,8 +361,8 @@ func TestControllerGenerationRediscovery(t *testing.T) {
 	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "delete-lab", p, labNS)
 }
 
-// ReserveEgressCandidate simulates consuming the last verified attempt once, to test the CLI
-// orchestration; the real signature checks and monotonic deadline are the helper's (Step 31A tests).
+// ReserveEgressCandidate consumes the last verified attempt once; the real signature checks and
+// monotonic deadline are the helper's.
 func (f *fakeRuntime) ReserveEgressCandidate(
 	_ context.Context,
 	profileID, namespace string,
@@ -421,8 +420,8 @@ func (f *fakeRuntime) ReserveEgressCandidate(
 	return receipt, nil
 }
 
-// PrepareEgressLease simulates binding the last candidate once, for the CLI sequencing tests; the
-// real signature, freshness and kernel checks are the helper's (Step 31D.3a tests).
+// PrepareEgressLease binds the last candidate once; the real signature, freshness and kernel checks
+// are the helper's.
 func (f *fakeRuntime) PrepareEgressLease(
 	_ context.Context,
 	profileID, namespace string,
@@ -510,7 +509,7 @@ func (f *fakeRuntime) LeaseInfo(_ context.Context, profileID, namespace string) 
 	return lease, nil
 }
 
-// fakeRetirementRecord mirrors the helper's retirement record (Step 31D.3c) for the CLI tests.
+// fakeRetirementRecord mirrors the helper's retirement record.
 type fakeRetirementRecord struct {
 	candidate control.LabCandidateInfo
 	binding   control.LabIntent
@@ -529,8 +528,8 @@ func (f *fakeRuntime) retireTunnel(profileID string) {
 	f.lastCandidate, f.lastMultiProbe, f.prepared = nil, nil, nil
 }
 
-// RevokeEgressLease simulates the helper's revocation for the CLI tests; the real signatures,
-// generation drift and kernel cleanup are the network agent's (Step 31D.3c tests).
+// RevokeEgressLease simulates the helper's revocation; the real signatures, generation drift and
+// kernel cleanup are the network agent's.
 func (f *fakeRuntime) RevokeEgressLease(
 	_ context.Context,
 	profileID, namespace string,

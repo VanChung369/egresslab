@@ -89,7 +89,6 @@ func NewNetNSLabManager() (*NetNSLabManager, error) {
 	return m, nil
 }
 
-// Generate a 64-bit random identifier.
 func generateLabName() (string, error) {
 	var data [8]byte
 	if _, err := rand.Read(data[:]); err != nil {

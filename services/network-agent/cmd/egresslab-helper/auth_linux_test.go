@@ -15,8 +15,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// keyDir returns root/keys, both owned by the current user and not writable by others. The
-// directory checks stop at root (see loadOwned).
+// keyDir returns root/keys; loadOwned stops the directory checks at root.
 func keyDir(t *testing.T) string {
 	t.Helper()
 
@@ -36,7 +35,6 @@ func keyDir(t *testing.T) string {
 	return dir
 }
 
-// loadOwned loads a key from keyDir, checking directories up to the temporary root.
 func loadOwned(path string, owner uint32) (*helperauth.Verifier, error) {
 	return loadAuthVerifierOwnedBy(path, owner, filepath.Dir(filepath.Dir(path)))
 }

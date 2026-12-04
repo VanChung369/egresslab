@@ -74,7 +74,6 @@ func TestGenerationProbeIPC(t *testing.T) {
 	}
 }
 
-// The production helper of this step (V1) refuses V2 and the target read over the socket.
 func TestGenerationProbeDisabledOverIPC(t *testing.T) {
 	ctx := context.Background()
 	f, backend := newMultiProbeFixture(t)

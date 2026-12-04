@@ -40,10 +40,8 @@ func goldenClaims(intent LabIntent) LabClaims {
 	}
 }
 
-// Same vectors as the network agent's TestSigningMessageGolden, TestCreateLabSigningMessageGolden,
-// TestPermitProbeSigningMessageGolden, TestPermitMultiProbeSigningMessageGolden and
-// TestPermitMultiProbeV2SigningMessageGolden, so the controller's JSON matches the helper's byte
-// for byte.
+// Same vectors as the network agent's *SigningMessageGolden tests, so the controller's JSON matches
+// the helper's byte for byte.
 func TestLabSignerGolden(t *testing.T) {
 	tests := map[string]struct {
 		intent LabIntent

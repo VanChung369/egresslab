@@ -12,7 +12,6 @@ import (
 	"strings"
 )
 
-// Lab resource states reported by LabRecovery.Scan.
 const (
 	LabStateActive      = "active"          // owner process still running; never touched
 	LabStateOrphan      = "orphan"          // marker owner is gone; deleted by -delete only if its links are safe
@@ -37,12 +36,9 @@ type recoveryEnv struct {
 	inspectLinks   func(ctx context.Context, namespace string) ([]byte, error)
 }
 
-// LabRecovery finds lab resources left behind after a crash or restart. Scan never changes
-// anything; Clean removes only orphans whose owner process is provably gone and whose kernel
-// link inventory is safe, plus stale markers. Root underlay tables are never removed.
-//
-// Its checks can still race with root processes outside EgressLab; they do not replace an
-// inter-process lock or ownership managed by a privileged helper.
+// LabRecovery's Scan never changes anything; Clean removes only orphans whose owner process is provably
+// gone and whose link inventory is safe, plus stale markers. Root underlay tables are never removed.
+// Its checks can still race with root processes outside EgressLab.
 type LabRecovery struct {
 	manager *NetNSLabManager
 	env     recoveryEnv
@@ -137,7 +133,6 @@ func underlayTablePattern(name string) bool {
 	return ok && labNamePattern.MatchString("egresslab-lab-"+id)
 }
 
-// Scan classifies every lab namespace, marker and underlay table without changing anything.
 func (r *LabRecovery) Scan(ctx context.Context) ([]LabRecoveryItem, error) {
 	// The inventory never overlaps a managed cleanup removing a link or an underlay table.
 	r.manager.mu.Lock()
@@ -235,11 +230,8 @@ func (r *LabRecovery) classifyLocked(name string) LabRecoveryItem {
 	return item
 }
 
-// Clean removes proven orphan namespaces with safe link inventories (refused if processes still
-// run inside), then stale ownership markers.
-//
-// Active, unmarked, unreadable and unsafe resources are preserved. Root underlay tables are
-// never removed automatically.
+// Clean refuses an orphan with processes still running inside. Active, unmarked, unreadable and unsafe
+// resources are preserved, and root underlay tables are never removed automatically.
 func (r *LabRecovery) Clean(ctx context.Context) ([]LabRecoveryItem, error) {
 	items, err := r.Scan(ctx)
 	if err != nil {
@@ -275,10 +267,8 @@ func (r *LabRecovery) Clean(ctx context.Context) ([]LabRecoveryItem, error) {
 		removed = append(removed, item)
 	}
 
-	// Root-namespace underlay tables are intentionally preserved. A missing named namespace does
-	// not prove the encrypted WireGuard socket is gone: a namespace without its /run/netns name
-	// lives on while any process or file descriptor still holds it. Removing those tables needs
-	// a separate, explicitly verified offline procedure.
+	// Underlay tables are kept: a namespace without its /run/netns name lives on while any process or file
+	// descriptor holds it, so its encrypted WireGuard socket may not be gone.
 	return removed, errors.Join(errs...)
 }
 

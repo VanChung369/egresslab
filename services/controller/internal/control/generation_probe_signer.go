@@ -20,8 +20,7 @@ var (
 
 func ValidLabTunnelGeneration(id string) bool { return labTunnelGenerationPattern.MatchString(id) }
 
-// LabMultiProbeTarget is the helper's report of one configured tunnel generation and the V2 policy
-// of the helper generation that tracks it. It authorizes nothing.
+// LabMultiProbeTarget authorizes nothing.
 type LabMultiProbeTarget struct {
 	ProfileID        string `json:"profile_id"`
 	Namespace        string `json:"namespace"`
@@ -62,8 +61,8 @@ func NewLabGenerationProbeIntent(profileID, namespace, identPin, generation stri
 	}, nil
 }
 
-// MintPermitMultiProbeV2 signs one attempt for exactly the tunnel generation the target names. The
-// generation is never taken from the binding, which outlives the tunnel.
+// MintPermitMultiProbeV2 takes the generation from the target, never from the binding, which
+// outlives the tunnel.
 func MintPermitMultiProbeV2(
 	signer LabSigner,
 	profile RoutingProfile,

@@ -2,9 +2,8 @@
 """Two endpoints of two profiles in one runtime, tested at the same time.
 
 Every request must leave through its own endpoint's SOCKS5 listener and come out at its own profile's
-reserved address. Standard library only, so it runs on macOS, Linux and Windows. It starts and stops
-nothing and changes no reservation: both holds and both serve-endpoint processes must already exist.
-Neither the public addresses nor the credentials are written to the CSV or printed.
+reserved address. Standard library only, so it runs on macOS, Linux and Windows. Both holds and both
+serve-endpoint processes must already exist; the addresses and credentials are never written or printed.
 """
 
 import argparse

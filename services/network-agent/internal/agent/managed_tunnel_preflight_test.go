@@ -96,8 +96,6 @@ func TestManagedPreflightBesideHealthyTunnels(t *testing.T) {
 	f.requireHealthy(t, registryNSB)
 }
 
-// The public connect runs the managed preflight under the same lock: beside an unverified tunnel, B's
-// connect changes nothing in the kernel; beside a healthy one, it connects.
 func TestManagedConnectStageChecksInventory(t *testing.T) {
 	for _, healthy := range []bool{false, true} {
 		name := map[bool]string{false: "faulted tunnel beside", true: "healthy tunnel beside"}[healthy]

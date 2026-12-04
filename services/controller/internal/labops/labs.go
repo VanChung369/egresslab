@@ -144,9 +144,8 @@ func (s *Session) Disconnect(profileID, namespace string) (control.LabInfo, erro
 	return s.existingLab(profileID, namespace, "disconnect")
 }
 
-// existingLab verifies, disconnects or deletes; none of them needs the signing key. Without a
-// current record (an uncertain create, or a record from an earlier helper process) the helper's
-// own registry decides, so cleanup never depends on controller state.
+// existingLab needs no signing key. Without a current record the helper's own registry decides, so
+// cleanup never depends on controller state.
 func (s *Session) existingLab(profileID, namespace, operation string) (control.LabInfo, error) {
 	remove := operation == "delete-lab"
 

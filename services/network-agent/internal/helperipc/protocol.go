@@ -1,11 +1,6 @@
-// Package helperipc is the local protocol between the unprivileged network agent and the
-// privileged network helper.
-//
-// Each connection carries one request and one response. A frame is a 4-byte big-endian length
-// followed by at most MaxFrameBytes of JSON. Besides read-only operations and the AuthorizeCheck
-// dry-run, a helper started with the lab lifecycle enabled creates (with a signed capability),
-// verifies and deletes sealed lab namespaces. Tunnel, probe and multi-source probe operations are
-// refused unless the helper was started with them enabled (docs/PRIVILEGED-HELPER.md).
+// Package helperipc is the local protocol between the unprivileged network agent and the privileged
+// network helper: one request and one response per connection, each a 4-byte big-endian length
+// followed by at most MaxFrameBytes of JSON.
 package helperipc
 
 import (
@@ -74,8 +69,7 @@ type Response struct {
 
 var ErrInvalidFrame = errors.New("invalid helper IPC frame")
 
-// ReadFrame reads one length-prefixed JSON document into dest.
-// Empty or oversized frames, unknown fields and trailing content are rejected.
+// ReadFrame rejects empty or oversized frames, unknown fields and trailing content.
 func ReadFrame(r io.Reader, dest any) error {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -107,7 +101,6 @@ func ReadFrame(r io.Reader, dest any) error {
 	return nil
 }
 
-// WriteFrame writes value as one length-prefixed JSON document.
 func WriteFrame(w io.Writer, value any) error {
 	payload, err := json.Marshal(value)
 	if err != nil {
@@ -126,8 +119,7 @@ func WriteFrame(w io.Writer, value any) error {
 	return err
 }
 
-// Call sends one read-only operation (Ping, RecoverScan, HelperInfo or ListLabs) to the helper.
-// It never retries.
+// Call sends only read-only operations, and never retries.
 func Call(ctx context.Context, socketPath string, op string) (Response, error) {
 	if op != OpPing && op != OpRecoverScan && op != OpHelperInfo && op != OpListLabs && op != OpMultiProbePolicy {
 		return Response{}, errors.New("operation is not available to the helper client")

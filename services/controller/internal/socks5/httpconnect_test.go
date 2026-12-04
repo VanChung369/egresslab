@@ -43,7 +43,6 @@ func readHead(t *testing.T, c net.Conn) string {
 	return string(head)
 }
 
-// The bytes a client sends right behind its request reach the destination first.
 func TestHTTPConnectRelaysEarlyData(t *testing.T) {
 	h := &harness{echo: echoServer(t), httpConnect: true}
 	c := serve(t, h)
@@ -217,7 +216,6 @@ func TestHTTPConnectRefusals(t *testing.T) {
 	}
 }
 
-// HTTP/1.0, LF line ends and an empty content length are accepted.
 func TestHTTPConnectAcceptsHTTP10(t *testing.T) {
 	h := &harness{echo: echoServer(t), httpConnect: true}
 	c := serve(t, h)

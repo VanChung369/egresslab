@@ -7,12 +7,10 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// OpLeaseInfo reads whether a lab's tunnel holds a prepared lease, and for which reservation.
 const OpLeaseInfo = "LeaseInfo"
 
-// LeaseInfo is one snapshot of the helper's state, without nonces or absolute times: the guest's
-// clock is not the controller's. Healthy is the monitor's health, fresh by the helper's clock when
-// read. It authorizes nothing.
+// LeaseInfo carries no nonces or absolute times: the guest's clock is not the controller's. Healthy
+// is the monitor's health by the helper's clock when read.
 type LeaseInfo struct {
 	ProfileID     string `json:"profile_id"`
 	Namespace     string `json:"namespace"`
@@ -34,7 +32,6 @@ func (p *LeaseInfo) valid() bool {
 	return helperauth.ValidAuthorityID(p.AuthorityID) && helperauth.ValidReservationID(p.ReservationID)
 }
 
-// validLeaseInfoIntent: a read-only request names the lab, and nothing else.
 func validLeaseInfoIntent(intent *helperauth.Intent) bool {
 	return intent != nil &&
 		helperauth.ValidProfileID(intent.ProfileID) &&
@@ -54,9 +51,8 @@ func validLeaseInfoResponse(req Request, resp Response) bool {
 		resp.Lease.Namespace == req.Intent.Namespace
 }
 
-// readLeaseInfo reads the lab and its tunnel's prepared lease, without verifying the kernel or
-// changing anything: a mismatch is reported, never acted on. Like a new stream, it waits for the
-// profile's guard until ctx ends: a running plane lets it go between traffic windows.
+// readLeaseInfo reports a mismatch, never acts on it. Like a new stream, it waits for the profile's
+// guard until ctx ends: a running plane lets it go between traffic windows.
 func (l *LabLifecycle) readLeaseInfo(ctx context.Context, intent *helperauth.Intent) (LeaseInfo, error) {
 	if !validLeaseInfoIntent(intent) {
 		return LeaseInfo{}, errLabInvalid
@@ -136,7 +132,6 @@ func (l *LabLifecycle) readLeaseInfo(ctx context.Context, intent *helperauth.Int
 	return result, nil
 }
 
-// ReadLeaseInfo reads a lab's prepared lease. It sends no capability.
 func ReadLeaseInfo(ctx context.Context, socketPath, profileID, namespace string) (Response, error) {
 	intent := helperauth.Intent{Operation: OpLeaseInfo, ProfileID: profileID, Namespace: namespace}
 

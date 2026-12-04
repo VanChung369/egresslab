@@ -83,10 +83,9 @@ func (r *candidateRetirementRecord) bind(authorityID, reservationID string) {
 	r.reservationID = reservationID
 }
 
-// currentGenerationLocked reads the backend's generation of lab's tunnel and remembers one that
-// contradicts its candidate-bearing generation, so that a later unreadable (faulted) tunnel cannot
-// turn the contradiction into retirement proof. The caller must hold l.mu exclusively, or shared with
-// lab's profile guard.
+// currentGenerationLocked remembers a generation that contradicts the candidate-bearing one, so a
+// later unreadable (faulted) tunnel cannot turn the contradiction into retirement proof. The caller
+// must hold l.mu exclusively, or shared with lab's profile guard.
 func (l *LabLifecycle) currentGenerationLocked(lab LabInfo) (string, error) {
 	if l.generationProbes == nil {
 		return "", errLabUnavailable
@@ -141,8 +140,7 @@ func (r *RevokedLeaseInfo) valid() bool {
 	return identity.valid() && r.validRecoveryBoundary()
 }
 
-// matchesCapability binds the receipt to the request structurally; the helper verified the
-// signature.
+// Structural only: the helper verified the signature.
 func (r *RevokedLeaseInfo) matchesCapability(intent *helperauth.Intent, capability *helperauth.SignedCapability) bool {
 	if !r.valid() || intent == nil || capability == nil {
 		return false
@@ -157,10 +155,9 @@ func (r *RevokedLeaseInfo) matchesCapability(intent *helperauth.Intent, capabili
 		claims.Nonce == r.RevocationNonce
 }
 
-// revokeEgressLease retires the managed tunnel generation of one candidate, prepared or not,
-// expired or not, under the lifecycle lock. It never needs fresh evidence. An already retired
-// generation is confirmed without touching the tunnel slot, which may hold a newer generation. A
-// failed cleanup yields no proof; a lost receipt can be confirmed again with a new signed request.
+// revokeEgressLease never needs fresh evidence. An already retired generation is confirmed without
+// touching the tunnel slot, which may hold a newer generation. A failed cleanup yields no proof; a
+// lost receipt can be confirmed again with a new signed request.
 func (l *LabLifecycle) revokeEgressLease(
 	ctx context.Context,
 	req Request,
@@ -372,8 +369,7 @@ func validRevokedLeaseResponse(req Request, resp Response) bool {
 		resp.RevokedLease.matchesCapability(req.Intent, req.Capability)
 }
 
-// RevokeEgressLease submits one signed revocation, or reboot-bound recovery, for the lab and durable
-// reservation it names. It releases no durable reservation.
+// RevokeEgressLease releases no durable reservation.
 func RevokeEgressLease(
 	ctx context.Context,
 	socketPath, profileID, namespace string,

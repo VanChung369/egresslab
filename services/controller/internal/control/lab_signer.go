@@ -139,8 +139,8 @@ func signLabClaims(signer LabSigner, claims LabClaims) (LabCapability, error) {
 	return LabCapability{Claims: claims, Signature: base64.RawURLEncoding.EncodeToString(signature)}, nil
 }
 
-// MintCreateLab signs a CreateLab capability. It signs nothing unless the profile keeps its
-// policies and the helper reports this signer's public key.
+// MintCreateLab signs nothing unless the profile keeps its policies and the helper reports this
+// signer's public key.
 func MintCreateLab(signer LabSigner, profile RoutingProfile, info LabHelperInfo, now time.Time) (LabCapability, error) {
 	if !ValidProfileID(profile.ID) ||
 		!profile.UniqueIPRequired ||
@@ -153,8 +153,6 @@ func MintCreateLab(signer LabSigner, profile RoutingProfile, info LabHelperInfo,
 	return mintLabCapability(signer, LabIntent{Operation: "CreateLab", ProfileID: profile.ID}, info, now)
 }
 
-// mintLabCapability holds the checks every capability shares: helper identity, key fingerprint,
-// clock, a fresh nonce and the 30 s lifetime.
 func mintLabCapability(signer LabSigner, intent LabIntent, info LabHelperInfo, now time.Time) (LabCapability, error) {
 	if !info.AuthorizationConfigured || !info.Valid() {
 		return LabCapability{}, errors.New("helper authorization is unavailable")

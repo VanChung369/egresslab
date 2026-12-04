@@ -127,8 +127,7 @@ func waitForEnd(t *testing.T, running *runningEndpoint) error {
 	}
 }
 
-// reportOtherAddress makes rt's tunnels come back at another address, on top of the fixture's
-// clock stamps.
+// reportOtherAddress makes rt's tunnels come back at another address.
 func reportOtherAddress(rt *fakeRuntime) {
 	stamp := rt.multiProbeEdit
 	ip := netip.MustParseAddr("8.8.8.8")
@@ -155,7 +154,6 @@ func connectReplaced(t *testing.T, running *runningEndpoint) byte {
 	}
 }
 
-// A fault is replaced by a new hold at the same address, and the endpoint mints for the new hold.
 func TestServeEndpointRecoversAFault(t *testing.T) {
 	e, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, sameIP: true, attempts: 3}, nil)
 
@@ -198,8 +196,7 @@ func TestServeEndpointRecoversAFault(t *testing.T) {
 	}
 }
 
-// While the route is replaced, every CONNECT is refused, from the fault on, while the old hold is
-// still in the journal and after it is released; afterwards they are minted again.
+// CONNECTs are refused from the fault on, before and after the old hold is released.
 func TestServeEndpointRefusesDuringRecovery(t *testing.T) {
 	for _, step := range []string{control.LabRevokeEgressLeaseOp, "StageInfo"} {
 		t.Run(step, func(t *testing.T) {
@@ -250,8 +247,7 @@ func TestServeEndpointRefusesDuringRecovery(t *testing.T) {
 	}
 }
 
-// Under the same-address policy, a tunnel that comes back elsewhere makes no hold; after its attempts
-// the endpoint stops and leaves no lab.
+// After its attempts the endpoint stops and leaves no lab.
 func TestServeEndpointRecoveryKeepsTheAddress(t *testing.T) {
 	var candidates int
 
@@ -270,7 +266,6 @@ func TestServeEndpointRecoveryKeepsTheAddress(t *testing.T) {
 	}
 }
 
-// With any address approved, the new address is reserved.
 func TestServeEndpointRecoveryAnyAddress(t *testing.T) {
 	e, running := newRecoveringEndpoint(t, recoveryPolicy{enabled: true, attempts: 1}, func(rt *fakeRuntime) {
 		reportOtherAddress(rt)
@@ -292,8 +287,7 @@ func TestServeEndpointRecoveryAnyAddress(t *testing.T) {
 	}
 }
 
-// A release that does not confirm the old generation's retirement stops the endpoint: nothing is
-// rebuilt and the hold stays.
+// An unconfirmed retirement counts as failed: nothing is rebuilt and the hold stays.
 func TestServeEndpointRecoveryStopsOnFailedRelease(t *testing.T) {
 	var created int
 
@@ -312,8 +306,7 @@ func TestServeEndpointRecoveryStopsOnFailedRelease(t *testing.T) {
 	}
 }
 
-// Anything but a fault of the served lab stops the endpoint without touching the hold: a lab that is
-// gone, another helper epoch, or a lab another way than faulted.
+// The hold is left untouched.
 func TestServeEndpointStopsWithoutAFault(t *testing.T) {
 	for _, tt := range []struct {
 		mode   string
@@ -461,8 +454,7 @@ func TestServeEndpointRecoveryRetriesAnUnavailableUnderlay(t *testing.T) {
 	}
 }
 
-// An uncertain outcome during an attempt stops the endpoint at once, whatever attempts are left, and
-// leaves the lab for an operator.
+// It stops at once, whatever attempts are left, and leaves the lab for an operator.
 func TestServeEndpointRecoveryStopsWhenUncertain(t *testing.T) {
 	var created int
 
@@ -600,8 +592,7 @@ func TestServeEndpointRecoveryRereadsTheEndpoint(t *testing.T) {
 	}
 }
 
-// A helper restarted right after the attempt's preflight is refused by the next signed step: no lab
-// is made on the new epoch, so no hold can be left there either.
+// No lab is made on the new epoch, so no hold can be left there either.
 func TestServeEndpointRecoveryRefusesAHelperRestartedAfterThePreflight(t *testing.T) {
 	shortRecoveryTimings(t)
 
@@ -650,8 +641,7 @@ func TestServeEndpointRecoveryRefusesAHelperRestartedAfterThePreflight(t *testin
 	}
 }
 
-// One supervisor per profile: a second -recover process for it is refused before it serves; one
-// without -recover still serves.
+// A second -recover process is refused before it serves; one without -recover still serves.
 func TestServeEndpointOneSupervisorPerProfile(t *testing.T) {
 	e := newEndpointHarness(t)
 
@@ -681,8 +671,7 @@ func TestServeEndpointOneSupervisorPerProfile(t *testing.T) {
 	}
 }
 
-// A lab a failed attempt left is not deleted once a hold for the profile exists: that lab may carry
-// another process's reservation.
+// A failed attempt's lab may carry another process's reservation once a hold for the profile exists.
 func TestRecoveryLeavesALabWithAHold(t *testing.T) {
 	e := newEndpointHarness(t)
 
@@ -745,7 +734,6 @@ func TestServeEndpointSurvivesBusySnapshots(t *testing.T) {
 	}
 }
 
-// A route that stays busy past recoveryReadBusyLimit stops the endpoint, releasing nothing.
 func TestServeEndpointStopsOnLongBusySnapshots(t *testing.T) {
 	shortRecoveryTimings(t)
 
@@ -876,8 +864,6 @@ func TestRecoveryLeftoverHoldBetweenRetries(t *testing.T) {
 	}
 }
 
-// The busy limit counts one uninterrupted stretch: busy readings separated by a successful one never
-// add up to it.
 func TestServeEndpointBusyLimitRestartsAfterARead(t *testing.T) {
 	shortRecoveryTimings(t)
 
@@ -954,8 +940,7 @@ func TestServeEndpointRecoveryNeverRetriesAPreparation(t *testing.T) {
 	}
 }
 
-// A recovery that stops on contention, spaced as in production, ends the endpoint with that error,
-// not with a clean exit.
+// Spaced as in production; the endpoint must not exit cleanly.
 func TestServeEndpointReportsAContentionStop(t *testing.T) {
 	shortContentionTimings(t)
 	recoveryBusyWait, recoveryBusyGap = 600*time.Millisecond, 250*time.Millisecond
@@ -970,8 +955,7 @@ func TestServeEndpointReportsAContentionStop(t *testing.T) {
 	}
 }
 
-// A recovery step that runs out of its operation's time ends the endpoint with that error: a context
-// error is an interruption only when the endpoint itself was stopped.
+// A context error is an interruption only when the endpoint itself was stopped.
 func TestServeEndpointReportsAnOperationTimeout(t *testing.T) {
 	shortContentionTimings(t)
 	recoveryBusyWait = time.Minute
@@ -989,7 +973,7 @@ func TestServeEndpointReportsAnOperationTimeout(t *testing.T) {
 	}
 }
 
-// After the last attempt the endpoint stops at once, not after a backoff that no attempt follows.
+// It stops at once, not after a backoff that no attempt follows.
 func TestServeEndpointStopsAfterTheLastAttempt(t *testing.T) {
 	for _, window := range []time.Duration{0, time.Hour} {
 		t.Run(fmt.Sprint("window ", window), func(t *testing.T) {
@@ -1013,8 +997,7 @@ func TestServeEndpointStopsAfterTheLastAttempt(t *testing.T) {
 	}
 }
 
-// With a window, an attempt that ages out during the backoff makes room for the next one: the endpoint
-// waits for it instead of stopping.
+// With a window, an attempt that ages out during the backoff makes room for the next one.
 func TestServeEndpointRecoveryWaitsForAnAttemptToAgeOut(t *testing.T) {
 	e, running := newRecoveringEndpoint(t,
 		recoveryPolicy{enabled: true, sameIP: true, attempts: 1, window: 300 * time.Millisecond},

@@ -49,21 +49,16 @@ type ServerOptions struct {
 	ProxyDialTrace bool
 }
 
-// Serve answers local, single-request connections until ctx is cancelled, without
-// authorization: AuthorizeCheck answers "authorization unavailable".
-//
-// The caller owns socket creation and permissions. A peer whose SO_PEERCRED UID is not
-// allowedUID is closed before anything is read from it. Serve dispatches no network change.
+// Serve answers without authorization. The caller owns socket creation and permissions; a peer whose
+// SO_PEERCRED UID is not allowedUID is closed before anything is read from it.
 func Serve(ctx context.Context, listener *net.UnixListener, allowedUID uint32, scan RecoveryScanner) error {
 	return ServeWith(ctx, listener, allowedUID, ServerOptions{Scan: scan})
 }
 
-// ServeAuthorized is Serve plus the AuthorizeCheck dry-run when v is not nil.
 func ServeAuthorized(ctx context.Context, listener *net.UnixListener, allowedUID uint32, scan RecoveryScanner, v *helperauth.Verifier) error {
 	return ServeWith(ctx, listener, allowedUID, ServerOptions{Scan: scan, Verifier: v})
 }
 
-// ServeLifecycle adds CreateLab, VerifyLab, DeleteLab and ListLabs when labs is not nil.
 func ServeLifecycle(
 	ctx context.Context,
 	listener *net.UnixListener,
@@ -196,8 +191,7 @@ func handle(ctx context.Context, conn *net.UnixConn, allowedUID uint32, opts Ser
 
 	defer closeThen(releasePending)()
 
-	// Authenticate the peer before reading or parsing anything from the socket.
-	// Unauthorized peers get no response.
+	// The peer is authenticated before anything is read; an unauthorized one gets no response.
 	uid, err := peerUID(conn)
 	if err != nil || uid != allowedUID {
 		return

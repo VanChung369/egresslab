@@ -41,7 +41,6 @@ func profileProxyRequest(t *testing.T, f *tunnelFixture, binding helperauth.Inte
 	return &proxyRequest{ctx: context.Background(), req: req, result: make(chan proxyAdmission, 1)}
 }
 
-// A request for any other binding is refused before the published plane's queue, and leaves it alone.
 func TestProfileProxyPlaneRejectsForeignBinding(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 
@@ -169,7 +168,6 @@ func TestProfileProxySnapshotLookup(t *testing.T) {
 	}
 }
 
-// With the lock free, a malformed snapshot goes to the locked path, which contains it.
 func TestProfileProxyMalformedSnapshotContains(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 
@@ -272,7 +270,6 @@ func TestProfileProxyAuthorizationRejectsStalePlane(t *testing.T) {
 	}
 }
 
-// A request for an attempt with no lease left still has a diverged copy contained, not just refused.
 func TestProfileProxyDivergenceWithoutLeaseContains(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 
@@ -452,8 +449,7 @@ func TestProfileProxyJoinGuard(t *testing.T) {
 	}
 }
 
-// Plane creation is shared: with another profile's reader in, a divergent registry is only contained,
-// and the finalization waits for that reader.
+// Plane creation is shared, so the finalization waits for the other profile's reader.
 func TestProfileProxyDivergenceBesideReader(t *testing.T) {
 	f, _, _, lease := newTrafficWindowFixture(t)
 

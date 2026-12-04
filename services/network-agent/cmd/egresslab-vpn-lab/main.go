@@ -22,8 +22,7 @@ const (
 	probeRetryDelay = 2 * time.Second
 	watchInterval   = 2 * time.Second
 
-	// Upper bound of one egress probe: the HTTP client gives up after 10s, the probe
-	// subprocess is killed after 15s.
+	// One egress probe: the HTTP client gives up after 10s, the subprocess is killed after 15s.
 	leakProbeWait = 15 * time.Second
 )
 
@@ -162,9 +161,8 @@ func run(file, probeURL string) (resultErr error) {
 		}
 	}
 
-	// ProbeVerified reads back the namespace firewall, the underlay table and wg0's fwmark before
-	// and after each request. A network error is retried; an isolation failure is not, and its
-	// IP is never used for a candidate.
+	// ProbeVerified reads back the firewall, the underlay table and wg0's fwmark around each request.
+	// A network error is retried; an isolation failure is not, and its IP is never a candidate.
 	var observed netip.Addr
 	if err := session.Step("probe through tunnel (isolation verified before and after)", func(ctx context.Context) error {
 		var err error
@@ -308,10 +306,8 @@ func run(file, probeURL string) (resultErr error) {
 	return nil
 }
 
-// quarantineAfter removes the tunnel right away after an isolation failure and returns cause,
-// joined with any quarantine error (in which case isolation must not be assumed restored).
-// isolationFailure keeps an interruption that came at the same moment out of the chain: Close would
-// turn it into a clean exit, and an isolation failure must always fail the run.
+// isolationFailure keeps a simultaneous interruption out of the chain: Close would turn it into a
+// clean exit, and an isolation failure must always fail the run.
 func isolationFailure(err error) error {
 	if errors.Is(err, labcli.ErrInterrupted) {
 		return fmt.Errorf("isolation verification failed (while interrupted): %w", agent.ErrVPNIsolationNotVerified)
@@ -320,6 +316,7 @@ func isolationFailure(err error) error {
 	return fmt.Errorf("isolation verification failed: %w", err)
 }
 
+// A joined quarantine error means isolation must not be assumed restored.
 func quarantineAfter(lab *agent.VPNEgressLab, ns string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
@@ -331,9 +328,8 @@ func quarantineAfter(lab *agent.VPNEgressLab, ns string, cause error) error {
 	return fmt.Errorf("VPN tunnel quarantined: %w", cause)
 }
 
-// waitForEnterWatched waits for Enter (true) or Ctrl+C (false) while the isolation watchdog
-// runs. A watchdog failure (it has already quarantined the tunnel) is returned as an error,
-// including one that races with Enter, so it is never silently dropped.
+// waitForEnterWatched returns Enter (true) or Ctrl+C (false). A watchdog failure, which has already
+// quarantined the tunnel, is returned even when it races with Enter.
 func waitForEnterWatched(session *labcli.Session, lab *agent.VPNEgressLab, ns string) (bool, error) {
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
@@ -365,9 +361,8 @@ func waitForEnterWatched(session *labcli.Session, lab *agent.VPNEgressLab, ns st
 	}
 }
 
-// probeWithRetry runs probe up to probeAttempts times. It checks for Ctrl+C before every attempt
-// and during the back-off, so an interrupt waits for at most the probe in flight. Isolation
-// failures (ErrVPNIsolationNotVerified) are returned at once: retrying cannot make them safe.
+// probeWithRetry checks for Ctrl+C before every attempt and during the back-off. Isolation failures
+// are returned at once: retrying cannot make them safe.
 func probeWithRetry(
 	session *labcli.Session,
 	label string,

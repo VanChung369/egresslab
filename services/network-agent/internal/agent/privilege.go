@@ -10,9 +10,8 @@ import (
 	"strings"
 )
 
-// The HTTP-facing agent must never hold the privileges that ip/wg/nft changes need. Privileged
-// network changes stay in the sudo-run lab CLIs until a separate privileged helper with an
-// authorization protocol exists (see docs/PRIVILEGED-HELPER.md).
+// The HTTP-facing agent must never hold the privileges that ip/wg/nft changes need
+// (docs/PRIVILEGED-HELPER.md).
 var ErrPrivilegedAgent = errors.New("the network agent must run as an unprivileged user")
 
 // Linux capability bits that would let a compromised HTTP handler change networking.
@@ -22,8 +21,7 @@ var forbiddenAgentCapabilities = map[uint]string{
 	21: "CAP_SYS_ADMIN",
 }
 
-// RequireUnprivilegedAgent refuses to continue when the process is root or holds a networking
-// capability. It fails closed if the capability set cannot be read on Linux.
+// RequireUnprivilegedAgent fails closed if the capability set cannot be read on Linux.
 func RequireUnprivilegedAgent() error {
 	if runtime.GOOS != "linux" {
 		return nil

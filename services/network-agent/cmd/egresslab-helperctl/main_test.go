@@ -150,8 +150,7 @@ func TestMultiProbeCommandArguments(t *testing.T) {
 	}
 }
 
-// Every input is refused before the helper is contacted, including a well-formed capability for
-// another operation.
+// Refused before the helper is contacted, including a capability for another operation.
 func TestMultiProbeRequiresCapability(t *testing.T) {
 	args := []string{"probe-egress-multi", "profile_0123456789abcdef", "egresslab-lab-0123456789abcdef"}
 

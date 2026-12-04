@@ -122,7 +122,6 @@ func TestProfileSnapshotDetectsDivergence(t *testing.T) {
 	}
 }
 
-// The locked lookups accept only exactly the lab's registered attempt.
 func TestProfileRegistryRefusesWrongState(t *testing.T) {
 	l := &LabLifecycle{}
 	r := &l.tunnelStates

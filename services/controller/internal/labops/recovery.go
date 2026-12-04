@@ -10,7 +10,6 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
-// RecoveryTimings space an automatic recovery.
 type RecoveryTimings struct {
 	Poll          time.Duration // between reads of the served lab
 	Unreadable    int           // consecutive unreadable reads before the route is given up
@@ -246,7 +245,6 @@ func (s *Session) WatchRoute(ctx context.Context, t RecoveryTimings, plan Endpoi
 	}
 }
 
-// operation is a session for one recovery step, with its own bound.
 func (s *Session) operation(ctx context.Context, t RecoveryTimings) (*Session, context.CancelFunc) {
 	opCtx, cancel := context.WithTimeout(ctx, t.OpTimeout)
 	op := *s
@@ -255,8 +253,7 @@ func (s *Session) operation(ctx context.Context, t RecoveryTimings) (*Session, c
 	return &op, cancel
 }
 
-// Recovery replaces one profile's faulted route as its policy allows. Every endpoint of the profile
-// served on the faulted hold is rebuilt on the new one.
+// Recovery rebuilds every endpoint of the profile served on the faulted hold on the new one.
 type Recovery struct {
 	Session   *Session // on the runtime of the faulted hold
 	Timings   RecoveryTimings
@@ -303,9 +300,8 @@ func windowNote(window time.Duration) string {
 	return " in the last " + window.String()
 }
 
-// Run releases the faulted hold, then builds and reserves a new route as the policy allows. Any
-// release failure, uncertain state or exhausted budget stops it, leaving what it holds. Every step
-// acts only on the helper that prepared the faulted hold.
+// Run releases the faulted hold before it builds a new route. Any release failure, uncertain state or
+// exhausted budget stops it, leaving what it holds; every step acts only on the faulted hold's helper.
 func (r *Recovery) Run(ctx context.Context, faulted *EndpointLive) error {
 	s := *r.Session
 	s.ExpectHelper = faulted.Plan.Owner.HelperEpoch
@@ -382,7 +378,6 @@ func (r *Recovery) Run(ctx context.Context, faulted *EndpointLive) error {
 	}
 }
 
-// releaseFaulted releases the faulted hold, asking again for the outcomes in ReleaseAgain.
 func (s *Session) releaseFaulted(ctx context.Context, r *Recovery, reservationID string) (ReleaseResult, error) {
 	release := r.Release
 	if release == nil {
@@ -436,8 +431,7 @@ func (s *Session) DropLeftover(ctx context.Context, t RecoveryTimings, authority
 	return nil
 }
 
-// recoveryAttempt creates, connects and probes a new tunnel, applies the address policy before any
-// hold is made, reserves it, and has every served endpoint rebuilt on it. It returns the namespace it
+// recoveryAttempt applies the address policy before any hold is made. It returns the namespace it
 // leaves behind on failure.
 func (s *Session) recoveryAttempt(ctx context.Context, r *Recovery, faulted *EndpointLive) (string, error) {
 	profileID := faulted.Plan.ProfileID
@@ -548,7 +542,6 @@ func (s *Session) recoveryAttempt(ctx context.Context, r *Recovery, faulted *End
 	return "", nil
 }
 
-// requireRecoveringHelper: the runtime's helper must still be the one that prepared the faulted hold.
 func (s *Session) requireRecoveringHelper(ctx context.Context, plan EndpointPlan) error {
 	readCtx, cancel := context.WithTimeout(ctx, ProxySetupTimeout)
 	info, err := s.Provider.Transport().HelperInfo(readCtx)
@@ -574,7 +567,6 @@ func SameServedEndpoint(a, b EndpointRoute) bool {
 		a.RuntimeID == b.RuntimeID && a.Provider == b.Provider && a.Target == b.Target && a.PublicKeySHA256 == b.PublicKeySHA256
 }
 
-// RequireServedEndpoint: the stored endpoint and its runtime are still those it was served with.
 func RequireServedEndpoint(dataDir string, served EndpointRoute) error {
 	route, err := ReadEndpointRoute(dataDir, served.EndpointID)
 	if err != nil {
@@ -588,7 +580,6 @@ func RequireServedEndpoint(dataDir string, served EndpointRoute) error {
 	return nil
 }
 
-// RecoveredEndpoint re-verifies one served endpoint on the new hold and builds its route there.
 func (s *Session) RecoveredEndpoint(ctx context.Context, authority *control.ReservationAuthority, reserved ReserveResult,
 	faulted *EndpointLive) (*EndpointLive, error) {
 	endpointID := faulted.Plan.EndpointID

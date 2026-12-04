@@ -2,10 +2,9 @@ package helperipc
 
 import "sync"
 
-// connectionSlots admits the helper's IPC connections in two steps. A connection holds a pending slot
-// while its peer is checked and its request read; only then is its kind known, and it moves to a pool
-// of its own: proxy streams to the general pool, control requests (a release, a revocation, a
-// recovery) to a reserve the streams can never take, and to the general pool only once that is full.
+// A connection holds a pending slot while its peer is checked and its request read. Then proxy
+// streams move to the general pool, and control requests to a reserve the streams can never take
+// (and to the general pool only once that is full).
 type connectionSlots struct {
 	pending chan struct{}
 	general chan struct{}

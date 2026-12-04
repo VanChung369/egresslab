@@ -42,7 +42,6 @@ func unixPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	return conns[0], conns[1]
 }
 
-// fillSocket writes to conn until its peer's buffer is full, and returns how much it wrote.
 func fillSocket(t *testing.T, conn *net.UnixConn) int {
 	t.Helper()
 
@@ -62,10 +61,8 @@ func fillSocket(t *testing.T, conn *net.UnixConn) int {
 	}
 }
 
-// A request that was read but finds no slot gets an explicit LAB_BUSY and nothing done: a signed
-// stream with the general pool full, even with the reserve free, before its capability is consumed;
-// a control request with both pools full, before it runs. Its pending slot is held until it has
-// answered, here while the answer waits for a full socket.
+// A signed stream finds the general pool full even with the reserve free, a control request both
+// pools full. The pending slot is held until the answer, here stuck on a full socket.
 func TestServeAnswersBusyWhenFull(t *testing.T) {
 	for _, mode := range []string{"control", "stream"} {
 		t.Run(mode, func(t *testing.T) {
@@ -162,8 +159,6 @@ func TestServeAnswersBusyWhenFull(t *testing.T) {
 	}
 }
 
-// An admitted control request hands its pending slot over to the reserve, and keeps the reserved
-// slot while its answer waits for a full socket.
 func TestServeHandsPendingOverToTheReserve(t *testing.T) {
 	f, _, _, _ := newTrafficWindowFixture(t)
 

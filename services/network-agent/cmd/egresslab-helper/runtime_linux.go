@@ -25,8 +25,7 @@ const (
 )
 
 // runtimeIDFrom derives an application-specific ID from machine-id, as machine-id(5) asks, so the
-// raw machine-id is never disclosed. It is stable across helper restarts and distinct per Linux
-// installation; images cloned from one installation share it.
+// raw machine-id is never disclosed. Images cloned from one installation share it.
 func runtimeIDFrom(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -52,8 +51,7 @@ func runtimeIDFrom(path string) (string, error) {
 	return "runtime_" + hex.EncodeToString(mac.Sum(nil)[:16]), nil
 }
 
-// labBackend maps the agent's kernel errors onto the helper's sentinels, so refusals carry codes
-// without matching message text.
+// labBackend maps kernel errors onto the helper's sentinels, so refusals carry codes without matching text.
 type labBackend struct{ *agent.SealedLabBackend }
 
 func (b labBackend) Preflight(ctx context.Context) error {
@@ -72,8 +70,7 @@ func (b labBackend) Delete(ctx context.Context, name string) error {
 	return classifyLabError(b.SealedLabBackend.Delete(ctx, name))
 }
 
-// managedLabBackend is labBackend whose creation gate is the managed one: a new lab only beside
-// tunnels that verify, with nothing unverified left.
+// managedLabBackend allows a new lab only beside tunnels that verify, with nothing unverified left.
 type managedLabBackend struct {
 	labBackend
 	managed *agent.ManagedTunnelBackend
@@ -104,10 +101,8 @@ func classifyLabError(err error) error {
 	return fmt.Errorf("%w: %w", sentinel, err)
 }
 
-// tunnelBackend reports a stage the vault refused as helperipc.ErrStageNotFound, and an endpoint
-// or route the backend found unavailable as helperipc.ErrUnderlayUnavailable. Both come before
-// anything runs, so the lifecycle can leave the lab sealed. Other errors are not classified: after
-// such a failed connect the lab is faulted whatever the cause.
+// tunnelBackend classifies only refusals that come before anything runs (stage not found, underlay
+// unavailable), so the lifecycle can leave the lab sealed; after any other failed connect the lab is faulted.
 type tunnelBackend struct{ *agent.ManagedTunnelBackend }
 
 // MultiProbePolicyPin is promoted from the embedded backend.
@@ -136,8 +131,7 @@ func (b tunnelBackend) ProbeConfigured(ctx context.Context, namespace string) (h
 	}, nil
 }
 
-// ProbeConfiguredMulti adapts the backend's multi-source observation the same way, without the
-// tunnel generation (V1 evidence carries none).
+// V1 evidence carries no tunnel generation.
 func (b tunnelBackend) ProbeConfiguredMulti(
 	ctx context.Context,
 	namespace string,
@@ -164,7 +158,6 @@ func (b tunnelBackend) ProbeConfiguredMultiForGeneration(
 	return adaptMultiProbeObservation(result, true)
 }
 
-// ProbeConfiguredMultiForGenerationWithOverlay passes the monitor's overlay through unchanged.
 func (b tunnelBackend) ProbeConfiguredMultiForGenerationWithOverlay(
 	ctx context.Context,
 	namespace, generation string,

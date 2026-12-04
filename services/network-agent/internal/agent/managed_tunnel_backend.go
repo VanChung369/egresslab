@@ -25,13 +25,10 @@ const (
 	managedTunnelNameAttempts = 8
 )
 
-// ManagedTunnelBackend configures and verifies WireGuard tunnels from the managed vault in owned
-// sealed labs, at most one per lab namespace. It shares the sealed lab's namespace manager and
-// firewall. The lab firewall stays sealed, except during an explicitly authorized diagnostic probe
-// window when a managed probe runner is configured. Operations on one tunnel (verification,
-// generation read, probe, traffic window, cleanup) hold its namespace's guard with manager.mu's read
-// lock, so different tunnels' operations overlap; a connect and other topology changes take the
-// write lock. No egress observation activates a lease or a proxy.
+// ManagedTunnelBackend keeps at most one tunnel per lab namespace. The lab firewall stays sealed,
+// except during an authorized probe window. Operations on one tunnel hold its namespace's guard with
+// manager.mu's read lock, so different tunnels' operations overlap; a connect and other topology
+// changes take the write lock. No egress observation activates a lease or a proxy.
 type ManagedTunnelBackend struct {
 	sealed *SealedLabBackend
 	vault  *WireGuardConfigVault
@@ -91,9 +88,9 @@ func (b *ManagedTunnelBackend) ConnectStage(ctx context.Context, profileID, name
 	})
 }
 
-// allocateLinkLocked draws a random link name whose fwmark no tracked tunnel uses, faulted ones
-// included: a tunnel keeps its mark until its link and table are confirmed gone. The underlay
-// install refuses a recorded mark again. The caller must hold manager.mu.
+// allocateLinkLocked skips the fwmark of every tracked tunnel, faulted ones included: a tunnel keeps
+// its mark until its link and table are confirmed gone.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) allocateLinkLocked() (string, uint32, error) {
 	for range managedTunnelNameAttempts {
 		link, err := b.vpn.linkName()
@@ -181,9 +178,8 @@ func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespac
 		}
 	}
 
-	// Resolved once, after the ownership, firewall and slot checks and before any kernel change.
-	// The pinned address serves the underlay, the peer and the expected peer state; VerifyLab never
-	// resolves again.
+	// Resolved once, before any kernel change: the underlay, the peer and the expected peer state use
+	// this pinned address, and VerifyLab never resolves again.
 	if plan.endpoint, err = resolveManagedEndpoint(ctx, cfg.endpointHost, cfg.endpointPort, b.lookupEndpoint); err != nil {
 		return fmt.Errorf("%w: %w", ErrManagedUnderlayUnavailable, err)
 	}
@@ -215,10 +211,9 @@ func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespac
 		return err
 	}
 
-	// Last before the first kernel change. The preflight scanned before this lock and accepted the
-	// other tunnels' tables by name: an install that was never confirmed (it has no recorded
-	// policy, so its readback fails) may have left a table the scan missed, and a table changed
-	// under a known name could drop this tunnel's packets.
+	// Last before the first kernel change: the preflight accepted the other tunnels' tables by name, but
+	// an unconfirmed install may have left a table it missed, and a table changed under a known name
+	// could drop this tunnel's packets.
 	for other, t := range b.tunnels {
 		if err := b.vpn.verifyUnderlayTableLocked(ctx, other); err != nil {
 			return fmt.Errorf("%w: underlay table %s: %w", ErrRecoveryRequired, t.table, err)
@@ -324,7 +319,6 @@ func (b *ManagedTunnelBackend) connectKernelLocked(
 	return b.verifyConfiguredLocked(ctx, t)
 }
 
-// requireInPlaceLocked requires the tagged link to be wg0 inside the lab namespace.
 // The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) requireInPlaceLocked(ctx context.Context, t *managedTunnel) error {
 	location, err := b.locateLocked(ctx, t)
@@ -364,10 +358,8 @@ func (b *ManagedTunnelBackend) verifyConfiguredLocked(ctx context.Context, t *ma
 	return b.verifyNetworkLocked(ctx, t)
 }
 
-// VerifyConfigured re-checks the link, the lab firewall, the underlay policy, the WireGuard peer
-// state and the IPv4 addresses, MTU, rules, routes and route lookup against what was staged. It
-// proves neither a handshake nor the egress address. A failed check faults the tunnel until
-// Disconnect; waiting for the namespace's guard until ctx ends checks nothing and faults nothing.
+// VerifyConfigured proves neither a handshake nor the egress address. A failed check faults the tunnel
+// until Disconnect; waiting for the namespace's guard until ctx ends faults nothing.
 func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace string) error {
 	release, err := b.sealed.manager.lockProbeNamespace(ctx, namespace)
 	if err != nil {
@@ -392,23 +384,20 @@ func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace s
 	return nil
 }
 
-// Disconnect removes the tunnel link, confirms it is gone, then removes its underlay table. On
-// failure the tunnel stays tracked and faulted, and Disconnect can be retried.
+// On failure the tunnel stays tracked and faulted, and Disconnect can be retried.
 func (b *ManagedTunnelBackend) Disconnect(ctx context.Context, namespace string) error {
 	return b.removeManagedTunnel(ctx, namespace, false)
 }
 
-// disconnectLocked is for a connect's rollback and a tunnel link left in the root namespace. The
-// caller must hold manager.mu.
+// disconnectLocked is for a connect's rollback and a tunnel link left in the root namespace.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) disconnectLocked(ctx context.Context, t *managedTunnel) error {
 	return b.disconnectManagedLocked(ctx, t, true)
 }
 
-// disconnectManagedLocked releases the underlay table only after this call (or an earlier one)
-// deleted the link and a fresh inventory no longer finds it. A link that vanished on its own is not
-// proof of a clean removal, so the table is kept for the operator. A failure keeps both records and
-// the mark. The caller holds manager.mu, or its read lock with t's namespace guard; a link in the
-// root namespace needs the write lock (allowRoot).
+// disconnectManagedLocked releases the underlay table only once a fresh inventory no longer finds the
+// link it deleted: a link that vanished on its own is no proof of a clean removal. The caller holds
+// manager.mu, or its read lock with t's namespace guard; a root link needs the write lock (allowRoot).
 func (b *ManagedTunnelBackend) disconnectManagedLocked(ctx context.Context, t *managedTunnel, allowRoot bool) error {
 	l := b.vpn
 
@@ -487,10 +476,8 @@ func (b *ManagedTunnelBackend) removeUnderlayTable(ctx context.Context, table st
 	return nil
 }
 
-// CleanupStage removes whatever tunnel this backend tracks for namespace, after a failed connect,
-// before the namespace is deleted, or at shutdown. With nothing tracked there it returns nil,
-// whatever other namespaces hold; it does not prove the namespace clean, which stays the sealed
-// lab backend's job. A failure keeps the tunnel tracked.
+// CleanupStage returns nil when nothing is tracked for namespace; it does not prove the namespace
+// clean. A failure keeps the tunnel tracked.
 func (b *ManagedTunnelBackend) CleanupStage(ctx context.Context, namespace string) error {
 	return b.removeManagedTunnel(ctx, namespace, true)
 }

@@ -10,8 +10,7 @@ import (
 	"syscall"
 )
 
-// readPrivateFile reads a regular, non-symlink file that only its owner can access.
-// It returns os.ErrNotExist (wrapped) when the file is absent.
+// readPrivateFile reads only a regular, non-symlink, owner-only file; an absent one wraps os.ErrNotExist.
 func readPrivateFile(path string, maxBytes int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -54,7 +53,6 @@ func readPrivateFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// writePrivateFile atomically replaces path with data, readable only by its owner.
 func writePrivateFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

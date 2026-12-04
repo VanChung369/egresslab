@@ -45,7 +45,6 @@ func (p fakeProvider) Capabilities(context.Context) (labruntime.Capabilities, er
 	return labruntime.Capabilities{}, nil
 }
 
-// fakeOps answers as a trusted helper with a journal; tests change what they need.
 type fakeOps struct {
 	calls []string
 
@@ -370,7 +369,6 @@ func TestConnectRefusalsBeforeAnyChange(t *testing.T) {
 	}
 }
 
-// A failed step leaves what exists: no release, no delete, whatever failed.
 func TestConnectFailureCleansNothing(t *testing.T) {
 	refusal := labruntime.Errorf(labruntime.CodeLabFaulted, "x")
 
@@ -456,7 +454,6 @@ func TestDisconnectReleasesThenDeletes(t *testing.T) {
 	}
 }
 
-// After a failed or partial connect: only what exists is undone.
 func TestDisconnectOnlyWhatExists(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
 	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabSealed}}
@@ -583,7 +580,6 @@ func TestConnectAndImportRefuseASupervisedProfile(t *testing.T) {
 	}
 }
 
-// A connect holds the recovery lock until it ends, as a disconnect does.
 func TestConnectKeepsTheRecoveryLock(t *testing.T) {
 	f := newEngineFixture(t, "")
 
@@ -850,7 +846,7 @@ func TestReconcileReadsResources(t *testing.T) {
 	}
 }
 
-// A helper older than the app is not asked for its labs or leases, by a reconcile or a refresh.
+// Neither a reconcile nor a refresh asks it for its labs or leases.
 func TestReconcileStopsAtAnOldHelper(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
 	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}, {f.hold(testNamespace)}}

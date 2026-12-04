@@ -38,8 +38,8 @@ func (o LeaseOwner) Valid() bool {
 		ValidLabTunnelGeneration(o.TunnelGeneration)
 }
 
-// EgressReservation is an exclusive hold on one public IPv4 address. It is not an active lease and
-// authorizes no application networking. Its ID is neither a secret nor a capability.
+// EgressReservation is not an active lease and authorizes no application networking. Its ID is
+// neither a secret nor a capability.
 type EgressReservation struct {
 	ID    string     `json:"id"`
 	Owner LeaseOwner `json:"owner"`
@@ -77,16 +77,13 @@ func newEgressReservationID() (string, error) {
 	return "reservation_" + hex.EncodeToString(raw[:]), nil
 }
 
-// egressReservationRegistry is the in-process core of the future shared reservation authority
-// (Step 31C makes it shared between processes and durable). One instance must serve every
-// runtime; it is never created per runtime or per request. All four indexes change together under
-// mu:
+// All four indexes of egressReservationRegistry change together under mu:
 //
 //	byOwner[owner].IPv4 == ip, byIP[ip] == owner, byProfile[owner.ProfileID] == owner,
 //	byID[reservation.ID] == owner
 //
 // There is deliberately no expiry, eviction or replacement: the durable journal releases a hold only
-// with a confirmed retirement of its owner's generation (Step 31D.3d.1).
+// with a confirmed retirement of its owner's generation.
 type egressReservationRegistry struct {
 	mu sync.Mutex
 
@@ -130,9 +127,8 @@ func (r *egressReservationRegistry) checkOwnerConflictLocked(owner LeaseOwner) e
 	return nil
 }
 
-// reserve validates the admission, checks every index and publishes the hold in one critical
-// section. A refusal never replaces an existing reservation or changes an index. Nothing in it
-// touches the network, the disk or a runtime.
+// reserve works in one critical section. A refusal never replaces an existing reservation or changes
+// an index, and nothing in it touches the network, the disk or a runtime.
 func (r *egressReservationRegistry) reserve(admission candidateAdmission) (EgressReservation, error) {
 	if r == nil {
 		return EgressReservation{}, ErrReservationUnavailable
@@ -265,7 +261,7 @@ func (r *egressReservationRegistry) lookupByID(id string) (EgressReservation, bo
 	return reservation, exists
 }
 
-// snapshot lists every hold, expired ones included (expiry is not release), ordered by ID.
+// snapshot includes expired holds: expiry is not release.
 func (r *egressReservationRegistry) snapshot() []EgressReservation {
 	r.mu.Lock()
 	defer r.mu.Unlock()

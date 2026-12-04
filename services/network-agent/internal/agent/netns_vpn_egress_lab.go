@@ -155,8 +155,7 @@ func planVPNTunnel(cfg *ImportedWireGuardConfig) (vpnTunnelPlan, error) {
 	return plan, nil
 }
 
-// planVPNNetwork checks the interface addresses and AllowedIPs. It neither resolves nor selects
-// the remote endpoint.
+// planVPNNetwork neither resolves nor selects the remote endpoint.
 func planVPNNetwork(cfg *ImportedWireGuardConfig) (vpnTunnelPlan, error) {
 	if cfg == nil {
 		return vpnTunnelPlan{}, errors.New("missing WireGuard config")
@@ -370,8 +369,8 @@ func (l *VPNEgressLab) Connect(ctx context.Context, name string, cfg *ImportedWi
 	return l.configureVPNLinkLocked(ctx, name, cfg, plan, mark, nil)
 }
 
-// configureVPNLinkLocked configures wg0 once it is inside the lab namespace. beforePeer, if set,
-// runs after the fwmark is set and before any peer exists. The caller must hold manager.mu.
+// beforePeer, if set, runs after the fwmark is set and before any peer exists.
+// The caller must hold manager.mu.
 func (l *VPNEgressLab) configureVPNLinkLocked(
 	ctx context.Context,
 	name string,

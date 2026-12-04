@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Withdrawn requests leave no trace: the queue of a live plane never refuses a request.
 func TestProxyPlaneQueue(t *testing.T) {
 	plane := newProxyPlane(context.Background(), "profile", "reservation")
 
@@ -38,7 +37,6 @@ func TestProxyPlaneQueue(t *testing.T) {
 	}
 }
 
-// A waiting request learns the keeper's reason; a keeper still stopping at the deadline is uncertain.
 func TestProxyPlaneFailure(t *testing.T) {
 	plane := newProxyPlane(context.Background(), "profile", "reservation")
 	plane.close(errLabAuthorization)

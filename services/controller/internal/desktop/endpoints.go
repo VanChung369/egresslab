@@ -40,7 +40,7 @@ const (
 	CodeCredentialsBusy  = "CREDENTIALS_BUSY"
 )
 
-// EndpointStatus is one stored endpoint as the app serves it: never its credentials.
+// EndpointStatus never carries credentials.
 type EndpointStatus struct {
 	EndpointID    string     `json:"endpoint_id"`
 	Name          string     `json:"name"`
@@ -57,7 +57,6 @@ type EndpointStatus struct {
 	Metrics *labops.ProxyMetricsView `json:"metrics,omitempty"`
 }
 
-// EndpointView judges every served endpoint by the routes read at ObservedAt.
 type EndpointView struct {
 	ObservedAt *time.Time       `json:"observed_at,omitempty"`
 	Items      []EndpointStatus `json:"items"`
@@ -89,8 +88,7 @@ type servedEndpoint struct {
 	done          chan struct{}
 }
 
-// endpointRegistry holds the listeners this controller serves and their profiles' routes. It has its
-// own lock: no CONNECT and no status read waits for the operation gate.
+// endpointRegistry has its own lock: no CONNECT or status read waits for the operation gate.
 type endpointRegistry struct {
 	mu       sync.Mutex
 	served   map[string]*servedEndpoint
@@ -98,7 +96,7 @@ type endpointRegistry struct {
 	left     map[string]string // the profile of each endpoint whose listener ended; served is read first
 	profiles map[string]*profileServe
 
-	// Every supervisor whose goroutine runs, its profile's or one its profile's last endpoint ended.
+	// Every running supervisor, including one whose profile's last endpoint already ended.
 	supervisors map[*profileSupervisor]struct{}
 
 	record *servedRecord // nil: what is served is not recorded
@@ -110,7 +108,7 @@ func newEndpointRegistry() *endpointRegistry {
 		profiles: map[string]*profileServe{}, supervisors: map[*profileSupervisor]struct{}{}}
 }
 
-// reportLost marks what an earlier controller left served as lost: its listeners ended with it.
+// reportLost marks what an earlier controller left served as lost.
 func (r *endpointRegistry) reportLost() {
 	if r.record == nil {
 		return
@@ -134,7 +132,7 @@ func (r *endpointRegistry) reportLost() {
 	}
 }
 
-// claim marks the endpoint as starting, so that nothing deletes it or starts it twice meanwhile.
+// claim marks the endpoint starting, so nothing deletes it or starts it twice meanwhile.
 func (r *endpointRegistry) claim(endpoint control.ProxyEndpoint) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -149,8 +147,7 @@ func (r *endpointRegistry) claim(endpoint control.ProxyEndpoint) error {
 	return nil
 }
 
-// whileIdle runs fn only while endpointID is neither starting nor served, and no start can claim it
-// until fn returns.
+// whileIdle runs fn only while endpointID is idle; no start can claim it until fn returns.
 func (r *endpointRegistry) whileIdle(endpointID string, fn func()) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -197,8 +194,7 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 			log.Printf("endpoint %s client: %s", endpointID, labruntime.ErrorCode(err))
 		})
 
-		// Still claimed until its route and record are gone, so a new start never meets either; it
-		// reads as stopping meanwhile.
+		// Still claimed until its route and record are gone, so a new start never meets either.
 		r.mu.Lock()
 		s.stopping = true
 		ended := Event{EndpointID: endpointID, ProfileID: s.endpoint.ProfileID, RuntimeID: s.runtimeID,
@@ -237,8 +233,6 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 	}()
 }
 
-// signalStop asks every served listener of ids to stop at once: none takes a new client, and its
-// clients end. It returns the listeners stopping and the IDs still starting.
 func (r *endpointRegistry) signalStop(ids []string) ([]*servedEndpoint, []string) {
 	stopping, starting := []*servedEndpoint{}, []string{}
 
@@ -264,8 +258,8 @@ func (r *endpointRegistry) signalStop(ids []string) ([]*servedEndpoint, []string
 	return stopping, starting
 }
 
-// stopAll stops every listener of ids at once and waits for them together, up to wait: a slow one
-// never keeps the others serving. What is not served has nothing to stop.
+// stopAll stops every listener at once and waits for them together, so a slow one never keeps the
+// others serving.
 func (r *endpointRegistry) stopAll(ids []string, wait time.Duration) error {
 	stopping, starting := r.signalStop(ids)
 
@@ -309,7 +303,6 @@ func (r *endpointRegistry) active(endpointID string) bool {
 	return ok
 }
 
-// activeFor names an endpoint of profileID that is starting or served.
 func (r *endpointRegistry) activeFor(profileID string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -328,9 +321,8 @@ func endpointItem(endpoint control.ProxyEndpoint) EndpointStatus {
 		Protocol: endpoint.Protocol, ListenHost: endpoint.ListenHost, Port: endpoint.Port, State: EndpointStopped}
 }
 
-// view lists every stored endpoint, or with storeCode (the store could not be read) every served one.
-// A served one is ready only while the snapshot reads its profile's route ready on the hold the
-// endpoint serves now: the one it was started on, or the one a recovery published.
+// view lists every served endpoint even when the store could not be read. A served one is ready only
+// while its profile's route is ready on the hold it serves now.
 func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string, snapshot Snapshot) EndpointView {
 	out := EndpointView{ObservedAt: snapshot.ObservedAt, Items: []EndpointStatus{}, ErrorCode: storeCode}
 
@@ -450,8 +442,7 @@ func (e *labEngine) admitEndpoint(endpointID string) (string, error) {
 	return binding.RuntimeID, nil
 }
 
-// StartEndpoint binds a stored endpoint's port on the hold its profile's route has now, once the
-// helper that prepared that hold holds its lease, and serves it until StopEndpoint or a restart.
+// StartEndpoint serves only once the helper that prepared the route's hold holds its lease.
 func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step Step) error {
 	if err := step("check_endpoint", false); err != nil {
 		return err
@@ -500,9 +491,7 @@ func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step S
 	return step("listening", false)
 }
 
-// listenEndpoint binds the endpoint on the hold its profile's route has now. Its profile's policy
-// decides whether a supervisor replaces that route after a fault, as serve-endpoint -recover does;
-// without one the endpoint stays pinned to this hold and generation.
+// listenEndpoint: without a recovery policy the endpoint stays pinned to this hold and generation.
 func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step Step) (endpointListener, error) {
 	session := &labops.Session{Deps: e.deps, DataDir: e.dataDir, Ctx: ctx}
 
@@ -652,9 +641,8 @@ func endpointCredentialsError(err error) error {
 	return err
 }
 
-// RotateCredentials replaces a stopped endpoint's credentials. No start of this controller runs
-// meanwhile, as both are operations; another process's listener holds the serving lock, and the
-// rotation is refused before anything is written.
+// RotateCredentials is refused before anything is written while another process holds the serving
+// lock; this controller's starts cannot run meanwhile, as both are operations.
 func (e *labEngine) RotateCredentials(ctx context.Context, endpointID string, step Step) error {
 	if err := step("check_endpoint", false); err != nil {
 		return err
@@ -701,7 +689,6 @@ func (e *labEngine) SignalStop(op Operation) {
 	}
 }
 
-// StopEndpoint closes a served listener and ends its clients; a stopped one has nothing to do.
 func (e *labEngine) StopEndpoint(ctx context.Context, endpointID string, step Step) error {
 	if err := step("stop_listener", true); err != nil {
 		return err
@@ -731,7 +718,6 @@ func newListenerID() string {
 	return "lst_" + hex.EncodeToString(raw[:])
 }
 
-// runtimeOfLocked is the runtime the endpoint's route was planned on; the caller holds r.mu.
 func (r *endpointRegistry) runtimeOfLocked(profileID, endpointID string) string {
 	if p := r.profiles[profileID]; p != nil {
 		if live := p.lives[endpointID]; live != nil {
@@ -742,8 +728,8 @@ func (r *endpointRegistry) runtimeOfLocked(profileID, endpointID string) string 
 	return ""
 }
 
-// reservationOfLocked is the hold of the endpoint's last route, the faulted one while its profile
-// recovers: never the hold it started on once a recovery replaced that. The caller holds r.mu.
+// reservationOfLocked is the hold of the endpoint's last route, never the one it started on once a
+// recovery replaced that.
 func (r *endpointRegistry) reservationOfLocked(s *servedEndpoint, endpointID string) string {
 	if p := r.profiles[s.endpoint.ProfileID]; p != nil {
 		if live := p.lives[endpointID]; live != nil {
@@ -754,8 +740,6 @@ func (r *endpointRegistry) reservationOfLocked(s *servedEndpoint, endpointID str
 	return s.reservationID
 }
 
-// readings is the collector's source: every served listener's counters, read from memory under the
-// registry's lock, and the time they were read.
 func (r *endpointRegistry) readings(now func() time.Time) (time.Time, []telemetry.Reading) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

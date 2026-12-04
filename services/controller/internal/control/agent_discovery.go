@@ -44,7 +44,7 @@ type AgentDiscovery struct {
 	Errors          []string              `json:"errors"`
 }
 
-// DiscoveredTunnel is a WireGuard interface seen on the agent host. EgressLab does not manage it.
+// EgressLab does not manage a DiscoveredTunnel.
 type DiscoveredTunnel struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
@@ -103,7 +103,7 @@ func safeToken(value, fallback string) string {
 	return fallback
 }
 
-// discover reads capabilities, links and namespaces. Each section fails independently.
+// discover: each section fails independently.
 func (c *AgentClient) discover(ctx context.Context) *AgentDiscovery {
 	d := &AgentDiscovery{
 		Capabilities:  map[string]AgentCheck{},
@@ -179,7 +179,6 @@ func (c *AgentClient) discover(ctx context.Context) *AgentDiscovery {
 	return d
 }
 
-// discoveredTunnels lists WireGuard interfaces from a snapshot's discovery data.
 func discoveredTunnels(status AgentStatus) []DiscoveredTunnel {
 	tunnels := []DiscoveredTunnel{}
 

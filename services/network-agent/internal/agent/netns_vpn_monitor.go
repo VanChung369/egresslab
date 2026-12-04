@@ -12,12 +12,9 @@ const (
 	quarantineTimeout      = 12 * time.Second
 )
 
-// Quarantine removes the tunnel of an owned, tracked lab namespace. Disconnect deletes wg0
-// before the host-side underlay table; if that fails, wg0 is forced down as a fallback (which
-// also closes its encrypted socket) and the underlay table is kept.
-//
-// It never brings a tunnel back. Any error means the caller must not assume isolation has
-// been restored.
+// Quarantine deletes wg0 before the host-side underlay table; if that fails, wg0 is forced down (which
+// also closes its encrypted socket) and the table is kept. It never brings a tunnel back. Any error
+// means the caller must not assume isolation has been restored.
 func (l *VPNEgressLab) Quarantine(ctx context.Context, namespace string) error {
 	if l == nil || l.manager == nil || !labNamePattern.MatchString(namespace) {
 		return errors.New("invalid VPN quarantine request")
@@ -52,14 +49,9 @@ func (l *VPNEgressLab) Quarantine(ctx context.Context, namespace string) error {
 	return fmt.Errorf("disconnect incomplete (wg0 was forced down; inspect manually): %w", err)
 }
 
-// WatchIsolation polls the namespace firewall, the host-side underlay table and wg0's fwmark
-// for the manual VPN egress lab.
-//
-// On a failed or unverifiable check it quarantines the tunnel, sends one error and closes the
-// channel. Cancelling ctx closes the channel without an error.
-//
-// Polling cannot catch a change instantly: traffic can flow between two checks. This raises
-// detection and reaction in the lab; it is not a process-independent kill switch.
+// WatchIsolation quarantines the tunnel on a failed or unverifiable check, sends one error and closes
+// the channel; cancelling ctx closes it without an error. Polling cannot catch a change instantly: it
+// is not a process-independent kill switch.
 func (l *VPNEgressLab) WatchIsolation(ctx context.Context, namespace string, interval time.Duration) <-chan error {
 	result := make(chan error, 1)
 

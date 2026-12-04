@@ -37,7 +37,6 @@ type ProbeInfo struct {
 	ProbeObservation
 }
 
-// ProbeTunnelBackend: the backend that owns the tunnel also runs its probe.
 type ProbeTunnelBackend interface {
 	TunnelBackend
 
@@ -66,8 +65,7 @@ func validProbeIntent(in *helperauth.Intent) bool {
 		in.ProbeIPv4 == ProbeDestinationIPv4
 }
 
-// validProbeInfo checks the structure, identity, source and timestamps of an observation. The full
-// public-IPv4 policy is the backend's (parseCandidateIPv4).
+// The full public-IPv4 policy is the backend's (parseCandidateIPv4).
 func validProbeInfo(info *ProbeInfo, intent *helperauth.Intent) bool {
 	if info == nil || !validProbeIntent(intent) {
 		return false
@@ -108,10 +106,8 @@ func operationResponseTimeout(operation string) time.Duration {
 	return 0
 }
 
-// executeProbe runs one signed probe from start to finish: the backend opens the firewall window,
-// runs the worker, closes the window and verifies the kernel before it answers. Nothing is left
-// open for the caller, and nothing is retried. It shares the lifecycle mutex and ownership registry
-// with execute; it is separate only because it returns a ProbeInfo.
+// executeProbe leaves nothing open for the caller and retries nothing: the backend opens the window,
+// runs the worker, closes the window and verifies the kernel before it answers.
 func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helperauth.Verifier) (ProbeInfo, error) {
 	if l == nil || l.backend == nil || req.Version != Version || req.Operation != helperauth.OpPermitProbe ||
 		!validProbeIntent(req.Intent) {
@@ -229,7 +225,6 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 	return info, nil
 }
 
-// ProbeEgress asks the helper for one signed diagnostic probe of the fixed destination.
 func ProbeEgress(
 	ctx context.Context,
 	socketPath, profileID, namespace string,

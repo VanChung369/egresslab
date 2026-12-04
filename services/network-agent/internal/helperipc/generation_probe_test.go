@@ -183,8 +183,6 @@ func TestGenerationProbeLifecycle(t *testing.T) {
 	}
 }
 
-// A V1 lifecycle (the production helper of this step) refuses V2 and the target read, and V1
-// evidence never carries V2 fields.
 func TestGenerationProbeDisabledOnV1Lifecycle(t *testing.T) {
 	ctx := context.Background()
 	f, backend := newMultiProbeFixture(t)
@@ -222,7 +220,6 @@ func TestGenerationProbeDisabledOnV1Lifecycle(t *testing.T) {
 	}
 }
 
-// Refusals before a nonce is consumed, and reads, leave live evidence exactly as it was.
 func TestGenerationEvidenceSurvivesRefusals(t *testing.T) {
 	ctx := context.Background()
 	f, backend := newGenerationProbeFixture(t)
@@ -345,8 +342,7 @@ func TestGenerationEvidenceInvalidation(t *testing.T) {
 	}
 }
 
-// Deleting another profile's lab leaves this profile's evidence. Both labs exist before the tunnel:
-// no lab is created while one does.
+// Both labs exist before the tunnel: no lab is created while one does.
 func TestGenerationEvidenceBelongsToItsProfile(t *testing.T) {
 	ctx := context.Background()
 	f := newTunnelFixture(t)
@@ -411,8 +407,6 @@ func TestGenerationEvidenceFreshness(t *testing.T) {
 	}
 }
 
-// The deadline is the earlier of acceptance + 60 s and the oldest observation + 60 s, and a
-// recording at or past either is refused.
 func TestNewVerifiedMultiProbeEvidence(t *testing.T) {
 	f, backend := newGenerationProbeFixture(t)
 	req := f.mint(generationProbeIntent(t, f.lab, backend.pin.String(), ipcGenerationA))
@@ -624,8 +618,6 @@ func TestMultiProbeTargetResponseValidation(t *testing.T) {
 	}
 }
 
-// V1 evidence carrying a V2 field is refused, and the V2 client refuses anything but a V2
-// capability before it contacts the helper.
 func TestGenerationFieldsStayInV2(t *testing.T) {
 	f, backend := newMultiProbeFixture(t)
 	req := f.mint(multiProbeIntent(f.lab, backend.pin.String()))
@@ -670,7 +662,6 @@ func TestGenerationFieldsStayInV2(t *testing.T) {
 	}
 }
 
-// With the oldest observation just before acceptance, its deadline is the earlier one.
 func TestVerifiedEvidenceDeadlineFollowsObservation(t *testing.T) {
 	f, backend := newGenerationProbeFixture(t)
 	req := f.mintAt(generationProbeIntent(t, f.lab, backend.pin.String(), ipcGenerationA), time.Now().Add(-2*time.Second))
@@ -709,7 +700,6 @@ func TestVerifiedEvidenceDeadlineFollowsObservation(t *testing.T) {
 	}
 }
 
-// fresh refuses a reading taken before the record, even when the evidence would still be young.
 func TestVerifiedEvidenceFreshBounds(t *testing.T) {
 	base := time.Now()
 	e := &verifiedMultiProbeEvidence{

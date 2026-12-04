@@ -8,10 +8,9 @@ import (
 	"strings"
 )
 
-// intendedSealedRules is the rule set sealLabRules is meant to produce, written out instead of
-// learned from the kernel, in the canonical form labRulesetFingerprint returns, and in order. It
-// follows the real capture in testdata/nft-lab-sealed-v2.json (nft 1.0.9). Another nft version that
-// prints an equivalent rule differently is refused: fail closed, not a parser for every nft release.
+// intendedSealedRules is written out, not learned from the kernel, in labRulesetFingerprint's canonical
+// form and order (testdata/nft-lab-sealed-v2.json, nft 1.0.9). An nft that prints an equivalent rule
+// differently is refused: fail closed.
 var intendedSealedRules = map[string][]string{
 	"input": {
 		`[{"match":{"left":{"meta":{"key":"nfproto"}},"op":"==","right":"ipv6"}},{"drop":null}]`,
@@ -28,8 +27,7 @@ var intendedSealedRules = map[string][]string{
 	"forward": {},
 }
 
-// verifySealedPolicy checks a lab ruleset against the intended policy. labRulesetFingerprint
-// already checks the table, the base chains, their hooks, priorities and drop policies.
+// verifySealedPolicy leaves the table and the base chains to labRulesetFingerprint.
 func verifySealedPolicy(data []byte) error {
 	fingerprint, err := labRulesetFingerprint(data)
 	if err != nil {
@@ -60,8 +58,8 @@ func verifySealedPolicy(data []byte) error {
 	return nil
 }
 
-// requireSealedPolicyLocked requires the session baseline and, on a fresh readback, the intended
-// sealed policy. A mismatch marks the namespace drifted. The caller must hold manager.mu.
+// A mismatch with the session baseline or the intended policy marks the namespace drifted.
+// The caller must hold manager.mu.
 func (f *LabFirewall) requireSealedPolicyLocked(ctx context.Context, name string) error {
 	if err := f.requireVerifiedLocked(ctx, name); err != nil {
 		return err

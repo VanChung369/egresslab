@@ -1,7 +1,5 @@
 package helperauth
 
-// NewRecoverRetiredGenerationIntent turns a revocation into the recovery of the same reservation
-// for its original helper epoch.
 func NewRecoverRetiredGenerationIntent(revocation Intent, originalHelperID string) (Intent, error) {
 	if !ValidRevokeEgressLeaseIntent(revocation) {
 		return Intent{}, ErrInvalidCapability

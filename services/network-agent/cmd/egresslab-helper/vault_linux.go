@@ -212,8 +212,7 @@ func (v *managedVault) stageConfig(profileID string, config []byte) (helperipc.S
 	return v.readStage(profileID)
 }
 
-// runVaultAdmin runs the local, root-only vault commands. They are never reachable through the
-// helper socket.
+// The vault commands are never reachable through the helper socket.
 func runVaultAdmin(args []string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("vault administration requires root")

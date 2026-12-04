@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// overlayProbeBackend records the overlays the monitor offers.
 type overlayProbeBackend struct {
 	*fakeGenerationProbeBackend
 
@@ -30,7 +29,6 @@ func (b *overlayProbeBackend) ProbeConfiguredMultiForGenerationWithOverlay(ctx c
 	return b.fakeGenerationProbeBackend.ProbeConfiguredMultiForGeneration(ctx, namespace, generation)
 }
 
-// newPreparedTestPlane is a plane bound to p, as the keeper publishes one.
 func newPreparedTestPlane(t *testing.T, p *preparedEgressLease) *proxyPlane {
 	t.Helper()
 
@@ -130,9 +128,6 @@ func TestEgressMonitorTrafficOverlay(t *testing.T) {
 	}
 }
 
-// With streams running, a dial in flight or requests waiting, the check is due as soon as the keeper
-// can open no more windows, not at the routine interval: the overlay then follows the last window
-// without a gap, and a waiting request gets a window sooner. Only streams get the overlay.
 func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 	for _, mode := range []string{
 		"no streams", "streams", "streams of another generation", "queued request", "dial in flight", "idle plane",
@@ -209,8 +204,7 @@ func TestEgressMonitorDueWhenWindowsEnd(t *testing.T) {
 	}
 }
 
-// A check that itself ended after the windows' end does not run again at once: no window could have
-// opened, and a slow check repeated back to back would probe without pause.
+// No window could have opened, and a slow check repeated back to back would probe without pause.
 func TestEgressMonitorNotDueAgainAfterSlowCheck(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
 
@@ -280,8 +274,6 @@ func TestEgressMonitorYieldsToWaitingRelease(t *testing.T) {
 	}
 }
 
-// A monitor that sees another address faults the lab and closes the running streams; the durable
-// hold is the controller's.
 func TestEgressMonitorDriftClosesStreams(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
 

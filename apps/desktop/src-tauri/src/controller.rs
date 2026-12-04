@@ -611,7 +611,6 @@ mod tests {
             .success()
     }
 
-    // A shutdown that begins while a controller starts stops it before any work is sent.
     #[cfg(unix)]
     #[test]
     fn shutdown_during_start_sends_nothing() {
@@ -636,7 +635,6 @@ mod tests {
         assert!(!alive(pid.lock().unwrap().unwrap()));
     }
 
-    // A request whose deadline passed while it waited for the session is never sent.
     #[test]
     fn expired_requests_are_not_sent() {
         let supervisor = Arc::new(ControllerSupervisor {
@@ -697,7 +695,6 @@ mod tests {
         );
     }
 
-    // A controller stopped by another one's writer lock is reported as such, not as a pipe error.
     #[test]
     fn reports_a_controller_already_running() {
         let data = ScratchDir::new("held");

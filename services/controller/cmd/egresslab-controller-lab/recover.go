@@ -12,8 +12,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 )
 
-// recoveryPolicy is what the operator approved, with -approve -recover, for one serve-endpoint
-// process. labops recovers; this process supervises one endpoint.
+// recoveryPolicy is what the operator approved with -approve -recover for one serve-endpoint process.
 type recoveryPolicy struct {
 	enabled  bool
 	sameIP   bool
@@ -120,7 +119,6 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 	}
 }
 
-// recoverEndpoint is labops' recovery of the endpoint's profile, with this one endpoint served on it.
 func (s *session) recoverEndpoint(ctx context.Context, endpointID string, authority *control.ReservationAuthority,
 	faulted *endpointLive, policy recoveryPolicy, budget *labops.RecoveryBudget) (*endpointLive, error) {
 	var next *endpointLive
@@ -158,7 +156,6 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 	return next, nil
 }
 
-// dropLeftover is labops' cleanup of a lab the recovery left, with this process's timings.
 func (s *session) dropLeftover(ctx context.Context, authority *control.ReservationAuthority, profileID, namespace string) error {
 	return s.ops().DropLeftover(ctx, recoveryTimings(), authority, profileID, namespace)
 }

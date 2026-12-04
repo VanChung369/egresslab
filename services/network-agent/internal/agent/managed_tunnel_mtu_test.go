@@ -61,7 +61,6 @@ func TestManagedTunnelMTUFromUnderlay(t *testing.T) {
 	}
 }
 
-// A hostname is looked up with the address resolved and pinned for the tunnel.
 func TestManagedTunnelMTUAfterResolution(t *testing.T) {
 	b, kernel := newManagedTunnelFixture(t)
 	b.lookupEndpoint = fixedLookup("8.8.8.8")
@@ -80,7 +79,6 @@ func TestManagedTunnelMTUAfterResolution(t *testing.T) {
 	}
 }
 
-// A config's own MTU is kept, whatever the underlay.
 func TestManagedTunnelConfigMTUSkipsUnderlay(t *testing.T) {
 	b, kernel := newManagedTunnelFixture(t)
 	kernel.underlayDevices = map[string]int{"eth0": 1360}
@@ -94,7 +92,6 @@ func TestManagedTunnelConfigMTUSkipsUnderlay(t *testing.T) {
 	}
 }
 
-// Every refusal comes before any kernel change, and reserves nothing.
 func TestManagedTunnelMTURefusals(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -173,7 +170,6 @@ func TestManagedUnderlayLookupRefusesInvalidInput(t *testing.T) {
 	}
 }
 
-// Two tunnels each look the route up with their own mark.
 func TestManagedTunnelMTUPerTunnel(t *testing.T) {
 	f := newRegistryFixture(t)
 	f.deriveMTU = true

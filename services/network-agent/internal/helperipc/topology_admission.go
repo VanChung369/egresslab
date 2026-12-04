@@ -9,9 +9,10 @@ type topologyTicket struct {
 	profileID string // whose operation; empty in unit tests
 }
 
-// topologyAdmission holds at most one topology operation (create, connect, disconnect, delete) waiting
-// for, or holding, the exclusive l.mu. While it is there, no new shared operation is admitted but
-// another profile's monitor check while it waits. mu is never held across other work. Lock order: the profile guard, then mu, then l.mu (TryLock only).
+// topologyAdmission holds at most one topology operation (create, connect, disconnect, delete)
+// waiting for, or holding, the exclusive l.mu. Meanwhile no new shared operation is admitted, but
+// another profile's monitor check while it waits. mu is never held across other work. Lock order:
+// the profile guard, then mu, then l.mu (TryLock only).
 type topologyAdmission struct {
 	mu      sync.Mutex
 	current *topologyTicket

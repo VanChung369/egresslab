@@ -12,8 +12,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// newVerifiedCandidateFixture runs one signed V2 probe (fake kernel backend, no network) and mints
-// the reservation its evidence backs.
 func newVerifiedCandidateFixture(t *testing.T) (*tunnelFixture, *fakeGenerationProbeBackend, Request) {
 	t.Helper()
 
@@ -326,8 +324,6 @@ func (b *generationChangingBackend) VerifyConfigured(ctx context.Context, namesp
 	return err
 }
 
-// The generation changes while the reservation verifies the tunnel: no candidate, and the tunnel
-// is removed.
 func TestCandidateGenerationChangeDuringVerification(t *testing.T) {
 	f, backend, req := newVerifiedCandidateFixture(t)
 

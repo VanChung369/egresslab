@@ -18,7 +18,6 @@ const (
 	RouteUnknown      = "unknown"   // the helper or the journal could not be read
 )
 
-// ProfileRoute is what exists for one profile, as the binding, its helper and the journal say.
 type ProfileRoute struct {
 	ProfileID      string
 	RuntimeID      string
@@ -51,7 +50,6 @@ func (r *ProfileRoute) owned() bool {
 		r.helperEpoch != "" && r.recordedEpoch == r.helperEpoch && r.holdEpoch == r.helperEpoch
 }
 
-// Snapshot is one reconcile: the journal and every helper, read in the same round.
 type Snapshot struct {
 	ObservedAt       *time.Time
 	Routes           []ProfileRoute
@@ -60,7 +58,6 @@ type Snapshot struct {
 	JournalErrorCode string
 }
 
-// clean is a snapshot that read the runtime state, the journal and every helper without an error.
 func (s Snapshot) clean() bool {
 	if s.ErrorCode != "" || s.JournalErrorCode != "" {
 		return false
@@ -75,7 +72,7 @@ func (s Snapshot) clean() bool {
 	return true
 }
 
-// The IPC view: IDs, states and the reserved address, never a nonce, key or config.
+// The IPC view never carries a nonce, key or config.
 type (
 	ManagedTunnel struct {
 		ProfileID  string `json:"profile_id"`
@@ -106,7 +103,7 @@ type (
 		ErrorCode      string `json:"error_code,omitempty"`
 	}
 
-	// RouteView is the tunnels, holds and leases of one snapshot, so that they never disagree.
+	// RouteView takes tunnels, holds and leases from one snapshot, so they never disagree.
 	RouteView struct {
 		ObservedAt   *time.Time      `json:"observed_at,omitempty"`
 		Tunnels      []ManagedTunnel `json:"tunnels"`
@@ -124,8 +121,7 @@ func (s Snapshot) errorCode() string {
 	return s.JournalErrorCode
 }
 
-// View lists every bound or held profile's route, every hold, and the lease of every held profile;
-// a lease the helper did not report reads as not prepared.
+// View reads a lease the helper did not report as not prepared.
 func (s Snapshot) View() RouteView {
 	out := RouteView{ObservedAt: s.ObservedAt, Tunnels: []ManagedTunnel{}, Reservations: append([]ReservedIP{}, s.Reservations...),
 		Leases: []LeaseStatus{}, ErrorCode: s.errorCode()}
@@ -143,8 +139,6 @@ func (s Snapshot) View() RouteView {
 	return out
 }
 
-// Reconcile reads the journal and every bound or held profile's helper, at startup, after an
-// operation and on every round of the observer.
 func (e *labEngine) Reconcile(ctx context.Context) Snapshot {
 	return e.reconcile(ctx, nil)
 }
@@ -169,8 +163,7 @@ func (e *labEngine) reconcile(ctx context.Context, down map[string]string) Snaps
 	return e.assemble(ctx, list, journalCode, down)
 }
 
-// Refresh reconciles again for the observer, once the startup reconcile has run. A runtime in down
-// (runtime ID to code) is not called; its routes carry the code.
+// Refresh does not call a runtime in down (runtime ID to code); its routes carry the code.
 func (e *labEngine) Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot {
 	if last.ObservedAt == nil {
 		return last
@@ -256,8 +249,8 @@ func (e *labEngine) assemble(ctx context.Context, list labops.ReservationListRes
 	return snapshot
 }
 
-// readHelper fills in the labs and leases of one runtime's profiles, from its trusted helper only: the
-// runtime's ID and the key pinned at trust-runtime. A lease counts only for the journal's authority.
+// readHelper trusts only the runtime's ID and the key pinned at trust-runtime. A lease counts only
+// for the journal's authority.
 func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState, rt control.TrustedRuntime, authority string,
 	routes []*ProfileRoute) {
 	fail := func(err error) {

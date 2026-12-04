@@ -28,10 +28,8 @@ func randomToken(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// serveSocks serves SOCKS5 on 127.0.0.1 only, up to socksMaxClients clients at once, in the
-// foreground until interrupted. Every CONNECT is authorized on its own: the runtime's current helper epoch, a fresh
-// signed capability for that one destination, and the helper's prepared lease and monitoring health.
-// It changes no global readiness and opens nothing on the LAN.
+// serveSocks serves on 127.0.0.1 only, up to socksMaxClients clients at once. labops.ListenProxy
+// authorizes every CONNECT on its own; nothing changes global readiness or opens on the LAN.
 func (s *session) serveSocks(reservationID, portArg string) error {
 	authority, keys, err := s.openReservationAuthority()
 	if err != nil {

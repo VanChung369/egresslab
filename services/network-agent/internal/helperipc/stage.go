@@ -8,8 +8,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// OpStageInfo reads which WireGuard stage a profile has in the managed vault: metadata only, never
-// the endpoint, keys or config.
+// OpStageInfo reads metadata only: never the endpoint, keys or config.
 const OpStageInfo = "StageInfo"
 
 var (

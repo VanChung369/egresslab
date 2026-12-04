@@ -26,8 +26,6 @@ var softProbeReasons = map[string]bool{
 // The only reason that the other sources answering the pin may outweigh.
 var confirmableProbeReasons = map[string]bool{"HTTPS_TLS_INTERRUPTED": true}
 
-// A source that sent nothing, or the verified host answering a service error or cutting its reply
-// short, gives no answer; anything unverified or refused fails.
 func TestManagedProbeNoAnswer(t *testing.T) {
 	for reason, known := range managedProbeReasons {
 		if known.noAnswer != softProbeReasons[reason] || known.confirmable != confirmableProbeReasons[reason] {
@@ -325,8 +323,6 @@ func TestManagedProbeNoAnswer(t *testing.T) {
 	}
 }
 
-// A source without an answer, whose window closed as opened, leaves the tunnel as it was; anything
-// more on top of it removes the tunnel as before.
 func TestManagedMultiProbeNoAnswer(t *testing.T) {
 	noAnswer := probeSourceFailure("HTTPS_SOURCE_UNAVAILABLE", ErrManagedProbeFailed)
 
@@ -407,7 +403,6 @@ func TestManagedMultiProbeNoAnswer(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				// The next attempt runs as usual.
 				b.multiProbe.run = func(_ context.Context, _ string, source managedProbeHTTPSource) ([]byte, error) {
 					return syntheticSourceBody(source, "8.8.4.4"), nil
 				}
@@ -432,8 +427,6 @@ func TestManagedMultiProbeNoAnswer(t *testing.T) {
 	}
 }
 
-// A source that does not accept a connection gives no answer within the connect timeout, well
-// inside the attempt's own limit, so that more rechecks fit into the monitor's health.
 func TestManagedProbeConnectTimeout(t *testing.T) {
 	if d := newManagedProbeDialer(); d.Timeout != managedProbeConnectTimeout ||
 		managedProbeConnectTimeout > egressProbeTimeout/2 {

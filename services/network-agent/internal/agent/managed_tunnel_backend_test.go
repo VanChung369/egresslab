@@ -320,7 +320,6 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 	return nil, nil
 }
 
-// link is the tunnel link as the inventory of namespace lists it, if it is there.
 func (k *managedTestKernel) link(namespace string) (managedLink, bool) {
 	if k.name == "" || k.namespace != namespace {
 		return managedLink{}, false

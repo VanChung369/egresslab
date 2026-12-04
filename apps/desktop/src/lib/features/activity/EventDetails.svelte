@@ -26,7 +26,9 @@
       const value = event[field];
       if (value === undefined) return [];
       const shown =
-        field === 'error_code' && codeText(value) !== value ? `${value} · ${codeText(value)}` : value;
+        field === 'error_code' && codeText(value) !== value
+          ? `${value} · ${codeText(value)}`
+          : value;
       return [{ label: t(`activity.field.${field}`), value: shown, mono: field !== 'level' }];
     })
   );

@@ -131,9 +131,8 @@ func TestProxyFlagsRefused(t *testing.T) {
 	}
 }
 
-// More than one tunnel needs the whole generation-bound setup with proxy streams. A missing part is refused by
-// run() before the worker binary, the key, the socket or the kernel; the full setup gets past this
-// check to the worker binary and the key, read only.
+// A missing part is refused by run() before the worker binary, the key, the socket or the kernel;
+// the full setup gets past this check to the worker binary and the key, read only.
 func TestExperimentalTunnelSlotsRefused(t *testing.T) {
 	const want = "experimental multi-tunnel requires"
 

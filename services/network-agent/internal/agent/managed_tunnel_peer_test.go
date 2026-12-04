@@ -149,7 +149,6 @@ func TestManagedPeerPolicyNeedsAUsableKey(t *testing.T) {
 		requireUntouched(t, b, kernel)
 	})
 
-	// The interface's own key as the peer: refused before anything is created.
 	t.Run("peer is the interface", func(t *testing.T) {
 		b, kernel := newManagedTunnelFixture(t)
 
@@ -161,9 +160,8 @@ func TestManagedPeerPolicyNeedsAUsableKey(t *testing.T) {
 	})
 }
 
-// testdata/wg-show-peer.json is a REAL capture (wireguard-tools v1.0.20210914, kernel 6.6 on WSL2)
-// of "wg show wg0 <property>" for a synthetic key, peer and TEST-NET endpoint, before and after the
-// peer was added. It pins the text format the checks compare against.
+// testdata/wg-show-peer.json is a REAL capture (wireguard-tools v1.0.20210914, kernel 6.6) of "wg show
+// wg0 <property>" before and after the peer was added. It pins the text format the checks compare.
 func TestManagedPeerRealCapture(t *testing.T) {
 	data, err := os.ReadFile("testdata/wg-show-peer.json")
 	if err != nil {

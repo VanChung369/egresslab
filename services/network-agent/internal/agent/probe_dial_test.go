@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// The dialer below is a fake: no connection is made. 192.0.2.0/24 is a documentation range.
 func TestPinnedProbeDial(t *testing.T) {
 	ctx := context.Background()
 	dialErr := errors.New("fake dial result")
@@ -65,7 +64,6 @@ func TestPinnedProbeDial(t *testing.T) {
 	}
 }
 
-// The dialer below is a fake: no connection is made. 192.0.2.0/24 is a documentation range.
 func TestPinnedProbeHostDial(t *testing.T) {
 	ctx := context.Background()
 	target := netip.MustParseAddr("192.0.2.42")

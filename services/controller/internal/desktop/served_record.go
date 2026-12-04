@@ -21,8 +21,8 @@ type servedRecordFile struct {
 	Endpoints []string `json:"endpoints"`
 }
 
-// servedRecord names, durably, the endpoints this controller serves: the next controller reads what
-// one that was killed, crashed or restarted by the app left there, and reports those endpoints lost.
+// servedRecord is durable: the next controller reports lost what one that was killed, crashed or
+// restarted by the app left there.
 type servedRecord struct {
 	path string
 	mu   sync.Mutex
@@ -75,9 +75,8 @@ func (r *servedRecord) remove(endpointID string) error {
 	})
 }
 
-// takeLost returns what a previous controller left served, and clears it. An unreadable record is
-// cleared too, so that it refuses no later start; what it named is then reported in the log only. A
-// record that cannot be cleared is still reported, and read again by the next controller.
+// takeLost clears an unreadable record too, so it refuses no later start; what it named is then
+// reported in the log only. A record that cannot be cleared is read again by the next controller.
 func (r *servedRecord) takeLost() ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

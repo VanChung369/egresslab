@@ -1,6 +1,4 @@
-// Package labops holds the engine's use cases, shared by the lab CLI and the desktop controller.
-// Neither may approve on the user's behalf: each caller decides what counts as approval before it
-// calls a mutation here.
+// Package labops never approves on the user's behalf: each caller decides what counts as approval.
 package labops
 
 import (
@@ -168,8 +166,8 @@ func LoadProfile(dataDir, id string) (control.RoutingProfile, error) {
 	return control.RoutingProfile{}, errors.New("profile not found in controller state")
 }
 
-// DefaultReservationRoot is the one per-user reservation authority. It is independent of
-// EGRESSLAB_DATA_DIR and of the runtime: another data directory must not select another authority.
+// DefaultReservationRoot is independent of EGRESSLAB_DATA_DIR and of the runtime: another data
+// directory must not select another authority.
 func DefaultReservationRoot() (string, error) {
 	config, err := os.UserConfigDir()
 	if err != nil {

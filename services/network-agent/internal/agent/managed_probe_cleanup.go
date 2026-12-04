@@ -6,9 +6,8 @@ import (
 	"fmt"
 )
 
-// cleanupFailedProbe removes exactly the failed attempt t. The caller still holds t's namespace
-// guard and the read lock, from the probe's start to the end of the cleanup, so nothing replaces
-// the tunnel in between. A link in the root namespace is left for CleanupStage.
+// cleanupFailedProbe's caller still holds t's namespace guard and the read lock from the probe's start,
+// so nothing replaces the tunnel in between. A link in the root namespace is left for CleanupStage.
 func (b *ManagedTunnelBackend) cleanupFailedProbe(t *managedTunnel) error {
 	if t == nil {
 		return ErrManagedTunnelUncertain

@@ -51,8 +51,6 @@ func (a *ProxyStreamAck) valid() bool {
 	return a.Code == "" && err == nil && ip.Is4() && ip.String() == a.BoundIPv4 && a.BoundPort != 0
 }
 
-// proxyStreamState is one admitted stream: the client connection and the handed-off TCP socket. It
-// ends with its context.
 type proxyStreamState struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -67,7 +65,7 @@ func (s *proxyStreamState) close() {
 	_ = s.target.Close()
 }
 
-// proxyRequest is a checked stream request, its capability not yet consumed, waiting for a window.
+// proxyRequest's capability is already consumed; it waits for a window.
 type proxyRequest struct {
 	ctx    context.Context // ends when its client leaves
 	req    Request
@@ -136,7 +134,6 @@ func (p *proxyPlane) notify() {
 	}
 }
 
-// submit queues r unless the plane is ending.
 func (p *proxyPlane) submit(r *proxyRequest) bool {
 	p.mu.Lock()
 
@@ -157,7 +154,6 @@ func (p *proxyPlane) submit(r *proxyRequest) bool {
 	return true
 }
 
-// next claims the oldest waiting request for the keeper.
 func (p *proxyPlane) next() *proxyRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -200,7 +196,6 @@ func (p *proxyPlane) finish(r *proxyRequest, a proxyAdmission) {
 	p.notify()
 }
 
-// add registers an admitted stream; false once the plane is ending or its client has left.
 func (p *proxyPlane) add(r *proxyRequest, s *proxyStreamState) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -233,7 +228,6 @@ func (p *proxyPlane) idle() bool {
 	return p.idleLocked()
 }
 
-// streaming: the plane is not ending and relays at least one admitted stream.
 func (p *proxyPlane) streaming() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -241,8 +235,6 @@ func (p *proxyPlane) streaming() bool {
 	return !p.closing && p.ctx.Err() == nil && len(p.streams) > 0
 }
 
-// needsTrafficWindow: the plane is not ending and has a stream, a dial in flight or a request waiting
-// for a window.
 func (p *proxyPlane) needsTrafficWindow() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -293,7 +285,6 @@ func (p *proxyPlane) close(err error) {
 	<-p.closed
 }
 
-// stopKeeper ends the plane with the keeper's own reason.
 func (p *proxyPlane) stopKeeper(err error) {
 	p.mu.Lock()
 	p.keeperErr = err
@@ -329,7 +320,6 @@ func (p *proxyPlane) failure(deadline time.Time) error {
 	}
 }
 
-// preparedRevocationIntent is the release that ends prepared lease p.
 func preparedRevocationIntent(p *preparedEgressLease) (helperauth.Intent, error) {
 	if p == nil {
 		return helperauth.Intent{}, errLabUncertain
@@ -343,7 +333,6 @@ func preparedRevocationIntent(p *preparedEgressLease) (helperauth.Intent, error)
 	return helperauth.NewRevokeEgressLeaseIntent(binding)
 }
 
-// matchesPreparedLease: the plane serves exactly lease, generation included.
 func (p *proxyPlane) matchesPreparedLease(lease *preparedEgressLease) bool {
 	if p == nil || lease == nil || p.profileID != lease.info.ProfileID || p.reservationID != lease.info.ReservationID {
 		return false

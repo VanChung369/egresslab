@@ -1,17 +1,16 @@
-// Command controlled-origin is a TLS test origin whose close behaviour is fixed per request, for Step
-// 46D.6B. GET /{close|hold|delay}/{65536|262144} with the benchmark token and a request ID sends that
-// many bytes, then:
+// Command controlled-origin is a TLS test origin whose close behaviour is fixed per request.
+// GET /{close|hold|delay}/{65536|262144} with the benchmark token and a request ID sends that many
+// bytes, then:
 //
 //   - close: closes at once;
 //   - delay: reads the client's end, and closes 2 s after the body;
 //   - hold: reads the client's end (10 s at most), then stays silent for 75 s.
 //
 // Reading the client's end first keeps an unread TLS close_notify from turning the close into a reset.
-// Every event goes to stdout as one JSON line with the request ID and an HMAC of the peer's address
-// under the token, never the address itself; redirect stdout to a file. At most 64 connections still
-// in their handshake or request, and 64 served requests at once, kept apart so that unauthenticated
-// connections cannot take a served request's place; 256 MiB of response bodies per start. Build it
-// alone, with the standard library only (Go 1.21 or later; the tests need 1.25):
+// Every event goes to stdout as one JSON line with an HMAC of the peer's address, never the address.
+// Pending connections and served requests have separate limits, so unauthenticated connections cannot
+// take a served request's place. Build it alone, with the standard library only (Go 1.21 or later; the
+// tests need 1.25):
 //
 //	go build -o /tmp/egresslab-controlled-origin scripts/soak/controlled-origin/main.go
 package main
@@ -152,8 +151,8 @@ type origin struct {
 	slots chan struct{} // served requests
 }
 
-// serve answers one connection. raw is the TLS connection's raw side, nil in tests over plain TCP.
-// releasePending gives the connection's pending place back once its request is read.
+// raw is the TLS connection's raw side, nil in tests over plain TCP. releasePending is called once the
+// request is read.
 func (o *origin) serve(conn net.Conn, raw *countingConn, releasePending func()) {
 	defer conn.Close()
 
@@ -266,9 +265,8 @@ func (o *origin) serve(conn net.Conn, raw *countingConn, releasePending func()) 
 	}
 }
 
-// clientEnd reads once until deadline and names how the client ended its side. close_notify versus a
-// bare FIN is inferred from raw bytes arriving during this read: TLS may already have buffered the
-// alert with the request, and another record may precede a FIN, so the name is a diagnostic only.
+// clientEnd tells close_notify from a bare FIN by raw bytes arriving during this read. TLS may already
+// have buffered the alert with the request, so the name is a diagnostic only.
 func clientEnd(conn net.Conn, raw *countingConn, deadline time.Time) string {
 	var before int64
 	if raw != nil {

@@ -68,9 +68,8 @@ func reservationJournalPath(dataDir string) (string, error) {
 	return filepath.Join(dir, reservationJournalFile), nil
 }
 
-// openLockedReservationJournal returns the journal holding its exclusive OS lock, or ErrReservationBusy
-// (wrapped) at once if another handle holds it. flock on Unix is advisory: it binds only processes
-// that follow this protocol.
+// openLockedReservationJournal fails at once with ErrReservationBusy (wrapped) if another handle
+// holds the lock. flock on Unix is advisory: it binds only processes that follow this protocol.
 func openLockedReservationJournal(path string, create bool) (*os.File, error) {
 	return openLockedReservationFile(path, create, false)
 }
@@ -117,8 +116,8 @@ func openLockedReservationFile(path string, create, shared bool) (*os.File, erro
 	return file, nil
 }
 
-// initializeReservationJournal provisions a new authority explicitly. It is never a fallback for a
-// failed open: a missing journal is no proof that nothing was ever reserved. Tests only for now.
+// initializeReservationJournal is never a fallback for a failed open: a missing journal is no proof
+// that nothing was ever reserved. Tests only for now.
 func initializeReservationJournal(dataDir string) error {
 	return initializeReservationJournalWithHeader(dataDir, reservationJournalMagic)
 }
@@ -136,9 +135,8 @@ func initializeReservationJournalWithHeader(dataDir, headerText string) error {
 	return publishReservationFile(filepath.Dir(path), reservationJournalFile, []byte(headerText))
 }
 
-// publishReservationFile writes data to a private temporary file, flushes it and links it into place
-// exclusively. The published name never shows an empty or partial file: if it did, a reader could
-// lock it first, the creator would fail, and the leftover would block the authority for good.
+// publishReservationFile never shows an empty or partial file under the published name: a reader
+// could lock it first, the creator would fail, and the leftover would block the authority for good.
 func publishReservationFile(dir, name string, data []byte) error {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -240,7 +238,6 @@ func encodeReservationFrame(reservation EgressReservation, previous [sha256.Size
 	return encodeJournalPayload(payload, previous)
 }
 
-// encodeJournalPayload frames one record, hold or release, on the shared checksum chain.
 func encodeJournalPayload(payload []byte, previous [sha256.Size]byte) ([]byte, error) {
 	if len(payload) == 0 || len(payload) > maxReservationRecordBytes {
 		return nil, ErrReservationUnavailable
@@ -323,7 +320,6 @@ func (s *reservationJournalState) checkNewHold(hold EgressReservation) error {
 	return nil
 }
 
-// restoreHold replays one hold: the authority's key, the history, then the active indexes.
 func (s *reservationJournalState) restoreHold(hold EgressReservation, authority *ReservationAuthorityInfo) error {
 	if authority != nil && hold.PublicKeySHA256 != authority.PublicKeySHA256 {
 		return ErrReservationAuthorityMismatch
@@ -475,7 +471,6 @@ func parseReservationJournalWithHeader(data []byte, headerText string) (reservat
 	return parseReservationJournalRecords(data, headerText, nil)
 }
 
-// parseReservationJournalRecords replays holds and, for a provisioned authority, releases.
 func parseReservationJournalRecords(data []byte, headerText string, authority *ReservationAuthorityInfo) (
 	reservationJournalState, error) {
 	header := []byte(headerText)
@@ -570,7 +565,6 @@ func readReservationJournalRecords(file *os.File, headerText string, authority *
 	return parseReservationJournalRecords(data, headerText, authority)
 }
 
-// appendReservationHold appends a hold that passes the history checks.
 func appendReservationHold(file *os.File, state reservationJournalState, reservation EgressReservation) error {
 	if err := state.checkNewHold(reservation); err != nil {
 		return err
@@ -616,10 +610,9 @@ func appendJournalFrame(file *os.File, state reservationJournalState, frame []by
 	return nil
 }
 
-// reserveDurableEgressAt runs one transaction under the journal's OS lock: load and validate every
-// stored hold, admit the candidate and check collisions (Step 31B), append and flush. It keeps no
-// registry between calls. A failure does not prove that no hold exists: after an uncertain write
-// the caller must inspect the journal, never retry with a new capability.
+// reserveDurableEgressAt runs one transaction under the journal's OS lock and keeps no registry
+// between calls. A failure does not prove that no hold exists: after an uncertain write the caller
+// must inspect the journal, never retry with a new capability.
 func reserveDurableEgressAt(dataDir string, admission candidateAdmission, now func() time.Time) (
 	EgressReservation, error) {
 	return reserveDurableEgressContext(context.Background(), dataDir, admission, now)
@@ -632,8 +625,6 @@ func reserveDurableEgressContext(ctx context.Context, dataDir string, admission 
 	return reserveDurableEgressJournal(ctx, legacyReservationJournal(dataDir), admission, now)
 }
 
-// reserveDurableEgressJournal is the transaction itself, against one journal format and, in
-// production, one provisioned authority.
 func reserveDurableEgressJournal(ctx context.Context, journal reservationJournalSpec, admission candidateAdmission,
 	now func() time.Time) (reservation EgressReservation, resultErr error) {
 	if ctx == nil || now == nil {
@@ -696,9 +687,8 @@ func reserveDurableEgressJournal(ctx context.Context, journal reservationJournal
 	return hold, nil
 }
 
-// inspectReservationJournal takes a shared lock, which excludes every writer, so it never reads a
-// half-written frame.
-// A damaged journal is an error, never an empty list.
+// inspectReservationJournal's shared lock excludes every writer, so it never reads a half-written
+// frame. A damaged journal is an error, never an empty list.
 func inspectReservationJournal(dataDir string) ([]EgressReservation, error) {
 	return inspectReservationJournalSpec(legacyReservationJournal(dataDir))
 }
@@ -712,9 +702,8 @@ func inspectReservationJournalSpec(journal reservationJournalSpec) ([]EgressRese
 	return state.registry.snapshot(), nil
 }
 
-// loadReservationJournalState replays the journal under a shared lock and releases the lock again;
-// the state is a snapshot for inspection, never the basis of a write, so readers never block each
-// other.
+// loadReservationJournalState releases its shared lock again: the state is a snapshot for
+// inspection, never the basis of a write, so readers never block each other.
 func loadReservationJournalState(journal reservationJournalSpec) (state reservationJournalState, resultErr error) {
 	handle, err := journal.lock(true)
 	if err != nil {

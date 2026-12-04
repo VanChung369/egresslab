@@ -37,7 +37,6 @@ func (f *fakeProbeTunnelBackend) ProbeConfigured(context.Context, string) (Probe
 		f.probeErr
 }
 
-// newProbeFixture is a lifecycle with the probe enabled and a configured tunnel in f.lab.
 func newProbeFixture(t *testing.T) (*tunnelFixture, *fakeProbeTunnelBackend) {
 	t.Helper()
 
@@ -115,7 +114,6 @@ func TestSignedProbeLifecycle(t *testing.T) {
 	}
 }
 
-// Refusals before the nonce is consumed leave the capability usable and the lab untouched.
 func TestProbeRefusalsKeepTheCapability(t *testing.T) {
 	ctx := context.Background()
 

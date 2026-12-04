@@ -19,8 +19,7 @@ func ValidStageID(id string) bool { return labStageIDPattern.MatchString(id) }
 
 func (s LabStageInfo) Valid() bool { return ValidProfileID(s.ProfileID) && ValidStageID(s.StageID) }
 
-// MintConnectTunnel authorizes only the exact profile, runtime binding, namespace and current
-// vault stage, for the helper process the binding names. It authorizes no probe or proxy traffic.
+// MintConnectTunnel authorizes no probe or proxy traffic.
 func MintConnectTunnel(
 	signer LabSigner,
 	profile RoutingProfile,

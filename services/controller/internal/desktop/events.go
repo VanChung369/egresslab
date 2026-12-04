@@ -34,8 +34,8 @@ const (
 	EventRecoveryNoMore = "recovery.exhausted"
 )
 
-// Event is one structured record of what the controller saw or did. It names resources by ID only:
-// never a key, password, WireGuard config, capability, URL or anything a client sent.
+// Event names resources by ID only: never a key, password, WireGuard config, capability, URL or
+// anything a client sent.
 type Event struct {
 	ID            string    `json:"id"`
 	Timestamp     time.Time `json:"timestamp"`
@@ -52,8 +52,7 @@ type Event struct {
 // eventCapacity keeps a read of every event under the IPC's 1 MiB reply, each at its largest.
 const eventCapacity = 1000
 
-// eventLog keeps the latest events in a bounded ring, in memory only. Its lock is a leaf: emit is
-// called under the registry's and the manager's locks, and calls nothing.
+// eventLog's lock is a leaf: emit is called under the registry's and the manager's locks.
 type eventLog struct {
 	now func() time.Time
 
@@ -72,7 +71,7 @@ func newEventLog(now func() time.Time) *eventLog {
 	return &eventLog{now: now, boot: hex.EncodeToString(raw[:]), next: 1}
 }
 
-// emit records e with the next ID and the time now; a nil log records nothing.
+// emit on a nil log records nothing.
 func (l *eventLog) emit(level, code string, e Event) {
 	if l == nil {
 		return
@@ -94,8 +93,7 @@ func (l *eventLog) emit(level, code string, e Event) {
 	l.dropped++
 }
 
-// EventsView is the events after a sequence number, oldest first. Truncated: some events after it
-// were dropped from the ring before this read.
+// Truncated: events after the requested ID were dropped from the ring before this read.
 type EventsView struct {
 	BootID    string  `json:"boot_id"`
 	LastID    uint64  `json:"last_id"`
@@ -139,7 +137,6 @@ func (l *eventLog) recent(n int) []Event {
 	return out
 }
 
-// EventLogStatus is the log's state for diagnostics.
 type EventLogStatus struct {
 	BootID   string `json:"boot_id"`
 	Kept     int    `json:"kept"`
@@ -183,8 +180,7 @@ func runtimeEventLevel(status string) string {
 	}
 }
 
-// runtimes records each runtime whose status changed since previous, the last snapshot that read
-// the trusted runtimes, or that is new. A snapshot that could not read them has none to compare.
+// runtimes compares with previous, the last snapshot that could read the trusted runtimes.
 func (l *eventLog) runtimes(previous, current RuntimeSnapshot) {
 	if current.ErrorCode != "" {
 		return
@@ -211,8 +207,7 @@ func routeEventLevel(state string) string {
 	}
 }
 
-// routes records each profile route whose state changed since previous, the last snapshot that read
-// the bindings, or that is new. A snapshot that could not read them has no routes to compare.
+// routes compares with previous, the last snapshot that could read the bindings.
 func (l *eventLog) routes(previous, current Snapshot) {
 	if l == nil || current.ObservedAt == nil || current.ErrorCode != "" {
 		return
@@ -233,7 +228,7 @@ func (l *eventLog) routes(previous, current Snapshot) {
 	}
 }
 
-// holds records the holds added or removed since held, the last snapshot that read the journal.
+// holds compares with held, the last snapshot that read the journal.
 func (l *eventLog) holds(held, current Snapshot) {
 	if l == nil {
 		return

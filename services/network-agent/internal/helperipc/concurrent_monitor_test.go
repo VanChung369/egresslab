@@ -539,7 +539,6 @@ func TestConcurrentMonitorCapacity(t *testing.T) {
 	}
 }
 
-// A context ended after a clean probe renews nothing and schedules nothing: the commit refuses it.
 func TestConcurrentMonitorNoRenewalAfterCancel(t *testing.T) {
 	for _, unanswered := range []bool{false, true} {
 		name := "renewal"

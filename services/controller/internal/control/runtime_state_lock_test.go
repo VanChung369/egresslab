@@ -24,7 +24,7 @@ func trustLockTestRuntime(t *testing.T, dir string) {
 	}
 }
 
-// Writers in parallel, each with its own handle as separate processes would have: none undoes another.
+// Each writer has its own handle, as separate processes would.
 func TestUpdateRuntimeStateSerializesWriters(t *testing.T) {
 	dir := t.TempDir()
 	trustLockTestRuntime(t, dir)
@@ -70,7 +70,6 @@ func TestUpdateRuntimeStateSerializesWriters(t *testing.T) {
 	}
 }
 
-// A change that fails writes nothing; a lock held too long is reported, not waited for forever.
 func TestUpdateRuntimeStateRefusals(t *testing.T) {
 	dir := t.TempDir()
 	trustLockTestRuntime(t, dir)
@@ -103,7 +102,6 @@ func TestUpdateRuntimeStateRefusals(t *testing.T) {
 	}
 }
 
-// One recovery owner per profile: a second is refused while the first lives, other profiles are not.
 func TestLockProfileRecovery(t *testing.T) {
 	dir := t.TempDir()
 	profile, other := "profile_00000000000000aa", "profile_00000000000000bb"
@@ -138,9 +136,7 @@ func TestLockProfileRecovery(t *testing.T) {
 	}
 }
 
-// One create-lab, unbind-profile or verify-lab per profile at a time; other profiles, and the
-// profile's recovery owner (which runs create-lab itself), are not blocked. A waiter gives up when
-// its wait passes or its context ends, and gets the lock when the holder lets go in time.
+// The profile's recovery owner runs create-lab itself, so the recovery lock does not block this one.
 func TestLockProfileBinding(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()

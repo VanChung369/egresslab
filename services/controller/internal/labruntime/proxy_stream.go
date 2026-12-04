@@ -30,7 +30,6 @@ const (
 	proxyStreamCloseWait = 3 * time.Second
 )
 
-// ProxyStreamTransport opens one signed proxy stream; it is kept apart from HelperTransport.
 type ProxyStreamTransport interface {
 	OpenProxyStream(ctx context.Context, capability control.LabCapability) (*ProxyStream, error)
 }
@@ -66,8 +65,7 @@ type ProxyStream struct {
 	exited  chan struct{} // closed once the process has been reaped
 }
 
-// OpenProxyStream starts helperctl's streaming mode, sends the capability and waits for the helper's
-// acknowledgement. It never retries and never dials anything itself.
+// OpenProxyStream never retries and never dials anything itself.
 func (t *commandTransport) OpenProxyStream(ctx context.Context, capability control.LabCapability) (*ProxyStream, error) {
 	intent := capability.Claims.Intent
 	if intent.Operation != control.LabOpenProxyStreamOp || intent.DestinationIPv4 == "" || intent.DestinationPort == 0 {
@@ -271,8 +269,7 @@ func (s *ProxyStream) watchEnd() {
 	s.end()
 }
 
-// ReadEndedByFin reports whether Read returned io.EOF because the helper sent its FIN frame (the
-// destination finished, as the helper saw it), rather than a broken or closed pipe or a bad frame.
+// ReadEndedByFin: Read returned io.EOF at the helper's FIN frame, not at a broken pipe or a bad frame.
 // For the goroutine that calls Read.
 func (s *ProxyStream) ReadEndedByFin() bool { return s.finRead }
 
@@ -312,7 +309,6 @@ func (s *ProxyStream) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// CloseWrite half-closes the stream: the destination sees the end of the client's data.
 func (s *ProxyStream) CloseWrite() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

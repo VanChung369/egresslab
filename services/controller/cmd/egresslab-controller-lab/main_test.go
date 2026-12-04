@@ -63,7 +63,6 @@ func (k *memoryKeys) Sign(message []byte) ([]byte, error) {
 	return ed25519.Sign(k.private, message), nil
 }
 
-// fakeRuntime is one Linux runtime: its helper's identity and lab registry.
 type fakeRuntime struct {
 	kind, target string
 	info         control.LabHelperInfo

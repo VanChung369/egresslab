@@ -10,7 +10,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// MultiProbeSourceObservation is one mandatory source's part of the evidence.
 type MultiProbeSourceObservation struct {
 	Source          string     `json:"source"`
 	DestinationIPv4 netip.Addr `json:"destination_ipv4"`
@@ -18,7 +17,7 @@ type MultiProbeSourceObservation struct {
 	ObservedAt      time.Time  `json:"observed_at"`
 }
 
-// MultiProbeObservation is diagnostic consensus evidence. It activates no lease and no traffic.
+// MultiProbeObservation activates no lease and no traffic.
 type MultiProbeObservation struct {
 	// Set by the generation-bound (V2) probe only, from the agent's own tunnel.
 	TunnelGeneration string `json:"tunnel_generation,omitempty"`
@@ -42,8 +41,6 @@ type MultiProbeInfo struct {
 	AttemptNonce string `json:"attempt_nonce,omitempty"`
 }
 
-// MultiProbeTunnelBackend: the backend that owns the tunnel also holds the source policy and runs
-// the multi-source probe.
 type MultiProbeTunnelBackend interface {
 	TunnelBackend
 
@@ -81,11 +78,9 @@ func validMultiProbeIntent(intent *helperauth.Intent) bool {
 	return err == nil && *intent == expected
 }
 
-// validMultiProbeInfo checks the evidence independently of the agent's consensus engine: exactly
-// the V1 sources in execution order with their destinations, one public IPv4 address they all
-// report, timestamps in order inside an interval of at most 80 s, the earliest as ObservedAt, and a
-// handshake at most 180 whole seconds old at FinishedAt (the agent's own rule). V2 evidence also
-// names the signed tunnel generation and an attempt nonce; V1 evidence carries neither.
+// validMultiProbeInfo checks the evidence independently of the agent's consensus engine, by the
+// agent's own rules. V2 evidence also names the signed tunnel generation and an attempt nonce; V1
+// evidence carries neither.
 func validMultiProbeInfo(info *MultiProbeInfo, intent *helperauth.Intent) bool {
 	if info == nil || !validMultiProbeIntent(intent) ||
 		info.ProfileID != intent.ProfileID ||
@@ -112,8 +107,7 @@ func validMultiProbeInfo(info *MultiProbeInfo, intent *helperauth.Intent) bool {
 	return validMultiProbeObservation(info, intent)
 }
 
-// validMultiProbeObservation checks the attempt itself: timestamps, handshake, the two sources and
-// their consensus. It needs no capability, so the helper's own monitor reuses it.
+// validMultiProbeObservation needs no capability, so the helper's own monitor reuses it.
 func validMultiProbeObservation(info *MultiProbeInfo, intent *helperauth.Intent) bool {
 	if info == nil || intent == nil || !helperauth.ValidPublicProbeIPv4(info.IPv4) {
 		return false
@@ -157,9 +151,8 @@ func validMultiProbeObservation(info *MultiProbeInfo, intent *helperauth.Intent)
 	return info.ObservedAt.Equal(info.Sources[0].ObservedAt)
 }
 
-// validMultiProbeForCapability also requires the capability that names exactly this intent, and an
-// attempt that started after it was issued. Expiry is not checked: the capability only had to be
-// valid when the helper accepted it, and the attempt may take up to 80 s.
+// Expiry is not checked: the capability only had to be valid when the helper accepted it, and the
+// attempt may take up to 80 s.
 func validMultiProbeForCapability(
 	info *MultiProbeInfo,
 	intent *helperauth.Intent,
@@ -201,9 +194,9 @@ func multiProbeWithinAcross(info *MultiProbeInfo, from, to time.Time, step time.
 	return info != nil && !info.StartedAt.Before(from.Add(-time.Second-step)) && !info.FinishedAt.After(to.Add(step))
 }
 
-// olderHelperDisabled recognizes how a helper from before Step 29C.4a refuses PermitMultiProbeV1:
-// it echoed letters-only operation names, so its OPERATION_DISABLED answer names no operation. Only
-// that bare refusal is mapped; anything else from it stays an invalid response.
+// An older helper echoed only letters-only operation names, so its OPERATION_DISABLED answer to
+// PermitMultiProbeV1 names no operation. Only that bare refusal is mapped; anything else from it
+// stays an invalid response.
 func olderHelperDisabled(req Request, resp Response) bool {
 	return req.Operation == helperauth.OpPermitMultiProbe &&
 		resp.Version == Version && !resp.OK && !resp.NetworkReady &&
@@ -227,12 +220,10 @@ func validMultiProbeResponse(req Request, resp Response) bool {
 	return validMultiProbeForCapability(resp.MultiProbe, req.Intent, req.Capability)
 }
 
-// executeMultiProbe runs one signed multi-source attempt, V1 or (in a generation lifecycle) V2. The
-// ident.me pin, and for V2 the tunnel generation, are read from the backend and must equal the
-// signed ones: the request never chooses a destination or a tunnel. Refusals before the nonce is
-// consumed leave the lab and any trusted evidence untouched; after it, the previous evidence is
-// dropped at once, and any failure faults the lab and removes the tunnel. Only a V2 attempt that
-// passes every check records new evidence.
+// executeMultiProbe: the ident.me pin, and for V2 the tunnel generation, come from the backend and
+// must equal the signed ones. Refusals before the nonce is consumed leave the lab and any evidence
+// untouched; after it, the previous evidence is dropped and any failure faults the lab and removes
+// the tunnel. Only a V2 attempt that passes every check records new evidence.
 func (l *LabLifecycle) executeMultiProbe(
 	ctx context.Context,
 	req Request,
@@ -483,7 +474,7 @@ func ProbeEgressMulti(
 	})
 }
 
-// unansweredProbeIntactLocked: the tunnel is still the one probed. The caller holds l.mu.
+// The caller holds l.mu.
 func (l *LabLifecycle) unansweredProbeIntactLocked(lab LabInfo, generation string) bool {
 	state, err := l.tunnelStates.requireLocked(lab)
 	if err != nil || state.candidateGenerationContradicted {

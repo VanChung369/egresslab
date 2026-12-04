@@ -2,8 +2,7 @@ package helperipc
 
 import "sync/atomic"
 
-// profileTunnelState is one tunnel attempt's state. Each attempt gets a new one; it is never reused
-// or copied.
+// Each tunnel attempt gets a new profileTunnelState; it is never reused or copied.
 type profileTunnelState struct {
 	// Immutable after registration: read without LabLifecycle.mu.
 	tunnelProfile string
@@ -26,9 +25,8 @@ type profileTunnelState struct {
 	proxyPlane atomic.Pointer[proxyPlane]
 }
 
-// invalidateAuthorizationLocked drops this attempt's streams, evidence, candidate and lease. It
-// retires no generation and keeps the candidate generation. The caller holds LabLifecycle.mu,
-// exclusive or shared with this state's profile guard.
+// invalidateAuthorizationLocked retires no generation and keeps the candidate generation. The caller
+// holds LabLifecycle.mu, exclusive or shared with this state's profile guard.
 func (s *profileTunnelState) invalidateAuthorizationLocked() {
 	if s == nil {
 		return

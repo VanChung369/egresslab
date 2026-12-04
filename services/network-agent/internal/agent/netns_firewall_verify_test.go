@@ -9,12 +9,8 @@ import (
 	"testing"
 )
 
-// testdata/nft-lab-sealed-v2.json is a REAL capture (nft 1.0.9, Linux 6.8, Ubuntu 24.04 on Lima) of
-// the Step 28B seal rules applied to a fresh namespace, taken with:
-//
-//	sudo ip netns exec <namespace> nft -j list ruleset
-//
-// testdata/nft-lab-sealed.json is the earlier seal (nft 1.0.2, WSL2), kept as a real capture that
+// testdata/nft-lab-sealed-v2.json is a REAL capture (nft 1.0.9, Linux 6.8, Lima) of the seal in a fresh
+// namespace ("nft -j list ruleset"). nft-lab-sealed.json is an earlier real seal (nft 1.0.2, WSL2) that
 // the intended policy now refuses. The runtime baseline is always read from the kernel.
 func sealedRulesetFixture(t *testing.T) map[string]any {
 	t.Helper()
@@ -230,7 +226,6 @@ func TestLabFirewallBlocksOnOutOfBandChange(t *testing.T) {
 		t.Fatalf("unchanged ruleset failed verification: %v", err)
 	}
 
-	// Someone deletes the policy-drop on output behind our back.
 	mutateChain(kernel.ruleset, "output", "policy", "accept")
 
 	applied := len(kernel.applied)
@@ -330,10 +325,8 @@ func TestVPNConnectRefusesDriftedNamespace(t *testing.T) {
 	}
 }
 
-// testdata/nft-lab-probe-permitted.json is a REAL capture (nft 1.0.2, Ubuntu 22.04 on WSL2) of a
-// sealed lab namespace after PermitEgressProbe, taken during a live VPN lab run with:
-//
-//	ip netns exec <egresslab-lab-...> nft -j list ruleset
+// testdata/nft-lab-probe-permitted.json is a REAL capture (nft 1.0.2, WSL2) of a sealed lab namespace
+// after PermitEgressProbe, taken during a live VPN lab run.
 func TestLabRulesetFingerprintRealCapture(t *testing.T) {
 	data, err := os.ReadFile("testdata/nft-lab-probe-permitted.json")
 	if err != nil {

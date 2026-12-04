@@ -268,8 +268,6 @@ func TestReleaseAdmissionValidation(t *testing.T) {
 	}
 }
 
-// The central case: a confirmed release frees the address for a new owner, and neither the retired
-// owner nor a late release of the old hold can touch it afterwards.
 func TestReservationReleasePersistentOwnership(t *testing.T) {
 	f := newReleaseTestFixture(t)
 
@@ -547,8 +545,7 @@ func TestReservationReleaseAtHistoryLimit(t *testing.T) {
 	}
 }
 
-// The real limits on disk: a journal of every historical hold and all but one released fits the
-// byte budget, refuses a new hold early and late, and still releases the last hold.
+// The real limits on disk: a journal of every historical hold, all but one released.
 func TestReservationJournalFullHistory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes the largest valid journal")
@@ -736,7 +733,6 @@ func (c *expiringContext) Err() error {
 	return nil
 }
 
-// A deadline that ends right after the durable append still returns the release: it is committed.
 func TestReservationReleaseDeadlineAfterAppend(t *testing.T) {
 	f := newReleaseTestFixture(t)
 
@@ -757,7 +753,6 @@ func TestReservationReleaseDeadlineAfterAppend(t *testing.T) {
 	}
 }
 
-// The legacy V1 journal has no authority: it can never carry or commit a release.
 func TestReservationReleaseNeedsAuthority(t *testing.T) {
 	f := newReleaseTestFixture(t)
 

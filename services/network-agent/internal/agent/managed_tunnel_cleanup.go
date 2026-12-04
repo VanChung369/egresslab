@@ -7,9 +7,8 @@ import (
 	"time"
 )
 
-// removeManagedTunnel removes namespace's tunnel under its namespace guard and the read lock, so
-// other namespaces' probes and traffic windows go on. Only a link found in the root namespace takes
-// the write lock. With missingOK, an untracked tunnel is no error.
+// removeManagedTunnel holds namespace's guard and the read lock, so other namespaces' probes and
+// traffic windows go on; only a link found in the root namespace takes the write lock.
 func (b *ManagedTunnelBackend) removeManagedTunnel(ctx context.Context, namespace string, missingOK bool) error {
 	if !labNamePattern.MatchString(namespace) {
 		return ErrManagedTunnelUncertain

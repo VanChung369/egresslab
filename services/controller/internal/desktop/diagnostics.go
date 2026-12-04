@@ -9,8 +9,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 )
 
-// DiagnosticsView is what troubleshooting needs from this controller, read from memory: no helper
-// call, and never a key, password, config, capability or path.
+// DiagnosticsView calls no helper and never carries a key, password, config, capability or path.
 type DiagnosticsView struct {
 	Controller ControllerDiagnostics `json:"controller"`
 	Runtimes   RuntimeSnapshot       `json:"runtimes"`

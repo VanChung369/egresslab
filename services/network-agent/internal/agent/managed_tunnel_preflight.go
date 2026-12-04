@@ -6,11 +6,9 @@ import (
 	"strings"
 )
 
-// Preflight is the sealed lab backend's recovery gate, over one hold of manager.mu, except that a
-// tracked tunnel's underlay table is not a leftover. Every tracked tunnel must then verify against
-// the kernel, and nothing unverified may remain: a new lab or tunnel is admitted only beside
-// verified ones. It never cleans, faults or disconnects anything. The caller must not hold
-// manager.mu.
+// Preflight is the sealed lab backend's recovery gate, except that a tracked tunnel's underlay table is
+// not a leftover; every tracked tunnel must also verify against the kernel. It never cleans, faults or
+// disconnects anything. The caller must not hold manager.mu.
 func (b *ManagedTunnelBackend) Preflight(ctx context.Context) error {
 	b.sealed.manager.mu.Lock()
 	defer b.sealed.manager.mu.Unlock()
@@ -36,9 +34,7 @@ func (b *ManagedTunnelBackend) preflightLocked(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// ownsUnderlayLocked is the first attribution only: a table named after a tracked tunnel with a
-// confirmed install, in an owned namespace. verifyManagedInventoryLocked checks the rest. The caller
-// must hold manager.mu.
+// ownsUnderlayLocked is the first attribution only; verifyManagedInventoryLocked checks the rest.
 func (b *ManagedTunnelBackend) ownsUnderlayLocked(item LabRecoveryItem) bool {
 	if item.Kind != "underlay_table" || item.State != LabStateKeptTable {
 		return false
@@ -56,9 +52,8 @@ func (b *ManagedTunnelBackend) ownsUnderlayLocked(item LabRecoveryItem) bool {
 	return false
 }
 
-// verifyManagedInventoryLocked checks the scan against the backend's records in both directions, and
-// every tracked tunnel against the kernel. It opens no traffic, probes nothing and cleans nothing.
-// The caller holds manager.mu exclusively.
+// verifyManagedInventoryLocked opens no traffic, probes nothing and cleans nothing. The caller holds
+// manager.mu exclusively.
 func (b *ManagedTunnelBackend) verifyManagedInventoryLocked(ctx context.Context, items []LabRecoveryItem) error {
 	namespaces := make(map[string]bool)
 	tables := make(map[string]bool)

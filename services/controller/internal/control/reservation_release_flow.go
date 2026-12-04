@@ -21,14 +21,13 @@ const releaseRecoveryAdvice = "check list-reservations; if the reservation is st
 const rebootRecoveryAdvice = "check list-reservations; recovery requires the original epoch witness and a " +
 	"confirmed guest kernel reboot"
 
-// LeaseRevocationTransport is all a release needs from the runtime: no probe, candidate or tunnel.
 type LeaseRevocationTransport interface {
 	HelperInfo(ctx context.Context) (LabHelperInfo, error)
 	RevokeEgressLease(ctx context.Context, profileID, namespace string, capability LabCapability) (
 		LabRevokedLeaseInfo, error)
 }
 
-// ReleasedEgressResult is the released hold and the retirement that backs it. It authorizes nothing.
+// ReleasedEgressResult authorizes nothing.
 type ReleasedEgressResult struct {
 	Reservation  EgressReservation   `json:"reservation"`
 	RevokedLease LabRevokedLeaseInfo `json:"revoked_lease"`
@@ -37,7 +36,6 @@ type ReleasedEgressResult struct {
 
 func ValidReservationID(id string) bool { return reservationIDPattern.MatchString(id) }
 
-// Lookup returns a hold the authority currently holds; a released reservation is not one.
 func (a *ReservationAuthority) Lookup(reservationID string) (EgressReservation, error) {
 	if !ValidReservationID(reservationID) {
 		return EgressReservation{}, ErrReservationReleaseInvalid
@@ -81,8 +79,7 @@ func releaseHelperMatchesHold(hold EgressReservation, helper LabHelperInfo) bool
 		helper.PublicKeySHA256 == hold.PublicKeySHA256
 }
 
-// ReleaseEgress revokes the exact tunnel generation of one durable hold and commits its release. The
-// caller supplies the trusted runtime and the transport of the same provider.
+// ReleaseEgress: the caller supplies the trusted runtime and the transport of the same provider.
 func (a *ReservationAuthority) ReleaseEgress(ctx context.Context, reservationID string,
 	transport LeaseRevocationTransport, signer LabSigner, rt TrustedRuntime) (ReleasedEgressResult, error) {
 	return a.releaseEgressAt(ctx, reservationID, transport, signer, rt, time.Now)
@@ -127,7 +124,6 @@ func (a *ReservationAuthority) retireEgressAt(ctx context.Context, reservationID
 		return ReleasedEgressResult{}, err
 	}
 
-	// Phase 1: the exact durable hold, and the runtime that holds it.
 	hold, err := a.Lookup(reservationID)
 	if err != nil {
 		return ReleasedEgressResult{}, err
@@ -152,7 +148,6 @@ func (a *ReservationAuthority) retireEgressAt(ctx context.Context, reservationID
 		return ReleasedEgressResult{}, err
 	}
 
-	// Phase 2: the original helper epoch, or for a recovery a later one of the same runtime and key.
 	helper, err := transport.HelperInfo(ctx)
 	if err != nil {
 		return ReleasedEgressResult{}, err
@@ -180,7 +175,6 @@ func (a *ReservationAuthority) retireEgressAt(ctx context.Context, reservationID
 		}
 	}
 
-	// Phase 3: one new signed revocation.
 	mintedAt := now()
 
 	if !stableReservationClock(startedAt, mintedAt) || mintedAt.Round(0).Before(hold.ReservedAt.Round(0)) {
@@ -207,7 +201,6 @@ func (a *ReservationAuthority) retireEgressAt(ctx context.Context, reservationID
 		return ReleasedEgressResult{}, err
 	}
 
-	// Phase 4: the helper retires the exact generation.
 	receipt, err := transport.RevokeEgressLease(ctx, hold.Owner.ProfileID, hold.Owner.Namespace, capability)
 	receivedAt := now()
 
@@ -235,7 +228,6 @@ func (a *ReservationAuthority) retireEgressAt(ctx context.Context, reservationID
 			advice, err)
 	}
 
-	// Phase 5: the durable release.
 	record, err := releaseDurableEgressJournal(ctx, journal, admission, now)
 	if err != nil {
 		return ReleasedEgressResult{}, fmt.Errorf("%w: reservation %s: %s: %w", ErrReservationReleaseUnconfirmed, hold.ID,

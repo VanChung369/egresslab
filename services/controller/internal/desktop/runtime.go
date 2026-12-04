@@ -107,8 +107,7 @@ func (s RuntimeSnapshot) allOnline() bool {
 	return true
 }
 
-// runtimeObserver inspects the trusted runtimes in the background; IPC reads only its last
-// snapshot. On WSL each round starts wsl.exe, which keeps the distribution running.
+// On WSL each observer round starts wsl.exe, which keeps the distribution running.
 type runtimeObserver struct {
 	dataDir  string
 	inspect  func(context.Context, control.TrustedRuntime) RuntimeObservation
@@ -145,7 +144,7 @@ func (o *runtimeObserver) Snapshot() RuntimeSnapshot {
 	return o.last
 }
 
-// Refresh asks for a round soon; it never waits for one.
+// Refresh never waits for the round.
 func (o *runtimeObserver) Refresh() {
 	select {
 	case o.kick <- struct{}{}:

@@ -99,9 +99,7 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 	return s, interrupted, nil
 }
 
-// put records op durably, replacing the record with its ID; memory changes only once the file did.
-// Listener operations stay in memory: what they change ends with this process, and a controller from
-// before them could not read the history with their endpoint ID in it.
+// put changes memory only once the file did; listenerOnly operations stay in memory.
 func (s *operationStore) put(op storedOperation) error {
 	next := s.with(op)
 	if !op.listenerOnly() {

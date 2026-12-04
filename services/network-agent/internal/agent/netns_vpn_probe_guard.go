@@ -9,11 +9,9 @@ import (
 
 var ErrVPNIsolationNotVerified = errors.New("VPN egress isolation not verified")
 
-// verifyProbeIsolation checks the two kernel firewall boundaries the VPN lab relies on: the
-// lab namespace's default-deny table and the host-side underlay table plus wg0's fwmark.
-//
-// Both are needed: an accept in one nftables base chain does not bypass other base chains on
-// the same hook (a drop anywhere is final), so neither boundary can stand in for the other.
+// verifyProbeIsolation checks both the lab namespace's table and the host-side underlay table with
+// wg0's fwmark: an accept in one nftables base chain does not bypass other base chains on the same
+// hook, so neither boundary can stand in for the other.
 func (l *VPNEgressLab) verifyProbeIsolation(ctx context.Context, namespace string) error {
 	if err := l.firewall.Verify(ctx, namespace); err != nil {
 		return fmt.Errorf("%w: namespace firewall: %w", ErrVPNIsolationNotVerified, err)
@@ -26,12 +24,8 @@ func (l *VPNEgressLab) verifyProbeIsolation(ctx context.Context, namespace strin
 	return nil
 }
 
-// ProbeVerified runs a single diagnostic probe through the lab namespace. Both firewall
-// boundaries must match their expected kernel state before and after the request; otherwise
-// no IP is returned, so a result taken while isolation changed is never used.
-//
-// This is a before/after check for the lab, not continuous enforcement, and it must not
-// authorize a production proxy.
+// ProbeVerified returns no IP unless both firewall boundaries match before and after the request. It
+// is a before/after check, not continuous enforcement, and must not authorize a production proxy.
 func (l *VPNEgressLab) ProbeVerified(
 	ctx context.Context,
 	namespace string,
@@ -55,14 +49,13 @@ func (l *VPNEgressLab) ProbeVerified(
 		return netip.Addr{}, fmt.Errorf("%w: probe URL and permitted IP differ", ErrVPNIsolationNotVerified)
 	}
 
-	// Gate 1: before any traffic.
 	if err := l.verifyProbeIsolation(ctx, namespace); err != nil {
 		return netip.Addr{}, err
 	}
 
 	observed, probeErr := l.Probe(ctx, namespace, target)
 
-	// Gate 2: after the request, even if it failed, so drift during the probe is always seen.
+	// After the request, even if it failed, so drift during the probe is always seen.
 	if err := l.verifyProbeIsolation(ctx, namespace); err != nil {
 		return netip.Addr{}, err
 	}

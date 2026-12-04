@@ -10,12 +10,9 @@ import (
 	"time"
 )
 
-// testdata/nft-lab-monitor-overlay-*.json are REAL captures (nft 1.0.2, Linux 6.6, Ubuntu 22.04 on
-// WSL2) of a throwaway namespace sealed with sealLabRules, then the overlay of
-// managedMonitorTrafficRules(998) and the probe window for 1.1.1.1 in one transaction: open, after
-// the overlay's 10 s element expired (the probe's still had 14 s), and closed. In the same namespace,
-// a connection the gate had marked kept flowing under the overlay until its element expired, while
-// new connections of UID 998 and 999 timed out.
+// testdata/nft-lab-monitor-overlay-*.json are REAL captures (nft 1.0.2, Linux 6.6, WSL2) of a namespace
+// sealed with sealLabRules, then the overlay of managedMonitorTrafficRules(998) and the probe window for
+// 1.1.1.1 in one transaction: open, after the overlay's 10 s element expired, and closed.
 const overlayCaptureUID = 998
 
 var overlayCaptureHandles = struct{ probe, traffic probeRuleHandles }{
@@ -435,7 +432,6 @@ func TestMonitoredProbeWindow(t *testing.T) {
 			return nil
 		})
 
-		// Cleanup cannot identify foreign objects: it refuses, and the lab is drifted.
 		if err == nil || !errors.Is(err, ErrProbeCleanup) || !f.drifted[firewallTestName] || !kernel.open {
 			t.Fatalf("foreign overlay accepted: %v", err)
 		}
@@ -452,8 +448,7 @@ func TestMonitoredProbeWindow(t *testing.T) {
 	})
 }
 
-// overlayCaptureForDestination is the real overlay capture with its probe element changed, by
-// structure, to destination.
+// overlayCaptureForDestination changes the real capture's probe element, by structure, to destination.
 func overlayCaptureForDestination(t *testing.T, name string, destination netip.Addr) []byte {
 	t.Helper()
 

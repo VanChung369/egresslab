@@ -24,8 +24,7 @@ type LabMultiProbePolicy struct {
 	PublicKeySHA256 string `json:"public_key_sha256"`
 }
 
-// ValidLabMultiProbePin checks the V1 policy's one variable destination: a canonical public IPv4
-// address other than Cloudflare's.
+// ValidLabMultiProbePin: a canonical public IPv4 address other than Cloudflare's.
 func ValidLabMultiProbePin(raw string) bool {
 	ip, err := netip.ParseAddr(raw)
 
@@ -63,8 +62,7 @@ func NewLabMultiProbeIntent(profileID, namespace, identPin string) (LabIntent, e
 	}, nil
 }
 
-// MintPermitMultiProbe signs exactly one attempt against the fixed V1 policy that the current,
-// trusted helper generation advertises. It authorizes neither a lease nor traffic.
+// MintPermitMultiProbe authorizes neither a lease nor traffic.
 func MintPermitMultiProbe(
 	signer LabSigner,
 	profile RoutingProfile,

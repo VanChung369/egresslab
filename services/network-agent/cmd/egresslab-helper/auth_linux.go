@@ -18,16 +18,13 @@ import (
 
 const maxPublicKeyFileBytes = 128
 
-// loadAuthVerifier loads the controller's Ed25519 public key (64 hex characters) from a
-// root-owned file and pairs it with a fresh random helper ID (epoch). The helper never loads the
-// controller's private key, and the operator cannot choose or reuse a helper ID. With no path,
-// authorization stays disabled.
+// The helper never loads the controller's private key, and the operator cannot choose or reuse a
+// helper ID. With no path, authorization stays disabled.
 func loadAuthVerifier(path string) (*helperauth.Verifier, error) {
 	return loadAuthVerifierOwnedBy(path, 0, "/")
 }
 
-// loadAuthVerifierOwnedBy is loadAuthVerifier with the owner UID and the top directory to check as
-// parameters, so the accept path can be tested without root.
+// owner and root are parameters so the accept path can be tested without root.
 func loadAuthVerifierOwnedBy(path string, owner uint32, root string) (*helperauth.Verifier, error) {
 	if path == "" {
 		return nil, nil
@@ -79,7 +76,6 @@ func loadAuthVerifierOwnedBy(path string, owner uint32, root string) (*helperaut
 
 	text := strings.TrimSpace(string(data))
 
-	// Ed25519 public key: 32 bytes, 64 hex characters.
 	if len(text) != 2*ed25519.PublicKeySize {
 		return nil, errors.New("authorization public key must contain 64 hex characters")
 	}
@@ -89,7 +85,6 @@ func loadAuthVerifierOwnedBy(path string, owner uint32, root string) (*helperaut
 		return nil, errors.New("invalid authorization public key encoding")
 	}
 
-	// A new epoch at every start: capabilities minted for an earlier process are refused.
 	helperID, err := helperauth.NewHelperID()
 	if err != nil {
 		return nil, err
@@ -126,8 +121,8 @@ func checkOwned(info os.FileInfo, owner uint32, wantDir bool) error {
 	return nil
 }
 
-// checkDirChain requires dir and every directory above it, up to and including root, to be a real
-// directory (a symlink is refused) owned by owner and not writable by group or others.
+// Every directory from dir up to and including root must be a real directory (not a symlink) owned
+// by owner and not writable by group or others.
 func checkDirChain(dir, root string, owner uint32) error {
 	for current := dir; ; current = filepath.Dir(current) {
 		info, err := os.Lstat(current)

@@ -27,10 +27,9 @@ func (f *LabFirewall) readProbeRulesetLocked(ctx context.Context, namespace stri
 	return f.list(commandCtx, namespace)
 }
 
-// closeProbeWindowForLocked removes only the verified permits and the reserved set of destination's
-// window, and the monitor's traffic overlay of overlayUID when not 0, in one transaction, and
-// requires the sealed policy afterwards. A window for another address is not removed. The firewall
-// is never rebuilt around a live tunnel. The caller must hold manager.mu.
+// closeProbeWindowForLocked removes, in one transaction, only destination's verified window and, when
+// overlayUID is not 0, the monitor's overlay. The firewall is never rebuilt around a live tunnel.
+// The caller must hold manager.mu.
 func (f *LabFirewall) closeProbeWindowForLocked(ctx context.Context, namespace string, destination netip.Addr,
 	overlayUID uint32) error {
 	if _, err := parseCandidateIPv4(destination.String()); err != nil {
@@ -81,7 +80,6 @@ func (f *LabFirewall) closeProbeWindowForLocked(ctx context.Context, namespace s
 	return f.requireSealedPolicyLocked(ctx, namespace)
 }
 
-// withManagedProbeWindowLocked is the single-source window of the 29B probe, for 1.1.1.1.
 func (f *LabFirewall) withManagedProbeWindowLocked(
 	ctx context.Context,
 	namespace string,
@@ -90,13 +88,10 @@ func (f *LabFirewall) withManagedProbeWindowLocked(
 	return f.withManagedProbeWindowForLocked(ctx, namespace, netip.MustParseAddr(managedProbeIP), probe)
 }
 
-// withManagedProbeWindowForLocked opens a kernel-timed window for destination:443 over wg0, runs
-// probe with a bounded context, and always closes the window with its own context. The window is
-// never recorded as a session script or baseline, so a Reconcile cannot bring it back. An
-// unconfirmed close marks the namespace drifted; the caller must then fault the tunnel, discard the
-// result and open no further window.
-//
-// The caller must hold manager.mu, must have verified the managed tunnel itself and must take
+// withManagedProbeWindowForLocked always closes the window with its own context. The window is never
+// recorded as a session script or baseline, so a Reconcile cannot bring it back. An unconfirmed close
+// marks the namespace drifted; the caller must then fault the tunnel, discard the result and open no
+// further window. The caller must hold manager.mu, must have verified the tunnel and take
 // destination only from trusted, authorized source policy; probe must not take manager.mu.
 func (f *LabFirewall) withManagedProbeWindowForLocked(
 	ctx context.Context,
@@ -107,10 +102,9 @@ func (f *LabFirewall) withManagedProbeWindowForLocked(
 	return f.withMonitoredProbeWindowLocked(ctx, namespace, destination, nil, probe)
 }
 
-// withMonitoredProbeWindowLocked is withManagedProbeWindowForLocked with the monitor's traffic
-// overlay, when it is eligible as the window opens: both go in in one transaction, the overlay
-// first, and come out together. Its element expires on its own after the gate's kernel timeout,
-// which may pause the streams before the probe ends; it is never renewed within the window.
+// withMonitoredProbeWindowLocked adds the monitor's overlay, if eligible as the window opens, in the
+// same transaction. Its element expires after the gate's kernel timeout, which may pause the streams
+// before the probe ends; it is never renewed within the window.
 func (f *LabFirewall) withMonitoredProbeWindowLocked(
 	ctx context.Context,
 	namespace string,

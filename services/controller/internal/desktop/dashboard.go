@@ -6,7 +6,6 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 )
 
-// Count is how many resources of a kind exist, and how many of them are healthy or need attention.
 type Count struct {
 	Total   int `json:"total"`
 	Healthy int `json:"healthy"`
@@ -18,8 +17,7 @@ const (
 	IncidentRuntimesUnread = "runtimes.unread"
 )
 
-// Incident is a resource that needs attention now, judged from the same reads as the other screens;
-// its Code is the resource's kind and state, such as "runtime.unreachable" or "endpoint.faulted".
+// Incident's Code is the resource's kind and state, such as "runtime.unreachable" or "endpoint.faulted".
 type Incident struct {
 	Level      string `json:"level"`
 	Code       string `json:"code"`
@@ -29,8 +27,6 @@ type Incident struct {
 	ErrorCode  string `json:"error_code,omitempty"`
 }
 
-// DashboardView is one read of everything the overview shows: the routes read at ObservedAt, the
-// runtimes at RuntimesObservedAt and the counters at SampledAt.
 type DashboardView struct {
 	ObservedAt         *time.Time       `json:"observed_at,omitempty"`
 	RuntimesObservedAt *time.Time       `json:"runtimes_observed_at,omitempty"`

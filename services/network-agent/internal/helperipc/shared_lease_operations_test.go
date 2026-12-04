@@ -158,7 +158,6 @@ func TestSharedMonitorRefusesLateRenewal(t *testing.T) {
 	}
 }
 
-// A containment begun during the release's generation read stops it before its capability is consumed.
 func TestSharedRevocationRefusesLateContainment(t *testing.T) {
 	f, backend, preparation := newPreparedLeaseFixture(t)
 
@@ -187,8 +186,6 @@ func TestSharedRevocationRefusesLateContainment(t *testing.T) {
 	}
 }
 
-// A containment begun during the generation read stops the operation before its capability is
-// consumed.
 func TestSharedLeaseConsumptionRefusesContainment(t *testing.T) {
 	for _, mode := range []string{"candidate", "preparation"} {
 		t.Run(mode, func(t *testing.T) {
@@ -326,8 +323,6 @@ func TestSharedMonitorUnansweredRefusesContainment(t *testing.T) {
 	}
 }
 
-// A containment begun after the last check, during the generation read just before the commit, still
-// publishes nothing.
 func TestSharedLeaseRefusesLateCommit(t *testing.T) {
 	for _, mode := range []string{"candidate", "preparation", "monitor"} {
 		t.Run(mode, func(t *testing.T) {
@@ -403,7 +398,6 @@ func TestSharedLeaseRefusesLateCommit(t *testing.T) {
 	}
 }
 
-// An unchecked release is answered as such beside another profile's reader, not as busy.
 func TestSharedForgedReleaseBesideReader(t *testing.T) {
 	f, backend, preparation := newPreparedLeaseFixture(t)
 

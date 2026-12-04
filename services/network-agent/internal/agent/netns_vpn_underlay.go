@@ -12,15 +12,10 @@ import (
 	"strings"
 )
 
-// The encrypted WireGuard UDP socket stays in the namespace where the interface was created (the
-// VM's root namespace), even after wg0 moves into the lab namespace. The lab firewall cannot see
-// that traffic, so every tunnel gets its own root-namespace table:
-//
-//   - wg0 marks its encrypted packets with a per-tunnel fwmark (wg set ... fwmark);
-//   - packets carrying that mark may only go to the configured IPv4 endpoint and port;
-//   - every other packet with that mark (other address, IPv6, roamed endpoint) is dropped.
-//
-// The base chain has policy accept, so the VM's own unmarked traffic is unaffected.
+// The encrypted WireGuard UDP socket stays in the namespace where the interface was created (the VM's
+// root namespace) after wg0 moves into the lab, out of the lab firewall's sight. So each tunnel gets a
+// root table: packets carrying its fwmark may only go to the configured IPv4 endpoint and port. Its
+// base chain's policy is accept, so the VM's own unmarked traffic is unaffected.
 const underlayTablePrefix = "egresslab_ul_"
 
 type nftRootRunner func(ctx context.Context, script string, checkOnly bool) error
@@ -74,7 +69,6 @@ func newSystemUnderlayNFT() (underlayNFT, error) {
 	return underlayNFT{run: run, list: list}, nil
 }
 
-// underlayTableName ties the root-namespace table to its lab namespace by the namespace's id.
 func underlayTableName(namespace string) (string, error) {
 	if !labNamePattern.MatchString(namespace) {
 		return "", errors.New("invalid lab namespace name")
@@ -291,9 +285,8 @@ func matchKey(left any) string {
 	return ""
 }
 
-// markOwnerLocked names the namespace whose confirmed underlay policy confines mark, if any. Two
-// tunnels sharing a mark would each be dropped by the other's table. The caller must hold
-// manager.mu.
+// Two tunnels sharing a mark would each be dropped by the other's table.
+// The caller must hold manager.mu.
 func (l *VPNEgressLab) markOwnerLocked(mark uint32) (string, bool) {
 	for name, tunnel := range l.underlay {
 		if tunnel.mark == mark {
@@ -334,8 +327,6 @@ func (l *VPNEgressLab) installUnderlayLocked(ctx context.Context, name string, t
 	return nil
 }
 
-// VerifyUnderlay reads back the root-namespace table and wg0's fwmark and checks both against
-// the policy installed by Connect.
 func (l *VPNEgressLab) VerifyUnderlay(ctx context.Context, name string) error {
 	if !labNamePattern.MatchString(name) {
 		return errors.New("invalid lab namespace name")
@@ -371,8 +362,8 @@ func (l *VPNEgressLab) verifyUnderlayLocked(ctx context.Context, name string) er
 	return nil
 }
 
-// verifyUnderlayTableLocked reads back the root table recorded for name's tunnel, without the
-// tunnel's own fwmark. The caller must hold manager.mu.
+// verifyUnderlayTableLocked does not read the tunnel's own fwmark.
+// The caller must hold manager.mu.
 func (l *VPNEgressLab) verifyUnderlayTableLocked(ctx context.Context, name string) error {
 	tunnel, ok := l.trackedUnderlay(name)
 	if !ok {

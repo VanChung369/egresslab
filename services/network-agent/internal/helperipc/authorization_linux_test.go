@@ -27,8 +27,6 @@ func testIntent() helperauth.Intent {
 	}
 }
 
-// authorizedServer starts ServeAuthorized for the current (non-root) user and returns the socket
-// and a function that mints capabilities with the matching private key.
 func authorizedServer(t *testing.T) (string, func(helperauth.Intent) helperauth.SignedCapability) {
 	t.Helper()
 	requireUnprivileged(t)
@@ -101,12 +99,10 @@ func TestAuthorizeCheckEndToEnd(t *testing.T) {
 		t.Fatalf("authorization check: %+v %v", checked, err)
 	}
 
-	// The same signed capability cannot be used twice.
 	if _, err := CheckCapability(ctx, socket, intent, token); err == nil || err.Error() != "authorization denied" {
 		t.Fatalf("replay: %v", err)
 	}
 
-	// The read-only client still refuses mutations.
 	if _, err := Call(ctx, socket, helperauth.OpConnectTunnel); err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("mutation client accepted: %v", err)
 	}
@@ -117,8 +113,7 @@ func TestMutationWithValidCapabilityIsRefused(t *testing.T) {
 	intent := testIntent()
 	token := mint(intent)
 
-	// The operation the capability names is still not an enabled IPC operation, and the
-	// refusal does not reach the verifier.
+	// Not an enabled IPC operation: the refusal never reaches the verifier.
 	for _, op := range []string{helperauth.OpConnectTunnel, helperauth.OpPermitProbe, "CreateLab"} {
 		resp := rawRequest(t, socket, Request{Version: Version, Operation: op, Intent: &intent, Capability: &token})
 
@@ -145,7 +140,6 @@ func TestAuthorizationFieldsOnReadOnlyOperations(t *testing.T) {
 		}
 	}
 
-	// Missing halves of an AuthorizeCheck.
 	for _, req := range []Request{
 		{Version: Version, Operation: OpAuthorizeCheck, Intent: &intent},
 		{Version: Version, Operation: OpAuthorizeCheck, Capability: &token},
@@ -164,7 +158,6 @@ func TestAuthorizationFieldsOnReadOnlyOperations(t *testing.T) {
 		t.Fatalf("nested unknown field: %+v", resp)
 	}
 
-	// None of the refusals above consumed the nonce.
 	if _, err := CheckCapability(context.Background(), socket, intent, token); err != nil {
 		t.Fatalf("nonce consumed by a refused request: %v", err)
 	}

@@ -5,9 +5,7 @@ import (
 	"time"
 )
 
-// RecoveryPolicy is what the user approved for the automatic recovery of one profile's route: how
-// many attempts it may make, and whether the address must stay the same. Nothing else is recovered
-// automatically.
+// RecoveryPolicy is what the user approved; nothing else is recovered automatically.
 type RecoveryPolicy struct {
 	Enabled     bool          `json:"enabled"`
 	SameIP      bool          `json:"same_ip"`
@@ -38,8 +36,6 @@ func (p RecoveryPolicy) Validate() error {
 	return nil
 }
 
-// RecoveryBudget counts the automatic attempts a policy allows: every attempt of the supervisor, or
-// with a window only those started within the last window.
 type RecoveryBudget struct {
 	limit  int
 	window time.Duration

@@ -130,7 +130,6 @@ func TestReservationRecoveryFlow(t *testing.T) {
 	}
 }
 
-// A normal release from a later epoch, or a recovery receipt for a normal release, never commits.
 func TestReservationRecoveryAdmission(t *testing.T) {
 	f := newReleaseTestFixture(t)
 	admission := f.admission

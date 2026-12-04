@@ -85,7 +85,6 @@ func TestManagedProbeWorkerError(t *testing.T) {
 	}
 }
 
-// Every reason the worker reports reaches the helper as the same reason, with the same consequence.
 func TestManagedProbeReasonsRoundTrip(t *testing.T) {
 	for reason, known := range managedProbeReasons {
 		line := ManagedProbeFailureLine(probeSourceFailure(reason, errors.New("source detail")))

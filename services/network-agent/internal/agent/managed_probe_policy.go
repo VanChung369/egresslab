@@ -17,7 +17,6 @@ const (
 
 var ErrProbePolicyDrift = errors.New("managed probe firewall policy not verified")
 
-// managedProbeRules is the single-source window of the 29B probe, for 1.1.1.1.
 func managedProbeRules() string {
 	script, err := managedProbeRulesFor(netip.MustParseAddr(managedProbeIP))
 	if err != nil {
@@ -27,11 +26,9 @@ func managedProbeRules() string {
 	return script
 }
 
-// managedProbeRulesFor opens a probe window for exactly one public IPv4 destination as one nft
-// transaction: a one-element set whose element the kernel expires on its own, and two permits that
-// both match through that set, so neither direction outlives the element even if the helper dies.
-// No general "ct state established" rule is added. The permits are the same for every destination;
-// only the element differs.
+// managedProbeRulesFor opens the window as one nft transaction: a one-element set whose element the
+// kernel expires on its own, and two permits that both match through that set, so neither direction
+// outlives the element even if the helper dies. No general "ct state established" rule is added.
 func managedProbeRulesFor(destination netip.Addr) (string, error) {
 	if _, err := parseCandidateIPv4(destination.String()); err != nil {
 		return "", ErrProbeDestination
@@ -91,9 +88,8 @@ type managedProbeElement struct {
 	} `json:"elem"`
 }
 
-// verifyManagedProbeSetFor requires the reserved set exactly as the window for destination creates
-// it. An active window holds that one element with time left, never another address, public or
-// not; once it expired the kernel lists no "elem" at all, which only cleanup accepts.
+// verifyManagedProbeSetFor: an active window holds exactly destination with time left; once it expired
+// the kernel lists no "elem" at all, which only cleanup accepts.
 func verifyManagedProbeSetFor(raw []byte, requireActive bool, destination netip.Addr) error {
 	if _, err := parseCandidateIPv4(destination.String()); err != nil {
 		return ErrProbePolicyDrift
@@ -146,7 +142,6 @@ func verifyManagedProbePolicy(data []byte, requireActive bool) (probeRuleHandles
 	return verifyManagedProbePolicyFor(data, requireActive, netip.MustParseAddr(managedProbeIP))
 }
 
-// verifyManagedProbePolicyFor verifies the probe window for destination (see verifyTimedWindowPolicy).
 func verifyManagedProbePolicyFor(data []byte, requireActive bool, destination netip.Addr) (probeRuleHandles, error) {
 	if _, err := parseCandidateIPv4(destination.String()); err != nil {
 		return probeRuleHandles{}, ErrProbePolicyDrift
@@ -157,9 +152,7 @@ func verifyManagedProbePolicyFor(data []byte, requireActive bool, destination ne
 	})
 }
 
-// verifyTimedWindowPolicy takes exactly one timed window out of a readback (see stripTimedWindow) and
-// requires everything left to be the sealed policy. It returns the permits' handles for a targeted
-// removal.
+// verifyTimedWindowPolicy requires everything but the one window to be the sealed policy.
 func verifyTimedWindowPolicy(data []byte, setName string, expectedRules map[string]string,
 	verifySet func([]byte) error) (probeRuleHandles, error) {
 	sealed, handles, err := stripTimedWindow(data, setName, expectedRules, verifySet)
@@ -174,10 +167,8 @@ func verifyTimedWindowPolicy(data []byte, setName string, expectedRules map[stri
 	return handles, nil
 }
 
-// stripTimedWindow takes exactly one timed window out of a readback: the set named setName, checked
-// by verifySet, and the two permits in expectedRules, each last in its chain. It returns the rest,
-// another window's set and permits included, for the next check; nothing it leaves is accepted
-// here.
+// stripTimedWindow takes one timed window out of a readback, each permit last in its chain. Nothing it
+// returns, another window's set and permits included, is accepted here.
 func stripTimedWindow(data []byte, setName string, expectedRules map[string]string, verifySet func([]byte) error) (
 	[]byte, probeRuleHandles, error) {
 	var doc struct {

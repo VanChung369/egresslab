@@ -38,7 +38,6 @@ func transientStateFileError(err error) bool {
 	return errors.Is(err, errorAccessDenied) || errors.Is(err, errorSharingViolation) || errors.Is(err, errorLockViolation)
 }
 
-// retryStateFile runs op until it succeeds, fails for good, or the budget for its error is spent.
 func retryStateFile(op func() error, budget func(error) time.Duration) error {
 	start := time.Now()
 	delay := 2 * time.Millisecond

@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// A journal another process holds is waited out before the lab is deleted, and the holds are read
-// again once it is free.
+// The holds are read again once the journal is free.
 func TestRecoveryLeftoverWaitsForTheJournal(t *testing.T) {
 	shortContentionTimings(t)
 	recoveryBusyWait = 5 * time.Second

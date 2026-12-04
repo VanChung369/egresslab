@@ -114,8 +114,7 @@ func TestHelperInfoWithoutAuthorization(t *testing.T) {
 	}
 }
 
-// fakeHelper answers every request with reply(request), without any server-side checks, to test
-// the client's response validation.
+// fakeHelper runs no server-side checks, to test the client's response validation.
 func fakeHelper(t *testing.T, reply func(Request) Response) string {
 	t.Helper()
 

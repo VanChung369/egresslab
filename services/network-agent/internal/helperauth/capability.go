@@ -1,9 +1,6 @@
 // Package helperauth implements signed, single-use capabilities for privileged helper operations.
-//
-// The controller signs Claims with an Ed25519 private key. The helper holds only the public key and
-// accepts a capability once, for exactly the intent it names and its own helper ID, before it
-// expires (at most 30 s). The helper ID is a random epoch that changes at every helper start.
-// Nothing in this package runs network commands.
+// The helper holds only the public key and accepts a capability once, for exactly its intent and
+// its own helper ID (a random epoch per start), before it expires. Nothing here runs network commands.
 package helperauth
 
 import (
@@ -33,31 +30,28 @@ const (
 	// OpPermitMultiProbeV2 is the V1 policy bound to one tunnel generation as well.
 	OpPermitMultiProbeV2 = "PermitMultiProbeV2"
 
-	// OpReserveEgressCandidate consumes the helper's evidence of one PermitMultiProbeV2 attempt. It
-	// names that attempt, never an address: the address comes from the helper's own evidence.
+	// OpReserveEgressCandidate names one PermitMultiProbeV2 attempt, never an address: the address
+	// comes from the helper's own evidence.
 	OpReserveEgressCandidate = "ReserveEgressCandidateV1"
 
-	// OpPrepareEgressLease binds a local candidate to the controller's durable reservation. It
-	// authorizes no application traffic.
+	// OpPrepareEgressLease authorizes no application traffic.
 	OpPrepareEgressLease = "PrepareEgressLeaseV1"
 
-	// OpRevokeEgressLease names the same reservation as a preparation but only retires its tunnel
-	// generation.
+	// OpRevokeEgressLease names the same reservation as a preparation but only retires its generation.
 	OpRevokeEgressLease = "RevokeEgressLeaseV1"
 
-	// OpRecoverRetiredGeneration is the revocation of an original helper epoch's reservation, answered
-	// by a later epoch from its boot-bound witnesses instead of a retirement record.
+	// OpRecoverRetiredGeneration is a revocation for an earlier helper epoch, answered from boot-bound
+	// witnesses instead of a retirement record.
 	OpRecoverRetiredGeneration = "RecoverRetiredGenerationV1"
 
-	// OpOpenProxyStream opens one IPv4 TCP stream for the prepared reservation's tunnel generation,
-	// to one destination. It is the only operation that lets traffic through the data-plane gate.
+	// OpOpenProxyStream is the only operation that lets traffic through the data-plane gate.
 	OpOpenProxyStream = "OpenProxyStreamV1"
 
 	// The helper picks the namespace, so a CreateLab intent signs "namespace":"".
 	OpCreateLab = "CreateLab"
 
-	// OpStageWireGuardConfig replaces a profile's staged WireGuard config with the exact bytes whose
-	// SHA-256 it names, while the profile has no lab. Like CreateLab it signs "namespace":"".
+	// OpStageWireGuardConfig stages exactly the bytes whose SHA-256 it names, while the profile has no
+	// lab. Like CreateLab it signs "namespace":"".
 	OpStageWireGuardConfig = "StageWireGuardConfigV1"
 
 	maxLiveNonces = 4096
@@ -81,8 +75,7 @@ var (
 	configDigestPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Intent describes exactly what is authorized. The helper compares it with the intent supplied
-// independently in the request.
+// The helper compares Intent with the intent supplied independently in the request.
 type Intent struct {
 	Operation string `json:"operation"`
 	ProfileID string `json:"profile_id"`
@@ -202,9 +195,7 @@ func validateIntent(in Intent) error {
 		return ErrInvalidCapability
 	}
 
-	// Only V2, the reservation that consumes it, and the preparation and revocation of that
-	// reservation may carry a tunnel generation; only the last three an evidence reference, and only
-	// the last two the lease fields.
+	// Only V2 and the reservation, preparation and revocation built on it carry a generation.
 	switch in.Operation {
 	case OpPermitMultiProbeV2, OpReserveEgressCandidate, OpPrepareEgressLease, OpRevokeEgressLease:
 	default:
@@ -299,11 +290,9 @@ func validateStructure(c Claims) error {
 	return validateIntent(c.Intent)
 }
 
-// MaxIssueSkew is how far a capability's issued_at may lie ahead of the helper's clock: the
-// controller mints with the host's clock, and a VM's clock can run behind it. Expiry has no skew,
-// and the nonce stays single-use until not_after. It is a second under the controller's 5 s
-// allowance for evidence, so that issued_at's truncation to the second never lets the helper accept
-// an attempt that the controller then refuses.
+// MaxIssueSkew lets issued_at lie ahead of the helper's clock, as a VM's clock can run behind the
+// host's. Expiry has no skew. It is a second under the controller's 5 s evidence allowance, so the
+// truncation of issued_at never lets the helper accept an attempt the controller then refuses.
 const MaxIssueSkew = 4 * time.Second
 
 func validateTime(c Claims, now time.Time) error {
@@ -314,7 +303,6 @@ func validateTime(c Claims, now time.Time) error {
 	return nil
 }
 
-// NewClaims creates claims for intent with a random 128-bit nonce and the maximum TTL.
 func NewClaims(intent Intent, helperID string, now time.Time) (Claims, error) {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -337,8 +325,7 @@ func NewClaims(intent Intent, helperID string, now time.Time) (Claims, error) {
 	return c, nil
 }
 
-// Mint signs claims with the controller's Ed25519 private key. The key stays in the controller's
-// protected storage; it never travels over helper IPC.
+// The controller's private key never travels over helper IPC.
 func Mint(private ed25519.PrivateKey, c Claims) (SignedCapability, error) {
 	if len(private) != ed25519.PrivateKeySize {
 		return SignedCapability{}, ErrInvalidCapability
@@ -372,16 +359,8 @@ func signingMessage(c Claims) ([]byte, error) {
 	return append(msg, raw...), nil
 }
 
-// Verifier validates signed capabilities and tracks consumed nonces in memory until they expire.
-//
-// The replay cache does not survive a restart. Restart-safe replay protection therefore requires
-// a fresh helper ID for every process (NewHelperID): capabilities minted for an earlier process
-// name another helper and are refused.
-//
-// While the wall clock reads earlier than the latest second it has seen, the verifier refuses
-// every capability.
-//
-// The verifier must not be copied after use.
+// Verifier keeps consumed nonces in memory until they expire. The cache does not survive a restart,
+// so every process needs a fresh helper ID (NewHelperID). It must not be copied after use.
 type Verifier struct {
 	mu       sync.Mutex
 	key      ed25519.PublicKey
@@ -414,23 +393,17 @@ func NewVerifierWithClock(public ed25519.PublicKey, helperID string, now func() 
 	}, nil
 }
 
-// VerifyAndConsume checks the signature, the binding to expected and to this helper, the
-// validity window and the nonce, then consumes the nonce. A capability that fails any check
-// before the replay check leaves its nonce unused. While the wall clock reads earlier than the
-// latest second it has seen, it returns ErrAuthorizationClockUnsafe for every capability. It runs
-// no network commands.
+// A capability that fails any check before the replay check leaves its nonce unused.
 func (v *Verifier) VerifyAndConsume(capability SignedCapability, expected Intent) error {
 	return v.verify(capability, expected, true)
 }
 
-// Check runs every check of VerifyAndConsume, the replay check included, without consuming the
-// nonce. It lets a request prove it is authorized before it may interrupt other work.
+// Check does not consume the nonce: a request proves it is authorized before it may interrupt other work.
 func (v *Verifier) Check(capability SignedCapability, expected Intent) error {
 	return v.verify(capability, expected, false)
 }
 
-// Unexpired reads the clock as an authorization does and reports whether a capability consumed
-// earlier is still before its not_after: work queued since its arrival checks it before it acts.
+// Work queued since a capability arrived checks Unexpired before it acts.
 func (v *Verifier) Unexpired(capability SignedCapability) bool {
 	if v == nil {
 		return false
@@ -444,8 +417,7 @@ func (v *Verifier) Unexpired(capability SignedCapability) bool {
 	return err == nil && now.Unix() < capability.Claims.NotAfter
 }
 
-// ClockSafe reads the clock as an authorization does: false while the wall clock reads earlier
-// than the latest second seen. Work authorized earlier checks it again before it acts.
+// Work authorized earlier checks ClockSafe again before it acts.
 func (v *Verifier) ClockSafe() bool {
 	if v == nil {
 		return false

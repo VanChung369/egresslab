@@ -29,8 +29,7 @@ type routeSet struct {
 	routes map[string]*labops.EndpointLive
 }
 
-// profileRoutes is what a profile's listeners serve: each endpoint's route on the profile's one hold,
-// published as a whole and never changed once published. Nil while the route is suspended: every
+// profileRoutes is published as a whole and never changed once published. Nil while suspended: every
 // listener of the profile then refuses new clients.
 type profileRoutes struct{ current atomic.Pointer[routeSet] }
 
@@ -55,7 +54,7 @@ func (p *profileRoutes) Publish(routes map[string]*labops.EndpointLive) {
 	p.current.Store(&routeSet{routes: maps.Clone(routes)})
 }
 
-// profileServe is one profile's served endpoints. Its fields belong to the registry, under its lock.
+// profileServe's fields belong to the registry, under its lock.
 type profileServe struct {
 	profileID  string
 	routes     profileRoutes
@@ -72,11 +71,10 @@ type profileSupervisor struct {
 	once      sync.Once
 }
 
-// release gives up the profile's recovery lock, once.
 func (s *profileSupervisor) release() { s.once.Do(func() { _ = s.lock.Close() }) }
 
-// join adds an endpoint's route to its profile's set and publishes it before its listener binds. All
-// of a profile's endpoints serve its one hold, and none joins while the profile recovers.
+// join publishes the route before its listener binds. All of a profile's endpoints serve its one
+// hold, and none joins while the profile recovers.
 func (r *endpointRegistry) join(live *labops.EndpointLive) (*profileServe, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -106,7 +104,7 @@ func (r *endpointRegistry) join(live *labops.EndpointLive) (*profileServe, bool,
 	return p, len(p.lives) == 1 && p.supervisor == nil, nil
 }
 
-// leave removes an endpoint that no longer listens; the last one ends its profile's supervisor.
+// leave: the last endpoint to leave ends its profile's supervisor.
 func (r *endpointRegistry) leave(profileID, endpointID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -131,8 +129,8 @@ func (r *endpointRegistry) leave(profileID, endpointID string) {
 	}
 }
 
-// whileProfileIdle runs fn only while no endpoint of profileID is starting or served, and no start
-// can claim one until fn returns.
+// whileProfileIdle runs fn only while no endpoint of profileID is starting or served; no start can
+// claim one until fn returns.
 func (r *endpointRegistry) whileProfileIdle(profileID string, fn func()) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -148,7 +146,7 @@ func (r *endpointRegistry) whileProfileIdle(profileID string, fn func()) bool {
 	return true
 }
 
-// supervised sets p's supervisor, once its listener is bound; it is known until its goroutine ends.
+// supervised runs once the listener is bound; the supervisor is known until its goroutine ends.
 func (r *endpointRegistry) supervised(p *profileServe, supervisor *profileSupervisor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -164,7 +162,6 @@ func (r *endpointRegistry) unsupervised(supervisor *profileSupervisor) {
 	delete(r.supervisors, supervisor)
 }
 
-// endingSupervisors are the supervisors of profileID still running after its last endpoint left.
 func (r *endpointRegistry) endingSupervisors(profileID string) []*profileSupervisor {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -227,7 +224,6 @@ func (r *endpointRegistry) suspend(p *profileServe) map[string]*labops.EndpointL
 	return maps.Clone(p.lives)
 }
 
-// publish serves the recovered routes of the endpoints still served.
 func (r *endpointRegistry) publish(p *profileServe, next map[string]*labops.EndpointLive) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -251,8 +247,7 @@ func (r *endpointRegistry) recovering(profileID string) bool {
 	return p != nil && p.recovering
 }
 
-// endProfile stops every listener of the profile, each reported with code; false if any outlasted
-// its wait.
+// endProfile is false if any listener outlasted its wait.
 func (r *endpointRegistry) endProfile(p *profileServe, code string, wait time.Duration) bool {
 	r.mu.Lock()
 	ids := []string{}
@@ -271,7 +266,6 @@ func (r *endpointRegistry) endProfile(p *profileServe, code string, wait time.Du
 	return true
 }
 
-// recoveryCode is what the endpoints of a profile whose recovery stopped are reported with.
 func recoveryCode(err error) string {
 	if errors.Is(err, labops.ErrRecoveryExceeded) {
 		return CodeRecoveryExhausted
@@ -307,9 +301,7 @@ func lockGate(ctx context.Context, gate *sync.Mutex) error {
 	}
 }
 
-// endProfile stops every listener of the profile, each reported with code. Its clients are refused
-// at once; the stop holds the operation gate, so no endpoint of the profile is midway through its
-// start and left serving.
+// endProfile holds the operation gate, so no endpoint is midway through its start and left serving.
 func (e *labEngine) endProfile(ctx context.Context, p *profileServe, code string) {
 	e.endpoints.suspend(p)
 
@@ -328,8 +320,7 @@ func (e *labEngine) endProfile(ctx context.Context, p *profileServe, code string
 	}
 }
 
-// awaitEndedSupervisors waits, bounded, for the supervisors of profileID its last endpoint ended: no
-// recovery step of the profile runs once it returns.
+// awaitEndedSupervisors waits, bounded: no recovery step of the profile runs once it returns.
 func (e *labEngine) awaitEndedSupervisors(profileID string) error {
 	timer := time.NewTimer(e.stopWait)
 	defer timer.Stop()
@@ -345,7 +336,7 @@ func (e *labEngine) awaitEndedSupervisors(profileID string) error {
 	return nil
 }
 
-// supervision watches and recovers one profile's route; tests stand in for the runtime.
+// supervision lets tests stand in for the runtime.
 type supervision struct {
 	watch   func(ctx context.Context, plan labops.EndpointPlan) error
 	recover func(ctx context.Context, faulted map[string]*labops.EndpointLive, budget *labops.RecoveryBudget) error
@@ -368,8 +359,8 @@ func (e *labEngine) startSupervisor(p *profileServe, policy labops.RecoveryPolic
 	}()
 }
 
-// supervise replaces the profile's route after each fault the helper confirms, as the policy allows,
-// until ctx ends or anything it may not recover from stops the profile's endpoints.
+// supervise recovers only faults the helper confirms; anything it may not recover from stops the
+// profile's endpoints.
 func (e *labEngine) supervise(ctx context.Context, p *profileServe, policy labops.RecoveryPolicy, run supervision) {
 	budget := labops.NewRecoveryBudget(policy)
 
@@ -452,8 +443,8 @@ func (e *labEngine) supervise(ctx context.Context, p *profileServe, policy labop
 	}
 }
 
-// drain ends the clients of the faulted routes and waits, bounded, for them to go: the helper closed
-// their streams, and the hold they were minted on is released next.
+// drain waits, bounded, for the faulted routes' clients to go: the helper closed their streams, and
+// the hold they were minted on is released next.
 func (e *labEngine) drain(ctx context.Context, faulted map[string]*labops.EndpointLive) {
 	for _, live := range faulted {
 		if live.Route.Clients != nil {
@@ -487,7 +478,6 @@ func (e *labEngine) drain(ctx context.Context, faulted map[string]*labops.Endpoi
 	}
 }
 
-// runtimeSupervision is the supervision of a profile served on session's runtime.
 func (e *labEngine) runtimeSupervision(p *profileServe, session *labops.Session, authority *control.ReservationAuthority,
 	policy labops.RecoveryPolicy) supervision {
 	return supervision{
@@ -500,9 +490,8 @@ func (e *labEngine) runtimeSupervision(p *profileServe, session *labops.Session,
 	}
 }
 
-// recoverProfile runs labops' recovery of the profile as a recorded operation: each phase that
-// changes the runtime holds the operation gate, never a wait between them, and every endpoint still
-// served is re-verified on the new hold before any of them is published.
+// recoverProfile holds the operation gate for each phase that changes the runtime, never between
+// them, and re-verifies every endpoint still served on the new hold before publishing any.
 func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session *labops.Session,
 	authority *control.ReservationAuthority, policy labops.RecoveryPolicy, budget *labops.RecoveryBudget,
 	faulted map[string]*labops.EndpointLive) error {

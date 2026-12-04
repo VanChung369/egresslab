@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where the SYNs of a dual-wsl-run.ps1 -CountSyn run were lost (Step 46D.6D).
+"""Where the SYNs of a dual-wsl-run.ps1 -CountSyn run were lost.
 
 usage: syn-account.py RUN_DIRECTORY LAB_SYN ORIGIN_SYN
 

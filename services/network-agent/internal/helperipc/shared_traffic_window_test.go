@@ -248,8 +248,6 @@ func (b *containingGenerationBackend) CurrentTunnelGeneration(namespace string) 
 	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(namespace)
 }
 
-// Another profile's containment, begun after the cleanup's first check, still stops it before the
-// kernel.
 func TestCleanupStopsAtContainment(t *testing.T) {
 	f, backend, preparation := newPreparedLeaseFixture(t)
 
@@ -282,7 +280,6 @@ func TestSnapshotRefusesPendingContainment(t *testing.T) {
 	}
 }
 
-// A transition during an open window keeps its run from starting.
 func TestSharedTrafficWindowInterrupted(t *testing.T) {
 	for _, mode := range []string{"containment", "blocked", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {

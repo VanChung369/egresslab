@@ -39,7 +39,11 @@
   type Range = 'quarter' | 'hour' | 'day';
 
   const minute = 60_000;
-  const rangeMs: Record<Range, number> = { quarter: 15 * minute, hour: 60 * minute, day: 1440 * minute };
+  const rangeMs: Record<Range, number> = {
+    quarter: 15 * minute,
+    hour: 60 * minute,
+    day: 1440 * minute
+  };
   const severityKey = {
     all: 'activity.severity.all',
     info: 'activity.severity.info',
@@ -177,11 +181,19 @@
   {:else}
     <div class="toolbar">
       <div class="search">
-        <SearchInput bind:value={search} placeholder={t('activity.search')} aria-label={t('activity.search')} />
+        <SearchInput
+          bind:value={search}
+          placeholder={t('activity.search')}
+          aria-label={t('activity.search')}
+        />
       </div>
       <div class="chips" role="group" aria-label={t('activity.severity')}>
         {#each severities as level (level)}
-          <Chip selected={severity === level} count={counts[level]} onclick={() => (severity = level)}>
+          <Chip
+            selected={severity === level}
+            count={counts[level]}
+            onclick={() => (severity = level)}
+          >
             {t(severityKey[level])}
           </Chip>
         {/each}

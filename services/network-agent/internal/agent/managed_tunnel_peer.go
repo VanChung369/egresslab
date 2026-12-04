@@ -11,9 +11,8 @@ import (
 
 var ErrManagedPeerDrift = errors.New("managed WireGuard peer configuration drifted")
 
-// managedPeerPolicy is the peer configuration the kernel must report, written down before the
-// tunnel exists and never learned from it. It holds public values only: no private or preshared
-// key.
+// managedPeerPolicy is written before the tunnel exists, never learned from it, and holds public values
+// only: no private or preshared key.
 type managedPeerPolicy struct {
 	interfacePublicKey string
 	peerPublicKey      string
@@ -22,7 +21,8 @@ type managedPeerPolicy struct {
 }
 
 // newPeerPolicyLocked derives the interface public key from the vault's private key (on stdin)
-// before anything is created. The caller must hold manager.mu.
+// before anything is created.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) newPeerPolicyLocked(
 	ctx context.Context,
 	cfg *ImportedWireGuardConfig,
@@ -64,9 +64,9 @@ func (p managedPeerPolicy) keepaliveValue() string {
 	return strconv.Itoa(int(p.keepalive))
 }
 
-// requireWGValueLocked reads one public property with "wg show wg0 <property>" (never showconf or
-// dump, which print private and preshared keys) and requires an exact match. The value read is
-// never put in an error. The caller must hold manager.mu.
+// requireWGValueLocked reads one public property with "wg show wg0 <property>", never showconf or dump,
+// which print private and preshared keys. The value read is never put in an error.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) requireWGValueLocked(ctx context.Context, namespace, property, expected string) error {
 	actual, err := b.vpn.runWG(ctx, namespace, nil, "show", labWGInterface, property)
 	if err != nil {
@@ -80,7 +80,6 @@ func (b *ManagedTunnelBackend) requireWGValueLocked(ctx context.Context, namespa
 	return nil
 }
 
-// verifyBeforePeerLocked requires the interface to carry the expected identity and no peer yet.
 // The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) verifyBeforePeerLocked(ctx context.Context, t *managedTunnel) error {
 	if err := b.requireWGValueLocked(ctx, t.namespace, "public-key", t.peer.interfacePublicKey); err != nil {
@@ -90,8 +89,8 @@ func (b *ManagedTunnelBackend) verifyBeforePeerLocked(ctx context.Context, t *ma
 	return b.requireWGValueLocked(ctx, t.namespace, "peers", "")
 }
 
-// verifyPeerLocked compares a fresh kernel readback with the policy: exactly one peer, the pinned
-// IPv4 endpoint and port (no roaming), AllowedIPs exactly 0.0.0.0/0, and the staged keepalive.
+// verifyPeerLocked requires exactly one peer, the pinned IPv4 endpoint and port (no roaming), AllowedIPs
+// exactly 0.0.0.0/0, and the staged keepalive.
 // The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) verifyPeerLocked(ctx context.Context, t *managedTunnel) error {
 	p := t.peer

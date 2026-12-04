@@ -137,7 +137,6 @@ func startStream(t *testing.T) *streamSession {
 	return s
 }
 
-// readUntil reads frames until one of kind arrives and returns the data before it.
 func (s *streamSession) readUntil(t *testing.T, kind byte) []byte {
 	t.Helper()
 
@@ -208,7 +207,6 @@ func TestProxyStreamMode(t *testing.T) {
 	s.close(t)
 }
 
-// The destination's FIN does not end the stream: the client's upload still arrives.
 func TestProxyStreamUploadAfterDestinationFin(t *testing.T) {
 	var uploaded <-chan []byte
 

@@ -12,7 +12,6 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
-// An untrust-runtime while create-lab waits for the helper is not undone by create-lab's record.
 func TestCreateLabKeepsAnUntrustMeanwhile(t *testing.T) {
 	h := newHarness(t)
 	a := h.runtimes["Ubuntu-A"]
@@ -147,10 +146,8 @@ func countCalls(calls []string, op string) int {
 	return n
 }
 
-// create-lab holds the profile's binding lock from its first update to its record. An unbind-profile
-// meanwhile used to remove the binding and be undone by the record; another create-lab, here or on
-// another runtime, could bind the profile twice; a verify-lab or delete-lab could leave a stale
-// record. All now get LAB_BUSY.
+// create-lab holds the profile's binding lock from its first update to its record: an unbind-profile,
+// another create-lab here or on another runtime, a verify-lab or a delete-lab meanwhile gets LAB_BUSY.
 func TestCreateLabHoldsTheProfileBinding(t *testing.T) {
 	for name, args := range map[string][]string{
 		"unbind-profile":        {"-approve", "-wsl-distro", "Ubuntu-A", "unbind-profile"},
@@ -210,9 +207,8 @@ func TestCreateLabHoldsTheProfileBinding(t *testing.T) {
 	}
 }
 
-// The other way round: unbind-profile and verify-lab hold the lock across their helper call too.
-// A delete-lab between verify-lab's helper answer and its record used to leave the deleted lab's
-// record behind.
+// The other way round: unbind-profile and verify-lab hold the lock across their helper call too, so a
+// delete-lab cannot leave the deleted lab's record behind.
 func TestBindingHoldersRefuseOthers(t *testing.T) {
 	t.Run("create-lab during unbind-profile", func(t *testing.T) {
 		shortBindingWait(t)
@@ -429,9 +425,8 @@ func TestServeEndpointRecoveryHoldsTheBinding(t *testing.T) {
 	})
 }
 
-// A recovery attempt waits through another holder of the binding lock instead of spending an attempt
-// on LAB_BUSY, and creates its lab only once the holder let go. The holder takes the lock between
-// two attempts: the faulted lab's delete-lab, which also waits, is already done then.
+// No attempt is spent on LAB_BUSY. The holder takes the lock between two attempts: the faulted lab's
+// delete-lab, which also waits, is already done then.
 func TestServeEndpointRecoveryWaitsForTheBindingLock(t *testing.T) {
 	shortRecoveryTimings(t)
 	shortBindingWait(t)

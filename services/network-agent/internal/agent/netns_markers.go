@@ -14,9 +14,8 @@ import (
 	"time"
 )
 
-// Lab namespaces live in /run/netns, so their ownership markers live in /run as well: both vanish
-// on reboot. A marker records which process created a namespace, so a later run can tell a
-// namespace left behind by a crashed session (owner gone) from one that is still in use.
+// Markers live in /run like /run/netns, so both vanish on reboot. A marker records which process created
+// a namespace, so a later run can tell one left by a crashed session from one still in use.
 const defaultLabMarkerDir = "/run/egresslab/netns"
 
 const labMarkerVersion = 1
@@ -79,7 +78,6 @@ func (m *labMarkers) remove(name string) error {
 	return err
 }
 
-// read returns the marker for name; ok is false when there is none.
 func (m *labMarkers) read(name string) (labMarker, bool, error) {
 	data, err := readPrivateFile(m.path(name), 4096)
 	if errors.Is(err, os.ErrNotExist) {
@@ -110,7 +108,6 @@ func (m *labMarkers) read(name string) (labMarker, bool, error) {
 	return marker, true, nil
 }
 
-// names lists the namespaces that have markers.
 func (m *labMarkers) names() ([]string, error) {
 	entries, err := os.ReadDir(m.dir)
 	if errors.Is(err, os.ErrNotExist) {

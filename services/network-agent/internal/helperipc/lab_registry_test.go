@@ -7,14 +7,12 @@ import (
 	"testing"
 )
 
-// peek reads a lab for a test's assertions; absent is the zero LabInfo.
+// Absent is the zero LabInfo.
 func (r *labRegistry) peek(profileID string) LabInfo {
 	lab, _ := r.get(profileID)
 	return lab
 }
 
-// Another operation's labs are never listed before they settle; a settled holder of the lifecycle
-// lock leaves the registry readable.
 func TestLabRegistrySnapshot(t *testing.T) {
 	labs, _, v, mint := newLifecycleFixture(t)
 	ctx := context.Background()

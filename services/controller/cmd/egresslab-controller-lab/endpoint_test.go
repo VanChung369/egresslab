@@ -230,7 +230,6 @@ func (e *runningEndpoint) connect(t *testing.T) byte {
 	return code
 }
 
-// serve starts serve-endpoint in the background and reads its listener.
 func (e *endpointHarness) serve(t *testing.T) *runningEndpoint {
 	t.Helper()
 
@@ -268,8 +267,7 @@ func (e *endpointHarness) serveWith(t *testing.T, serve func(*session) error) *r
 	return running
 }
 
-// A running listener re-reads the endpoint after the helper call and the mint: a change during the
-// helper call stops the stream before its capability is sent.
+// A change during the helper call stops the stream before its capability is sent.
 func TestServeEndpointRevalidatesEachConnect(t *testing.T) {
 	e := newEndpointHarness(t)
 
@@ -303,7 +301,6 @@ func TestServeEndpointRevalidatesEachConnect(t *testing.T) {
 	}
 }
 
-// Several clients are authorized and opened at once, each with its own capability.
 func TestServeEndpointConcurrentClients(t *testing.T) {
 	e := newEndpointHarness(t)
 
@@ -364,8 +361,7 @@ func TestServeEndpointConcurrentClients(t *testing.T) {
 	}
 }
 
-// An HTTP CONNECT endpoint is served like a SOCKS5 one: the same plan, credentials and per-CONNECT
-// authorization, and a change of protocol while it runs stops new streams.
+// A change of protocol while it runs stops new streams.
 func TestServeHTTPConnectEndpoint(t *testing.T) {
 	e := newEndpointHarnessFor(t, "http-connect")
 
@@ -530,8 +526,7 @@ func (e *endpointHarness) credentials(t *testing.T, command string) printedCrede
 	return printed
 }
 
-// An endpoint keeps its credentials across starts until they are rotated; the old ones are refused
-// from the next start on.
+// The old credentials are refused from the next start after a rotation.
 func TestServeEndpointKeepsItsCredentials(t *testing.T) {
 	e := newEndpointHarness(t)
 

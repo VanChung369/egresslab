@@ -60,7 +60,6 @@ func TestEgressMonitorHealthy(t *testing.T) {
 	}
 }
 
-// A busy lifecycle skips the check: no probe, no renewal, no fault.
 func TestEgressMonitorSkipsBusyLifecycle(t *testing.T) {
 	f, backend, req := newPreparedLeaseFixture(t)
 
@@ -196,7 +195,6 @@ func (w stalledLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A stalled log sink drops monitor lines instead of blocking the caller.
 func TestEgressMonitorLogNeverBlocks(t *testing.T) {
 	release := make(chan struct{})
 	log.SetOutput(stalledLogWriter{release: release})

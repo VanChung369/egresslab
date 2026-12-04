@@ -171,7 +171,6 @@ func TestManagedProbePinnedHTTPS(t *testing.T) {
 
 	target := netip.MustParseAddr("9.9.9.9")
 
-	// The fake dialer checks the pin, then connects to the local test server only.
 	fakeDial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		if network != "tcp4" || address != "9.9.9.9:443" {
 			t.Error("unexpected dial destination")
@@ -222,7 +221,6 @@ func TestManagedProbePinnedHTTPS(t *testing.T) {
 		}
 	}
 
-	// A URL whose authority differs from the pinned host is refused by the dialer.
 	if _, err := readManagedProbeHTTPS(ctx, client, "https://other.example/ok"); !errors.Is(err, ErrProbeDestination) {
 		t.Fatalf("foreign authority dialed: %v", err)
 	}

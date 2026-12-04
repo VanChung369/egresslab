@@ -40,8 +40,7 @@ func readJSONFile(path string, value any) (bool, error) {
 	return true, nil
 }
 
-// writeJSONFile replaces path with value through a private temporary file beside it, then syncs the
-// folder so that the replace survives a crash.
+// writeJSONFile writes a private temporary file, then syncs the folder so the replace survives a crash.
 func writeJSONFile(path string, value any) error {
 	contents, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {

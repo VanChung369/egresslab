@@ -1,10 +1,4 @@
-// Command egresslab-controller-lab signs CreateLab, ConnectTunnel, PermitProbe, PermitMultiProbeV2,
-// ReserveEgressCandidateV1, PrepareEgressLeaseV1 and RevokeEgressLeaseV1 capabilities with the
-// controller key and drives the helper's sealed lab, tunnel and diagnostic probes through the host's
-// Linux runtime (WSL2, Lima or native Linux).
-// It also provisions and uses the per-user egress reservation authority, and releases its holds. The helper stays the
-// source of truth for lab and tunnel state. It is a lab tool: -approve is an operator confirmation,
-// not user authentication.
+// Command egresslab-controller-lab: -approve is an operator confirmation, not user authentication.
 package main
 
 import (
@@ -242,8 +236,6 @@ func run(argv []string, d deps) error {
 	return nil
 }
 
-// recoveryPolicyFromFlags accepts the recovery flags only for serve-endpoint, and its tuning flags
-// only with -recover.
 func recoveryPolicyFromFlags(flags *flag.FlagSet, enabled bool, ip string, attempts int, window time.Duration,
 	command string) (recoveryPolicy, error) {
 	tuned := false

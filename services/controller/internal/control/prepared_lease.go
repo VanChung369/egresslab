@@ -4,8 +4,7 @@ import "net/netip"
 
 const LabPrepareEgressLeaseOp = "PrepareEgressLeaseV1"
 
-// LabPreparedLeaseInfo is the helper's PreparedLeaseInfo on the wire: a sealed, generation-bound
-// preparation. It authorizes no application traffic.
+// LabPreparedLeaseInfo authorizes no application traffic.
 type LabPreparedLeaseInfo struct {
 	LabCandidateInfo
 
@@ -109,8 +108,7 @@ func (p LabPreparedLeaseInfo) matchesReservation(authority ReservationAuthorityI
 		p.ExpiresAt.Equal(hold.CandidateExpiresAt)
 }
 
-// LabLeaseInfo is the helper's LeaseInfo: whether the lab's tunnel holds a prepared lease, and for
-// which reservation. Healthy is by the helper's clock when it answered. It authorizes nothing.
+// LabLeaseInfo's Healthy is by the helper's clock when it answered. It authorizes nothing.
 type LabLeaseInfo struct {
 	ProfileID     string `json:"profile_id"`
 	Namespace     string `json:"namespace"`

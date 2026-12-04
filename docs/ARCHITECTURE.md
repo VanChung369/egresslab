@@ -450,7 +450,7 @@ The user's Batch 4 plan. It starts with the open items of the Batch 3 review, th
   - A listener keeps the runtime it started on, and its end names the hold of its last route, so a listener whose route has already gone is still read with its runtime.
   - A rate needs two samples of the same listener, time between them, and no counter that went down (`telemetry.Between`, as the app's `calculateRate`).
   - Kept per listener: 180 samples a second apart (3 min) and one a minute for 24 h. An ended listener's series stays for 24 h, at most 24 of them. Totals add the last sample of every ended listener, so bytes after its last sample are not counted.
-  - Ranges: `live` is 3 min with a sample every 2 s, `hour` 1 h a minute apart, `day` 24 h every 15 min. Samples are picked by wall-clock slot, so every series has the same rounds, and each series ends with its last sample.
+  - Ranges: `live` is 3 min with a sample every 2 s, `hour` 1 h a minute apart, `day` 24 h every 15 min. Samples are picked by wall-clock slot, so every series has the same rounds. Each series also keeps its first and last samples in the range, so a listener that ran between two slots still counts, and a chart reaches the live counters.
   - Download is the bytes read from the tunnel, upload the bytes a client sent. The counters include DNS streams and no WireGuard overhead: they are the proxy's traffic, never the network card's or the VPN's.
 - **Events:**
   - `{id, timestamp, level, code, profile_id, runtime_id, endpoint_id, operation_id, reservation_id, error_code}`. The plan had no `error_code`; it was added, so a failure says why.

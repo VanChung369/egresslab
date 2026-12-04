@@ -1,8 +1,7 @@
 package helperauth
 
-// NewReserveEgressCandidateIntent authorizes consuming one verified PermitMultiProbeV2 attempt.
-// ProbeIPv4 binds the ident.me pin of that attempt's source policy, not the observed egress
-// address, which comes only from the helper's evidence.
+// identPin is the attempt's ident.me pin, not the observed egress address, which comes only from
+// the helper's evidence.
 func NewReserveEgressCandidateIntent(profileID, namespace, identPin, generation, evidenceNonce string) (Intent, error) {
 	intent := Intent{
 		Operation:        OpReserveEgressCandidate,

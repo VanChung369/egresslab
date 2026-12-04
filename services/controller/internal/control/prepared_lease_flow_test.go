@@ -201,7 +201,6 @@ func TestPreparedLeaseFlowRetainsHoldOnFailure(t *testing.T) {
 	}
 }
 
-// Only the live hold of this operation, also present in the journal, authorizes a signature.
 func TestPreparedLeaseSigningGate(t *testing.T) {
 	transport, trust, signer := newPreparationFlowFixture(t, 1, "8.8.4.4")
 	a := transport.authority
@@ -270,8 +269,6 @@ func TestPreparedLeaseSigningFailure(t *testing.T) {
 	}
 }
 
-// Less than labPreparationBudget of eligibility left: nothing is signed or sent, since the helper
-// would fault the lab if the deadline passed during its verification.
 func TestPreparedLeaseFlowBudget(t *testing.T) {
 	transport, trust, signer := newPreparationFlowFixture(t, 1, "8.8.4.4")
 

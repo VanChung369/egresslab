@@ -19,8 +19,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
-// Start wires the desktop controller's routes in front of base, starts the runtime observer, and
-// marks interrupted operations. Only the -desktop controller calls it; the HTTP API has none of this.
+// Start is called by the -desktop controller only; the HTTP API has none of this.
 func Start(ctx context.Context, dataDir string, profiles *control.Store, base http.Handler) http.Handler {
 	gate := &sync.Mutex{}
 
@@ -58,8 +57,7 @@ func Start(ctx context.Context, dataDir string, profiles *control.Store, base ht
 		credentialsWait: 5 * time.Second, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
 }
 
-// endpointAccess reads the stored endpoints, the listeners this controller serves and, on its own
-// request only, an endpoint's credentials.
+// endpointAccess reads an endpoint's credentials only on its own request.
 type endpointAccess struct {
 	dataDir  string
 	registry *endpointRegistry
@@ -83,7 +81,6 @@ func (a endpointAccess) profileIDs() []string {
 	return ids
 }
 
-// maxPolicyRequest fits a recovery policy.
 const maxPolicyRequest = 1024
 
 func decodePolicy(r *http.Request) (labops.RecoveryPolicy, error) {
@@ -385,7 +382,6 @@ func message(code string) string {
 	}
 }
 
-// view lists the stored endpoints, or with the store unreadable the served ones, judged by snapshot.
 func (a endpointAccess) view(snapshot Snapshot) EndpointView {
 	storeCode := ""
 

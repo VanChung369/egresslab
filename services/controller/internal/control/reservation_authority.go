@@ -27,8 +27,7 @@ var (
 	reservationAuthorityIDPattern = regexp.MustCompile(`^authority_[0-9a-f]{32}$`)
 )
 
-// ReservationAuthorityInfo is the immutable initialization marker: the authority's identity, its
-// canonical directory and the controller key it is bound to.
+// ReservationAuthorityInfo is the immutable initialization marker.
 type ReservationAuthorityInfo struct {
 	Version         int    `json:"version"`
 	ID              string `json:"id"`
@@ -44,8 +43,7 @@ func (i ReservationAuthorityInfo) valid() bool {
 		labFingerprintPattern.MatchString(i.PublicKeySHA256)
 }
 
-// ReservationAuthority is an opened authority bound to one directory and one controller key. It is
-// not an activation grant.
+// ReservationAuthority is not an activation grant.
 type ReservationAuthority struct {
 	info ReservationAuthorityInfo
 }
@@ -156,10 +154,9 @@ func authorityJournalHeader(info ReservationAuthorityInfo) (string, error) {
 	return reservationAuthorityJournalMagic + hex.EncodeToString(digest[:]) + "\n", nil
 }
 
-// InitializeReservationAuthority provisions a new authority once: the marker is published first,
-// then the bound journal, each complete or not at all. It never repairs or replaces an existing
-// marker or journal; after an interrupted run the leftover marker blocks initialization until a
-// trusted recovery exists.
+// InitializeReservationAuthority publishes the marker first, then the bound journal, each complete
+// or not at all. It never repairs or replaces an existing marker or journal; after an interrupted
+// run the leftover marker blocks initialization until a trusted recovery exists.
 func InitializeReservationAuthority(root string, signer LabSigner) (ReservationAuthorityInfo, error) {
 	if root == "" || !filepath.IsAbs(root) {
 		return ReservationAuthorityInfo{}, ErrReservationUnavailable
@@ -310,8 +307,7 @@ func sameAuthorityDirectory(recorded, dir string) bool {
 	return err == nil && a.IsDir() && os.SameFile(a, b)
 }
 
-// OpenReservationAuthority opens a provisioned authority with the current controller key. A marker
-// without its matching healthy journal is not a usable authority.
+// OpenReservationAuthority: a marker without its matching healthy journal is not a usable authority.
 func OpenReservationAuthority(root string, signer LabSigner) (*ReservationAuthority, error) {
 	fingerprint, err := reservationAuthorityFingerprint(signer)
 	if err != nil {
@@ -336,7 +332,6 @@ func OpenReservationAuthority(root string, signer LabSigner) (*ReservationAuthor
 	return authority, nil
 }
 
-// reservationJournalSpec is the expected journal format and, in production, its authority.
 type reservationJournalSpec struct {
 	directory string
 	header    string
@@ -363,8 +358,8 @@ func (a *ReservationAuthority) journal() (reservationJournalSpec, error) {
 	return reservationJournalSpec{directory: info.Directory, header: header, authority: &info}, nil
 }
 
-// reservationJournalHandle is the locked journal and, for an authority, its marker, locked for the
-// whole operation so the marker cannot change between its check and the journal's use.
+// reservationJournalHandle keeps an authority's marker locked for the whole operation, so it cannot
+// change between its check and the journal's use.
 type reservationJournalHandle struct {
 	*os.File
 	marker *os.File
@@ -380,7 +375,6 @@ func (h reservationJournalHandle) Close() error {
 	return err
 }
 
-// open locks the journal for a write.
 func (j reservationJournalSpec) open() (reservationJournalHandle, error) {
 	return j.lock(false)
 }
@@ -433,8 +427,7 @@ func (j reservationJournalSpec) lock(shared bool) (reservationJournalHandle, err
 	return handle, nil
 }
 
-// read replays the journal; with an authority, every hold ever recorded, released ones included,
-// must carry its key.
+// read: with an authority, every hold ever recorded, released ones included, must carry its key.
 func (j reservationJournalSpec) read(file *os.File) (reservationJournalState, error) {
 	return readReservationJournalRecords(file, j.header, j.authority)
 }

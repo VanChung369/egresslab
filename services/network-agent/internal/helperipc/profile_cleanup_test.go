@@ -88,7 +88,6 @@ func TestProfileCleanupClearsRetiredAuthorization(t *testing.T) {
 	}
 }
 
-// While a keeper holds the lock, a release preempts only its own reservation's streams.
 func TestProfileRevocationDoesNotCancelUnrelatedPlane(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 
@@ -140,8 +139,6 @@ func TestProfileRevocationDoesNotCancelUnrelatedPlane(t *testing.T) {
 	}
 }
 
-// Another reservation's release does not give up at once: it takes the lock in the gap between two
-// of the keeper's windows, still without cancelling the plane.
 func TestProfileRevocationWaitsForAGapBesideAnotherPlane(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 
@@ -363,7 +360,6 @@ func TestProfileRevocationBarrierIgnoresAnotherPlane(t *testing.T) {
 	}
 }
 
-// One tunnel at most: an extra registered state is inconsistent even beside a correct one.
 func TestProfileVerifyRefusesAnOrphanEntry(t *testing.T) {
 	f := newTunnelFixture(t)
 

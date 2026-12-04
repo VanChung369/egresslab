@@ -2,7 +2,7 @@ package telemetry
 
 import "math"
 
-// Rate is per second between two samples of one listener.
+// Rate is per second.
 type Rate struct {
 	Upload   float64 `json:"upload"`
 	Download float64 `json:"download"`
@@ -10,9 +10,8 @@ type Rate struct {
 	Failures float64 `json:"failures"`
 }
 
-// Between is the rate from previous to current, as the app's calculateRate computes it. Two
-// listeners, no time between them, or a counter that went down (a restarted listener reads as a new
-// one, so this is a guard) give no rate rather than a spike.
+// Between matches the app's calculateRate: two listeners, no elapsed time or a counter that went down
+// give no rate rather than a spike.
 func Between(previous, current Sample) (Rate, bool) {
 	if previous.ListenerID == "" || previous.ListenerID != current.ListenerID {
 		return Rate{}, false

@@ -226,7 +226,7 @@ func readEpochWitnessLedger(layout vaultLayout) (epochWitnessLedger, error) {
 	return decodeEpochWitnessLedger(data)
 }
 
-// writeEpochWitnessLedgerLocked replaces the ledger atomically. The caller holds the vault lock.
+// The caller holds the vault lock.
 func writeEpochWitnessLedgerLocked(layout vaultLayout, ledger epochWitnessLedger) error {
 	if err := layout.checkDir(layout.dataDir); err != nil {
 		return err
@@ -281,8 +281,7 @@ func writeEpochWitnessLedgerLocked(layout vaultLayout, ledger epochWitnessLedger
 	return dir.Sync()
 }
 
-// appendEpochWitnessLocked registers a new helper epoch and keeps every earlier one. The caller
-// holds the vault lock for the whole read-modify-write.
+// The caller holds the vault lock for the whole read-modify-write.
 func appendEpochWitnessLocked(layout vaultLayout, witness epochWitness) error {
 	if !witness.valid() {
 		return errors.New("invalid helper epoch witness")

@@ -94,7 +94,6 @@ func testLeaseAdmission(t *testing.T, n testLeaseNumbers, rawIP string, base tim
 		t.Fatal(err)
 	}
 
-	// Tests only: the production reservation signer comes with Step 31D.
 	reserveCapability, err := mintLabCapability(signer, reserveIntent, helper, base.Add(9*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +199,6 @@ func TestCandidateAdmissionRejectsInvalid(t *testing.T) {
 		})
 	}
 
-	// A signature valid in itself but by another key.
 	t.Run("capability signed by another key", func(t *testing.T) {
 		a := testReservationAdmission(t, 1, 1, 1, "8.8.4.4", base)
 		other := testReservationAdmission(t, 1, 1, 1, "8.8.4.4", base)
@@ -237,8 +235,7 @@ func TestCandidateAdmissionDeadline(t *testing.T) {
 	}
 }
 
-// The host-side bound (60 s after the probe was sent) wins when the helper's deadline, minus the
-// margin, would be later. The capabilities sign no observation time, so only those move.
+// The capabilities sign no observation time, so only the observation times move.
 func TestCandidateAdmissionHostDeadlineCap(t *testing.T) {
 	base := reservationTestBase
 	a := testReservationAdmission(t, 1, 1, 1, "8.8.4.4", base)

@@ -1,6 +1,5 @@
-# Builds the six Linux runtime binaries (OutDir\linux, for wsl-root.sh install) and the two Windows
-# controller binaries (OutDir\controller) from this checkout, and prints short hashes. The version
-# label is the commit, with "-dirty" when the working tree has changes, so a test build of
+# Builds the Linux runtime binaries (OutDir\linux, for wsl-root.sh install) and the Windows controller
+# binaries (OutDir\controller). The label gets "-dirty" when the tree has changes, so a test build of
 # uncommitted code is never named after a commit.
 param([Parameter(Mandatory)][string]$OutDir)
 

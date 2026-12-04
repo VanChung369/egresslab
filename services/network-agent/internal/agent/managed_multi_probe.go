@@ -20,7 +20,7 @@ type managedMultiProbeConfig struct {
 // attempt; NTP slewing stays far below it.
 const maxManagedClockStep = time.Second
 
-// managedProbeClock reads wall-clock time and monotonic time, elapsed since an arbitrary origin.
+// managedProbeClock's monotonic reading is elapsed since an arbitrary origin.
 type managedProbeClock func() (wall time.Time, monotonic time.Duration)
 
 func systemManagedProbeClock() managedProbeClock {
@@ -32,15 +32,11 @@ func systemManagedProbeClock() managedProbeClock {
 	}
 }
 
-// ErrManagedClockStepped: the wall clock moved apart from monotonic time during an attempt, so its
-// timestamps prove nothing. It says nothing about the egress either: an attempt that fails for this
-// reason alone yields nothing and leaves the tunnel, like a source without an answer.
+// ErrManagedClockStepped alone yields nothing and leaves the tunnel, like a source without an answer.
 var ErrManagedClockStepped = fmt.Errorf("%w: wall clock stepped during the attempt", ErrInvalidObservation)
 
 const managedClockStepReason = "WALL_CLOCK_STEPPED"
 
-// managedClockStep refuses a reading whose wall-clock progress since the start of the attempt
-// differs from its monotonic progress by more than maxManagedClockStep.
 func managedClockStep(startWall time.Time, startMono time.Duration, wall time.Time, mono time.Duration) error {
 	step := wall.Sub(startWall) - (mono - startMono)
 	if step > maxManagedClockStep || step < -maxManagedClockStep {
@@ -50,7 +46,6 @@ func managedClockStep(startWall time.Time, startMono time.Duration, wall time.Ti
 	return nil
 }
 
-// ManagedProbeSourceObservation is one source's part of a managed verification attempt.
 type ManagedProbeSourceObservation struct {
 	Source          string     `json:"source"`
 	DestinationIPv4 netip.Addr `json:"destination_ipv4"`
@@ -58,8 +53,8 @@ type ManagedProbeSourceObservation struct {
 	ObservedAt      time.Time  `json:"observed_at"`
 }
 
-// ManagedMultiProbeObservation is unanimous diagnostic evidence from every mandatory source.
-// ObservedAt is the oldest source observation. It authorizes no lease and no application traffic.
+// ManagedMultiProbeObservation authorizes no lease and no application traffic. ObservedAt is the
+// oldest source observation.
 type ManagedMultiProbeObservation struct {
 	TunnelGeneration string `json:"tunnel_generation"`
 
@@ -74,8 +69,7 @@ type ManagedMultiProbeObservation struct {
 	NetworkReady bool `json:"network_ready"`
 }
 
-// MultiProbePolicyPin returns the ident.me pin of the configured source policy. The policy is fixed
-// when the backend is built and never comes from an IPC request.
+// The source policy is fixed when the backend is built and never comes from an IPC request.
 func (b *ManagedTunnelBackend) MultiProbePolicyPin() (netip.Addr, error) {
 	if b == nil || b.sealed == nil || b.sealed.manager == nil {
 		return netip.Addr{}, ErrManagedProbeUnavailable
@@ -96,18 +90,10 @@ func (b *ManagedTunnelBackend) MultiProbePolicyPin() (netip.Addr, error) {
 	return config.identPin, nil
 }
 
-// ProbeConfiguredMulti observes the tunnel's public IPv4 address from every mandatory source, one
-// after another, through the same configured tunnel and within one 80 s deadline. The namespace's
-// window guard and manager.mu's read lock are held throughout, so no topology change and no traffic
-// window of this namespace comes between two observations; other namespaces probe meanwhile. The
-// caller must already have authorized the operation.
-//
-// Each source gets its own kernel-timed window, closed and verified before the next one opens; the
-// tunnel and the namespace process inventory are verified before and after every window. Once the
-// attempt starts, any failure discards every observation, faults the tunnel and removes it; only a
-// source without an answer, a clock step alone, or on a pinned generation one source's TLS handshake
-// cut short while every other source answers the pin, leaves it (ErrManagedProbeSourceUnavailable).
-// All timestamps are wall-clock UTC, checked against monotonic time.
+// ProbeConfiguredMulti holds the namespace's window guard and manager.mu's read lock throughout, so
+// no topology change and no traffic window of this namespace comes between two observations. The
+// caller must already have authorized the operation. Once the attempt starts, any failure discards
+// every observation and faults and removes the tunnel, except ErrManagedProbeSourceUnavailable.
 func (b *ManagedTunnelBackend) ProbeConfiguredMulti(
 	ctx context.Context,
 	namespace string,
@@ -115,9 +101,7 @@ func (b *ManagedTunnelBackend) ProbeConfiguredMulti(
 	return b.probeConfiguredMulti(ctx, namespace, "", nil)
 }
 
-// ProbeConfiguredMultiForGeneration is ProbeConfiguredMulti for exactly one tunnel generation,
-// checked under the same lock as the attempt itself, so the tunnel cannot change in between. A
-// mismatch is refused before anything starts and leaves the tunnel as it is.
+// The generation is checked under the same lock as the attempt; a mismatch leaves the tunnel as it is.
 func (b *ManagedTunnelBackend) ProbeConfiguredMultiForGeneration(
 	ctx context.Context,
 	namespace, generation string,
@@ -129,10 +113,8 @@ func (b *ManagedTunnelBackend) ProbeConfiguredMultiForGeneration(
 	return b.probeConfiguredMulti(ctx, namespace, generation, nil)
 }
 
-// ProbeConfiguredMultiForGenerationWithOverlay is ProbeConfiguredMultiForGeneration for the egress
-// monitor of a generation whose proxy streams are running: each window also carries the traffic
-// overlay while it is eligible, so those streams keep flowing. The overlay comes from the trusted
-// data plane only.
+// Each window also carries the traffic overlay while it is eligible, so the generation's proxy streams
+// keep flowing. The overlay comes from the trusted data plane only.
 func (b *ManagedTunnelBackend) ProbeConfiguredMultiForGenerationWithOverlay(
 	ctx context.Context,
 	namespace, generation string,
@@ -385,8 +367,7 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, ErrManagedHandshake
 	}
 
-	// Every window is closed and the tunnel was verified after the last one. Across a step, the
-	// handshake's age cannot be judged, but its peer and format still can.
+	// Across a step, the handshake's age cannot be judged, but its peer and format still can.
 	finishedAt, err := stamp()
 	if err != nil {
 		// Across a step the handshake's age is unknown, which a cut handshake cannot be excused with.
@@ -418,9 +399,8 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, err
 	}
 
-	// Every other source answered the pin in its own window: the cut handshake says nothing about the
-	// egress. The attempt yields nothing and renews nothing, so a cut that keeps recurring still ends
-	// the monitor's health.
+	// Every other source answered the pin: the cut handshake says nothing about the egress. The attempt
+	// renews nothing, so a cut that keeps recurring still ends the monitor's health.
 	if interrupted != nil {
 		if len(samples) != len(sources)-1 {
 			return ManagedMultiProbeObservation{}, errors.Join(interrupted, ErrManagedProbeEvidenceIncomplete)

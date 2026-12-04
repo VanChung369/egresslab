@@ -42,11 +42,9 @@ var (
 	errLabFaulted       = errors.New("lab is faulted")
 )
 
-// labCode maps a lifecycle error to its wire code. Order matters: a failed rollback joins the
-// seal error with an uncertain state, and the uncertain state wins.
+// Order matters: a failed rollback joins the seal error with an uncertain state, which wins.
 func labCode(err error) string {
 	switch {
-	// An unconfirmed rollback outranks whatever caused it.
 	case errors.Is(err, errLabUncertain):
 		return CodeStateUncertain
 	case errors.Is(err, errLabAuthorization):
@@ -162,11 +160,9 @@ type LabLifecycle struct {
 	proxyReleases proxyReleaseBarriers
 }
 
-// labRegistry maps profile IDs to labs; lifecycle operations change it under l.mu, exclusive or
-// shared with the profile's guard (a shared operation only faults a lab: a sealed lab's verification,
-// a traffic window). settled marks an exclusive holder of l.mu that changes a lab only to fault it
-// (the monitor's checks): ListLabs answers during those, and stays busy during any other exclusive
-// operation, whose labs may not be settled yet.
+// labRegistry changes under l.mu, exclusive or shared with the profile's guard (a shared operation
+// only faults a lab). settled marks an exclusive holder of l.mu that only faults labs (the monitor):
+// ListLabs answers during those, and stays busy during any other exclusive operation.
 type labRegistry struct {
 	mu      sync.RWMutex
 	labs    map[string]LabInfo
@@ -360,8 +356,8 @@ func (l *LabLifecycle) executeWithAdmission(
 
 	var releaseOperation func()
 
-	// One tunnel slot: refuse at once, as before. With several, a bounded wait for shared operations
-	// to drain; the capability is consumed only after it.
+	// One tunnel slot: refuse at once. With several, a bounded wait for shared operations to drain;
+	// the capability is consumed only after it.
 	if mode == profileOperationExclusive && l.tunnelStates.slotLimit() > 1 {
 		release, err := l.lockTopologyOperation(admissionCtx, ctx, req, v)
 		if err != nil {
@@ -606,17 +602,16 @@ func (l *LabLifecycle) Close() error {
 	return errors.Join(errs...)
 }
 
-// For shutdown and inconsistent ownership. The caller must hold l.mu.
+// For shutdown and inconsistent ownership. The caller holds l.mu.
 func (l *LabLifecycle) invalidateAllAuthorizationLocked() {
 	for _, state := range l.tunnelStates.knownStatesLocked() {
 		state.invalidateAuthorizationLocked()
 	}
 }
 
-// failTunnelOwnershipLocked contains inconsistent shared ownership. A registry that cannot be trusted
-// cannot say which profile is safe to clean up either, so the whole helper is quarantined: no
-// namespace is cleaned up, and nothing is created, until a restart. The caller holds l.mu, exclusive
-// or shared with the profile's guard; the last holder finalizes.
+// A registry that cannot be trusted cannot say which profile is safe to clean up, so the whole
+// helper is quarantined until a restart. The caller holds l.mu, exclusive or shared with the
+// profile's guard; the last holder finalizes.
 func (l *LabLifecycle) failTunnelOwnershipLocked(_ LabInfo) error {
 	return l.requestOwnershipContainmentLocked()
 }

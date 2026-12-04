@@ -60,7 +60,6 @@ func (r *route) dials() int {
 	return len(r.dialed)
 }
 
-// One query for the clients of a route until the TTL ends, whatever the name's case or final dot.
 func TestCachingResolverKeepsAnswersForTheirTTL(t *testing.T) {
 	via, queries, _, resolver := countingDoH(t, okAnswer(1, "93.184.216.34"), nil)
 	resolve := resolver(nil)
@@ -115,7 +114,6 @@ func TestCachingResolverKeepsNoFailure(t *testing.T) {
 	}
 }
 
-// The policy applies to kept addresses as to fresh ones, per lookup.
 func TestCachingResolverFiltersKeptAnswers(t *testing.T) {
 	_, queries, _, resolver := countingDoH(t, okAnswer(60, "1.1.1.1", "10.0.0.1", "1.0.0.1"), nil)
 
@@ -138,7 +136,6 @@ func TestCachingResolverFiltersKeptAnswers(t *testing.T) {
 	}
 }
 
-// Concurrent lookups of a name share one query, and one stream.
 func TestCachingResolverSharesOneQuery(t *testing.T) {
 	via, queries, _, resolver := countingDoH(t, okAnswer(60, "93.184.216.34"),
 		func(int32) { time.Sleep(300 * time.Millisecond) })
@@ -174,7 +171,6 @@ func TestCachingResolverSharesOneQuery(t *testing.T) {
 	}
 }
 
-// A lookup waiting on a query whose caller went away asks again instead of taking its failure.
 func TestCachingResolverRetriesAnAbandonedQuery(t *testing.T) {
 	arrived := make(chan struct{})
 	release := make(chan struct{})
@@ -235,8 +231,7 @@ func TestCachingResolverRetriesAnAbandonedQuery(t *testing.T) {
 	}
 }
 
-// The TTL counts from the answer's arrival: a wait for the stream's exit longer than the TTL leaves
-// nothing to keep.
+// A wait for the stream's exit longer than the TTL leaves nothing to keep.
 func TestCachingResolverCountsTheTTLFromTheAnswer(t *testing.T) {
 	cert, roots := testCertificate(t, dohName)
 
@@ -269,7 +264,6 @@ func TestCachingResolverCountsTheTTLFromTheAnswer(t *testing.T) {
 	}
 }
 
-// A query that never finishes still releases its name and answers the lookup waiting on it.
 func TestDNSCacheReleasesAPanickedQuery(t *testing.T) {
 	cache := NewDNSCache()
 
@@ -330,7 +324,6 @@ func TestDNSCacheReleasesAPanickedQuery(t *testing.T) {
 	}
 }
 
-// An answer whose address a CONNECT could not reach is asked again; another address keeps it.
 func TestDNSCacheForget(t *testing.T) {
 	_, queries, cache, resolver := countingDoH(t, okAnswer(60, "93.184.216.34"), nil)
 	resolve := resolver(nil)
@@ -356,8 +349,6 @@ func TestDNSCacheForget(t *testing.T) {
 
 var errUnreachable = errors.New("destination unreachable")
 
-// A client's failed CONNECT to the address its lookup gave drops the kept answer only when the
-// address is at fault.
 func TestForgetUnreachable(t *testing.T) {
 	_, queries, cache, resolver := countingDoH(t, okAnswer(60, "93.184.216.34"), nil)
 	unreachable := func(err error) bool { return errors.Is(err, errUnreachable) }
@@ -411,8 +402,6 @@ func TestForgetUnreachable(t *testing.T) {
 	}
 }
 
-// An unreachable address leaves the answer's other addresses: the next lookup takes the next one with
-// no new query. The last allowed address gone, the answer goes.
 func TestForgetOneAddress(t *testing.T) {
 	_, queries, cache, resolver := countingDoH(t, okAnswer(60, "93.184.216.34", "93.184.216.35", "93.184.216.36"), nil)
 	refused := netip.MustParseAddr("93.184.216.36")
@@ -475,7 +464,6 @@ func TestDNSCacheBounds(t *testing.T) {
 	}
 }
 
-// The shortest TTL on the way counts, aliases included.
 func TestDNSAnswerTTL(t *testing.T) {
 	for name, tt := range map[string]struct {
 		records []string

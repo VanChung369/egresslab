@@ -185,7 +185,6 @@ func TestSignedTunnelLifecycle(t *testing.T) {
 		t.Fatal("replay reached backend")
 	}
 
-	// A fresh capability connects again.
 	if lab, err := f.execute(f.connectRequest()); err != nil || lab.State != LabTunnelConfigured {
 		t.Fatalf("reconnect: %+v %v", lab, err)
 	}

@@ -1,5 +1,4 @@
-// Package desktop runs the desktop controller's runtime observations and its operations, one
-// mutation at a time, through the engine the lab CLI uses (labops).
+// Package desktop runs the desktop controller's operations, one at a time, through labops.
 package desktop
 
 import (
@@ -146,7 +145,7 @@ func (r OperationRequest) validate() error {
 
 type Step func(name string, mutating bool) error
 
-// Engine is what operations run on. Admit reads local files only, never a runtime.
+// Engine's Admit reads local files only, never a runtime.
 type Engine interface {
 	Admit(r OperationRequest) (runtimeID string, err error)
 	TrustRuntime(ctx context.Context, provider, target string, step Step) (runtimeID string, err error)
@@ -167,7 +166,6 @@ type Engine interface {
 	Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot
 }
 
-// Desktop codes, next to the engine's own.
 const (
 	CodeInvalidRequest      = labruntime.CodeInvalidRequest
 	CodeOperationActive     = "OPERATION_ACTIVE"
@@ -234,8 +232,7 @@ func newOperationID() string {
 	return "op_" + hex.EncodeToString(b[:])
 }
 
-// Manager admits one operation at a time. It never holds mu across an engine call, so reads stay
-// prompt while an operation runs.
+// Manager never holds mu across an engine call, so reads stay prompt while an operation runs.
 type Manager struct {
 	engine Engine
 	now    func() time.Time
@@ -264,7 +261,6 @@ func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time
 	return newManager(dataDir, engine, gate, now, done, nil, nil)
 }
 
-// newManager records events and the address history from its first reconcile on.
 func newManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func(), events *eventLog,
 	ips *ipHistory) *Manager {
 	m := &Manager{engine: engine, now: now, gate: gate, reconcileTimeout: 2 * time.Minute, done: done, events: events, ips: ips}
@@ -368,7 +364,7 @@ func (m *Manager) Snapshot() Snapshot {
 	return m.snapshot
 }
 
-// Wait is for tests: it returns once no operation or reconcile runs.
+// Wait is for tests.
 func (m *Manager) Wait() { m.wg.Wait() }
 
 // save keeps the record in memory even when the write fails: a lost write must not turn a
@@ -493,8 +489,7 @@ func (m *Manager) run(op storedOperation, config []byte) {
 	m.finish()
 }
 
-// RefreshRoutes reads the helpers again for the last reconcile's routes, except on the runtimes the
-// observer just found down. The caller holds the gate.
+// RefreshRoutes skips the runtimes the observer just found down. The caller holds the gate.
 func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 	m.mu.Lock()
 	last, changed := m.snapshot, m.changed
@@ -530,7 +525,7 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 	m.observed(snapshot)
 }
 
-// reconcile reads the helpers and the journal, never the operation history. The caller holds the gate.
+// reconcile never reads the operation history. The caller holds the gate.
 func (m *Manager) reconcile() {
 	ctx, cancel := context.WithTimeout(context.Background(), m.reconcileTimeout)
 	snapshot := m.engine.Reconcile(ctx)
@@ -539,7 +534,6 @@ func (m *Manager) reconcile() {
 	m.observed(snapshot)
 }
 
-// observed keeps snapshot as the last reconcile and records what changed since the one before.
 func (m *Manager) observed(snapshot Snapshot) {
 	m.mu.Lock()
 	routed, held := m.routed, m.held
@@ -567,9 +561,8 @@ func (m *Manager) finish() {
 	m.mu.Unlock()
 }
 
-// trackedOperation records an operation the controller runs on its own, a profile's automatic
-// recovery: Submit admits nothing for it and refuses nothing because of it. None of its mutating
-// steps runs unrecorded. A restart reads it as interrupted, as any other.
+// trackedOperation records a recovery the controller runs on its own: Submit admits nothing for it
+// and refuses nothing because of it. None of its mutating steps runs unrecorded.
 type trackedOperation struct {
 	m        *Manager
 	op       storedOperation

@@ -1,11 +1,10 @@
 //go:build linux
 
 // Command egresslab-proxy-dial opens one TCP connection inside a lab namespace and hands the socket
-// to its parent over the inherited Unix socket (FD 3), then exits. The helper runs it through
-// setpriv as the dedicated proxy user with no groups, no capabilities and no_new_privs, which it
-// checks first. It takes only a public IPv4 address and a port the helper authorized; it has no
-// listener and touches neither the vault, WireGuard nor the firewall. Failures print one fixed line.
-// With dialtrace.WorkerEnv set (the helper's -trace-proxy-dial), stamp lines precede it.
+// to its parent over the inherited Unix socket (FD 3). The helper runs it through setpriv as the
+// proxy user with no groups, no capabilities and no_new_privs, which it checks first. It takes only a
+// public IPv4 address and a port the helper authorized, and has no listener. Failures print one fixed
+// line; with dialtrace.WorkerEnv set, stamp lines precede it.
 package main
 
 import (
@@ -89,7 +88,6 @@ func parseTarget(args []string) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(ip, uint16(port)), nil
 }
 
-// connect dials target within the worker's 3 s; traced, it prints the connect line after.
 func connect(target netip.AddrPort, traced bool, stderr io.Writer) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

@@ -38,9 +38,7 @@ func TestCheckAgentPrivileges(t *testing.T) {
 	}
 }
 
-// The agent's HTTP API is read-only by design: every route is GET and every other method is
-// refused. This guards the review finding that ip/wg/nft must not reach an HTTP handler before a
-// privileged helper and an authorization protocol exist.
+// ip/wg/nft must not reach an HTTP handler: every route is GET and every other method is refused.
 func TestAgentHTTPRoutesAreReadOnly(t *testing.T) {
 	handler := newHTTPHandler(
 		func() ([]NetworkInterface, error) { return nil, nil },
@@ -74,8 +72,6 @@ var (
 			`findSystemBinary\("(wg|nft)"\)`)
 )
 
-// Source-level gate: files that serve HTTP must not reference privileged lab machinery, and
-// every registered route must be a GET.
 func TestHTTPCodeDoesNotReachPrivilegedLabCode(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

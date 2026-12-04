@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Root-side helper control and sampling for the soak and dual-tunnel runs (windows-wsl.ps1,
-# dual-wsl-run.ps1), run as root in the WSL distribution. It never prints a key, a config, an
-# endpoint or an egress address: hashes, stage metadata and counts only.
+# Root-side helper control and sampling for the soak and dual-tunnel runs, as root in the WSL
+# distribution. It never prints a key, a config, an endpoint or an egress address.
 set -u
 
 SOCK=/run/egresslab/helper.sock
@@ -19,13 +18,12 @@ RUN_ID='^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$'
 
 lock_holder() { cat "$LOCK/run" 2>/dev/null; }
 
-# Ends the script unless RUN_ID holds the lock.
 require_lock() {
   [[ ${1:-} =~ $RUN_ID ]] || { echo "invalid RUN_ID" >&2; exit 2; }
   [ "$(lock_holder)" = "$1" ] || { echo "refused: run $1 does not hold the runner lock"; exit 1; }
 }
 
-# Lines of the command's output that match PATTERN; fails, with no output, when the command fails.
+# Fails, with no output, when the command fails.
 count_matching() {
   local pattern=$1 out
   shift
@@ -34,7 +32,7 @@ count_matching() {
   return 0
 }
 
-# Processes of USER; pgrep exits 1 for none and 2 or more for an error.
+# pgrep exits 1 for none and 2 or more for an error.
 count_processes() {
   local out
   out=$(pgrep -u "$1")
@@ -62,7 +60,6 @@ live_start() {
   echo "${fields[19]}"
 }
 
-# PID's start time if it is a live egresslab-helper, not a zombie and not another program.
 helper_start() {
   local start
   start=$(live_start "$1") || return 1
@@ -102,10 +99,8 @@ unlock)
   echo "unlocked" ;;
 
 start-helper)
-  # start-helper RUN_ID LOG UID GID [SLOTS] [trace]: the helper with every flag the proxy needs, plus
-  # -experimental-tunnel-slots SLOTS (1, 2, 4 or 8) and -trace-proxy-dial; returns when it exits.
-  # Only the run that holds the lock, and once per run. exec keeps this shell's PID and start time,
-  # which go to RUNNER_PID first.
+  # start-helper RUN_ID LOG UID GID [SLOTS] [trace]: returns when the helper exits. Only the run that
+  # holds the lock, once per run. exec keeps this shell's PID and start time, written to RUNNER_PID first.
   require_lock "${2:-}"
   log=$3 uid=$4 gid=$5
   if pidof egresslab-helper >/dev/null; then echo "refused: a helper is running" >&2; exit 1; fi
@@ -134,9 +129,8 @@ start-helper)
     >>"$log" 2>&1 ;;
 
 install)
-  # install SRC BACKUP: the six runtime binaries from SRC into /usr/local/bin, over no leftovers;
-  # the installed set is copied to BACKUP first unless BACKUP exists. Any failure stops it, and
-  # BACKUP only appears complete (a failed copy stays in BACKUP.partial).
+  # install SRC BACKUP: the runtime binaries into /usr/local/bin over no leftovers, after copying the
+  # installed set to BACKUP unless it exists; a failed copy stays in BACKUP.partial.
   src=${2:?SRC} backup=${3:?BACKUP}
   for b in $BINS; do [ -f "$src/$b" ] || { echo "missing $src/$b"; exit 1; }; done
   # Without a RUN_ID, precheck also refuses while any run holds the lock.
@@ -292,9 +286,7 @@ leftovers)
   echo "namespaces=$netns tables=$tables probe_processes=$probes proxy_processes=$proxies socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
 
 sample)
-  # One CSV fragment: helpers,rss_kb,fds,threads,namespaces,proxy_processes, where helpers is the number
-  # of helper processes and the resources are those of the only one; fails rather than count an
-  # unreadable list as none.
+  # helpers,rss_kb,fds,threads,namespaces,proxy_processes: the resources are those of the only helper.
   netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
   proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
   pid=$(pidof egresslab-helper)

@@ -145,8 +145,7 @@ func TestTunnelCleanupWithoutKeys(t *testing.T) {
 	}
 }
 
-// After the controller key is replaced, signing stops until the operator trusts the runtime again;
-// the profile keeps its binding.
+// The profile keeps its binding.
 func TestKeyReplacementNeedsTrustAgain(t *testing.T) {
 	h := newHarness(t)
 	a := h.runtimes["Ubuntu-A"]

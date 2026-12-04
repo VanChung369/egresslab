@@ -28,7 +28,6 @@ func newTopologyFixture(t *testing.T) (*tunnelFixture, LabInfo) {
 	return f, f.createLab(t, tunnelTestProfile)
 }
 
-// holdTopologyReader holds a shared operation on profileID until the returned release.
 func holdTopologyReader(t *testing.T, l *LabLifecycle, profileID string) func() {
 	t.Helper()
 
@@ -55,7 +54,6 @@ func startTopology(l *LabLifecycle, admissionCtx, ctx context.Context, req Reque
 	return done
 }
 
-// waitTopologyTicket waits until a ticket that matches want is current.
 func waitTopologyTicket(t *testing.T, l *LabLifecycle, done <-chan error, want func(*topologyTicket) bool) {
 	t.Helper()
 
@@ -148,7 +146,6 @@ func TestTopologyOperationWaitsForReader(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The refused request has not consumed its capability.
 	if _, err := f.labs.execute(ctx, req, f.verifier); err != nil {
 		t.Fatalf("refused capability was lost: %v", err)
 	}
@@ -313,7 +310,6 @@ func TestTopologyTeardownDoesNotPreemptRunningBuild(t *testing.T) {
 	}
 }
 
-// A request that cannot go ahead is refused before it waits or takes a ticket.
 func TestTopologyOperationRefusesBeforeWaiting(t *testing.T) {
 	f, other := newTopologyFixture(t)
 	holdTopologyReader(t, f.labs, f.lab.ProfileID)
@@ -475,8 +471,6 @@ func TestTopologyOperationWaitIsBounded(t *testing.T) {
 	}
 }
 
-// A waiting build gives up, busy, while its capability still covers the preflight. One admitted at once
-// is never refused for its capability's time.
 func TestTopologyBuildCapabilityRunsLow(t *testing.T) {
 	f, _ := newTopologyFixture(t)
 	releaseReader := holdTopologyReader(t, f.labs, f.lab.ProfileID)
@@ -610,7 +604,7 @@ func TestTopologyOperationContainmentWins(t *testing.T) {
 			t.Fatalf("waiting build under a block: %v", err)
 		}
 
-		// The block outranks the build's own refusals, as before.
+		// The block outranks the build's own refusals.
 		existing := f.mint(helperauth.Intent{Operation: helperauth.OpCreateLab, ProfileID: other.ProfileID})
 		if _, err := f.labs.execute(ctx, existing, f.verifier); !errors.Is(err, errLabUncertain) {
 			t.Fatalf("create for a lab that exists, under a block: %v", err)
@@ -755,7 +749,6 @@ func TestTopologyAdmissionHoldsOffSharedReads(t *testing.T) {
 	}
 }
 
-// Safety operations still take l.mu while a topology operation waits.
 func TestTopologyAdmissionLeavesSafetyOperations(t *testing.T) {
 	t.Run("finalization", func(t *testing.T) {
 		f, _ := newTopologyFixture(t)

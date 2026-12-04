@@ -175,8 +175,8 @@ func (s *RuntimeState) Binding(profileID string) (RuntimeBinding, bool) {
 	return RuntimeBinding{}, false
 }
 
-// Trust adds rt. The same runtime trusted again through the same target keeps its bindings; only a
-// new public-key fingerprint (after a controller key replacement) is pinned.
+// Trust: the same runtime trusted again through the same target keeps its bindings; only a new
+// public-key fingerprint (after a controller key replacement) is pinned.
 func (s *RuntimeState) Trust(rt TrustedRuntime) error {
 	for i, existing := range s.Runtimes {
 		sameTarget := existing.Provider == rt.Provider && existing.Target == rt.Target
@@ -200,8 +200,8 @@ func (s *RuntimeState) Trust(rt TrustedRuntime) error {
 	return s.validate()
 }
 
-// Untrust removes a runtime and every profile binding to it. Labs inside that runtime are not
-// touched; the helper deletes them at shutdown, or egresslab-lab-recover after a crash.
+// Untrust leaves the runtime's labs alone; the helper deletes them at shutdown, or
+// egresslab-lab-recover after a crash.
 func (s *RuntimeState) Untrust(id string) error {
 	kept := s.Runtimes[:0:0]
 	for _, rt := range s.Runtimes {
@@ -262,9 +262,8 @@ var (
 	ErrRuntimeStateBusy = errors.New("runtimes.json is locked by another process")
 )
 
-// UpdateRuntimeState reads runtimes.json under its exclusive lock, applies change and writes the
-// result, so that concurrent lab CLI and serve-endpoint processes never undo each other's changes.
-// change runs while every other writer waits: it must not call a runtime.
+// UpdateRuntimeState's lock keeps concurrent lab CLI and serve-endpoint processes from undoing each
+// other's changes. change runs while every other writer waits: it must not call a runtime.
 func UpdateRuntimeState(dataDir string, change func(*RuntimeState) error) (*RuntimeState, error) {
 	lock, err := lockRuntimeState(dataDir)
 	if err != nil {

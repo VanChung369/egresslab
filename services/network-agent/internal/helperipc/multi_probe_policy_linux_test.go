@@ -81,7 +81,6 @@ func TestMultiProbePolicyDisabledIPC(t *testing.T) {
 	}
 }
 
-// The client applies the same checks to what a helper sends back.
 func TestClientValidatesMultiProbePolicy(t *testing.T) {
 	requireUnprivileged(t)
 

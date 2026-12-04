@@ -60,7 +60,6 @@ func (b *proxyReleaseBarriers) submit(plane *proxyPlane, r *proxyRequest) (bool,
 	return plane.submit(r), nil
 }
 
-// proxyRequestReleaseBinding is the release intent of a stream request's reservation.
 func proxyRequestReleaseBinding(intent helperauth.Intent) (helperauth.Intent, error) {
 	if !helperauth.ValidOpenProxyStreamIntent(intent) {
 		return helperauth.Intent{}, errLabInvalid

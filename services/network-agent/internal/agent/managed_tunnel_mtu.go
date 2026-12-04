@@ -19,12 +19,11 @@ const (
 
 var ErrManagedUnderlayMTU = errors.New("managed tunnel underlay MTU unavailable")
 
-// managedTunnelMTULocked is the MTU of a tunnel whose config names none, derived as wg-quick does:
-// the MTU of the root route its encrypted packets take to the endpoint, or of that route's device,
-// less the overhead, and never above managedDefaultMTU. With a larger MTU, a full-size packet no
-// longer fits once encrypted: an underlay that loses fragments then drops every one of them while
-// small packets pass. Read once, before any kernel change; a later change of the underlay is not
-// followed. The caller must hold manager.mu.
+// managedTunnelMTULocked derives the MTU as wg-quick does, when the config names none: the root route's
+// MTU to the endpoint, or its device's, less the overhead, at most managedDefaultMTU. A larger MTU no
+// longer fits a full-size packet once encrypted, and an underlay that loses fragments drops them all.
+// Read once, before any kernel change.
+// The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) managedTunnelMTULocked(ctx context.Context, endpoint netip.AddrPort, mark uint32) (int, error) {
 	underlay, err := b.underlayMTULocked(ctx, endpoint, mark)
 	if err != nil {
@@ -92,8 +91,7 @@ func (b *ManagedTunnelBackend) underlayMTULocked(ctx context.Context, endpoint n
 	return links[0].MTU, nil
 }
 
-// routeMetricMTU reads a route's own mtu, which iproute2 prints as "metrics":[{"mtu":N}]. A form it
-// does not know is refused, not taken for a route without one.
+// routeMetricMTU reads "metrics":[{"mtu":N}]; a form it does not know is refused, not taken for none.
 func routeMetricMTU(raw json.RawMessage) (int, bool, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return 0, false, nil

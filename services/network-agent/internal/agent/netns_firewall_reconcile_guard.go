@@ -9,13 +9,10 @@ import (
 
 var ErrFirewallReconcileRequiresOffline = errors.New("firewall reconcile requires an offline tunnel")
 
-// requireOfflineForReconcileLocked refuses reconciliation unless the kernel's own link listing
-// proves that no WireGuard interface exists in the namespace. Rebuilding the ruleset around a
-// live tunnel could open a window without enforcement. If the links cannot be read or parsed,
-// it refuses instead of assuming the tunnel is down.
-//
-// It protects Reconcile from a live WireGuard tunnel only; it is not proof that all traffic in
-// the namespace has stopped. The caller must hold f.manager.mu.
+// requireOfflineForReconcileLocked refuses unless the kernel's own link listing proves that no
+// WireGuard interface exists: rebuilding the ruleset around a live tunnel could open a window without
+// enforcement. It is not proof that all traffic in the namespace has stopped.
+// The caller must hold f.manager.mu.
 func (f *LabFirewall) requireOfflineForReconcileLocked(ctx context.Context, namespace string) error {
 	if f.manager == nil || f.manager.run == nil {
 		return fmt.Errorf("%w: link inspection unavailable", ErrFirewallReconcileRequiresOffline)

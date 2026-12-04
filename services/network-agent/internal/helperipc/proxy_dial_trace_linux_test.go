@@ -160,8 +160,7 @@ func TestProxyDialTraceLogsARequestThatNeverDials(t *testing.T) {
 	}
 }
 
-// A capacity refusal comes after the capability check, so its port is logged: a per-port summary
-// counts it.
+// A per-port summary counts capacity refusals, which come after the capability check.
 func TestProxyDialTraceLogsThePortOfACapacityRefusal(t *testing.T) {
 	logs := captureLog(t)
 	p := newMultiProxyFixtureTraced(t, true)
@@ -191,7 +190,6 @@ func TestProxyDialTraceLogsThePortOfACapacityRefusal(t *testing.T) {
 	}
 }
 
-// A request refused before its shape is validated is logged without its profile.
 func TestProxyDialTraceLogsNoUnvalidatedProfile(t *testing.T) {
 	logs := captureLog(t)
 	p := newMultiProxyFixtureTraced(t, true)

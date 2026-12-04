@@ -25,7 +25,6 @@ type ReserveResult struct {
 	NetworkReady      bool                         `json:"network_ready"`
 }
 
-// ReleaseResult is diagnostic: the released hold and the retirement behind it.
 type ReleaseResult struct {
 	AuthorityID string `json:"authority_id"`
 
@@ -57,9 +56,8 @@ const (
 	CodeReservationReleaseUnconfirmed = "EGRESS_RELEASE_UNCONFIRMED"
 )
 
-// ReservationError maps the authority's errors to stable codes and keeps coded runtime and helper
-// errors. An uncertain or committed-expired outcome stays STATE_UNCERTAIN, never "expired": the
-// hold may be in the journal.
+// An uncertain or committed-expired outcome stays STATE_UNCERTAIN, never "expired": the hold may be
+// in the journal.
 func ReservationError(err error) error {
 	if err == nil {
 		return nil
@@ -179,9 +177,8 @@ func (s *Session) ListReservations() (ReservationListResult, error) {
 	}, nil
 }
 
-// ReserveEgress runs one signed verification, candidate, durable reservation and lease preparation.
-// It refuses an unavailable authority before any runtime call, and changes no profile, endpoint or
-// binding: a prepared hold is not an active profile.
+// ReserveEgress refuses an unavailable authority before any runtime call, and changes no profile,
+// endpoint or binding: a prepared hold is not an active profile.
 func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, error) {
 	authority, keys, err := s.OpenReservationAuthority()
 	if err != nil {

@@ -1,9 +1,8 @@
 """Print one JSON snapshot of EgressLab's processes and lab objects in this Linux runtime.
 
-Run as root in the runtime, for example through `sudo python3 -I -`. It reads only /proc (the boot
-ID, and the stat file, the executable link and the descriptor directory of EgressLab's own
-binaries), /run/netns and the root namespace's nftables table list. It reads no command line,
-environment or key, enters no namespace, and prints counts rather than names or addresses.
+Run as root in the runtime, for example through `sudo python3 -I -`. It reads only /proc, /run/netns
+and the root namespace's nftables table list: no command line, environment or key. It enters no
+namespace and prints counts rather than names or addresses.
 """
 
 import json

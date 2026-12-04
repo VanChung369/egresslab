@@ -7,9 +7,7 @@ import (
 	"testing"
 )
 
-// newProbeGuardTestLab returns a connected VPN lab whose namespace firewall, host-side underlay
-// table and wg0 fwmark all read back as expected. 198.51.100.x and 203.0.113.x are
-// documentation addresses, not real VPN servers.
+// 198.51.100.x and 203.0.113.x are documentation addresses, not real VPN servers.
 func newProbeGuardTestLab(t *testing.T) (*VPNEgressLab, *vpnLabRecorder) {
 	t.Helper()
 

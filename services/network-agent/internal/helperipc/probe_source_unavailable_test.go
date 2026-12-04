@@ -21,8 +21,6 @@ func (b unansweredSwitchingBackend) ProbeConfiguredMultiForGeneration(
 	return MultiProbeObservation{}, errTestSourceNoAnswer
 }
 
-// A source without an answer renews nothing and faults nothing. The check runs again after the
-// recheck spacing, no traffic window opens meanwhile, and only the health's expiry cuts the tunnel.
 func TestEgressMonitorSourceNoAnswer(t *testing.T) {
 	ctx := context.Background()
 	f, windows, _, result := newTrafficWindowFixture(t)
@@ -89,7 +87,6 @@ func TestEgressMonitorSourceNoAnswer(t *testing.T) {
 	}
 }
 
-// Without an answer, a tunnel that changed generation meanwhile is still faulted.
 func TestEgressMonitorSourceNoAnswerGenerationChanged(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 	p := f.labs.tunnelStates.current().preparedLease
@@ -103,8 +100,6 @@ func TestEgressMonitorSourceNoAnswerGenerationChanged(t *testing.T) {
 	}
 }
 
-// An on-demand probe without an answer restores the lab and asks for a new capability; with a
-// changed generation, it faults the lab.
 func TestGenerationProbeSourceNoAnswer(t *testing.T) {
 	ctx := context.Background()
 	f, backend := newGenerationProbeFixture(t)
@@ -137,8 +132,6 @@ func TestGenerationProbeSourceNoAnswer(t *testing.T) {
 	}
 }
 
-// The recheck is due at its time even when no stream makes the check due early, and before the
-// routine interval.
 func TestEgressMonitorRecheckDueWithoutStreams(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 	p := f.labs.tunnelStates.current().preparedLease
@@ -176,7 +169,6 @@ func (b slowGenerationBackend) CurrentTunnelGeneration(namespace string) (string
 	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(namespace)
 }
 
-// A check without an answer that ends after the health expired faults at once.
 func TestEgressMonitorSourceNoAnswerPastExpiry(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 	p := f.labs.tunnelStates.current().preparedLease

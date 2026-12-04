@@ -10,15 +10,13 @@ var ErrVPNHandshakeNotRecent = errors.New(
 	"WireGuard tunnel has no recent valid handshake",
 )
 
-// WireGuard rejects session keys older than REJECT_AFTER_TIME (180 s); REKEY_AFTER_TIME (120 s)
-// is when it starts a new handshake, so a healthy busy tunnel routinely shows ~120 s plus the
-// round trip. A latest handshake older than the limit below means no session is usable right now.
+// WireGuard rejects session keys older than REJECT_AFTER_TIME (180 s) and starts a new handshake
+// after REKEY_AFTER_TIME (120 s), so a healthy busy tunnel routinely shows ~120 s plus the round trip.
 const maxVPNLabHandshakeAge = 180*time.Second + 5*time.Second
 
 const maxVPNLabFutureSkew = 5 * time.Second
 
-// ValidateVPNLabHandshake reports whether the tunnel has a usable session at now. Each failure
-// wraps ErrVPNHandshakeNotRecent with its reason, so clock skew is not mistaken for a dead tunnel.
+// Each failure wraps ErrVPNHandshakeNotRecent with its reason: clock skew is not a dead tunnel.
 func ValidateVPNLabHandshake(
 	now, latest time.Time,
 ) error {

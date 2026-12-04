@@ -118,7 +118,6 @@ func TestPrepareLeaseIntentPolicy(t *testing.T) {
 	}
 }
 
-// The signed bytes until the seventh golden vector arrives with the controller signer (Step 31D.3b).
 func TestPrepareLeaseIntentEncoding(t *testing.T) {
 	raw, err := json.Marshal(testPrepareLeaseIntent(t))
 	if err != nil {
@@ -138,7 +137,7 @@ func TestPrepareLeaseIntentEncoding(t *testing.T) {
 	}
 }
 
-// The seventh golden vector; the controller pins the same signature (test seed 0x42, never a real key).
+// The controller pins the same signature (test seed 0x42, never a real key).
 func TestPrepareEgressLeaseSigningMessageGolden(t *testing.T) {
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
 
@@ -230,8 +229,7 @@ func TestRevokeLeaseIntentPolicy(t *testing.T) {
 	}
 }
 
-// The eighth vector: the preparation's bytes with the revocation's operation. Cross-checked with
-// OpenSSL 3 (pkeyutl -sign -rawin), same seed.
+// The preparation's bytes with the revocation's operation. Cross-checked with OpenSSL 3, same seed.
 func TestRevokeEgressLeaseSigningMessageGolden(t *testing.T) {
 	intent, err := NewRevokeEgressLeaseIntent(testPrepareLeaseIntent(t))
 	if err != nil {

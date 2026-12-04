@@ -15,8 +15,7 @@ var (
 	ErrManagedTunnelGenerationMismatch = errors.New("managed tunnel generation mismatch")
 )
 
-// newManagedTunnelGeneration names one managed tunnel lifetime with 128 random bits. It is an
-// identifier, not a secret: a reconnect of the same profile, namespace and config gets a new one.
+// A generation is an identifier, not a secret; a reconnect gets a new one.
 func newManagedTunnelGeneration() (string, error) {
 	var id [16]byte
 
@@ -27,9 +26,8 @@ func newManagedTunnelGeneration() (string, error) {
 	return managedTunnelGenerationPrefix + hex.EncodeToString(id[:]), nil
 }
 
-// CurrentTunnelGeneration names the tracked, healthy tunnel of a multi-source backend in namespace.
-// It is metadata, not proof of egress. It waits, without a deadline as before, for namespace's guard
-// only: another namespace's operations never hold it back, and it answers no new busy error.
+// CurrentTunnelGeneration is metadata, not proof of egress. It waits without a deadline for namespace's
+// guard only: other namespaces never hold it back, and it answers no new busy error.
 func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string, error) {
 	release, err := b.sealed.manager.lockProbeNamespace(context.Background(), namespace)
 	if err != nil {
@@ -53,10 +51,9 @@ func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string
 	return t.generation, nil
 }
 
-// acceptStickyConsensusLocked pins the generation's expected IPv4 at its first complete
-// verification, and requires every later one to match it; the pin is never replaced. It takes
-// only consensus from the current attempt on its namespace's tracked tunnel, and activates nothing.
-// The caller must hold manager.mu, or its read lock with the namespace's window guard.
+// acceptStickyConsensusLocked pins the generation's expected IPv4 at its first complete verification
+// and never replaces it; it activates nothing. The caller must hold manager.mu, or its read lock with
+// the namespace's window guard.
 func (b *ManagedTunnelBackend) acceptStickyConsensusLocked(t *managedTunnel, consensus managedProbeConsensus) error {
 	if t == nil || b.trackedTunnel(t.namespace) != t || t.generation == "" || t.faulted || t.linkRemoved {
 		return ErrManagedTunnelUncertain

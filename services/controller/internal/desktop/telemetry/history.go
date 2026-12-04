@@ -76,7 +76,6 @@ type series struct {
 	lastMinute int64
 }
 
-// History keeps the samples of every listener this controller served, bounded in memory.
 type History struct {
 	mu     sync.Mutex
 	series map[string]*series
@@ -87,8 +86,8 @@ type History struct {
 
 func NewHistory() *History { return &History{series: map[string]*series{}} }
 
-// Record adds one round of readings taken at at. A listener missing from the round has ended; a
-// listener ID is never reused, so a restarted endpoint starts a new series.
+// Record: a listener missing from the round has ended. A listener ID is never reused, so a restarted
+// endpoint starts a new series.
 func (h *History) Record(at time.Time, readings []Reading) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -155,7 +154,6 @@ func (h *History) Record(at time.Time, readings []Reading) {
 	h.ticks++
 }
 
-// Current is a served listener's last sample, and its rate since the sample before.
 type Current struct {
 	Meta
 	SampledAt time.Time `json:"sampled_at"`
@@ -218,14 +216,13 @@ func (h *History) Current() (*time.Time, []Current, Totals) {
 	return h.lastAt, items, totals
 }
 
-// Point is a sample within its series, which names the listener.
+// Point is a Sample without the listener ID its series already names.
 type Point struct {
 	SampledAt time.Time `json:"sampled_at"`
 
 	Counters
 }
 
-// SeriesView is one listener's samples in a range, oldest first.
 type SeriesView struct {
 	Meta
 
@@ -234,7 +231,7 @@ type SeriesView struct {
 	Samples   []Point    `json:"samples"`
 }
 
-// Window is how far back a range reaches, and the spacing of its samples.
+// Window returns how far back a range reaches and the spacing of its samples.
 func (r Range) Window() (time.Duration, time.Duration) {
 	switch r {
 	case RangeHour:
@@ -246,9 +243,9 @@ func (r Range) Window() (time.Duration, time.Duration) {
 	}
 }
 
-// Range returns the series with a sample in the range ending at now, at most MaxRangeSeries: the
-// live ones first, newest first, then the most recently ended. omitted counts those left out. Each
-// keeps its last sample too, so that a chart reaches the live counters.
+// Range keeps at most MaxRangeSeries: the live ones first, newest first, then the most recently
+// ended. Each series keeps its first and last samples in the range, so no traffic falls outside
+// a slot and a chart reaches the live counters.
 func (h *History) Range(r Range, now time.Time) (out []SeriesView, omitted int) {
 	window, step := r.Window()
 	from := now.Add(-window)
@@ -271,8 +268,9 @@ func (h *History) Range(r Range, now time.Time) (out []SeriesView, omitted int) 
 				continue
 			}
 
-			// Picked by wall-clock slot, so that every series keeps the same rounds.
-			if slotted(r, sample.SampledAt, step) {
+			// Picked by wall-clock slot, so that every series keeps the same rounds. The first is kept
+			// too: without it a listener's traffic before its first slot would be lost.
+			if len(samples) == 0 || slotted(r, sample.SampledAt, step) {
 				samples = append(samples, Point{SampledAt: sample.SampledAt, Counters: sample.Counters})
 			}
 		}
@@ -324,7 +322,6 @@ func slotted(r Range, at time.Time, step time.Duration) bool {
 	}
 }
 
-// Status is the collector's state for diagnostics.
 type Status struct {
 	LastSampledAt *time.Time `json:"last_sampled_at,omitempty"`
 	Rounds        uint64     `json:"rounds"`

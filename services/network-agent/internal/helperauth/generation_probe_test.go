@@ -97,8 +97,7 @@ func TestGenerationProbeIntentPolicy(t *testing.T) {
 	}
 }
 
-// The new field is the last one and appears only in V2, so every earlier vector is unchanged; this
-// pins its name and position. Cross-checked with OpenSSL 3 (pkeyutl -sign -rawin), same seed.
+// Pins tunnel_generation's name and position; cross-checked with OpenSSL 3 (pkeyutl -sign -rawin).
 func TestPermitMultiProbeV2SigningMessageGolden(t *testing.T) {
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
 

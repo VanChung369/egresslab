@@ -61,7 +61,7 @@ type harness struct {
 	cancel  context.CancelFunc
 	resolve ResolveFunc // nil: domain names refused, as ServeConn does
 
-	httpConnect bool // serve HTTP CONNECT instead of SOCKS5
+	httpConnect bool
 }
 
 func serve(t *testing.T, h *harness) *net.TCPConn {
@@ -351,7 +351,6 @@ func connectThrough(t *testing.T, dial DialFunc) (*net.TCPConn, chan error) {
 	return c, done
 }
 
-// A stream that ended in the runtime closes an idle client at once.
 func TestStreamEndClosesClient(t *testing.T) {
 	echo := echoServer(t)
 	ended := make(chan struct{})
@@ -374,7 +373,6 @@ func TestStreamEndClosesClient(t *testing.T) {
 	}
 }
 
-// After the destination finished, an idle client no longer holds the connection.
 func TestIdleClientAfterDestinationFin(t *testing.T) {
 	saved := uploadIdleAfterFin
 	uploadIdleAfterFin = 300 * time.Millisecond
@@ -467,7 +465,6 @@ func destinationAfterClientFin(t *testing.T, count int, gap, hold time.Duration)
 	}
 }
 
-// After the client finished, a silent destination no longer holds the stream.
 func TestSilentDestinationAfterClientFin(t *testing.T) {
 	saved := downloadIdleAfterFin
 	downloadIdleAfterFin = 300 * time.Millisecond
@@ -504,7 +501,6 @@ func (s blockedFinStream) Close() error {
 	return s.tcpStream.Close()
 }
 
-// A FIN that cannot be forwarded does not keep a silent destination's stream past the bound.
 func TestSilentDestinationAfterBlockedFin(t *testing.T) {
 	saved := downloadIdleAfterFin
 	downloadIdleAfterFin = 300 * time.Millisecond
@@ -532,7 +528,6 @@ func TestSilentDestinationAfterBlockedFin(t *testing.T) {
 	}
 }
 
-// A destination that keeps sending after the client finished is never cut, however long it takes:
 // 12 bytes 100 ms apart outlast a 1 s bound that each byte rearms.
 func TestSendingDestinationAfterClientFin(t *testing.T) {
 	saved := downloadIdleAfterFin
@@ -559,7 +554,6 @@ func TestSendingDestinationAfterClientFin(t *testing.T) {
 	}
 }
 
-// While both sides are open, a silent destination is never cut.
 func TestSilentDestinationBothSidesOpen(t *testing.T) {
 	saved := downloadIdleAfterFin
 	downloadIdleAfterFin = 200 * time.Millisecond
@@ -583,8 +577,6 @@ func TestSilentDestinationBothSidesOpen(t *testing.T) {
 	}
 }
 
-// A dial that outlasts the handshake deadline still gets its reply out, success or failure, on both
-// protocols.
 func TestReplyAfterASlowDial(t *testing.T) {
 	saved := handshakeTimeout
 	handshakeTimeout = 300 * time.Millisecond

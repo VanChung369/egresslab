@@ -9,8 +9,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/labcli"
 )
 
-// An isolation failure that comes with an interruption still fails the run: Close clears only an
-// interruption.
+// Close clears only an interruption.
 func TestIsolationFailureOutranksInterruption(t *testing.T) {
 	isolation := fmt.Errorf("probe: %w", agent.ErrVPNIsolationNotVerified)
 

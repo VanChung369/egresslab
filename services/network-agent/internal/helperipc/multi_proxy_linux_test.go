@@ -216,7 +216,6 @@ func (p *multiProxyFixture) preparedLeases() (*preparedEgressLease, *preparedEgr
 	return p.a.state.preparedLease, p.b.state.preparedLease
 }
 
-// requireCapacity waits for the helper's slot counts: the total and each profile's.
 func (p *multiProxyFixture) requireCapacity(t *testing.T, wantA, wantB int32) {
 	t.Helper()
 
@@ -356,7 +355,6 @@ func TestMultiProxyGlobalStreamLimit(t *testing.T) {
 	echoOnce(t, conns[2], "A still alive")
 }
 
-// A's monitor fault ends A's plane and streams and retires A's generation; B goes on.
 // faultByMonitor runs lease's monitor check with a failing probe, between two of its windows and
 // under its guard, as the monitor does; the tunnel is faulted and cleaned up.
 func (p *multiProxyFixture) faultByMonitor(t *testing.T, lease isolationLease) {
@@ -414,7 +412,6 @@ func TestMultiProxyMonitorFault(t *testing.T) {
 	p.requireRetired(t, true, false)
 }
 
-// describePlane is a diagnostic for a plane that outlived what should have ended it.
 func describePlane(plane *proxyPlane) string {
 	if plane == nil {
 		return "none"
@@ -434,7 +431,6 @@ func describePlane(plane *proxyPlane) string {
 		plane.ctx.Err() != nil, len(plane.streams), len(plane.queue), plane.inflight, keeperDone)
 }
 
-// A helper-wide block closes both planes and every stream, and no new stream is admitted.
 func TestMultiProxyGlobalBlock(t *testing.T) {
 	p := newMultiProxyFixture(t)
 
@@ -496,8 +492,6 @@ func TestMultiProxyGlobalBlock(t *testing.T) {
 	}
 }
 
-// A registry that stops naming the owner while a stream is admitted is contained: every plane and
-// stream ends, the leases are dropped once the keepers let go, and nothing is retired.
 func TestMultiProxyRegistryDivergence(t *testing.T) {
 	p := newMultiProxyFixture(t)
 
@@ -607,9 +601,6 @@ func TestProxyAdmissionRefusesOwner(t *testing.T) {
 	}
 }
 
-// With two tunnel slots one profile reaches its reserved share and the burst pool, no more; the other
-// still has its reserved share; an unsigned request takes no slot; a refusal for capacity consumes
-// nothing.
 func TestMultiProxyProfileShare(t *testing.T) {
 	p := newMultiProxyFixture(t)
 
@@ -675,8 +666,7 @@ func TestMultiProxyProfileShare(t *testing.T) {
 	p.requireCapacity(t, reserved+burst, reserved)
 }
 
-// A profile's slots drain once its streams close, by a release or a fault, and a profile taking its
-// place then finds its reserved share. Nothing frees a slot by force: only the handlers' own return.
+// Nothing frees a slot by force: only the handlers' own return.
 func TestMultiProxyCapacityDrains(t *testing.T) {
 	for _, mode := range []string{"release", "monitor fault"} {
 		t.Run(mode, func(t *testing.T) {
@@ -734,8 +724,6 @@ func TestMultiProxyCapacityDrains(t *testing.T) {
 	}
 }
 
-// With every general slot held by a stream and pending connections that send nothing, a control
-// request is still answered: streams and unread connections never take the control reserve.
 func TestMultiProxyControlReserve(t *testing.T) {
 	p := newMultiProxyFixture(t)
 

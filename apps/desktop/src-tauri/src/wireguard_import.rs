@@ -13,7 +13,6 @@ use tauri_plugin_dialog::DialogExt;
 // The helper's bound on one staged config.
 const MAX_CONFIG: usize = 16 * 1024;
 
-// The controller operation an import sends.
 const IMPORT_METHOD: &str = "POST";
 const IMPORT_PATH: &str = "/operations";
 const IMPORT_KIND: &str = "import_wireguard";

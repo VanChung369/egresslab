@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// A wall-clock step alone ends an attempt without evidence and leaves the tunnel, like a source
-// without an answer. A step together with anything else still faults it.
 func TestManagedMultiProbeClockStepped(t *testing.T) {
 	const ms = time.Millisecond
 
@@ -124,7 +122,6 @@ func TestManagedMultiProbeClockStepped(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				// The next attempt, on a steady clock, runs as usual.
 				b.multiProbe.clock = offsetClock(time.Now().UTC(), time.Second)
 
 				if result, err := b.ProbeConfiguredMultiForGeneration(ctx, vpnTestNS, tracked.generation); err != nil ||

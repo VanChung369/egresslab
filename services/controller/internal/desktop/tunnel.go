@@ -16,8 +16,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
-// labEngine runs operations through labops, as the lab CLI's verified commands do: it signs and
-// reserves nothing itself, and cleans up nothing after a failure.
+// labEngine signs and reserves nothing itself, and cleans up nothing after a failure.
 type labEngine struct {
 	dataDir    string
 	profiles   profileStore
@@ -29,15 +28,13 @@ type labEngine struct {
 	listen     func(ctx context.Context, endpointID string, step Step) (endpointListener, error)
 	stopWait   time.Duration
 
-	// Automatic recovery: each profile's policy, the gate its runtime phases hold, and their record.
 	policies        *recoveryPolicies
 	gate            *sync.Mutex
 	tracker         func(kind OperationKind, profileID string) *trackedOperation
 	recoveryTimings labops.RecoveryTimings
 	drainWait       time.Duration
 
-	// A connection check's request, through the endpoint, and the roots its HTTPS answer is checked on
-	// (nil: the system's).
+	// A connection check's timeout and HTTPS roots (nil: the system's).
 	checkTimeout time.Duration
 	checkRoots   *x509.CertPool
 	ips          *ipHistory // nil: checks are not kept
@@ -96,7 +93,7 @@ func portListening(port int) bool {
 	return false
 }
 
-// labOps is the part of labops.Session the engine uses, with two helper reads; tests stand in for it.
+// labOps lets tests stand in for labops.Session.
 type labOps interface {
 	HelperInfo() (control.LabHelperInfo, error)
 	TrustRuntime() (control.TrustedRuntime, error)
@@ -339,8 +336,7 @@ func unusedRuntime(state *control.RuntimeState, runtimeID string) error {
 	return nil
 }
 
-// Untrust removes a runtime's trust while nothing uses it: no profile bound to it and no hold of it
-// in the journal. It never calls the runtime, so one that is gone can be removed too.
+// Untrust never calls the runtime, so one that is gone can be removed too.
 func (e *labEngine) Untrust(ctx context.Context, runtimeID string, step Step) error {
 	if err := step("check_runtime", false); err != nil {
 		return err
@@ -383,8 +379,7 @@ func (e *labEngine) Untrust(ctx context.Context, runtimeID string, step Step) er
 	})
 }
 
-// ImportConfig stages a WireGuard config as the profile's in the runtime's vault, only while the
-// profile has no lab and holds no address. The config never leaves memory on this side.
+// ImportConfig's config never leaves memory on this side.
 func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (string, error) {
 	if err := step("validate", false); err != nil {
 		return "", err
@@ -475,9 +470,8 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Connect builds a route as the CLI's create-lab, connect-tunnel, probe-egress-multi and
-// reserve-egress do, then confirms the prepared lease and fresh monitor health. A failure leaves
-// whatever exists for the snapshot and for disconnect.
+// Connect does what create-lab, connect-tunnel, probe-egress-multi and reserve-egress do. A failure
+// leaves whatever exists for the snapshot and for disconnect.
 func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (string, error) {
 	if err := step("validate", false); err != nil {
 		return "", err
@@ -672,8 +666,7 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 	return stageID, step("route_ready", false)
 }
 
-// preparedLease reads the lab's lease and requires it to be the one just reserved, as serve-endpoint
-// requires before it binds a port.
+// preparedLease requires the lab's lease to be the one just reserved, as serve-endpoint does.
 func (e *labEngine) preparedLease(ctx context.Context, provider labruntime.RuntimeProvider, profileID, namespace string,
 	reserved labops.ReserveResult) (control.LabLeaseInfo, error) {
 	var lease control.LabLeaseInfo
@@ -694,8 +687,7 @@ func (e *labEngine) preparedLease(ctx context.Context, provider labruntime.Runti
 	return lease, nil
 }
 
-// Disconnect releases the profile's hold, confirms its generation retired, and deletes its lab,
-// each only if it exists. It also cleans up after a failed, interrupted or uncertain connect.
+// Disconnect undoes only what exists, so it also cleans up after a failed or uncertain connect.
 func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step) error {
 	if err := step("check_listeners", false); err != nil {
 		return err
@@ -822,8 +814,7 @@ func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step)
 	return step("disconnected", false)
 }
 
-// Unbind frees the profile from its runtime once nothing of it is left there: no hold in the journal
-// and no lab in the runtime's trusted helper. It releases and deletes nothing itself.
+// Unbind refuses while a hold or lab of the profile is left; it releases and deletes nothing itself.
 func (e *labEngine) Unbind(ctx context.Context, profileID string, step Step) error {
 	if err := step("check_route", false); err != nil {
 		return err
@@ -907,9 +898,9 @@ func (e *labEngine) boundRuntime(profileID string) (*control.RuntimeState, contr
 }
 
 // holdRecovery keeps any serve-endpoint -recover from rebuilding the profile's route until release.
-// It refuses while one supervises the profile, or while one of its endpoints listens, whether this
-// controller serves it or another process does: nothing here stops a listener. It checks again under
-// the gate what Admit checked before it, since an endpoint of the profile may have started in between.
+// It refuses while one supervises the profile or any of its endpoints listens, here or in another
+// process: nothing here stops a listener. It checks again under the gate what Admit checked, since an
+// endpoint may have started in between.
 func (e *labEngine) holdRecovery(profileID string) (func(), error) {
 	if id, ok := e.endpoints.activeFor(profileID); ok {
 		return nil, labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))

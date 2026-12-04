@@ -1,8 +1,7 @@
-// Package dialtrace times one proxy stream request across the helper and its unprivileged dial
-// worker, for the helper's opt-in -trace-proxy-dial diagnostics. Stamps are CLOCK_MONOTONIC
-// nanoseconds (Now), which the helper and the worker read from the same kernel clock; the wall
-// clock, which steps in WSL, is never used. A trace carries stage stamps and fixed words only, never
-// an address. Tracing changes no timeout, capacity or failure code.
+// Package dialtrace times one proxy stream request across the helper and its dial worker
+// (-trace-proxy-dial). Stamps are CLOCK_MONOTONIC nanoseconds from one kernel clock; the wall clock
+// steps in WSL. A trace holds stamps and fixed words, never an address, and changes no timeout,
+// capacity or failure code.
 package dialtrace
 
 import (
@@ -19,13 +18,12 @@ import (
 
 const workerEnvName = "EGRESSLAB_DIAL_TRACE"
 
-// WorkerEnv, in the worker's environment, makes it write its trace lines to stderr ahead of any
-// failure line.
+// WorkerEnv makes the worker write its trace lines to stderr ahead of any failure line.
 const WorkerEnv = workerEnvName + "=1"
 
-// Trace is one request's stages; a zero stamp means the stage was not reached. The request's
-// goroutine writes Arrived, Queued, Answered and Result, the keeper's goroutines the rest before
-// they hand the admission back, so the request reads them all after its answer.
+// A zero stamp means the stage was not reached. The request's goroutine writes Arrived, Queued,
+// Answered and Result, the keeper's goroutines the rest before they hand the admission back, so the
+// request reads them all after its answer.
 type Trace struct {
 	// Set once the capability was checked for the intent: 0 for a request refused before that.
 	DestinationPort uint16
@@ -59,7 +57,6 @@ type Trace struct {
 
 type contextKey struct{}
 
-// With carries t to the dialer; a nil t leaves ctx as it is.
 func With(ctx context.Context, t *Trace) context.Context {
 	if t == nil {
 		return ctx
@@ -68,18 +65,15 @@ func With(ctx context.Context, t *Trace) context.Context {
 	return context.WithValue(ctx, contextKey{}, t)
 }
 
-// From returns the trace With attached, or nil.
 func From(ctx context.Context) *Trace {
 	t, _ := ctx.Value(contextKey{}).(*Trace)
 	return t
 }
 
-// WorkerTraced reports whether the worker was asked for its trace lines.
 func WorkerTraced() bool {
 	return os.Getenv(workerEnvName) == "1"
 }
 
-// StartLine is the worker's first line; ConnectLine follows its connect attempt.
 func StartLine(at int64) string {
 	return "dialtrace start " + strconv.FormatInt(at, 10)
 }
@@ -118,10 +112,9 @@ func parseStamp(s string) (int64, bool) {
 	return v, err == nil && v > 0
 }
 
-// TakeWorkerLines records the worker's leading trace lines from its stderr and returns the rest,
-// for the fixed failure mapping. Only well-formed lines in their order are taken: anything else
-// stays in the rest, where it maps to no known failure. Stamps out of order or outside
-// SpawnStart..Exited are dropped. Call it after cmd.Wait, with Exited set.
+// TakeWorkerLines takes the worker's leading well-formed trace lines and returns the rest for the
+// fixed failure mapping. Stamps out of order or outside SpawnStart..Exited are dropped. Call it
+// after cmd.Wait, with Exited set.
 func (t *Trace) TakeWorkerLines(stderr string) string {
 	rest := strings.TrimSpace(stderr)
 	start, connectStart, connectEnd := int64(0), int64(0), int64(0)
@@ -167,7 +160,6 @@ func (t *Trace) TakeWorkerLines(stderr string) string {
 	return rest
 }
 
-// Reached names the furthest stage before the answer.
 func (t *Trace) Reached() string {
 	switch {
 	case t.DialStart != 0:
@@ -197,8 +189,7 @@ func duration(d time.Duration, set bool) string {
 	return strconv.FormatFloat(float64(d)/1e6, 'f', 1, 64)
 }
 
-// Line is the log line's fields after "proxy dial trace: ", spans in milliseconds ("-" when a stage
-// is missing):
+// Line's spans are in milliseconds, "-" when a stage is missing:
 //
 //	admit        arrival to the plane's queue (checks, slots, capability, a new plane's lock)
 //	window_wait  the queue to the keeper taking it inside a traffic window

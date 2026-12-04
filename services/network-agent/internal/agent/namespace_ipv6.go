@@ -18,8 +18,8 @@ const (
 	ipv6WireGuardKey = "net.ipv6.conf.wg0.disable_ipv6"
 )
 
-// runIPv6SysctlLocked runs sysctl inside an owned lab namespace ("ip netns exec"), never in the
-// VM namespace. The caller must hold manager.mu.
+// runIPv6SysctlLocked runs sysctl only inside an owned lab namespace, never in the VM namespace.
+// The caller must hold manager.mu.
 func (b *SealedLabBackend) runIPv6SysctlLocked(ctx context.Context, namespace string, args ...string) ([]byte, error) {
 	if !labNamePattern.MatchString(namespace) || b.sysctlPath == "" {
 		return nil, ErrIPv6Isolation
@@ -42,8 +42,9 @@ func (b *SealedLabBackend) runIPv6SysctlLocked(ctx context.Context, namespace st
 	return output, nil
 }
 
-// disableIPv6Locked disables IPv6 for default and lo when sealing, or for wg0 alone once the tunnel
-// link is inside the lab, then reads every expected switch back. The caller must hold manager.mu.
+// disableIPv6Locked covers default and lo when sealing, or wg0 alone once the tunnel link is inside the
+// lab, then reads every expected switch back.
+// The caller must hold manager.mu.
 func (b *SealedLabBackend) disableIPv6Locked(ctx context.Context, namespace string, withTunnel bool) error {
 	keys := []string{ipv6DefaultKey, ipv6LoopbackKey}
 	if withTunnel {
@@ -62,7 +63,8 @@ func (b *SealedLabBackend) disableIPv6Locked(ctx context.Context, namespace stri
 	return b.verifyIPv6Locked(ctx, namespace, withTunnel)
 }
 
-// verifyIPv6Locked only reads: drift is reported, never repaired. The caller must hold manager.mu.
+// verifyIPv6Locked only reads: drift is reported, never repaired.
+// The caller must hold manager.mu.
 func (b *SealedLabBackend) verifyIPv6Locked(ctx context.Context, namespace string, withTunnel bool) error {
 	keys := []string{ipv6DefaultKey, ipv6LoopbackKey}
 	if withTunnel {

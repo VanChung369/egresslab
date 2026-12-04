@@ -46,7 +46,6 @@ func (r *profileTunnelRegistry) slotLimit() int {
 	return r.maxSlots
 }
 
-// validateTunnelMembership: one attempt per profile, each in a namespace of its own, within limit.
 func validateTunnelMembership(states map[string]*profileTunnelState, limit int) error {
 	if limit < 1 || limit > maxManagedLabs || len(states) > limit {
 		return errLabUncertain
@@ -114,7 +113,6 @@ func (r *profileTunnelRegistry) validatePublishedLocked() error {
 		return nil
 	}
 
-	// An empty map is published as nil, never as an empty copy.
 	if len(snapshot.byProfile) == 0 || len(snapshot.byProfile) != len(r.byProfile) {
 		return errLabUncertain
 	}
@@ -128,7 +126,6 @@ func (r *profileTunnelRegistry) validatePublishedLocked() error {
 	return nil
 }
 
-// The map and its published copy agree, and the membership is valid within the slot limit.
 func (r *profileTunnelRegistry) validateRegistryLocked() error {
 	if err := r.validatePublishedLocked(); err != nil {
 		return err
@@ -192,8 +189,6 @@ func (r *profileTunnelRegistry) canClaimRegistryLocked() error {
 	return nil
 }
 
-// canClaimLabRegistryLocked admits lab's attempt only if its profile has none, no other profile holds
-// its namespace, and a slot is free.
 func (r *profileTunnelRegistry) canClaimLabRegistryLocked(lab LabInfo) error {
 	if err := r.validateRegistryLocked(); err != nil {
 		return err
@@ -227,8 +222,6 @@ func (r *profileTunnelRegistry) canClaimLabLocked(lab LabInfo) error {
 	return r.canClaimLabRegistryLocked(lab)
 }
 
-// canCreateLabLocked admits a new lab while a tunnel slot is free; the managed preflight verifies
-// the existing tunnels.
 func (r *profileTunnelRegistry) canCreateLabLocked() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

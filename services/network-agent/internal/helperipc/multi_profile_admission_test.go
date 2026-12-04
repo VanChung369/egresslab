@@ -107,7 +107,6 @@ func TestMultiProfileConcurrentWindowsAndRelease(t *testing.T) {
 	}
 }
 
-// A helper-wide block cancels both profiles' planes, but retires nothing and drops no lease.
 func TestMultiProfileGlobalBlockClosesPlanes(t *testing.T) {
 	f, _, a, b := newTwoAdmittedProfiles(t)
 
@@ -143,7 +142,7 @@ func TestMultiProfileGlobalBlockClosesPlanes(t *testing.T) {
 	}
 }
 
-// A namespace the backend returns twice is contained, never removed: it may be another profile's.
+// Contained, never removed: the namespace may be another profile's.
 func TestCreateRefusesDuplicateNamespace(t *testing.T) {
 	f := newTunnelFixture(t)
 	f.labs.tunnelStates.maxSlots = 2
@@ -164,7 +163,6 @@ func TestCreateRefusesDuplicateNamespace(t *testing.T) {
 	}
 }
 
-// The monitor's overlay ends with a helper-wide block, even while its plane still streams.
 func TestMonitorOverlayEndsOnGlobalBlock(t *testing.T) {
 	f, _, _, _ := newTrafficWindowFixture(t)
 	state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)
@@ -187,8 +185,8 @@ func TestMonitorOverlayEndsOnGlobalBlock(t *testing.T) {
 	}
 }
 
-// Both helper-wide blocks in production close every profile's plane: a failed namespace creation, and
-// a lease that is not its attempt's. Neither drops another profile's lease.
+// The two helper-wide blocks in production: a failed namespace creation, and a lease that is not
+// its attempt's.
 func TestHelperBlocksClosePlanes(t *testing.T) {
 	for _, mode := range []string{"failed create", "lease mismatch"} {
 		t.Run(mode, func(t *testing.T) {

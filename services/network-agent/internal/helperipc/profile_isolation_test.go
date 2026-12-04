@@ -69,7 +69,6 @@ type isolationLease struct {
 	info        PreparedLeaseInfo
 }
 
-// prepareIsolationLease probes lab's tunnel, reserves its candidate and prepares the lease.
 func prepareIsolationLease(
 	t *testing.T,
 	f *tunnelFixture,
@@ -126,8 +125,6 @@ func prepareIsolationLease(
 	return isolationLease{state: state, probe: probe, reservation: reservation, preparation: preparation, info: lease}
 }
 
-// The tunnel passes from profile A to profile B only once A's cleanup is confirmed, and nothing
-// late from A reaches B.
 func TestCrossProfileIsolationLifecycle(t *testing.T) {
 	ctx := context.Background()
 
@@ -279,7 +276,6 @@ func TestCrossProfileIsolationLifecycle(t *testing.T) {
 	}
 }
 
-// Two profiles connecting at once: one attempt is admitted, and the other's capability stays unused.
 func TestCrossProfileConcurrentAdmission(t *testing.T) {
 	f := newTunnelFixture(t)
 
@@ -357,8 +353,7 @@ func TestCrossProfileConcurrentAdmission(t *testing.T) {
 	}
 }
 
-// newTwoPreparedProfiles prepares a lease on A's tunnel and on B's. For membership and routing only:
-// the fake backend has one generation for both tunnels, so it does not carry two tunnels' traffic.
+// For membership and routing only: the fake backend has one generation for both tunnels.
 func newTwoPreparedProfiles(t *testing.T) (*tunnelFixture, isolationLease, isolationLease) {
 	t.Helper()
 

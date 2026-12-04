@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// ReservationTransport is the subset of the trusted runtime transport this workflow needs;
-// labruntime.HelperTransport implements it.
 type ReservationTransport interface {
 	MultiProbeTarget(ctx context.Context, profileID, namespace string) (LabMultiProbeTarget, error)
 	ProbeEgressMulti(ctx context.Context, profileID, namespace string, capability LabCapability) (LabMultiProbeInfo, error)
@@ -43,9 +41,8 @@ func (c ReservationContext) validAt(now time.Time) bool {
 		now.Unix() > 0
 }
 
-// ReserveVerifiedEgress performs one verification and durable reservation attempt against this
-// provisioned authority: no activation, retry or release. A raw directory is not enough to run the
-// production workflow.
+// ReserveVerifiedEgress makes one attempt: no activation, retry or release. A raw directory is not
+// enough to run the production workflow.
 func (a *ReservationAuthority) ReserveVerifiedEgress(
 	ctx context.Context,
 	transport ReservationTransport,
@@ -171,7 +168,6 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, err
 	}
 
-	// Phase 1: one V2 verification.
 	probeMintedAt := now()
 	if !stableReservationClock(startedAt, probeMintedAt) {
 		return EgressReservation{}, ErrReservationCandidateInvalid
@@ -208,7 +204,7 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, err
 	}
 
-	// Phase 2: consume exactly that verified attempt.
+	// Consume exactly that verified attempt.
 	reserveMintedAt := now()
 
 	reserveCapability, err := mintReserveEgressCandidate(signer, trust.Profile, trust.Binding, trust.Helper,
@@ -236,7 +232,7 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, fmt.Errorf("consume verified evidence: %w", err)
 	}
 
-	// Phase 3: the internal admission, built only from this operation's own observations.
+	// Built only from this operation's own observations.
 	admission := candidateAdmission{
 		profile:   trust.Profile,
 		binding:   trust.Binding,
@@ -261,7 +257,7 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, err
 	}
 
-	// Phase 4: the authoritative admission and uniqueness check, under the journal's OS lock.
+	// The authoritative admission and uniqueness check, under the journal's OS lock.
 	hold, err := reserveDurableEgressJournal(ctx, journal, admission, now)
 	if err != nil {
 		return EgressReservation{}, fmt.Errorf("commit durable reservation: %w", err)

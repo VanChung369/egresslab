@@ -98,8 +98,6 @@ func TestHelperEpochInvalidatesOldCapabilities(t *testing.T) {
 	}
 }
 
-// A rollback refuses every capability until the clock is back at the latest second seen, and never
-// lets a consumed nonce be accepted again.
 func TestClockRollbackCannotRestoreConsumedNonce(t *testing.T) {
 	now := time.Unix(1795500000, 0)
 	token, verifier, private := testToken(t, connectIntent(), now)
@@ -164,8 +162,7 @@ func TestClockRollbackCannotRestoreConsumedNonce(t *testing.T) {
 		t.Fatalf("authorization resumed before the clock caught up: %v", err)
 	}
 
-	// Once the clock is back at the latest second, authorization resumes; the consumed capability
-	// has expired by then, so it can never be accepted again.
+	// Authorization resumes; the consumed capability has expired by then, so it is never accepted again.
 	verifier.now = func() time.Time { return later }
 
 	if !verifier.ClockSafe() {
@@ -181,7 +178,6 @@ func TestClockRollbackCannotRestoreConsumedNonce(t *testing.T) {
 	}
 }
 
-// A rollback logs one line when authorization pauses and one when it resumes.
 func TestClockRollbackLogged(t *testing.T) {
 	now := time.Unix(1795500000, 0)
 	token, verifier, _ := testToken(t, connectIntent(), now)
@@ -218,8 +214,7 @@ func TestClockAtOrBeforeEpochIsUnsafe(t *testing.T) {
 	}
 }
 
-// A consumed capability still live when the clock catches up stays consumed; work queued since it
-// was consumed sees it expire, and sees nothing while the clock is behind.
+// Work queued since a capability was consumed sees it expire, and sees nothing while the clock is behind.
 func TestClockRollbackLiveNonceAndExpiry(t *testing.T) {
 	now := time.Unix(1795500000, 0)
 	token, verifier, _ := testToken(t, connectIntent(), now)

@@ -1,6 +1,4 @@
-// Package labruntime reaches the Linux network runtime (helper plus agent) from the controller,
-// whatever the host OS: WSL2 on Windows, a Lima VM on macOS, the host itself on Linux. Every
-// provider runs the unprivileged egresslab-helperctl inside the runtime; only the launcher differs.
+// Package labruntime runs helperctl inside WSL2, a Lima VM or the host; only the launcher differs.
 package labruntime
 
 import (
@@ -13,7 +11,6 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 )
 
-// HelperctlPath is where egresslab-helperctl is installed inside every Linux runtime.
 const HelperctlPath = "/usr/local/bin/egresslab-helperctl"
 
 var ErrNotImplemented = errors.New("not implemented for this runtime")
@@ -85,7 +82,6 @@ type Options struct {
 	LimaInstance string // empty: "egresslab"
 }
 
-// launcher builds the command that runs helperctl inside the runtime.
 type launcher interface {
 	kind() string
 	target() string

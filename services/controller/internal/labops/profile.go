@@ -16,12 +16,10 @@ const (
 	CodeProfileNotFound     = "PROFILE_NOT_FOUND"
 )
 
-// DeleteProfile runs remove for profileID only while nothing of the profile is left outside the
-// store: no automatic recovery supervises it, no create-lab or unbind runs for it, it has no runtime
-// binding, and the reservation journal holds no address for it. create-lab binds a profile before
-// it asks a helper for a lab, and unbind asks the helper before it removes the binding, so a profile
-// without a binding has no lab. Both locks are held through remove, which checks the stored
-// endpoints under the store's own lock.
+// DeleteProfile runs remove only while nothing of the profile is left outside the store. create-lab
+// binds before it asks a helper for a lab, and unbind asks the helper before it unbinds, so a profile
+// without a binding has no lab. The recovery and binding locks are held through remove, which checks
+// the stored endpoints under the store's own lock.
 func (s *Session) DeleteProfile(profileID string, remove func(profileID string) error) error {
 	if !control.ValidProfileID(profileID) {
 		return labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid profile id")
@@ -104,7 +102,6 @@ func ProfileDeleter(deps Deps, dataDir string, remove func(profileID string) err
 	}
 }
 
-// StoreDeleteError gives Store.DeleteProfile's refusals their codes.
 func StoreDeleteError(err error) error {
 	switch {
 	case err == nil:

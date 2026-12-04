@@ -47,7 +47,6 @@ type registryFixture struct {
 
 var registryEndpoint = netip.MustParseAddrPort("198.51.100.7:51820")
 
-// scriptMark is the fwmark an underlay script confines.
 func scriptMark(script string) (uint32, error) {
 	_, rest, _ := strings.Cut(script, "meta mark ")
 
@@ -325,7 +324,6 @@ func (f *registryFixture) connectBoth(t *testing.T) {
 	}
 }
 
-// requireHealthy: the tunnel of namespace is tracked, unfaulted, in place and verifies.
 func (f *registryFixture) requireHealthy(t *testing.T, namespace string) {
 	t.Helper()
 
@@ -594,8 +592,6 @@ func TestManagedTunnelRegistryUniqueMarks(t *testing.T) {
 	})
 }
 
-// Beside the preflight, the connect checks the other tunnels' tables again just before its first kernel
-// change.
 func TestManagedTunnelRegistryRechecksOtherTables(t *testing.T) {
 	t.Run("an unconfirmed install", func(t *testing.T) {
 		f := newRegistryFixture(t)
@@ -672,7 +668,6 @@ func TestManagedTunnelRegistryRechecksOtherTables(t *testing.T) {
 	})
 }
 
-// A traffic window names its lab: A's generation and address open nothing for B's lab.
 func TestManagedTunnelRegistryTrafficWindowBindsItsLab(t *testing.T) {
 	f := newRegistryFixture(t)
 

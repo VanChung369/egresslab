@@ -10,7 +10,6 @@
     row: number;
     title: string;
     subtitle?: string;
-    // The subtitle is a technical detail (an address, a generation), set in the code font.
     code?: boolean;
     status: string;
     icon: IconName;

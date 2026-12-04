@@ -18,7 +18,6 @@ import (
 	"time"
 )
 
-// maxHTTPConnectHead bounds a CONNECT's request line and header fields together.
 const maxHTTPConnectHead = 16 * 1024
 
 var (
@@ -27,12 +26,9 @@ var (
 	errHTTPConnectGone   = errors.New("the client left before its request")
 )
 
-// ServeHTTPConnect serves one HTTP/1.x CONNECT (RFC 9110, section 9.3.6) with Basic proxy
-// authentication (RFC 7617) and closes the client. The destination goes through the same port
-// refusals, resolve, dial and relay as a SOCKS5 CONNECT. Any other method (an absolute-form request
-// to forward, say), IPv6 literals and a request with content are refused, and every refusal closes
-// the connection. Bytes the client sends after its request, before the answer, reach the destination
-// first.
+// ServeHTTPConnect serves one CONNECT and closes client. Any other method (an absolute-form request
+// to forward, say), IPv6 literals and a request with content are refused. Bytes the client sends
+// after its request, before the answer, reach the destination first.
 func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
 	resolve ResolveFunc) (err error) {
 	// The callback stays registered through closeClient's drain, so a cancel ends that too.
@@ -123,7 +119,7 @@ func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, passwo
 	return nil
 }
 
-// requestHead is a request line and its header fields, by lower-case name.
+// requestHead's fields are keyed by lower-case name.
 type requestHead struct {
 	method, target, version string
 	fields                  map[string][]string
@@ -170,8 +166,8 @@ func readConnectHead(r *bufio.Reader) (requestHead, error) {
 	}
 }
 
-// readHeadLine reads one line without its end. A client gone before a full line, or past the head's
-// limit, is errHTTPConnectGone only when it sent nothing of it.
+// readHeadLine: a client gone before a full line, or past the head's limit, is errHTTPConnectGone
+// only when it sent nothing of it.
 func readHeadLine(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
@@ -336,7 +332,6 @@ func httpConnectFailure(err error) int {
 	return http.StatusBadGateway
 }
 
-// httpConnectReply answers a refused CONNECT; the connection is closed after it.
 func httpConnectReply(conn net.Conn, status int, headers string) error {
 	_, err := fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\n%sContent-Length: 0\r\nConnection: close\r\n\r\n",
 		status, http.StatusText(status), headers)

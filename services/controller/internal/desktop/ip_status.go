@@ -14,8 +14,7 @@ const (
 	IPCheckFailed   = "check_failed"
 )
 
-// IPHistoryEntry is one thing this controller saw happen to an exit address. The history lives in
-// memory: a restart keeps only what the journal still holds.
+// The IP history lives in memory: a restart keeps only what the journal still holds.
 type IPHistoryEntry struct {
 	At            time.Time `json:"at"`
 	Kind          string    `json:"kind"`
@@ -43,8 +42,8 @@ func (h *ipHistory) add(e IPHistoryEntry) {
 	}
 }
 
-// routes records the holds that appeared or went since held, the last snapshot that read the journal.
-// The first snapshot that reads it adds the holds it found, at the time each was reserved.
+// routes compares with held, the last snapshot that read the journal; the first that reads it adds
+// the holds it found, at the time each was reserved.
 func (h *ipHistory) routes(held, current Snapshot) {
 	if h == nil || current.ObservedAt == nil || current.JournalErrorCode != "" {
 		return
@@ -100,8 +99,6 @@ func (h *ipHistory) list() []IPHistoryEntry {
 	return out
 }
 
-// IPStatus is one hold's exit address and what verifies it: the helper's probe before the reserve,
-// its lease monitor now, and the connection checks this controller ran through the hold's endpoints.
 type IPStatus struct {
 	ReservationID  string          `json:"reservation_id"`
 	ProfileID      string          `json:"profile_id"`
@@ -118,7 +115,6 @@ type IPStatus struct {
 	LastCheck      *IPHistoryEntry `json:"last_check,omitempty"`
 }
 
-// IPStatusView judges the holds by the routes read at ObservedAt.
 type IPStatusView struct {
 	ObservedAt *time.Time       `json:"observed_at,omitempty"`
 	ErrorCode  string           `json:"error_code,omitempty"`

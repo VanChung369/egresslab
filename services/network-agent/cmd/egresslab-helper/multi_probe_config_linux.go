@@ -20,16 +20,13 @@ const (
 	maxMultiProbePinBytes = 64
 )
 
-// loadMultiProbePin reads the multi-source policy's ident.me pin from trusted local configuration: a
-// root-owned regular file in root-owned directories, read once at startup. There is no flag,
-// environment variable, IPC field or DNS lookup for it; changing it means a restart, and so a new
-// helper epoch.
+// The pin comes only from a root-owned file in root-owned directories, read once at startup: no flag,
+// environment variable, IPC field or DNS lookup. Changing it means a restart, so a new helper epoch.
 func loadMultiProbePin() (netip.Addr, error) {
 	return loadMultiProbePinOwnedBy(multiProbePinPath, 0, "/")
 }
 
-// loadMultiProbePinOwnedBy takes the owner UID and the top directory to check as parameters, so the
-// accept path can be tested without root.
+// owner and root are parameters so the accept path can be tested without root.
 func loadMultiProbePinOwnedBy(path string, owner uint32, root string) (netip.Addr, error) {
 	// Not cleaned: after a symlink, ".." would make the checked file differ from the one a later
 	// rename of the same path installs.
@@ -78,8 +75,8 @@ func loadMultiProbePinOwnedBy(path string, owner uint32, root string) (netip.Add
 	return parseMultiProbePin(data)
 }
 
-// checkMultiProbePinCommand applies the startup rules to a staged pin file, so a rotation can be
-// checked before it replaces the working pin. It prints nothing secret: the pin is public.
+// checkMultiProbePinCommand lets a rotation be checked before it replaces the working pin. The pin
+// it prints is public.
 func checkMultiProbePinCommand(args []string) (netip.Addr, error) {
 	if len(args) != 1 {
 		return netip.Addr{}, errors.New("usage: sudo egresslab-helper check-multi-probe-pin PATH")
@@ -100,8 +97,7 @@ func checkMultiProbePinFile(info os.FileInfo, owner uint32) error {
 	return nil
 }
 
-// parseMultiProbePin accepts one canonical public IPv4 address other than 1.1.1.1, with at most one
-// trailing LF and nothing else.
+// The file holds one canonical public IPv4 address other than 1.1.1.1 and at most one trailing LF.
 func parseMultiProbePin(data []byte) (netip.Addr, error) {
 	if len(data) == 0 || len(data) > maxMultiProbePinBytes {
 		return netip.Addr{}, errors.New("invalid multi-source policy size")

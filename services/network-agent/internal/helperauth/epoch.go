@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// ErrAuthorizationClockUnsafe wraps ErrInvalidCapability. The verifier returns it while the wall
-// clock reads earlier than the latest second it has seen, and accepts capabilities again once the
-// clock has caught up.
+// ErrAuthorizationClockUnsafe is returned for every capability while the wall clock reads earlier than
+// the latest second seen; authorization resumes once the clock catches up.
 var ErrAuthorizationClockUnsafe = fmt.Errorf(
 	"%w: helper clock behind the latest time seen",
 	ErrInvalidCapability,
@@ -39,9 +38,8 @@ func logDetached(format string, args ...any) {
 	}
 }
 
-// NewHelperID creates a fresh random 128-bit helper epoch. A helper generates one at every start
-// and never reuses an identity from a previous process, so capabilities minted for an earlier
-// process are refused even if they have not expired.
+// A helper makes a new ID at every start, so capabilities minted for an earlier process are refused
+// even before they expire.
 func NewHelperID() (string, error) {
 	var random [16]byte
 
@@ -56,9 +54,7 @@ func ValidHelperID(id string) bool {
 	return helperPattern.MatchString(id)
 }
 
-// Identity returns public metadata only: the helper ID and the lowercase hex SHA-256 of the raw
-// 32-byte Ed25519 public key. The key itself is not returned. A nil verifier returns two empty
-// strings.
+// publicKeySHA256 is the hex SHA-256 of the raw public key; the key itself is never returned.
 func (v *Verifier) Identity() (helperID, publicKeySHA256 string) {
 	if v == nil {
 		return "", ""
@@ -69,13 +65,8 @@ func (v *Verifier) Identity() (helperID, publicKeySHA256 string) {
 	return v.helperID, hex.EncodeToString(digest[:])
 }
 
-// checkedTimeLocked reads the wall clock. It must be called with v.mu held.
-//
-// While the wall clock reads earlier than the latest second recorded here, every capability is
-// refused, and the latest second is never lowered. Nonces are pruned only at times recorded here,
-// so a pruned nonce has its not_after at or before the latest second: it could only look valid
-// again at an earlier time, which is refused. Once the clock catches up, authorization resumes.
-// Until 2026-11-27 a rollback disabled authorization until the helper restarted.
+// checkedTimeLocked needs v.mu. The latest second is never lowered, and nonces are pruned only at
+// times recorded here, so a pruned nonce could only look valid again at an earlier time, which is refused.
 func (v *Verifier) checkedTimeLocked() (time.Time, error) {
 	now := v.now()
 	seconds := now.Unix()

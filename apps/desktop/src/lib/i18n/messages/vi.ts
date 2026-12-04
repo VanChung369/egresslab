@@ -459,7 +459,8 @@ export const vi: Record<MessageKey, string> = {
   'operations.step.publish_routes': 'Phục vụ route mới',
   'nav.resources': 'Tài nguyên',
   'nav.observe': 'Quan sát',
-  'observe.routesStaleBody': 'Đọc lần cuối {time}. Tình trạng route không được hiển thị cho tới khi đọc lại được route.',
+  'observe.routesStaleBody':
+    'Đọc lần cuối {time}. Tình trạng route không được hiển thị cho tới khi đọc lại được route.',
   'observe.health.ok': 'Ổn định',
   'observe.health.warn': 'Suy giảm',
   'observe.health.crit': 'Bị chặn',
@@ -497,7 +498,8 @@ export const vi: Record<MessageKey, string> = {
   'activity.event.recovery.stopped': 'Khôi phục dừng lại: các endpoint đã dừng',
   'activity.event.recovery.exhausted': 'Khôi phục hết số lần thử: các endpoint đã dừng',
   'activity.title': 'Hoạt động & nhật ký',
-  'activity.description': 'Những gì controller đã thấy hoặc đã làm từ khi khởi động: thao tác, runtime, route, IP đang giữ, endpoint và khôi phục. Sự kiện chỉ nêu tài nguyên bằng ID.',
+  'activity.description':
+    'Những gì controller đã thấy hoặc đã làm từ khi khởi động: thao tác, runtime, route, IP đang giữ, endpoint và khôi phục. Sự kiện chỉ nêu tài nguyên bằng ID.',
   'activity.tabs': 'Chế độ xem hoạt động',
   'activity.tab.events': 'Sự kiện',
   'activity.tab.diagnostics': 'Chẩn đoán',
@@ -548,10 +550,13 @@ export const vi: Record<MessageKey, string> = {
   'activity.noEvents': 'Chưa có sự kiện nào.',
   'activity.loadFailed': 'Không đọc được sự kiện',
   'activity.loading': 'Đang đọc sự kiện…',
-  'activity.truncated': 'Một số sự kiện đã bị xóa khỏi bộ nhớ controller trước khi ứng dụng kịp đọc.',
-  'activity.footnote': 'Controller giữ 1000 sự kiện gần nhất trong bộ nhớ, ứng dụng giữ tối đa 2000 sự kiện từ khi mở. Controller khởi động lại sẽ bắt đầu nhật ký mới; những gì ứng dụng giữ từ lần trước bị bỏ.',
+  'activity.truncated':
+    'Một số sự kiện đã bị xóa khỏi bộ nhớ controller trước khi ứng dụng kịp đọc.',
+  'activity.footnote':
+    'Controller giữ 1000 sự kiện gần nhất trong bộ nhớ, ứng dụng giữ tối đa 2000 sự kiện từ khi mở. Controller khởi động lại sẽ bắt đầu nhật ký mới; những gì ứng dụng giữ từ lần trước bị bỏ.',
   'diagnostics.title': 'Chẩn đoán',
-  'diagnostics.note': 'Đọc từ bộ nhớ controller: không gọi helper, và không bao giờ có khóa, mật khẩu, cấu hình, quyền hay đường dẫn.',
+  'diagnostics.note':
+    'Đọc từ bộ nhớ controller: không gọi helper, và không bao giờ có khóa, mật khẩu, cấu hình, quyền hay đường dẫn.',
   'diagnostics.copy': 'Sao chép dạng JSON',
   'diagnostics.copied': 'Đã sao chép',
   'diagnostics.loadFailed': 'Không đọc được thông tin chẩn đoán',
@@ -599,7 +604,8 @@ export const vi: Record<MessageKey, string> = {
   'diagnostics.lastId': 'Số thứ tự cuối',
   'diagnostics.ipHistory': 'Mục lịch sử IP thoát',
   'overview.title': 'Tổng quan',
-  'overview.description': 'Những gì controller đang phục vụ: proxy endpoint, tunnel, IP thoát, lưu lượng và những gì cần chú ý.',
+  'overview.description':
+    'Những gì controller đang phục vụ: proxy endpoint, tunnel, IP thoát, lưu lượng và những gì cần chú ý.',
   'overview.loadFailed': 'Không đọc được trang tổng quan',
   'overview.loading': 'Đang đọc trang tổng quan…',
   'overview.tile.endpoints': 'Proxy endpoint hoạt động',
@@ -643,7 +649,8 @@ export const vi: Record<MessageKey, string> = {
   'overview.recent.open': 'Mở nhật ký',
   'overview.recent.empty': 'Chưa có sự kiện nào.',
   'topology.title': 'Sơ đồ mạng',
-  'topology.description': 'Mọi đường đi từ proxy endpoint tới IP thoát, theo các liên kết runtime, route và sổ đăng ký endpoint. Không có nút nào đại diện cho ứng dụng: không có gì cho biết ứng dụng nào dùng endpoint.',
+  'topology.description':
+    'Mọi đường đi từ proxy endpoint tới IP thoát, theo các liên kết runtime, route và sổ đăng ký endpoint. Không có nút nào đại diện cho ứng dụng: không có gì cho biết ứng dụng nào dùng endpoint.',
   'topology.loadFailed': 'Không đọc được sơ đồ mạng',
   'topology.loading': 'Đang đọc sơ đồ mạng…',
   'topology.empty': 'Chưa có gì để vẽ',
@@ -662,7 +669,8 @@ export const vi: Record<MessageKey, string> = {
   'topology.filter.label': 'Đường đi hiển thị',
   'topology.filter.all': 'Mọi đường đi',
   'topology.filter.issues': 'Chỉ sự cố',
-  'topology.summary': '{total} đường đi · {ok} ổn định · {warn} suy giảm · {crit} bị chặn · {idle} không hoạt động',
+  'topology.summary':
+    '{total} đường đi · {ok} ổn định · {warn} suy giảm · {crit} bị chặn · {idle} không hoạt động',
   'topology.legend': 'Chú giải',
   'topology.noIssues': 'Không có đường đi nào gặp sự cố.',
   'topology.details': 'Chi tiết',
@@ -684,8 +692,10 @@ export const vi: Record<MessageKey, string> = {
   'topology.labState.faulted': 'Lab bị lỗi',
   'topology.labState.deleted': 'Lab đã xóa',
   'traffic.title': 'Giám sát lưu lượng',
-  'traffic.description': 'Lưu lượng các proxy endpoint đã chuyển qua tunnel, được controller lấy mẫu mỗi giây.',
-  'traffic.caveat': 'Được đếm ở phía tunnel cho mọi luồng mà listener đã mở, kể cả luồng DNS, không gồm phần overhead của WireGuard: đây không phải tổng lưu lượng của card mạng hay của VPN.',
+  'traffic.description':
+    'Lưu lượng các proxy endpoint đã chuyển qua tunnel, được controller lấy mẫu mỗi giây.',
+  'traffic.caveat':
+    'Được đếm ở phía tunnel cho mọi luồng mà listener đã mở, kể cả luồng DNS, không gồm phần overhead của WireGuard: đây không phải tổng lưu lượng của card mạng hay của VPN.',
   'traffic.loadFailed': 'Không đọc được bộ đếm lưu lượng',
   'traffic.historyFailed': 'Không đọc được lịch sử lưu lượng',
   'traffic.range': 'Khoảng thời gian',
@@ -715,9 +725,11 @@ export const vi: Record<MessageKey, string> = {
   'traffic.chart.live': '3 phút gần nhất, mỗi 2 giây',
   'traffic.chart.hour': '1 giờ gần nhất, mỗi phút',
   'traffic.chart.day': '24 giờ gần nhất, mỗi 15 phút',
-  'traffic.omitted': '{count} chuỗi listener không được hiển thị: mỗi phản hồi chứa tối đa 32 chuỗi, ưu tiên listener đang phục vụ rồi tới listener vừa kết thúc.',
+  'traffic.omitted':
+    '{count} chuỗi listener không được hiển thị: mỗi phản hồi chứa tối đa 32 chuỗi, ưu tiên listener đang phục vụ rồi tới listener vừa kết thúc.',
   'traffic.breakdown.title': 'Theo endpoint',
-  'traffic.breakdown.caption': 'Số byte đã chuyển trong khoảng thời gian; số kết nối đang mở hiện tại.',
+  'traffic.breakdown.caption':
+    'Số byte đã chuyển trong khoảng thời gian; số kết nối đang mở hiện tại.',
   'traffic.breakdown.endpoint': 'Endpoint',
   'traffic.breakdown.status': 'Trạng thái',
   'traffic.breakdown.connections': 'Kết nối',
@@ -730,7 +742,8 @@ export const vi: Record<MessageKey, string> = {
   'ip.title': 'Thông tin IP',
   'ip.description': 'Mỗi IP thoát mà nhật ký giữ IP đang giữ, và những gì xác minh nó.',
   'ip.noLookup.title': 'Không tra cứu qua bên thứ ba',
-  'ip.noLookup.body': 'Không hiển thị ASN, vị trí địa lý hay độ tin cậy: tra cứu chúng sẽ gửi địa chỉ thoát cho bên thứ ba. Chỉ hiển thị những gì EgressLab tự ghi nhận.',
+  'ip.noLookup.body':
+    'Không hiển thị ASN, vị trí địa lý hay độ tin cậy: tra cứu chúng sẽ gửi địa chỉ thoát cho bên thứ ba. Chỉ hiển thị những gì EgressLab tự ghi nhận.',
   'ip.loadFailed': 'Không đọc được IP thoát',
   'ip.loading': 'Đang đọc IP thoát…',
   'ip.empty': 'Chưa có IP thoát nào',
@@ -738,7 +751,8 @@ export const vi: Record<MessageKey, string> = {
   'ip.list': 'IP thoát',
   'ip.verification.title': 'Xác minh',
   'ip.verification.probe': 'Thăm dò nhiều nguồn trước khi giữ IP',
-  'ip.verification.probeBody': 'Helper đã thấy địa chỉ này từ nhiều nguồn lúc {time}, trước khi giữ IP.',
+  'ip.verification.probeBody':
+    'Helper đã thấy địa chỉ này từ nhiều nguồn lúc {time}, trước khi giữ IP.',
   'ip.verification.passed': 'Đạt',
   'ip.verification.monitor': 'Monitor lease hiện tại',
   'ip.verification.monitorBody': 'Theo trạng thái route đọc lúc {time}.',
@@ -748,7 +762,8 @@ export const vi: Record<MessageKey, string> = {
   'ip.verification.check': 'Lần kiểm tra kết nối gần nhất',
   'ip.verification.checkNone': 'Chưa có từ khi controller khởi động.',
   'ip.verification.checkBody': 'Qua {endpoint} lúc {time}.',
-  'ip.verification.mismatchBody': 'Lần kiểm tra trả về địa chỉ khác địa chỉ này; địa chỉ trả về không được lưu.',
+  'ip.verification.mismatchBody':
+    'Lần kiểm tra trả về địa chỉ khác địa chỉ này; địa chỉ trả về không được lưu.',
   'ip.check.check_matched': 'Khớp',
   'ip.check.check_mismatch': 'Không khớp',
   'ip.check.check_failed': 'Thất bại',

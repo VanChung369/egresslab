@@ -26,8 +26,7 @@ const (
 	maxStreamFrameBytes = 32 * 1024
 )
 
-// runProxyStream reads the capability frame, opens the stream, writes the helper's ack frame and
-// then relays: stdout carries only raw stream bytes after the ack, never a JSON failure.
+// After the ack, stdout carries only raw stream bytes, never a JSON failure.
 func runProxyStream(stdin io.Reader, stdout io.Writer) error {
 	capability, err := readCapabilityFrame(stdin)
 	if err != nil {

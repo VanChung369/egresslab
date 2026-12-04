@@ -1,6 +1,5 @@
 # Two endpoints of two profiles in one WSL2 runtime, tested at the same time: every request must come
-# out at its own profile's reserved address. Starts and stops no helper and changes no reservation;
-# both holds and both serve-endpoint processes must already exist.
+# out at its own profile's reserved address. Both holds and serve-endpoint processes must already exist.
 param(
     [Parameter(Mandatory)][string]$ControllerDir,
     [Parameter(Mandatory)][string]$ProfileA,

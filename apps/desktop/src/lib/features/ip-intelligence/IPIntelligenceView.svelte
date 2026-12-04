@@ -93,8 +93,7 @@
           { label: t('ip.route.reservationId'), value: selected.reservation_id, mono: true },
           {
             label: t('ip.route.endpoints'),
-            value:
-              selected.endpoint_ids.map(endpointName).join(', ') || t('ip.route.noEndpoints')
+            value: selected.endpoint_ids.map(endpointName).join(', ') || t('ip.route.noEndpoints')
           }
         ]
       : []
@@ -196,7 +195,9 @@
               {#if check}
                 <p class="text-secondary">
                   {t('ip.verification.checkBody', {
-                    endpoint: check.endpoint_id ? endpointName(check.endpoint_id) : t('common.empty'),
+                    endpoint: check.endpoint_id
+                      ? endpointName(check.endpoint_id)
+                      : t('common.empty'),
                     time: formatDateTime(check.at)
                   })}
                 </p>

@@ -47,10 +47,9 @@ add rule inet %[1]s output udp dport 853 drop
 add rule inet %[1]s output oifname "lo" accept
 `, labNFTTable)
 
-// The IPv6 and DNS transport drops precede the loopback accepts and every permit appended later, so
-// nothing can open IPv6, plain DNS (53), DNS over TLS or DNS over QUIC (853) from a lab namespace,
-// loopback included. They cover the standard ports only: HTTPS (and so DNS over HTTPS) stays closed
-// by the drop policy and must be controlled wherever it is permitted.
+// The IPv6 and DNS drops precede the loopback accepts and every permit appended later, so nothing in a
+// lab opens IPv6, DNS (53), DNS over TLS or DNS over QUIC (853), loopback included. HTTPS, and so DNS
+// over HTTPS, stays closed by the drop policy and must be controlled wherever it is permitted.
 
 func NewLabFirewall(manager *NetNSLabManager) (*LabFirewall, error) {
 	if runtime.GOOS != "linux" {

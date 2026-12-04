@@ -111,8 +111,6 @@ func TestLifecycleContainmentDrainsReaders(t *testing.T) {
 	}
 }
 
-// A plane whose cleanup is closing it stays published until it is closed, so a block that comes
-// meanwhile returns only once its streams are gone.
 func TestInvalidationUnpublishesOnlyAClosedPlane(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 

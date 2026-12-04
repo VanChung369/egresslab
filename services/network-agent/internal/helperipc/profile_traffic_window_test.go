@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// A keeper of an older attempt, even one with the same identifiers, opens nothing and faults nothing.
 func TestProfileTrafficWindowRejectsStaleState(t *testing.T) {
 	f, windows, _, _ := newTrafficWindowFixture(t)
 
@@ -104,8 +103,6 @@ func TestProfileTrafficWindowRejectsWrongGeneration(t *testing.T) {
 	}
 }
 
-// Inconsistent ownership found by the monitor is contained: no probe, no cleanup, no retirement
-// proof, and the lab stays for recovery.
 func TestProfileMonitorContainsOwnershipMismatch(t *testing.T) {
 	f, backend, preparation := newPreparedLeaseFixture(t)
 
@@ -157,8 +154,6 @@ func TestProfileTrafficWindowContainsOwnershipMismatch(t *testing.T) {
 	}
 }
 
-// A lease that is not its attempt's, under a consistent registry, loses its authorization, but
-// nothing is contained: the release still retires the generation and frees the address.
 func TestProfileMonitorRefusesALeaseMismatch(t *testing.T) {
 	for _, mode := range []string{"lease namespace", "lease generation"} {
 		t.Run(mode, func(t *testing.T) {

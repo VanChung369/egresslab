@@ -42,7 +42,6 @@ func reading(listener, endpoint string, sent, received int64) Reading {
 		Counters: Counters{BytesSent: sent, BytesReceived: received, Accepted: 1}}
 }
 
-// A restarted endpoint is a new listener: its counters start again with no rate across the restart.
 func TestARestartStartsANewSeries(t *testing.T) {
 	h := NewHistory()
 
@@ -92,11 +91,12 @@ func TestRangesKeepTheirSlots(t *testing.T) {
 
 	ranged, _ := h.Range(RangeLive, now)
 	live := ranged[0].Samples
-	if len(live) != 91 || !live[len(live)-1].SampledAt.Equal(now) {
-		t.Fatalf("live: %d samples, last %v", len(live), live[len(live)-1].SampledAt)
+	// The recent ring's oldest sample, on its slot here, to the latest.
+	if len(live) != 91 || !live[len(live)-1].SampledAt.Equal(now) || !live[0].SampledAt.Equal(now.Add(-179*time.Second)) {
+		t.Fatalf("live: %d samples, from %v to %v", len(live), live[0].SampledAt, live[len(live)-1].SampledAt)
 	}
 
-	for _, s := range live[:len(live)-1] {
+	for _, s := range live[1 : len(live)-1] {
 		if s.SampledAt.Unix()%2 != 0 {
 			t.Fatalf("live sample off its slot: %v", s.SampledAt)
 		}
@@ -198,7 +198,6 @@ func TestCollectorSamplesItsSource(t *testing.T) {
 	}
 }
 
-// A range keeps the live series first, then the most recently ended, up to MaxRangeSeries.
 func TestRangeKeepsTheLiveSeriesFirst(t *testing.T) {
 	h := NewHistory()
 
@@ -231,7 +230,6 @@ func TestRangeKeepsTheLiveSeriesFirst(t *testing.T) {
 	}
 }
 
-// The largest reply a range can give, every counter at its largest, stays under the IPC's 1 MiB.
 func TestTheLargestRangeFitsTheIPCReply(t *testing.T) {
 	const ipcReply = 1 << 20 // control's maxDesktopReply
 
@@ -274,7 +272,6 @@ func TestTheLargestRangeFitsTheIPCReply(t *testing.T) {
 	}
 }
 
-// A round delayed past its interval is followed by a full interval, not by the tick that waited.
 func TestADelayedRoundIsNotFollowedAtOnce(t *testing.T) {
 	const interval = 20 * time.Millisecond
 
@@ -306,5 +303,27 @@ func TestADelayedRoundIsNotFollowedAtOnce(t *testing.T) {
 
 	if gap := second.Sub(first); gap < interval {
 		t.Fatalf("rounds %v apart", gap)
+	}
+}
+
+// A listener that ran between two day slots keeps its first and last samples, so its bytes count.
+func TestAShortListenerKeepsItsBytesInADay(t *testing.T) {
+	h := NewHistory()
+
+	start := t0.Add(16 * time.Minute)
+	for i := range 13 * 60 {
+		h.Record(start.Add(time.Duration(i)*time.Second), []Reading{reading("short", "e", int64(i), int64(1000*i))})
+	}
+
+	h.Record(start.Add(13*time.Minute), nil)
+
+	views, _ := h.Range(RangeDay, start.Add(time.Hour))
+	if len(views) != 1 {
+		t.Fatalf("%+v", views)
+	}
+
+	samples := views[0].Samples
+	if len(samples) != 2 || !samples[0].SampledAt.Equal(start) || samples[1].BytesReceived != 1000*(13*60-1) {
+		t.Fatalf("%+v", samples)
 	}
 }

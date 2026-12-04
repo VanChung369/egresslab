@@ -329,7 +329,6 @@ func TestPreparationCollisions(t *testing.T) {
 			t.Fatalf("an address prepared twice: %v", err)
 		}
 
-		// The refused candidate can still be released.
 		if err := prepareRetirement(&l, b, isolationReservationB, ""); err != nil {
 			t.Fatalf("a refused candidate cannot be revoked: %v", err)
 		}

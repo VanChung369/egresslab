@@ -94,8 +94,7 @@ func TestRuntimeTargetsView(t *testing.T) {
 	}
 }
 
-// Only a running target's helper is asked, all at once; one that has not answered within the wait
-// reads as having none, and the list still answers.
+// One that has not answered within the wait reads as having none, and the list still answers.
 func TestRuntimeTargetsAskTheRunningHelpers(t *testing.T) {
 	var mu sync.Mutex
 	asked := []string{}

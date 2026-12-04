@@ -8,10 +8,8 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 )
 
-// observability is what the overview, topology, traffic, address and log screens read. No route
-// calls a helper: they answer from memory and the endpoint store, as endpoint-status does. The IPC
-// serves one request at a time, and one that outlives the supervisor's 15 s restarts the controller
-// with its listeners.
+// observability calls no helper: the IPC serves one request at a time, and one that outlives the
+// supervisor's 15 s restarts the controller with its listeners.
 type observability struct {
 	events    *eventLog
 	ips       *ipHistory
@@ -20,7 +18,6 @@ type observability struct {
 	interval  time.Duration
 }
 
-// MetricsView is each served listener's last sample, taken at SampledAt.
 type MetricsView struct {
 	SampledAt *time.Time          `json:"sampled_at,omitempty"`
 	Items     []telemetry.Current `json:"items"`

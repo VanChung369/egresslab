@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Validate 4 or 8 prepared tunnels in one runtime.
 
-Each round sends one request through every profile's SOCKS5 endpoint at the same time, and each must
-come out at its own profile's reserved address. After every round the authority, every hold and the
-runtime's ownership of them must be exactly as first read, so a tunnel that recovered into another
-generation fails the run. It starts and stops nothing, releases no reservation and changes no network
-configuration. Neither the public addresses nor the credentials are written to the CSV or printed.
+Each round sends one request through every profile's SOCKS5 endpoint at once; each must come out at its
+own profile's reserved address, and the authority, holds and ownership must stay exactly as first read.
+It changes nothing, and never writes or prints the public addresses or the credentials.
 """
 
 import argparse

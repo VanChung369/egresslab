@@ -96,7 +96,6 @@ func TestReservationAuthorityInitialization(t *testing.T) {
 	}
 }
 
-// Storage loss is refused, also by an authority opened before the loss, and never repaired.
 func TestReservationAuthorityMissingFiles(t *testing.T) {
 	for _, missing := range []string{reservationAuthorityFile, reservationJournalFile} {
 		t.Run(missing, func(t *testing.T) {
@@ -197,7 +196,6 @@ func TestReservationAuthorityMarkerStrictness(t *testing.T) {
 	}
 }
 
-// Every operation re-reads the marker: another valid identity in place of the one opened is refused.
 func TestReservationAuthorityMarkerReplaced(t *testing.T) {
 	dir, authority, _ := newTestAuthority(t)
 
@@ -330,7 +328,6 @@ func TestReservationAuthorityPersistentOwnership(t *testing.T) {
 	}
 }
 
-// A well-formed hold for another controller key makes the whole journal unusable.
 func TestReservationAuthorityRejectsForeignKeyHold(t *testing.T) {
 	dir, authority, _ := newTestAuthority(t)
 
@@ -361,7 +358,6 @@ func TestReservationAuthorityRejectsForeignKeyHold(t *testing.T) {
 	}
 }
 
-// Every operation locks the marker, then the journal; either lock held elsewhere means busy.
 func TestReservationAuthorityBusy(t *testing.T) {
 	for _, name := range []string{reservationAuthorityFile, reservationJournalFile} {
 		t.Run(name, func(t *testing.T) {
@@ -384,7 +380,6 @@ func TestReservationAuthorityBusy(t *testing.T) {
 	}
 }
 
-// Readers share both locks; a reader still excludes every writer.
 func TestReservationAuthorityReadersShare(t *testing.T) {
 	for _, name := range []string{reservationAuthorityFile, reservationJournalFile} {
 		t.Run(name, func(t *testing.T) {
@@ -420,9 +415,7 @@ func TestReservationAuthorityReadersShare(t *testing.T) {
 	}
 }
 
-// Concurrent reservations through one authority, with the marker and journal locks in turn. A
-// contender that finds the authority busy tries again (tests only; production never retries), so
-// exactly one is granted and every other one ends in a collision.
+// A contender that finds the authority busy tries again (tests only; production never retries).
 func TestReservationAuthorityConcurrentReservations(t *testing.T) {
 	_, authority, _ := newTestAuthority(t)
 
@@ -492,8 +485,6 @@ func contendDurableReservations(t *testing.T, authority *ReservationAuthority, a
 	}
 }
 
-// Readers polling the authority while it is provisioned never make the initializer fail or leave a
-// partial marker or journal behind.
 func TestReservationAuthorityInitializationWithReaders(t *testing.T) {
 	dir := t.TempDir()
 	signer := newSeedSigner()
@@ -536,7 +527,6 @@ func TestReservationAuthorityInitializationWithReaders(t *testing.T) {
 	}
 }
 
-// An operation holds the marker as well as the journal for its whole duration.
 func TestReservationAuthorityHoldsMarker(t *testing.T) {
 	dir, authority, _ := newTestAuthority(t)
 
@@ -563,8 +553,6 @@ func TestReservationAuthorityHoldsMarker(t *testing.T) {
 	}
 }
 
-// A trust context for another controller key is refused before any runtime call, even when it is
-// consistent in itself and the signer holds that key.
 func TestReservationAuthorityRefusesForeignKeyFlow(t *testing.T) {
 	_, authority, _ := newTestAuthority(t)
 	transport, trust, _ := newReservationFlowFixture(t, 1, "8.8.4.4")

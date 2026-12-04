@@ -18,8 +18,7 @@ const (
 	DefaultLeaseBusyGap  = 250 * time.Millisecond
 )
 
-// EndpointRoute is what the stored endpoint, the profile's runtime binding and the trusted runtime
-// say, without the reservation journal.
+// EndpointRoute does not read the reservation journal.
 type EndpointRoute struct {
 	EndpointID      string
 	Protocol        string
@@ -33,8 +32,7 @@ type EndpointRoute struct {
 	PublicKeySHA256 string
 }
 
-// EndpointPlan is a route resolved to the profile's current durable hold. It authorizes nothing by
-// itself.
+// EndpointPlan authorizes nothing by itself.
 type EndpointPlan struct {
 	EndpointRoute
 	ReservationID string
@@ -134,7 +132,6 @@ func ReadEndpointPlan(dataDir, endpointID string, authority *control.Reservation
 	return EndpointPlan{}, control.ErrReservationNotFound
 }
 
-// RequirePreparingHelper requires the runtime's helper to be the one that prepared the hold.
 func (s *Session) RequirePreparingHelper(ctx context.Context, owner control.LeaseOwner, publicKeySHA256 string) error {
 	readCtx, cancel := context.WithTimeout(ctx, ProxySetupTimeout)
 	info, err := s.Provider.Transport().HelperInfo(readCtx)
@@ -168,9 +165,9 @@ func (s *Session) leaseBusyGap() time.Duration {
 	return DefaultLeaseBusyGap
 }
 
-// RequirePreparedLease requires the helper to hold the prepared lease of the hold before a port is
-// bound: without it, the helper refuses every CONNECT. Only a busy answer is read again, for up to
-// the lease busy wait. With recovering, a faulted lab passes: the supervisor's first reading replaces it.
+// RequirePreparedLease runs before a port is bound: without the lease the helper refuses every
+// CONNECT. Only a busy answer is read again; with recovering, a faulted lab passes, as the
+// supervisor's first reading replaces it.
 func (s *Session) RequirePreparedLease(profileID, namespace, reservationID, authorityID string, recovering bool) error {
 	ctx := s.Ctx
 	if ctx == nil {
@@ -228,8 +225,7 @@ func (s *Session) RequirePreparedLease(profileID, namespace, reservationID, auth
 	}
 }
 
-// EndpointLive is one immutable route of a served endpoint: the plan, its hold and what a CONNECT
-// needs. A recovery replaces it as a whole.
+// EndpointLive is immutable: a recovery replaces it as a whole.
 type EndpointLive struct {
 	Plan  EndpointPlan
 	Hold  control.EgressReservation

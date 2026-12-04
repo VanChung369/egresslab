@@ -12,13 +12,12 @@ import (
 const (
 	OpMultiProbeTarget = "MultiProbeTarget"
 
-	// Short on purpose, ahead of the candidate reservation of Step 31.
+	// Short on purpose, ahead of the candidate reservation.
 	verifiedProbeEvidenceTTL = 60 * time.Second
 )
 
 var errVerifiedEvidenceExpired = errors.New("verified multi-source evidence expired")
 
-// GenerationProbeTunnelBackend adds the generation-bound probe to the multi-source backend.
 type GenerationProbeTunnelBackend interface {
 	MultiProbeTunnelBackend
 
@@ -35,7 +34,6 @@ func NewGenerationProbeLifecycle(backend LabBackend, tunnels GenerationProbeTunn
 	return l
 }
 
-// ValidConfiguredTunnelSlots accepts the tunnel slot limits a helper may start with.
 func ValidConfiguredTunnelSlots(slots int) bool {
 	switch slots {
 	case 1, 2, 4, 8:
@@ -45,8 +43,7 @@ func ValidConfiguredTunnelSlots(slots int) bool {
 	}
 }
 
-// NewGenerationProbeLifecycleWithSlots is NewGenerationProbeLifecycle with slots managed tunnels. The
-// limit is set before the lifecycle is published and never changes afterwards.
+// The slot limit is set before the lifecycle is published and never changes afterwards.
 func NewGenerationProbeLifecycleWithSlots(backend LabBackend, tunnels GenerationProbeTunnelBackend,
 	slots int) (*LabLifecycle, error) {
 	if !ValidConfiguredTunnelSlots(slots) {
@@ -74,9 +71,7 @@ func (l *LabLifecycle) multiProbeOperationEnabled(op string) bool {
 	}
 }
 
-// MultiProbeTargetInfo is one snapshot of a lab's tracked tunnel generation and the V2 policy of
-// the helper generation that tracks it. It reports helper state, not a verified kernel, and
-// authorizes nothing.
+// MultiProbeTargetInfo reports helper state, not a verified kernel, and authorizes nothing.
 type MultiProbeTargetInfo struct {
 	ProfileID        string `json:"profile_id"`
 	Namespace        string `json:"namespace"`
@@ -94,7 +89,6 @@ func (p *MultiProbeTargetInfo) valid() bool {
 		p.MultiProbePolicyInfo.valid()
 }
 
-// validMultiProbeTargetIntent: a read-only request names the lab, and nothing else.
 func validMultiProbeTargetIntent(intent *helperauth.Intent) bool {
 	return intent != nil &&
 		helperauth.ValidProfileID(intent.ProfileID) &&
@@ -114,9 +108,8 @@ func validMultiProbeTargetResponse(req Request, resp Response) bool {
 		resp.MultiProbeTarget.Namespace == req.Intent.Namespace
 }
 
-// readMultiProbeTarget reads the lab's configured tunnel generation and the policy, without
-// verifying the kernel, opening a window or consuming anything. It does not wait behind a running
-// operation.
+// readMultiProbeTarget verifies no kernel, opens no window, consumes nothing and does not wait
+// behind a running operation.
 func (l *LabLifecycle) readMultiProbeTarget(
 	ctx context.Context,
 	intent *helperauth.Intent,
@@ -196,8 +189,7 @@ func (l *LabLifecycle) readMultiProbeTarget(
 	return result, nil
 }
 
-// verifiedMultiProbeEvidence is helper-owned: it is made only from a V2 attempt this helper ran and
-// checked, never from anything a client sends. It is neither a reservation nor a lease.
+// Made only from a V2 attempt this helper ran and checked, never from anything a client sends.
 type verifiedMultiProbeEvidence struct {
 	intent   helperauth.Intent
 	helperID string
@@ -223,7 +215,6 @@ func wallClockStep(from, to time.Time) time.Duration {
 	return step
 }
 
-// attemptClockStable is evidenceClockStable, around one attempt.
 func (l *LabLifecycle) attemptClockStable(from, to time.Time) bool {
 	if l.clockStable != nil {
 		return l.clockStable(from, to)
@@ -233,8 +224,7 @@ func (l *LabLifecycle) attemptClockStable(from, to time.Time) bool {
 }
 
 // evidenceClockStable requires to after from, with wall-clock progress within 1 s of monotonic
-// progress. Both must come from time.Now. It guards one attempt, while its wall-clock timestamps are
-// compared; recorded evidence is then timed on the monotonic clock.
+// progress; both from time.Now. Recorded evidence is then timed on the monotonic clock.
 func evidenceClockStable(from, to time.Time) bool {
 	elapsed := to.Sub(from)
 	step := to.Round(0).Sub(from.Round(0)) - elapsed
@@ -242,9 +232,8 @@ func evidenceClockStable(from, to time.Time) bool {
 	return elapsed >= 0 && step >= -time.Second && step <= time.Second
 }
 
-// newVerifiedMultiProbeEvidence records a checked V2 attempt. Its deadline is the earlier of 60 s
-// after the helper accepted the capability and 60 s after the oldest source observation, on the
-// monotonic clock.
+// The deadline is the earlier of 60 s after the helper accepted the capability and 60 s after the
+// oldest source observation, on the monotonic clock.
 func newVerifiedMultiProbeEvidence(
 	info MultiProbeInfo,
 	capability helperauth.SignedCapability,
@@ -284,7 +273,7 @@ func newVerifiedMultiProbeEvidence(
 	}, nil
 }
 
-// fresh reports whether the evidence may still back a decision at now (from time.Now).
+// now must come from time.Now.
 func (e *verifiedMultiProbeEvidence) fresh(now time.Time) bool {
 	return e != nil && freshSince(e.recordedAt, e.observedAt, e.expiresAt, now)
 }
@@ -297,7 +286,6 @@ func freshSince(recordedAt, observedAt, expiresAt, now time.Time) bool {
 		now.Sub(observedAt) < verifiedProbeEvidenceTTL
 }
 
-// ReadMultiProbeTarget reads a lab's tunnel generation and the V2 policy. It sends no capability.
 func ReadMultiProbeTarget(ctx context.Context, socketPath, profileID, namespace string) (Response, error) {
 	intent := helperauth.Intent{Operation: OpMultiProbeTarget, ProfileID: profileID, Namespace: namespace}
 
@@ -308,8 +296,8 @@ func ReadMultiProbeTarget(ctx context.Context, socketPath, profileID, namespace 
 	return callRequest(ctx, socketPath, Request{Version: Version, Operation: OpMultiProbeTarget, Intent: &intent})
 }
 
-// ProbeEgressMultiV2 asks for one generation-bound attempt. It never falls back to
-// ProbeEgressMulti, and takes no destination or generation besides the signed ones.
+// ProbeEgressMultiV2 never falls back to ProbeEgressMulti, and takes no destination or generation
+// besides the signed ones.
 func ProbeEgressMultiV2(
 	ctx context.Context,
 	socketPath, profileID, namespace string,

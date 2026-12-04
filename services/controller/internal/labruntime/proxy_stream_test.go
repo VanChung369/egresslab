@@ -197,7 +197,6 @@ func TestProxyStreamTransport(t *testing.T) {
 	}
 }
 
-// An END from helperctl ends the stream for the SOCKS client at once.
 func TestProxyStreamTransportEnd(t *testing.T) {
 	stream, err := (&commandTransport{l: &fakeProxyLauncher{mode: "end"}}).OpenProxyStream(context.Background(),
 		proxyCapability())
@@ -271,8 +270,7 @@ func TestProxyStreamTransportRefusals(t *testing.T) {
 	})
 }
 
-// After the destination's FIN, an END or the end of helperctl's output still ends the stream for the
-// client, without waiting for it to close.
+// An END or the end of helperctl's output ends it for the client, without waiting for it to close.
 func TestProxyStreamTransportEndAfterFin(t *testing.T) {
 	for _, mode := range []string{"fin-end", "fin-exit"} {
 		t.Run(mode, func(t *testing.T) {

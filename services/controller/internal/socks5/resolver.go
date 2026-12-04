@@ -141,17 +141,15 @@ func validHostname(name string) bool {
 	return true
 }
 
-// NewIsolatedResolver resolves names with DNS over HTTPS through dial, the same signed stream
-// transport as the CONNECTs, so a query leaves through the reservation's own tunnel and nothing
-// asks the host's resolver. Each query opens one stream, to 8.8.8.8:443, and verifies dns.google's
-// certificate against the built-in roots. There is no fallback. accept, when set, skips answers the
-// dial's destination policy would refuse, so that a later allowed one is taken.
+// NewIsolatedResolver resolves names with DNS over HTTPS through dial, so a query leaves through the
+// reservation's own tunnel and nothing asks the host's resolver. Each query opens one stream, to
+// 8.8.8.8:443, and verifies dns.google's certificate against the built-in roots; there is no
+// fallback. accept, when set, skips answers the dial's destination policy would refuse.
 func NewIsolatedResolver(dial DialFunc, accept func(netip.Addr) bool) ResolveFunc {
 	return NewCachingResolver(dial, accept, nil)
 }
 
-// NewCachingResolver is NewIsolatedResolver that keeps answers in cache, when set, for the clients
-// of one route.
+// NewCachingResolver keeps answers in cache, when set, for the clients of one route.
 func NewCachingResolver(dial DialFunc, accept func(netip.Addr) bool, cache *DNSCache) ResolveFunc {
 	roots, err := dohRoots()
 	if err != nil {
@@ -194,8 +192,8 @@ func newCachingResolver(dial DialFunc, roots *x509.CertPool, accept func(netip.A
 	}
 }
 
-// queryDoH asks for name's addresses over one stream, and when the answer expires: its TTL counts
-// from its arrival, not from the end of the wait for the stream's exit.
+// queryDoH's expiry counts the TTL from the answer's arrival, not from the end of the wait for the
+// stream's exit.
 func queryDoH(parent context.Context, dial DialFunc, roots *x509.CertPool, name string) (
 	addresses []netip.Addr, expires time.Time, resultErr error) {
 	ctx, cancel := context.WithTimeout(parent, dnsTimeout)
@@ -278,8 +276,6 @@ func queryDoH(parent context.Context, dial DialFunc, roots *x509.CertPool, name 
 	return addresses, time.Now().Add(ttl), nil
 }
 
-// releaseDNSStream closes the stream and, when wait is set, waits briefly until the runtime has
-// ended it, or until ctx ends.
 func releaseDNSStream(ctx context.Context, stream Stream, closeStream func(), wait bool) {
 	closeStream()
 
@@ -298,9 +294,7 @@ func releaseDNSStream(ctx context.Context, stream Stream, closeStream func(), wa
 	}
 }
 
-// bridgeDNSStream gives the HTTP client a net.Conn over stream: an in-memory pipe, no connection of
-// its own. Everything closes together, through the returned function or at the latest when ctx
-// ends.
+// bridgeDNSStream gives the HTTP client an in-memory pipe over stream, no connection of its own.
 func bridgeDNSStream(ctx context.Context, stream Stream) (net.Conn, func()) {
 	client, relay := net.Pipe()
 
@@ -347,7 +341,6 @@ func canonicalDNSName(name string) string {
 	return strings.ToLower(strings.TrimSuffix(name, "."))
 }
 
-// pickDNSAddress takes the first public IPv4 address that accept allows (any, when nil).
 func pickDNSAddress(addresses []netip.Addr, accept func(netip.Addr) bool) (netip.Addr, error) {
 	for _, ip := range addresses {
 		if publicIPv4(ip) && (accept == nil || accept(ip)) {
@@ -437,11 +430,9 @@ func parseDNSAddresses(data []byte, name string) ([]netip.Addr, time.Duration, e
 	}
 }
 
-// DNSCache keeps one route's answers, so that the lookups of its clients share them, and lets
-// concurrent lookups of a name share one query: a page's parallel connections then cost one stream
-// slot, not one each. An answer is kept for its TTL, at most dnsCacheMaxTTL, and for at most
-// dnsCacheMaxEntries names. A failure is never kept, an expired answer never served, and an address
-// a CONNECT could not reach is dropped from its answer (Forget).
+// DNSCache serves one route. Concurrent lookups of a name share one query, so a page's parallel
+// connections cost one stream slot, not one each. A failure is never kept, an expired answer never
+// served, and an address a CONNECT could not reach is dropped from its answer (Forget).
 type DNSCache struct {
 	mu       sync.Mutex
 	entries  map[string]dnsEntry
@@ -471,8 +462,7 @@ func NewDNSCache() *DNSCache {
 	return &DNSCache{entries: map[string]dnsEntry{}, inflight: map[string]*dnsCall{}}
 }
 
-// lookup returns name's kept addresses, or queries them once for every concurrent caller. A caller
-// waiting on a query whose own caller went away asks again.
+// lookup: a caller waiting on a query whose own caller went away asks again.
 func (c *DNSCache) lookup(ctx context.Context, name string,
 	query func(context.Context) ([]netip.Addr, time.Time, error)) ([]netip.Addr, error) {
 	for {
@@ -532,8 +522,7 @@ func (c *DNSCache) lookup(ctx context.Context, name string,
 
 var errDNSQueryUnfinished = errors.New("DNS query did not finish")
 
-// lead runs name's query for every caller. Its result is published, and the name released, on every
-// way out of the query, a panic included.
+// lead publishes the result and releases the name on every way out of the query, a panic included.
 func (c *DNSCache) lead(ctx context.Context, name string, call *dnsCall,
 	query func(context.Context) ([]netip.Addr, time.Time, error)) (addresses []netip.Addr, err error) {
 	var expires time.Time
@@ -559,8 +548,6 @@ func (c *DNSCache) lead(ctx context.Context, name string, call *dnsCall,
 	return addresses, err
 }
 
-// keep stores an answer until expires, at most dnsCacheMaxTTL from now, making room first: expired
-// entries go, then any.
 func (c *DNSCache) keep(name string, addresses []netip.Addr, expires time.Time) {
 	now := time.Now()
 
@@ -616,9 +603,8 @@ func ForgetUnreachable(dial DialFunc, resolve ResolveFunc, cache *DNSCache, acce
 	return forgetting, noting
 }
 
-// Forget drops ip from name's kept answer after a CONNECT to ip failed, so that the next lookup takes
-// the answer's next address instead of the dead one for the whole TTL. With no address left that
-// accept allows, the answer goes and the next lookup asks again.
+// Forget lets the next lookup take the answer's next address instead of the dead one for the whole
+// TTL. With no address left that accept allows, the answer goes.
 func (c *DNSCache) Forget(name string, ip netip.Addr, accept func(netip.Addr) bool) {
 	if c == nil {
 		return

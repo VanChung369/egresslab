@@ -157,7 +157,6 @@ func (p *proxyFixture) open(t *testing.T, capability helperauth.SignedCapability
 	return OpenProxyStream(ctx, p.socket, capability)
 }
 
-// waitPlaneGone waits for the keeper to retire with its last stream or request.
 func (p *proxyFixture) waitPlaneGone(t *testing.T) {
 	t.Helper()
 
@@ -234,7 +233,6 @@ func TestProxyStreamIPC(t *testing.T) {
 	echoOnce(t, conn, "still open")
 }
 
-// A request whose client left before its first window never dials.
 func TestProxyStreamAbandonedRequest(t *testing.T) {
 	p := newProxyFixture(t, true)
 
@@ -329,7 +327,6 @@ func TestProxyStreamRefusals(t *testing.T) {
 	}
 }
 
-// A release preempts every stream and closes them before the generation retires.
 func TestProxyStreamClosedByRelease(t *testing.T) {
 	p := newProxyFixture(t, true)
 
@@ -374,7 +371,6 @@ func TestProxyStreamClosedByRelease(t *testing.T) {
 	}
 }
 
-// Streams of one reservation share the windows; the last one to end ends them.
 func TestProxyStreamsShareWindows(t *testing.T) {
 	p := newProxyFixture(t, true)
 
@@ -542,8 +538,6 @@ func (p *proxyFixture) waitStreams(t *testing.T, want int32) {
 	}
 }
 
-// A half-closed client keeps its download; a client that is gone frees its slot, though the
-// destination neither sends nor closes.
 func TestProxyStreamPeerHangup(t *testing.T) {
 	p := newProxyFixture(t, true)
 	p.dials.target = silentServer(t)
@@ -597,8 +591,6 @@ func deafServer(t *testing.T) string {
 	return l.Addr().String()
 }
 
-// A client that leaves while its upload is stuck on a destination that no longer reads still frees
-// its slot.
 func TestProxyStreamHangupDuringUpload(t *testing.T) {
 	p := newProxyFixture(t, true)
 	p.dials.target = deafServer(t)
@@ -669,7 +661,6 @@ func TestProxyStreamRefusedWhileReleaseWaits(t *testing.T) {
 	unlock()
 }
 
-// A plane that ended starts no dial, even before its cancellation reached the dial's context.
 func TestProxyDialAfterPlaneEnded(t *testing.T) {
 	plane := newProxyPlane(context.Background(), "profile", "reservation")
 	plane.cancel()
@@ -689,7 +680,6 @@ func TestProxyDialAfterPlaneEnded(t *testing.T) {
 	}
 }
 
-// A waiting request learns why the window failed, not an authorization refusal.
 func TestProxyStreamWindowFailure(t *testing.T) {
 	p := newProxyFixture(t, true)
 	p.windows.err = errors.New("gate failed")
@@ -699,7 +689,6 @@ func TestProxyStreamWindowFailure(t *testing.T) {
 	}
 }
 
-// Over the limit a request is refused before its capability is consumed.
 func TestProxyStreamLimit(t *testing.T) {
 	p := newProxyFixture(t, true)
 
@@ -744,7 +733,6 @@ func TestProxyStreamLimit(t *testing.T) {
 	echoOnce(t, conns[1], "still open")
 }
 
-// An authorized stream waits out a short monitor check instead of answering LAB_BUSY.
 func TestProxyStreamWaitsForMonitor(t *testing.T) {
 	p := newProxyFixture(t, true)
 	capability := p.capability(t, testProxyDestination)
@@ -765,8 +753,7 @@ func TestProxyStreamWaitsForMonitor(t *testing.T) {
 	echoOnce(t, conn, "ping")
 }
 
-// A new plane, its windows and its stream need only the shared coordinator: another profile's reader
-// holds it throughout.
+// A new plane, its windows and its stream need only the shared coordinator.
 func TestProxyStreamBesideForeignReader(t *testing.T) {
 	p := newProxyFixture(t, true)
 
@@ -785,7 +772,6 @@ func TestProxyStreamBesideForeignReader(t *testing.T) {
 	echoOnce(t, conn, "beside a reader")
 }
 
-// A helper-wide block cancels the keeper's window, and the keeper ends at once, not at its hold.
 func TestProxyStreamEndsOnGlobalBlock(t *testing.T) {
 	p := newProxyFixture(t, true)
 
@@ -806,8 +792,6 @@ func TestProxyStreamEndsOnGlobalBlock(t *testing.T) {
 	}
 }
 
-// A socket or failure that comes back after the window, the request or the plane ended is refused as
-// busy, and the socket is closed; a dial that only ran out of its own deadline is the destination's.
 func TestProxyDialRefusesLateSocket(t *testing.T) {
 	echo := newProxyEcho(t)
 

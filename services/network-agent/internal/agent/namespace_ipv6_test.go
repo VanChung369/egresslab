@@ -10,8 +10,7 @@ import (
 
 const testSysctlPath = "/usr/sbin/sysctl"
 
-// fakeNamespaceIPv6 models the IPv6 switches of each namespace, reached through
-// "ip netns exec <ns> sysctl". With ignoreWrites, a write succeeds but changes nothing.
+// fakeNamespaceIPv6: with ignoreWrites, a write succeeds but changes nothing.
 type fakeNamespaceIPv6 struct {
 	values map[string]string
 

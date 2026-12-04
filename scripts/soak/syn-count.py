@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""Count TCP SYNs and SYN-ACKs per connection, at the lab and at the origin (Step 46D.6D), as root.
+"""Count TCP SYNs and SYN-ACKs per connection, at the lab and at the origin, as root.
 
 usage: syn-count.py lab OUT PORT LABEL=NAMESPACE...
        syn-count.py origin OUT PORT TOKEN_FILE
 
 lab: one packet socket per lab namespace, opened inside it; the process returns to its own namespace
-at once, so no process stays in a lab (the helper's monitor faults a lab that holds one). It records
-each connection to PORT, keyed by its local port: the SYNs it sent and the SYN-ACKs it got.
-origin: on the origin's host, each connection from a peer to PORT: the SYNs it got and the SYN-ACKs
-it sent, under the peer's tag (the controlled origin's HMAC of the address with the token), so
-dual-tunnel-load.py's expected_peer_tags name the profile.
+at once, since the helper's monitor faults a lab that holds a process. Connections to PORT are keyed by
+local port. origin: connections from a peer to PORT, under the peer's tag (the controlled origin's HMAC
+of the address), so dual-tunnel-load.py's expected_peer_tags name the profile.
 
-A kernel filter passes only TCP segments with SYN set. OUT gets a header line, then one JSON line per
-connection when it stops: wall-clock times, never an address or a port. It stops on SIGTERM or after
-SECONDS (2 hours); lab mode also as soon as a namespace is gone. Its sockets hold their namespaces, so
-it must stop before the labs are deleted (wsl-root.sh syncount-stop).
+OUT gets a header line, then one JSON line per connection when it stops: wall-clock times, never an
+address or a port. It stops on SIGTERM, after 2 hours, or in lab mode once a namespace is gone. Its
+sockets hold their namespaces, so it must stop before the labs are deleted (wsl-root.sh syncount-stop).
 """
 
 import ctypes
@@ -71,8 +68,6 @@ def peer_tag(token, address):
 
 
 class Connections:
-    """Connections by key; a SYN long after a key's last one starts a new connection."""
-
     def __init__(self):
         self.open, self.done = {}, []
 
@@ -99,7 +94,7 @@ class Connections:
 
 
 def account(connections, mode, label, pkttype, segment, port, now, token=None):
-    """Records one segment; lab keys by local port, origin by peer address and port."""
+    """Lab keys by local port, origin by peer address and port."""
     src, dst, sport, dport, flags = segment
     syn_only, syn_ack = flags & 0x12 == 0x02, flags & 0x12 == 0x12
     outgoing = pkttype == PACKET_OUTGOING

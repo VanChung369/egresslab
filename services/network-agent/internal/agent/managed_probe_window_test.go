@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// testdata/nft-lab-probe-window.json and nft-lab-probe-expired.json are REAL captures (nft 1.0.9,
-// Linux 6.8, Ubuntu 24.04 on Lima) of the Step 28B seal plus managedProbeRules(): one second after
-// opening (expires 29) and after the 30 s timeout (the kernel then lists no element).
+// testdata/nft-lab-probe-window.json and nft-lab-probe-expired.json are REAL captures (nft 1.0.9, Linux
+// 6.8, Lima) of the seal plus managedProbeRules(): one second after opening and after the 30 s timeout.
 func probeCapture(t *testing.T, name string) []byte {
 	t.Helper()
 
@@ -373,7 +372,6 @@ func TestManagedProbeWindowRefusals(t *testing.T) {
 		f, kernel := probeWindowFirewall(t)
 		kernel.window = []byte(strings.ReplaceAll(string(kernel.window), `"1.1.1.1"`, `"8.8.8.8"`))
 
-		// Cleanup cannot identify foreign objects, so it refuses and marks the lab drifted.
 		err := runProbeWindow(f, probeMustNotRun)
 		if !errors.Is(err, ErrProbePolicyDrift) || !errors.Is(err, ErrProbeCleanup) || !f.drifted[firewallTestName] {
 			t.Fatalf("unexpected result: %v", err)
@@ -407,8 +405,7 @@ func TestManagedProbeWindowRefusals(t *testing.T) {
 	})
 }
 
-// probeCaptureForDestination is the real window capture with its one element changed, by
-// structure, to destination. It is derived, not a capture of a second window.
+// probeCaptureForDestination is derived from the real capture, not a capture of a second window.
 func probeCaptureForDestination(t *testing.T, destination netip.Addr) []byte {
 	t.Helper()
 

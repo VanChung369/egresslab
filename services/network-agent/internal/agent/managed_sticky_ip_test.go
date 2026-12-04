@@ -37,7 +37,7 @@ func TestManagedTunnelGeneration(t *testing.T) {
 }
 
 // installStickyTestRunner answers every source with *observedIP, as a provider that may change its
-// exit address between attempts. No request is made.
+// exit address between attempts.
 func installStickyTestRunner(
 	t *testing.T,
 	b *ManagedTunnelBackend,
@@ -307,8 +307,6 @@ func TestManagedStickyIPFailureAfterPin(t *testing.T) {
 	}
 }
 
-// The gate on its own: only consensus for the active, healthy generation counts, and the pin is
-// set once.
 func TestAcceptStickyConsensus(t *testing.T) {
 	b, _, _, _ := multiProbeFixture(t)
 	tunnel := b.tunnels[vpnTestNS]

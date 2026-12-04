@@ -10,14 +10,12 @@ import (
 	"testing"
 )
 
-// A refusal reaches a client that reads it only after the server finished, even when the client sent
-// bytes the server never parsed. A socket closed with unread input sends RST, and Windows then drops
-// the reply the client has not read yet. Each request goes out in one write with its unparsed rest,
-// so those bytes sit unread in the server's socket when it answers.
+// A socket closed with unread input sends RST, and Windows then drops the reply the client has not
+// read yet. Each request goes out in one write with its unparsed rest, so those bytes sit unread in
+// the server's socket when it answers.
 func TestRefusalsSurviveALateRead(t *testing.T) {
 	resolve := func(context.Context, string) (netip.Addr, error) { return netip.MustParseAddr("93.184.216.34"), nil }
 
-	// What a client sends early, behind its request.
 	early := []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 
 	refusal := func(code byte) []byte { return []byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0} }

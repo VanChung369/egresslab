@@ -163,7 +163,7 @@ func newTestManager(t *testing.T, dir string, engine Engine, releases ...func())
 	return m
 }
 
-// blocker returns a channel to block on and its release, safe to call twice.
+// blocker's release is safe to call twice.
 func blocker() (<-chan struct{}, func()) {
 	ch := make(chan struct{})
 	return ch, sync.OnceFunc(func() { close(ch) })
@@ -194,7 +194,6 @@ func readStored(t *testing.T, dir string) []storedOperation {
 	return file.Operations
 }
 
-// failWrites makes every later store write fail, until the test ends.
 func failWrites(t *testing.T) {
 	t.Helper()
 
@@ -455,7 +454,7 @@ func TestStartupReconcileKeepsOneOperationAtATime(t *testing.T) {
 	}
 }
 
-// The observer is kicked once the gate is free; with it held, its round would be skipped.
+// With the gate held, its round would be skipped.
 func TestObserverKickedWithTheGateFree(t *testing.T) {
 	gate := &sync.Mutex{}
 	free := make(chan bool, 4)
@@ -506,7 +505,6 @@ func TestRefreshRoutesKeepsTheReconcile(t *testing.T) {
 	}
 }
 
-// The round a reconcile kicked does not read the helpers that reconcile has just read.
 func TestRefreshRoutesSkipsAFreshRead(t *testing.T) {
 	now := time.Now()
 	engine := &fakeEngine{snapshot: Snapshot{ObservedAt: &now}}
@@ -683,7 +681,7 @@ func TestOutcomes(t *testing.T) {
 	}
 }
 
-// A step that cannot be recorded stops before it runs, so whatever ran before it is known.
+// Whatever ran before an unrecorded step is then known.
 func TestUnrecordedStepStopsBeforeItRuns(t *testing.T) {
 	dir := t.TempDir()
 	ran := false
@@ -717,7 +715,6 @@ func TestUnrecordedStepStopsBeforeItRuns(t *testing.T) {
 	}
 }
 
-// A record lost after a committed mutation must not read as a failure.
 func TestLostRecordKeepsTheOutcome(t *testing.T) {
 	dir := t.TempDir()
 

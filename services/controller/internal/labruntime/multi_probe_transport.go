@@ -8,8 +8,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 )
 
-// MultiProbePolicy reads the helper's public policy metadata. It authorizes nothing and selects no
-// operation version.
+// MultiProbePolicy authorizes nothing and selects no operation version.
 func (t *commandTransport) MultiProbePolicy(ctx context.Context) (control.LabMultiProbePolicy, error) {
 	resp, err := t.run(ctx, control.LabMultiProbePolicyOp, nil, "multi-probe-policy")
 	if err != nil {
@@ -23,8 +22,7 @@ func (t *commandTransport) MultiProbePolicy(ctx context.Context) (control.LabMul
 	return *resp.MultiProbePolicy, nil
 }
 
-// MultiProbeTarget reads the lab's current tunnel generation and the V2 policy. It sends no
-// capability.
+// MultiProbeTarget sends no capability.
 func (t *commandTransport) MultiProbeTarget(
 	ctx context.Context,
 	profileID, namespace string,

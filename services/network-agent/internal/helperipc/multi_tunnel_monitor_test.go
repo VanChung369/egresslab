@@ -30,9 +30,6 @@ func newScalableMonitorFixture(t *testing.T, slots int) (*tunnelFixture, *blocki
 	return f, gated, leases
 }
 
-// Every profile's check runs at once, none twice and none beyond the slot limit. The faulted
-// profiles, by a failed probe or a changed egress address, are cleaned up and retired each on its
-// own; the healthy ones renew untouched.
 func TestScalableMonitorCapacityAndFaultIsolation(t *testing.T) {
 	for _, slots := range []int{4, 8} {
 		for _, faults := range []int{0, slots / 2, slots} {
@@ -179,8 +176,6 @@ func TestScalableMonitorCapacityAndFaultIsolation(t *testing.T) {
 	}
 }
 
-// One profile's probe hangs through three rounds while every other profile renews in each, and its
-// fault, once the probe returns, crosses no profile boundary.
 func TestScalableSlowMonitorIsolation(t *testing.T) {
 	for _, slots := range []int{4, 8} {
 		t.Run(fmt.Sprint(slots), func(t *testing.T) {

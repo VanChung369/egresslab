@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
 """Check two prepared tunnels' egress and ownership at a fixed interval, for hours.
 
-Each round sends one request through both profiles' SOCKS5 endpoints at the same time; each must come
-out at its own profile's reserved address. After every round the authority, both holds, the runtime's
-ownership of them and the endpoints' credentials must be exactly as first read, so a tunnel that
-recovered into another generation, a new helper epoch or a reservation that changed stops the run at
-once, as does a request that came out at the wrong address or not through its endpoint. Failed
-requests (no answer) are allowed up to --max-failed in all, but never two rounds in a row for one
-profile, and each profile needs a match. A round late by a whole interval on the monotonic clock, or a
-wall clock that ran a whole interval away from it (a host that slept, or a clock step), stops the run.
-After the last round it waits out the whole --hours, with the same samples and stop file, then checks
-its lateness, the wall clock and the ownership once more; a run that ends sooner is no pass.
-With --root-script it also samples the helper's memory, descriptors, threads and process identity, and
-the lab namespaces and underlay tables, every --sample-every seconds; with --endpoint-pid, both serving
-endpoints' memory, descriptors (handles on Windows), threads and start time too. A helper or endpoint
-process that changed or ended, or a lab or table count that changed, stops the run.
+Each round sends one request through both profiles' SOCKS5 endpoints at once; each must come out at its
+own profile's reserved address, and the authority, holds, ownership and endpoint credentials must stay
+exactly as first read. Failed requests are allowed up to --max-failed, never two rounds in a row for one
+profile. A round late by a whole interval, or a wall clock that ran an interval away from the monotonic
+one (a host that slept, a clock step), stops the run; so does a sampled helper or endpoint process that
+changed or ended, or a lab or table count that changed (--root-script, --endpoint-pid). The run waits
+out the whole --hours; a run that ends sooner is no pass.
 
-It starts, restarts, recovers and releases nothing. Neither the public addresses nor the credentials are
-written or printed. OUT must be new or empty. It gets requests.csv and samples.csv, both flushed as they
-grow, and summary.json, written however the run ends once OUT exists. Creating OUT/STOP ends the run
-early, as a failure.
+It starts, restarts, recovers and releases nothing, and never writes or prints the public addresses or
+the credentials. OUT must be new or empty; creating OUT/STOP ends the run early, as a failure.
 
 Runtimes: --wsl-distro (Windows), --lima-instance (macOS) or --native (Linux, root through sudo -n).
 """

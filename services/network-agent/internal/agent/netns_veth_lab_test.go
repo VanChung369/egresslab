@@ -197,9 +197,7 @@ func TestConnectLabVethStopsOnFailure(t *testing.T) {
 		t.Fatal("expected setup failure")
 	}
 
-	// Two namespace creations,
-	// one veth creation,
-	// one failed address assignment.
+	// Two namespace creations, one veth creation, one failed address assignment.
 	if commandCount != 4 {
 		t.Fatalf(
 			"unexpected command count: %d",

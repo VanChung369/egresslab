@@ -46,7 +46,8 @@ export const refreshEvents = createSerialRefresh(async () => {
       const known = state.lastId;
       const fresh = reply.items.filter((event) => eventSequence(event) > known);
       const merged = [...state.items, ...fresh];
-      state.items = merged.length > apiConfig.eventsKept ? merged.slice(-apiConfig.eventsKept) : merged;
+      state.items =
+        merged.length > apiConfig.eventsKept ? merged.slice(-apiConfig.eventsKept) : merged;
     }
     state.lastId = Math.max(state.lastId, reply.last_id);
     state.error = null;

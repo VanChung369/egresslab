@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
 """Load two prepared tunnels with concurrent HTTPS downloads through their SOCKS5 endpoints.
 
-Each round starts every requested client of both profiles at once, each with its own curl process
-and HTTPS connection, and waits for all of them. A few requests to the address echo services check
-each profile's egress before and after the load; the download URL never serves as one. The
-reservations, their ownership and the endpoints' credentials must be unchanged at the end. The CSV
-and summary hold no credentials, URL or public address. It starts, stops and changes nothing.
+Each round starts every client of both profiles at once, each with its own curl process and HTTPS
+connection. Requests to the echo services check each profile's egress before and after the load (the
+download URL never serves as one), and the reservations, ownership and endpoint credentials must be
+unchanged at the end. The CSV and summary hold no credentials, URL or public address. It starts, stops
+and changes nothing. Each row keeps curl's local port, which an endpoint's EGRESSLAB_TRACE_CLOSE=1
+trace names. The planned total must fit --budget-mib. --connection-close is a diagnostic mode: HTTP/1.1
+with "Connection: close", so the destination closes after the response.
 
-No response may exceed the expected size (curl's --max-filesize), and the planned total must fit
---budget-mib. Each row keeps curl's local port, which an endpoint's EGRESSLAB_TRACE_CLOSE=1 trace
-names, and its UTC start and end. --connection-close is a diagnostic mode: HTTP/1.1 with
-"Connection: close", so the destination closes after the response.
-
---controlled targets the controlled origin (controlled-origin/main.go) at EGRESSLAB_BENCH_ORIGIN,
-with the token from EGRESSLAB_BENCH_TOKEN. The token reaches curl on stdin only, and is removed from
-this process's environment at start. Each row gets a request ID, and the summary the HMAC peer tag
-each profile's reserved address must show at the origin (verify-controlled-origin.py).
---origin-cacert makes curl trust only that origin's own CA, for a test origin without a public
-certificate.
+--controlled targets controlled-origin/main.go at EGRESSLAB_BENCH_ORIGIN, with the token from
+EGRESSLAB_BENCH_TOKEN, which reaches curl on stdin only. The summary gets the HMAC peer tag each
+profile's reserved address must show at the origin (verify-controlled-origin.py).
 """
 
 import argparse
@@ -334,7 +328,6 @@ def peak_established(rows):
 
 
 def throughput_mbps(rows):
-    """All bytes of the rows over the time from the first start to the last end."""
     if not rows:
         return None
 

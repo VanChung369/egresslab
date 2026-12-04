@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Builds the release archives of one version from a clean checkout into dist/VERSION:
-# controller packages for Windows, macOS and Linux, runtime packages for Linux, and SHA256SUMS.
-# No VPN config, key, state file, journal or credential goes into a package; every archive is
-# checked against its exact member list before it is hashed.
+# Builds one version's release archives from a clean checkout into dist/VERSION. No VPN config,
+# key, state file, journal or credential goes into a package; every archive is checked against its
+# exact member list before it is hashed.
 
 set -euo pipefail
 

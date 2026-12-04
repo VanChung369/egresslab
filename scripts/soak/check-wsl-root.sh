@@ -1,9 +1,7 @@
 #!/bin/bash
-# wsl-root.sh's runner lock, precheck, start-helper, stop-helper, the samples and leftovers against a
-# copy whose helper is a fake program (built with gcc) and whose files live in a temporary directory.
-# Run as root in a runtime with no helper running: bash check-wsl-root.sh. It prints ok or FAIL per case
-# and "failed: N", and exits 1 on a failure; it never touches the real helper, its socket, the vault or
-# the runner lock.
+# Tests wsl-root.sh against a copy whose helper is a fake program (built with gcc) and whose files live
+# in a temporary directory, never the real helper, socket, vault or runner lock. Run as root with no
+# helper running: bash check-wsl-root.sh. It exits 1 on a failure.
 set -u
 src=$(cd "$(dirname "$0")" && pwd)/wsl-root.sh
 pidof egresslab-helper >/dev/null && { echo "a real helper runs; not testing"; exit 1; }
@@ -31,7 +29,6 @@ fail=0
 check() { if [ "${2:-}" = 1 ]; then echo "ok    $1"; else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 alive() { kill -0 "$1" 2>/dev/null && [ "$(awk '{print $3}' /proc/$1/stat)" != Z ]; }
 
-# The runner lock.
 out=$(R lock bad); code=$?
 check "lock, an invalid run ID: exit 2, no lock ($out)" $([ $code = 2 ] && [ ! -e "$T/runner.lock" ] && echo 1)
 out=$(R lock $RUN); code=$?

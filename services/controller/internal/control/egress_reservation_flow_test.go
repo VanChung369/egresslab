@@ -319,8 +319,6 @@ func TestReservationFlowCanceled(t *testing.T) {
 	}
 }
 
-// Cancellation before the append leaves nothing durable; after the commit neither cancellation nor
-// expiry releases the hold, and neither returns a usable grant.
 func TestReservationFlowCommitBoundary(t *testing.T) {
 	// The flow reads the clock 7 times before the commit and 4 times inside it (two in reserve,
 	// before the append, after the flush); call 12 is its own freshness check afterwards.
@@ -383,8 +381,6 @@ func (s *slowSigner) Sign(message []byte) ([]byte, error) {
 	return signature, err
 }
 
-// A candidate request signed too slowly is not submitted: the helper would consume the evidence for
-// a reservation that can no longer be admitted.
 func TestReservationFlowSlowCandidateSigning(t *testing.T) {
 	dir := newTestReservationJournal(t)
 	transport, trust, seed := newReservationFlowFixture(t, 1, "8.8.4.4")
@@ -456,8 +452,6 @@ func TestReservationCapabilitySendValid(t *testing.T) {
 	}
 }
 
-// A trust context that does not agree with itself is refused before the journal, the runtime or
-// the signer is touched.
 func TestReservationFlowRejectsTrustContext(t *testing.T) {
 	for name, mutate := range map[string]func(*ReservationContext){
 		"runtime trusted later":       func(c *ReservationContext) { c.Runtime.TrustedAt = reservationTestBase.Add(time.Hour) },

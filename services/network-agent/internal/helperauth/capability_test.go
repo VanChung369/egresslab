@@ -419,8 +419,7 @@ func TestPermitMultiProbeSigningMessageGolden(t *testing.T) {
 	}
 }
 
-// TestSigningMessageGolden pins the exact signed bytes. Another implementation (for example the
-// controller, which is a separate Go module) must produce the same message and signature.
+// The controller, a separate Go module, must produce the same message and signature.
 func TestSigningMessageGolden(t *testing.T) {
 	seed := bytes.Repeat([]byte{0x42}, ed25519.SeedSize)
 	private := ed25519.NewKeyFromSeed(seed)

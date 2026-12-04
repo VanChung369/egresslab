@@ -77,8 +77,6 @@ type proxyKeeper struct {
 	dialReserve time.Duration
 }
 
-// consumeProxyRequest validates the request and consumes its capability on arrival, so the wait for
-// a window cannot outlast it. Binding it to the prepared lease waits for the window.
 func validateProxyRequest(req Request, v *helperauth.Verifier) error {
 	if req.Version != Version || req.Operation != helperauth.OpOpenProxyStream || req.Intent == nil ||
 		req.Capability == nil || v == nil || !helperauth.ValidOpenProxyStreamIntent(*req.Intent) {
@@ -92,6 +90,8 @@ func validateProxyRequest(req Request, v *helperauth.Verifier) error {
 	return nil
 }
 
+// The capability is consumed on arrival, so the wait for a window cannot outlast it. Binding it to
+// the prepared lease waits for the window.
 func consumeProxyRequest(req Request, v *helperauth.Verifier) error {
 	if err := validateProxyRequest(req, v); err != nil {
 		return err
@@ -163,10 +163,9 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, pl
 	return destination, nil
 }
 
-// joinProxyPlane queues r on the plane of its reservation, starting the plane and its keeper when
-// there is none. A request for another binding never reaches a queue. A running keeper holds the
-// lock, so joining it never takes the lock; without one, the lock is held at most by a short
-// operation such as a monitor check, or by a keeper that another first request just started.
+// A request for another binding never reaches a queue. A running keeper holds the lock, so joining
+// it never takes the lock; without one, the lock is held at most by a short operation such as a
+// monitor check, or by a keeper that another first request just started.
 func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k proxyKeeper) (*proxyPlane, error) {
 	if r == nil || r.req.Intent == nil {
 		return nil, errLabInvalid
@@ -270,9 +269,8 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	return plane, err
 }
 
-// joinProxyPlaneLocked finds the state by the request's profile and refuses any other binding before
-// it touches a plane. It returns the state the plane is stored in. The caller holds l.mu's read lock
-// with the profile's guard.
+// joinProxyPlaneLocked refuses any other binding before it touches a plane. The caller holds l.mu's
+// read lock with the profile's guard.
 func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest, uid uint32) (*profileTunnelState,
 	*proxyPlane, bool, error) {
 	if r == nil || r.req.Intent == nil || uid == 0 || uid == ^uint32(0) {
@@ -402,11 +400,10 @@ func (l *LabLifecycle) runProxyPlane(state *profileTunnelState, plane *proxyPlan
 	}
 }
 
-// holdProxyWindowLocked keeps one window open for the plane's streams, admitting and dialing new
-// requests while enough of it is left. It returns at the hold, or early when the plane ends or has
-// nothing left, and only after every dial it started has finished: no dial outlives its window, and
-// a dial admitted late may keep the window past the hold, never past its deadline. It never returns a
-// stream's own failure, which would fault the tunnel.
+// holdProxyWindowLocked returns at the hold, or early when the plane ends or has nothing left, and
+// only after every dial it started has finished: no dial outlives its window. A dial admitted late
+// may keep the window past the hold, never past its deadline. It never returns a stream's own
+// failure, which would fault the tunnel.
 func (l *LabLifecycle) holdProxyWindowLocked(windowCtx context.Context, state *profileTunnelState, plane *proxyPlane,
 	k proxyKeeper) error {
 	deadline, ok := windowCtx.Deadline()
@@ -549,7 +546,6 @@ func dialProxyStream(windowCtx context.Context, dialUntil time.Time, plane *prox
 	return proxyAdmission{stream: stream}
 }
 
-// serveProxyStream admits one stream through the plane of the prepared reservation, then relays it.
 // The socket outlives every window; its traffic pauses while the gate is closed (during a monitor
 // check). It never dials again.
 func (l *LabLifecycle) serveProxyStream(
@@ -698,9 +694,6 @@ func (l *LabLifecycle) serveProxyStream(
 		proxyStreamEndReason(result), result.up, result.down)
 }
 
-// proxyStreamEndReason names what ended a stream: the relay's first failure, its lifetime, the
-// streams being closed (a release, a fault or a monitor finding, each with its own log line), or
-// both sides closing.
 func proxyStreamEndReason(r proxyRelayResult) string {
 	switch {
 	case r.cause != "":

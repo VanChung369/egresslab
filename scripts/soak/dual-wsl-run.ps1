@@ -1,65 +1,33 @@
-# Two holds on Windows and WSL2, then the chosen phases, then the teardown in finally (the procedure of
-# Steps 45B.2, 46D.6B and 46D.6C). Each run needs the user's approval for the holds. Start it detached
-# (Start-Process): it outlives the shell that started it. Steps 46D.6C and 46D.6D added the dial trace,
-# the churn variants and the connection rate matrix (D1-D5).
+# Two holds on Windows and WSL2, then the chosen phases, then the teardown in finally. Each run needs
+# the user's approval for the holds. Start it detached (Start-Process): it outlives the shell.
 #
-# Before it: both profiles staged (wsl-root.sh stage PROFILE FILE, with no helper running) and the
-# runtime installed (wsl-root.sh install SRC BACKUP). It refuses, before creating anything and with no
-# cleanup, unless no other run holds the host lock (an exclusive handle on
-# %APPDATA%\EgressLab\dual-wsl-run.lock, closed when this process ends), wsl-root.sh lock gives it the
-# runtime's runner lock, wsl-root.sh precheck is clean and the reservation journal holds no hold at
-# all: the run needs the runtime and the journal to itself. It creates two SOCKS5 endpoints through the
-# controller API on ports 1080 and 1081, and deletes them.
+# Before it: both profiles staged (wsl-root.sh stage, with no helper running) and the runtime installed
+# (wsl-root.sh install). It refuses, before creating anything and with no cleanup, unless it gets the
+# host lock (an exclusive handle on %APPDATA%\EgressLab\dual-wsl-run.lock) and the runtime's runner
+# lock, wsl-root.sh precheck is clean and the reservation journal holds no hold: the run needs the
+# runtime and the journal to itself.
 #
-# The teardown touches only what this run created, by ID: the endpoints it created, the holds whose
-# reservation IDs reserve-egress returned, the labs whose namespaces create-lab returned, and the
-# helper start-helper started under this run's ID (wsl-root.sh checks the lock, the PID and the start
-# time). A create or reserve that fails after it may have committed is checked against the listing;
-# anything found is reported as uncertain and left in place, with its lab, for a person to look at.
-# The runner lock is released only after a clean teardown; otherwise it stays, and the event log names
-# the run ID to unlock with once a person has checked the runtime.
+# The teardown touches only what this run created, by ID. A create or reserve that fails after it may
+# have committed is checked against the listing; anything found is reported as uncertain and left in
+# place, with its lab, for a person to look at. The runner lock is released only after a clean
+# teardown; otherwise the event log names the run ID to unlock with once a person has checked.
 #
-# summary.json has three verdicts: execution_pass (every requested phase ran, nothing stopped the run),
-# workload_pass (every phase passed its own checks) and cleanup_pass (every owned hold, lab and
-# endpoint removed, the helper stopped, nothing uncertain, no owned hold listed after, and leftovers
-# read and all zero). pass needs all three, and the script exits 1 without it.
+# summary.json: execution_pass (every requested phase ran), workload_pass (every phase passed its own
+# checks) and cleanup_pass (everything owned removed, nothing uncertain, leftovers read and all zero).
+# pass needs all three, and the script exits 1 without it.
 #
-# Phases, in the order given:
-#   smoke           dual-wsl-smoke.ps1, -SmokeRounds rounds
-#   T1-close-4x4    controlled origin only: close, delay and hold, 4:4 x 65536 B, one round each;
-#   T2-delay-4x4      hold is followed by 90 s for the origin's holds to end
-#   T3-hold-4x4
-#   ramp-4x4        4:4 and 8:8 x 256 KiB at 32 KiB/s, one round
-#   ramp-8x8
-#   T4-12x12        12:12 and 24:8 x 256 KiB at 32 KiB/s, three rounds
-#   T6-24x8
-#   T5-churn-16x16  16:16 x 64 KiB, unlimited, twenty rounds
-#   T5-churn-16x16-r32  the same at 32 KiB/s each
-#   T5-churn-8x8    8:8 x 64 KiB, unlimited, twenty rounds
-#   D1-fast-16x16     the connection rate matrix, 640 downloads of 64 KiB each, mode close:
-#   D2-fast-8x8         16:16 x 20 rounds, unlimited, 1 s between rounds; 8:8 x 40; 16:16 at 32 KiB/s;
-#   D3-limited-16x16    16:16 with 5 s between rounds; D5 repeats D1 at the end, for the VPN's drift
-#   D4-gap-16x16
-#   D5-fast-16x16
-#   soak            dual-tunnel-soak.py: one request through each endpoint every -SoakInterval seconds
-#                   for all of -SoakHours, a sample of the runtime and both endpoints every 60 s; -SoakMaxFailed failed requests allowed
-#   recovery        dual-tunnel-recovery.py --approve-fault: A's wg0 goes down once, A must recover on its
-#                   own and B keep everything; needs -Recover
-# -Recover starts both endpoints with -recover -recover-ip same -recover-attempts 3. A recovered hold
-# has a new reservation ID and namespace: after the recovery phase, and in the teardown once the
-# endpoints have stopped, a profile's one hold is adopted when its owned ID is gone, the hold has the
-# helper epoch this run reserved with (the journal was empty at the start), and its ID is the one this
-# run's own endpoint for the profile last reported in serve-X.err ("route replaced: reservation ID");
-# any other hold of the profile is reported as uncertain.
-# With -Origin, every load phase runs dual-tunnel-load.py --controlled against it (close unless the
-# phase names a mode), with the token from EGRESSLAB_BENCH_TOKEN and -OriginCaCert for a test origin's
-# own CA; without it, against -DownloadUrl. The token stays in this script and is in the environment
-# only while the load script starts. -TraceDial starts the helper with -trace-proxy-dial and summarizes
-# each load phase's dial stages (dial-trace-summary.py) into PHASE-dial.txt and PHASE-dial.json, with
-# -Origin only the requests for the origin's port; a failed summary ends the run. -TraceClose
-# starts the endpoints with EGRESSLAB_TRACE_CLOSE=1, their trace in serve-A.err and serve-B.err.
-# No packet socket is opened in a lab: syn-count.py and wsl-root.sh syncount-* are kept for separate
-# research, not for these runs.
+# Phases run in the order given: smoke (dual-wsl-smoke.ps1), the load phases of $catalog (T1-T3 need
+# -Origin, and T3 is followed by 90 s for the origin's holds to end; D5 repeats D1 at the end, for the
+# VPN's drift), soak (dual-tunnel-soak.py) and recovery (dual-tunnel-recovery.py, needs -Recover).
+#
+# -Recover starts both endpoints with -recover. A recovered hold has a new reservation ID and namespace:
+# a profile's one hold is adopted when its owned ID is gone, the hold has the helper epoch this run
+# reserved with (the journal was empty at the start), and its ID is the one this run's endpoint last
+# reported in serve-X.err ("route replaced: reservation ID"); any other hold of the profile is uncertain.
+# With -Origin, load phases run dual-tunnel-load.py --controlled (close unless the phase names a mode);
+# the token is in the environment only while the load script starts. -TraceDial summarizes each load
+# phase's dial stages into PHASE-dial.txt and .json; -TraceClose sets EGRESSLAB_TRACE_CLOSE=1 for the
+# endpoints. No packet socket is opened in a lab.
 #
 # It writes events, codes, counts and short hashes only: never an address, a key, the token or a
 # credential. The serve-endpoint outputs hold the SOCKS credentials until the teardown deletes them.
@@ -245,7 +213,6 @@ $helper = $null; $clock = $null; $serves = @(); $endpointIds = @{}; $exitReason 
 $ownedHolds = @{}; $ownedLabs = @{}; $uncertain = @()
 # Profile ID to the helper epoch its hold was reserved with: a recovered hold must have it too.
 $ownedEpochs = @{}
-# Profile ID to the name of the endpoint this run serves it through.
 $serveNames = @{ $ProfileA = 'A'; $ProfileB = 'B' }
 # What the teardown could not remove or stop; any entry fails cleanup_pass.
 $cleanupFailures = @()
@@ -292,7 +259,6 @@ if ($null -ne $refusal) {
     throw $refusal
 }
 
-# The reservation this run's own endpoint NAME last reported as its recovered route, or ''.
 function Get-LastRecovery([string]$name) {
     $err = Join-Path $OutDir "serve-$name.err"
     if (-not (Test-Path -LiteralPath $err)) { return '' }
@@ -301,7 +267,6 @@ function Get-LastRecovery([string]$name) {
     return $found[-1].Matches[0].Groups[1].Value
 }
 
-# The run's three verdicts from what it recorded; see the header.
 function Get-Verdict([hashtable]$facts) {
     $ran = @($facts.phases | ForEach-Object { $_.name })
     $execution = ($facts.exit_reason -eq 'completed') -and (@($facts.requested).Count -eq $ran.Count)
@@ -331,7 +296,6 @@ function Find-Uncertain([string]$what, [string]$id) {
     }
 }
 
-# Adopts each profile's recovered hold; see the header.
 function Update-OwnedAfterRecovery {
     $listing = Get-Listing @('list-reservations') -Local
     foreach ($id in @($script:ownedHolds.Keys)) {

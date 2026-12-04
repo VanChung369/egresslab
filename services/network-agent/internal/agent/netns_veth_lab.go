@@ -32,7 +32,6 @@ func (m *NetNSLabManager) ConnectLabVeth(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Both namespaces must belong to this lab session.
 	if _, ok := m.owned[a]; !ok {
 		return fmt.Errorf(
 			"namespace %s is not owned by this lab session",

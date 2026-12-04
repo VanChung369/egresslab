@@ -10,8 +10,8 @@ var (
 	ErrReservationOwnerRetired   = errors.New("tunnel generation already retired")
 )
 
-// LabRevokedLeaseInfo is the helper's RevokedLeaseInfo on the wire. It confirms the retirement of one
-// managed tunnel generation, not that application networking is ready or the runtime is idle.
+// LabRevokedLeaseInfo confirms the retirement of one managed tunnel generation, not that application
+// networking is ready or the runtime is idle.
 type LabRevokedLeaseInfo struct {
 	Intent LabIntent `json:"intent"`
 
@@ -26,8 +26,7 @@ type LabRevokedLeaseInfo struct {
 }
 
 // NewLabRevokeEgressLeaseIntent must stay identical to the helper's
-// helperauth.NewRevokeEgressLeaseIntent: the preparation's binding under its own operation. The
-// eighth golden vector pins the signed bytes.
+// helperauth.NewRevokeEgressLeaseIntent; the eighth golden vector pins the signed bytes.
 func NewLabRevokeEgressLeaseIntent(binding LabIntent) (LabIntent, error) {
 	if binding.Operation != LabPrepareEgressLeaseOp {
 		return LabIntent{}, ErrReservationReleaseInvalid
@@ -81,8 +80,8 @@ func (r LabRevokedLeaseInfo) MatchesCapability(capability LabCapability) bool {
 		claims.Nonce == r.RevocationNonce
 }
 
-// revokeIntentFromHold rebuilds the revocation for a durable hold. Unlike a preparation, it works
-// for a recovered or long expired hold: revocation never depends on the authority it withdraws.
+// revokeIntentFromHold, unlike a preparation, works for a recovered or long expired hold: revocation
+// never depends on the authority it withdraws.
 func revokeIntentFromHold(authority ReservationAuthorityInfo, hold EgressReservation) (LabIntent, error) {
 	if !authority.valid() || !validateStoredReservation(hold) || hold.PublicKeySHA256 != authority.PublicKeySHA256 {
 		return LabIntent{}, ErrReservationReleaseInvalid

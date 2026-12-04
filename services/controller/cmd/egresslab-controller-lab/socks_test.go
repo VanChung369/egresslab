@@ -35,8 +35,7 @@ func TestServeSocksArguments(t *testing.T) {
 	}
 }
 
-// serve-socks reads the hold's profile again for every CONNECT: once the profile is deleted, the next
-// one is refused before its capability is sent, and a new listener does not start.
+// The next CONNECT is refused before its capability is sent, and a new listener does not start.
 func TestServeSocksRefusesADeletedProfile(t *testing.T) {
 	e := newEndpointHarness(t)
 	if err := e.store.DeleteEndpoint(e.endpoint.ID); err != nil {

@@ -2,9 +2,8 @@
 """Fault profile A's tunnel once and check that A recovers on its own while B keeps everything.
 
 Both serve-endpoint processes must run with -recover (B too, so a supervisor that mistakes A's fault
-for its own shows). The script takes wg0 down in A's verified namespace, once, and then only reads:
-it never releases, deletes or restarts anything. Requests go through both endpoints all along. Neither
-the public addresses nor the credentials are written to the CSV or printed.
+for its own shows). The script takes wg0 down in A's verified namespace once, then only reads. Neither
+the public addresses nor the credentials are written or printed.
 
 Runtimes: --wsl-distro (Windows), --lima-instance (macOS), or --root-command for a prefix that runs a
 command as root in the runtime (for example "sudo" on Linux).
@@ -139,8 +138,6 @@ def write_report(out, probers):
 
 
 class Prober(threading.Thread):
-    """Sends one request at a time through one endpoint until stopped, recording each outcome."""
-
     def __init__(self, label, curl, credentials, port, expected, sources, interval, timeout, phase, stop):
         super().__init__(daemon=True)
         self.label, self.curl, self.credentials, self.port = label, curl, credentials, port

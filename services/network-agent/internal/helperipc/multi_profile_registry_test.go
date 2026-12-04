@@ -138,8 +138,7 @@ func TestMultiProfileReservationRouting(t *testing.T) {
 	}
 }
 
-// The exported window, routed by its reservation's record, opens only while that record still
-// describes exactly the lease. One profile: the fake backend has one generation for every tunnel.
+// One profile: the fake backend has one generation for every tunnel.
 func TestPreparedWindowRechecksItsRecord(t *testing.T) {
 	f, windows, preparation, lease := newTrafficWindowFixture(t)
 	state := f.labs.tunnelStates.lookupPublished(f.lab.ProfileID)

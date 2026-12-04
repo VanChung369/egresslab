@@ -8,15 +8,9 @@ import (
 	"net/netip"
 )
 
-// A managed tunnel link carries an alias (ifalias) naming its namespace and creation name. The
-// kernel keeps the alias across the move into the namespace and the rename to wg0, so the link can
-// be found in each place it passes through:
-//
-//	root namespace  egwgXXXXXXXX  after "ip link add"
-//	lab namespace   egwgXXXXXXXX  after "ip link set netns"
-//	lab namespace   wg0           after the rename
-//
-// The alias tells EgressLab's own links apart from others; it is not a defence against root.
+// A managed tunnel link carries an alias (ifalias) naming its namespace and creation name, which the
+// kernel keeps across the move into the namespace and the rename to wg0. The alias tells EgressLab's
+// own links apart from others; it is not a defence against root.
 type managedLink struct {
 	Name     string `json:"ifname"`
 	Index    int    `json:"ifindex"`
@@ -97,10 +91,8 @@ func (b *ManagedTunnelBackend) listLinksLocked(ctx context.Context, namespace st
 	return links, nil
 }
 
-// locateManagedTunnel finds the tagged link in the root (outside) or lab (inside) inventory. It
-// returns nil when the link is in neither, and an error for anything it cannot attribute: a
-// device with the tunnel's name or alias but not both, a second match, or a foreign device in the
-// lab namespace. Unexpected devices are never adopted.
+// locateManagedTunnel returns nil when the link is in neither inventory, and an error for anything it
+// cannot attribute. Unexpected devices are never adopted.
 func locateManagedTunnel(outside, inside []managedLink, t *managedTunnel) (*managedLinkLocation, error) {
 	var found *managedLinkLocation
 

@@ -32,7 +32,9 @@
       .map((next) => graph.byId.get(next))
       .find((node) => node?.kind === nodeKind.runtime);
     const tunnel = graph.byId.get(`tunnel:${id}`);
-    const exit = graph.nodes.find((node) => node.kind === nodeKind.exitIp && node.profile_id === id);
+    const exit = graph.nodes.find(
+      (node) => node.kind === nodeKind.exitIp && node.profile_id === id
+    );
 
     const toEndpoints = worstHealth(
       endpoints.map((node) => edgeHealth(node.id, profile.id) ?? health.idle)

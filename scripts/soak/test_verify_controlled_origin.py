@@ -221,7 +221,6 @@ class VerifyTest(unittest.TestCase):
                 self.assertEqual(self.main("--require", "lifecycle")[0], 0)
 
     def test_dial_failures_fail_the_workload_only(self):
-        """One verified row per profile and the rest not reached passes isolation, never the step."""
         self.write([("A", 1, "ok"), ("B", 2, "ok"), *(("A", n, "failed") for n in range(3, 640))],
                    served(1, TAG_A) + served(2, TAG_B))
 

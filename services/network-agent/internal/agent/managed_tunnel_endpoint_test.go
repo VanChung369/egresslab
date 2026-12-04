@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// The resolvers here are fakes: no DNS query or packet is sent to any address.
 func fixedLookup(answers ...string) endpointLookup {
 	return func(context.Context, string, string) ([]netip.Addr, error) {
 		ips := make([]netip.Addr, 0, len(answers))

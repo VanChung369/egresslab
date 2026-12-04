@@ -19,9 +19,8 @@ func ValidLabProxyDestination(destination netip.AddrPort, identPin string) bool 
 		port != 0 && port != 53 && port != 853
 }
 
-// NewLabOpenProxyStreamIntent must stay identical to helperauth.NewOpenProxyStreamIntent: the
-// preparation's binding under its own operation, plus one destination. The tenth golden vector pins
-// the signed bytes.
+// NewLabOpenProxyStreamIntent must stay identical to helperauth.NewOpenProxyStreamIntent; the tenth
+// golden vector pins the signed bytes.
 func NewLabOpenProxyStreamIntent(binding LabIntent, destination netip.AddrPort) (LabIntent, error) {
 	if binding.Operation != LabPrepareEgressLeaseOp {
 		return LabIntent{}, ErrReservationReleaseInvalid

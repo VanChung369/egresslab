@@ -24,7 +24,6 @@ func (r *profileTunnelRegistry) dropForTest(profileID string) {
 	delete(r.byProfile, profileID)
 }
 
-// single returns the one published state, or nil for anything else.
 func (s *profileTunnelSnapshot) single() *profileTunnelState {
 	if s == nil || len(s.byProfile) != 1 {
 		return nil

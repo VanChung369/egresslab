@@ -112,10 +112,9 @@ func (l *LabLifecycle) cleanupStateLocked(lab LabInfo) (*profileTunnelState, err
 	return l.tunnelStates.cleanupStateLocked(lab)
 }
 
-// clearTunnelLocked releases the tunnel slot if lab holds it. A failed cleanup faults the lab and
-// keeps the slot. Only a confirmed cleanup retires the slot's candidate-bearing generation, and not
-// when the backend names another generation. The caller holds l.mu, exclusive or shared with the
-// profile's guard.
+// A failed cleanup faults the lab and keeps the slot. Only a confirmed cleanup retires the slot's
+// candidate-bearing generation, and not when the backend names another generation. The caller holds
+// l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error {
 	state, err := l.cleanupStateLocked(lab)
 	if err != nil {

@@ -17,13 +17,9 @@ import (
 	"strconv"
 )
 
-// SealedWireGuardStore is the opt-in persistent backend for WireGuardConfigVault. Each staged
-// config is encrypted with AES-256-GCM under a 32-byte key read from a separate 0600 key file.
-// The profile and stage IDs are bound as associated data, so entries cannot be swapped between
-// profiles. Nothing is persisted unless a caller opens a store explicitly.
-//
-// Threat model: this protects configs at rest (backups, copies of the data directory, another
-// unprivileged user). It does not protect against root on the VM, which can read the key file.
+// SealedWireGuardStore encrypts each staged config with AES-256-GCM under a 32-byte key from a separate
+// 0600 key file, with the profile and stage IDs as associated data so entries cannot be swapped between
+// profiles. It protects configs at rest, not against root on the VM, which can read the key file.
 const (
 	sealedStoreVersion  = 1
 	vaultKeyBytes       = 32
@@ -53,8 +49,7 @@ type sealedStoreEntry struct {
 
 func (*SealedWireGuardStore) String() string { return "<sealed WireGuard store>" }
 
-// GenerateVaultKeyFile creates a new random key file readable only by its owner. It never
-// overwrites an existing file.
+// GenerateVaultKeyFile never overwrites an existing file.
 func GenerateVaultKeyFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -83,8 +78,7 @@ func GenerateVaultKeyFile(path string) error {
 	return nil
 }
 
-// OpenSealedWireGuardStore opens (or prepares) the encrypted store at dataPath. The key file must
-// already exist, be 0600 and live in a different directory than the data file.
+// The key file must already exist, be 0600 and live in a different directory than the data file.
 func OpenSealedWireGuardStore(dataPath, keyPath string) (*SealedWireGuardStore, error) {
 	dataPath, keyPath = filepath.Clean(dataPath), filepath.Clean(keyPath)
 
@@ -123,7 +117,7 @@ func sealedAAD(profileID, stageID string) []byte {
 	return []byte(sealedStoreAADLabel + "\x00" + profileID + "\x00" + stageID)
 }
 
-// load decrypts every entry. Any malformed or undecryptable entry fails the whole load.
+// Any malformed or undecryptable entry fails the whole load.
 func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
 	entries := make(map[string]wireGuardStage)
 
@@ -198,7 +192,6 @@ func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
 	return entries, nil
 }
 
-// save encrypts every entry with a fresh nonce and atomically replaces the store file.
 func (s *SealedWireGuardStore) save(entries map[string]wireGuardStage) error {
 	file := sealedStoreFile{Version: sealedStoreVersion, Entries: []sealedStoreEntry{}}
 
@@ -237,9 +230,8 @@ func (s *SealedWireGuardStore) save(entries map[string]wireGuardStage) error {
 	return writePrivateFile(s.path, data)
 }
 
-// renderWireGuardConfig produces a config that parseWireGuardBytes accepts and that is equivalent
-// to cfg. It appends into one pre-sized buffer (no reallocation leaves stray key copies); the
-// caller must clear the result.
+// renderWireGuardConfig appends into one pre-sized buffer, so no reallocation leaves stray key copies;
+// the caller must clear the result.
 func renderWireGuardConfig(cfg *ImportedWireGuardConfig) []byte {
 	out := make([]byte, 0, renderedConfigCap)
 

@@ -35,9 +35,7 @@ type wireGuardStage struct {
 	cfg *ImportedWireGuardConfig
 }
 
-// WireGuardConfigVault keeps staged configs in process memory; never expose it over HTTP. By
-// default nothing is persisted. OpenPersistentWireGuardConfigVault adds an opt-in encrypted
-// SealedWireGuardStore; JSON and fmt output stay redacted either way.
+// WireGuardConfigVault must never be exposed over HTTP; JSON and fmt output stay redacted.
 type WireGuardConfigVault struct {
 	mu      sync.RWMutex
 	closed  bool
@@ -49,8 +47,6 @@ func NewWireGuardConfigVault() *WireGuardConfigVault {
 	return &WireGuardConfigVault{entries: make(map[string]wireGuardStage)}
 }
 
-// OpenPersistentWireGuardConfigVault loads every config from the encrypted store and writes each
-// later change back to it before the change takes effect in memory.
 func OpenPersistentWireGuardConfigVault(store *SealedWireGuardStore) (*WireGuardConfigVault, error) {
 	if store == nil {
 		return nil, errors.New("nil sealed store")
@@ -64,8 +60,7 @@ func OpenPersistentWireGuardConfigVault(store *SealedWireGuardStore) (*WireGuard
 	return &WireGuardConfigVault{entries: entries, store: store}, nil
 }
 
-// persistLocked writes next to the store (if any). The in-memory map is changed only after this
-// succeeds, so memory and disk never disagree about what is staged.
+// The in-memory map changes only after persistLocked succeeds, so memory and disk never disagree.
 func (v *WireGuardConfigVault) persistLocked(next map[string]wireGuardStage) error {
 	if v.store == nil {
 		return nil
@@ -113,14 +108,12 @@ func (v *WireGuardConfigVault) StageFile(profileID, path string) (WireGuardStage
 	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) { return LoadWireGuardConfig(path) }, nil)
 }
 
-// StageManagedFile stages only a config the managed tunnel can use, checked before anything is
-// encrypted or saved: an incompatible file never replaces the profile's current stage.
+// StageManagedFile checks compatibility first: an incompatible file never replaces the current stage.
 func (v *WireGuardConfigVault) StageManagedFile(profileID, path string) (WireGuardStageStatus, error) {
 	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) { return LoadWireGuardConfig(path) }, checkManaged)
 }
 
-// StageManagedConfig is StageManagedFile for config bytes received by the helper. It does not keep
-// or clear data; the caller clears it.
+// StageManagedConfig neither keeps nor clears data; the caller clears it.
 func (v *WireGuardConfigVault) StageManagedConfig(profileID string, data []byte) (WireGuardStageStatus, error) {
 	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) {
 		cfg, err := ParseWireGuardConfig(bytes.NewReader(data))
@@ -303,12 +296,9 @@ func (v *WireGuardConfigVault) Close() {
 	v.closed = true
 }
 
-// releaseWireGuardConfig overwrites the key material the config owns, then drops everything.
-//
-// Limits (Go cannot guarantee erasure): the kernel and wg(8) keep their own copies once a tunnel
-// is configured, the Go runtime may have copied stack frames, and memory is not locked, so it can
-// reach swap or a core dump. Within this process, the importer, the vault and the encrypted store
-// never create a string copy of a private or preshared key.
+// releaseWireGuardConfig cannot guarantee erasure: the kernel and wg(8) keep their own copies, the Go
+// runtime may have copied stack frames, and memory is not locked against swap or core dumps. Within
+// this process, no string copy of a private or preshared key is ever created.
 func releaseWireGuardConfig(cfg *ImportedWireGuardConfig) {
 	if cfg == nil {
 		return

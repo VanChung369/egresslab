@@ -8,8 +8,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// A recovery without a capability is an authorization refusal, like every other signed operation;
-// one the helper is not configured for is unavailable.
 func TestRecoveredGenerationRefusals(t *testing.T) {
 	f, _, preparation := newPreparedLeaseFixture(t)
 

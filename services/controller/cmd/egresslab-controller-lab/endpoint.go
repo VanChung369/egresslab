@@ -32,9 +32,8 @@ func readEndpointPlan(dataDir, endpointID string, authority *control.Reservation
 	return labops.ReadEndpointPlan(dataDir, endpointID, authority)
 }
 
-// serveEndpoint serves a stored endpoint on its own runtime, pinned to the hold and generation
-// approved at start. Without automatic recovery, a later hold for the profile needs a new, approved
-// start; with it (policy.enabled), a fault of that route is replaced as the policy approved.
+// serveEndpoint is pinned to the hold and generation approved at start; only with policy.enabled is a
+// faulted route replaced, as the policy approved.
 func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error {
 	authority, keys, err := s.openReservationAuthority()
 	if err != nil {
@@ -170,8 +169,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 	return err
 }
 
-// endpointCredentials prints a stored endpoint's credentials, after replacing them when rotate is
-// set. Local only: it reaches neither a runtime nor the reservation authority.
+// endpointCredentials is local only: it reaches neither a runtime nor the reservation authority.
 func (s *session) endpointCredentials(endpointID string, rotate bool) error {
 	endpoint, err := labops.LookupEndpoint(s.dataDir, endpointID)
 	if err != nil {

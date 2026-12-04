@@ -46,8 +46,8 @@ func (l *LabLifecycle) registerCandidateRetirement(candidate CandidateInfo) erro
 	return nil
 }
 
-// preparedReservationSnapshot finds the one unretired, prepared record bound to reservationID, for
-// routing only: a record authorizes no traffic window. An ambiguous reservation is never chosen.
+// For routing only: a record authorizes no traffic window. An ambiguous reservation is never
+// chosen.
 func (l *LabLifecycle) preparedReservationSnapshot(reservationID string) (*candidateRetirementRecord, error) {
 	l.retirementMu.RLock()
 	defer l.retirementMu.RUnlock()
@@ -152,8 +152,7 @@ func (l *LabLifecycle) candidateRetirementConfirmed(candidate CandidateInfo, aut
 		record.reservationID == reservationID
 }
 
-// Only after a confirmed cleanup. The caller holds l.mu, not retirementMu.
-// retireConfirmedTunnelLocked commits a retirement once the kernel confirmed the cleanup. Under
+// Only after the kernel confirmed the cleanup. The caller holds l.mu, not retirementMu. Under
 // safety.mu's read lock, a containment and a new retirement proof never cross each other's commit.
 // Lock order: safety, then the registry or the retirement store.
 func (l *LabLifecycle) retireConfirmedTunnelLocked(lab LabInfo, state *profileTunnelState, generation string,

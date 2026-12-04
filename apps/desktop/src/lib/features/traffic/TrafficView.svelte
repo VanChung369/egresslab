@@ -131,9 +131,7 @@
   const failuresRate = $derived(sum((item) => item.rate?.failures ?? 0));
   // Unfiltered, the controller's totals count every listener since it started, the ended ones too;
   // a filter can only count the listeners served now.
-  const failures = $derived(
-    filtered || !totals ? sum((item) => item.failures) : totals.failures
-  );
+  const failures = $derived(filtered || !totals ? sum((item) => item.failures) : totals.failures);
   const sent = $derived(filtered || !totals ? sum((item) => item.bytes_sent) : totals.bytes_sent);
   const received = $derived(
     filtered || !totals ? sum((item) => item.bytes_received) : totals.bytes_received
@@ -170,8 +168,9 @@
   });
 
   const metas = $derived([...source.series, ...(live.current?.items ?? [])]);
-  const unique = (values: (string | undefined)[]) =>
-    [...new Set(values.filter((value): value is string => Boolean(value)))];
+  const unique = (values: (string | undefined)[]) => [
+    ...new Set(values.filter((value): value is string => Boolean(value)))
+  ];
 
   const rangeOptions = $derived([
     { value: metricsRange.live as MetricsRange, label: t('traffic.range.live') },

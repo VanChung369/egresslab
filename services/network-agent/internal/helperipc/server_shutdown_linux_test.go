@@ -22,8 +22,7 @@ func requireSlotsEmpty(t *testing.T, slots *connectionSlots) {
 	}
 }
 
-// A connection that has not sent its whole request is closed by shutdown, well before its read
-// deadline, and gets no reply.
+// Closed well before its read deadline, with no reply.
 func TestPendingReadCanceledOnShutdown(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -84,7 +83,6 @@ func TestPendingReadCanceledOnShutdown(t *testing.T) {
 	}
 }
 
-// Once its request is read, an operation finishes and answers even if shutdown begins meanwhile.
 func TestShutdownKeepsAdmittedRequest(t *testing.T) {
 	server, client := unixPair(t)
 	slots := newConnectionSlots(1, 1, 1)
@@ -146,8 +144,6 @@ func TestShutdownKeepsAdmittedRequest(t *testing.T) {
 	requireSlotsEmpty(t, slots)
 }
 
-// A listener failure is returned only after the streams it served are closed and their capacity
-// released; the caller's context is left alone.
 func TestServeListenerFailureCancelsStreams(t *testing.T) {
 	requireUnprivileged(t)
 

@@ -9,8 +9,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// PreparedLeaseInfo is the receipt of a sealed, generation-bound lease preparation. It is not an
-// active lease and permits no traffic.
+// PreparedLeaseInfo is not an active lease and permits no traffic.
 type PreparedLeaseInfo struct {
 	CandidateInfo
 
@@ -19,8 +18,7 @@ type PreparedLeaseInfo struct {
 	PreparationNonce string `json:"preparation_nonce"`
 }
 
-// preparedEgressLease keeps the candidate's original evidence, and with it the monotonic deadline:
-// preparation never makes the evidence younger. The monitor renews only its own health.
+// Preparation never makes the evidence younger. The monitor renews only its own health.
 type preparedEgressLease struct {
 	info     PreparedLeaseInfo
 	evidence verifiedMultiProbeEvidence
@@ -31,8 +29,7 @@ func (p *preparedEgressLease) fresh(now time.Time) bool {
 	return p != nil && p.evidence.fresh(now)
 }
 
-// prepareLeaseIntent rebuilds the only preparation intent a candidate can back; only the authority
-// and reservation IDs come from the controller.
+// Only the authority and reservation IDs come from the controller.
 func prepareLeaseIntent(c CandidateInfo, authorityID, reservationID string) (helperauth.Intent, error) {
 	if !c.valid() {
 		return helperauth.Intent{}, errEvidenceUnavailable
@@ -65,8 +62,7 @@ func (p *PreparedLeaseInfo) valid() bool {
 	return err == nil
 }
 
-// matchesCapability binds the receipt to the request structurally; the helper verified the
-// signature.
+// Structural only: the helper verified the signature.
 func (p *PreparedLeaseInfo) matchesCapability(intent *helperauth.Intent, capability *helperauth.SignedCapability) bool {
 	if !p.valid() || !validPrepareLeaseIntent(intent) || capability == nil {
 		return false
@@ -83,13 +79,10 @@ func (p *PreparedLeaseInfo) matchesCapability(intent *helperauth.Intent, capabil
 		claims.Nonce == p.PreparationNonce
 }
 
-// prepareEgressLease consumes the local candidate, once, under the lifecycle lock, and binds it to
-// one signed durable reservation after a fresh tunnel verification. It opens no traffic. The
-// helper cannot read the controller's journal: the controller must sign a preparation only after
-// its durable uniqueness transaction committed.
-//
+// prepareEgressLease opens no traffic. The helper cannot read the controller's journal: the
+// controller must sign a preparation only after its durable uniqueness transaction committed.
 // Refusals before the capability is accepted leave the candidate untouched; once accepted, it is
-// gone for good, and a verification failure faults the lab and removes the tunnel.
+// gone for good, and a failed verification faults the lab and removes the tunnel.
 func (l *LabLifecycle) prepareEgressLease(
 	ctx context.Context,
 	req Request,
@@ -300,8 +293,6 @@ func validPreparedLeaseResponse(req Request, resp Response, receivedAt time.Time
 		receivedAt.Before(resp.PreparedLease.ExpiresAt)
 }
 
-// PrepareEgressLease submits one signed preparation for the lab and durable reservation it names.
-// It never activates traffic.
 func PrepareEgressLease(
 	ctx context.Context,
 	socketPath, profileID, namespace string,

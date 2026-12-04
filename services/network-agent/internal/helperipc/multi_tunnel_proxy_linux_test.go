@@ -198,9 +198,7 @@ func (p *scalableProxyFixture) requireRefused(t *testing.T, capability helperaut
 }
 
 // One profile takes its share and the whole burst pool, every other profile its reserved share: all
-// 32 streams relay through the IPC server, each to its own profile's echo. A release through the
-// server, with every general connection taken, ends only that profile's streams, and its capacity is
-// reused.
+// 32 streams relay. A release, with every general connection taken, ends only that profile's streams.
 func TestScalableProxyFairnessAndRelease(t *testing.T) {
 	for _, slots := range []int{4, 8} {
 		t.Run(fmt.Sprint(slots), func(t *testing.T) {
@@ -328,8 +326,6 @@ func TestScalableProxyFairnessAndRelease(t *testing.T) {
 	}
 }
 
-// A monitor fault of one profile, its stream relaying, closes that stream and retires that
-// generation only; every other profile's stream keeps relaying.
 func TestScalableProxyMonitorFault(t *testing.T) {
 	for _, slots := range []int{4, 8} {
 		t.Run(fmt.Sprint(slots), func(t *testing.T) {

@@ -33,9 +33,8 @@ func (s *Session) StageInfo(profileID string) (control.LabStageInfo, error) {
 	return s.Provider.Transport().StageInfo(s.Ctx, profileID)
 }
 
-// StageConfig replaces the profile's WireGuard stage in the current runtime's vault with config,
-// only while the profile has no lab there and is bound to no other runtime. The helper checks the
-// config; nothing here reads it. It never retries.
+// StageConfig refuses while the profile has a lab there or is bound to another runtime. The helper
+// checks the config; nothing here reads it. It never retries.
 func (s *Session) StageConfig(profileID string, config []byte) (control.LabStageInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {

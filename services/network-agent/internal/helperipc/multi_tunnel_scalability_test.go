@@ -12,8 +12,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// newScalableAdmittedProfiles admits slots tunnels, each with its own profile, namespace,
-// generation, reservation and egress address (simulated only).
 func newScalableAdmittedProfiles(t *testing.T, slots int) (*tunnelFixture, *multiProfileTestBackend, []isolationLease) {
 	t.Helper()
 
@@ -97,8 +95,6 @@ func TestScalableLifecycleAdmission(t *testing.T) {
 	}
 }
 
-// Every tunnel holds a traffic window at once; one profile's release leaves the others' windows,
-// leases and generations alone.
 func TestScalableConcurrentWindowsAndRelease(t *testing.T) {
 	for _, slots := range []int{4, 8} {
 		t.Run(fmt.Sprint(slots), func(t *testing.T) {
@@ -214,7 +210,6 @@ func TestScalableConcurrentWindowsAndRelease(t *testing.T) {
 	}
 }
 
-// A global block closes every data plane, and proves no retirement without a confirmed cleanup.
 func TestScalableGlobalBlock(t *testing.T) {
 	for _, slots := range []int{4, 8} {
 		t.Run(fmt.Sprint(slots), func(t *testing.T) {

@@ -5,10 +5,8 @@ import (
 	"time"
 )
 
-// Source reads every served listener's counters, and the time it read them.
 type Source func() (time.Time, []Reading)
 
-// Collector samples Source once per interval into its History.
 type Collector struct {
 	source   Source
 	interval time.Duration
@@ -21,9 +19,8 @@ func NewCollector(source Source, interval time.Duration) *Collector {
 
 func (c *Collector) History() *History { return c.history }
 
-// Run samples until ctx ends, an interval after each round ends: a round the source delays (a
-// registry lock held for a deletion) is never followed at once, which would divide a burst by
-// almost no time.
+// Run waits a full interval after each round: a round delayed by the registry lock, then followed at
+// once, would divide a burst by almost no time.
 func (c *Collector) Run(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()

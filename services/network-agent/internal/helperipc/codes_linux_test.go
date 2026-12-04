@@ -9,7 +9,6 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
-// TestRefusalCodes walks the refusals a client can trigger and checks each carries its code.
 func TestRefusalCodes(t *testing.T) {
 	labs, backend, v, mint := newLifecycleFixture(t)
 	socket := serveLifecycleTest(t, v, labs)

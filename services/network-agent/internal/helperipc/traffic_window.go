@@ -28,10 +28,8 @@ type trafficWindowBackend interface {
 	) error
 }
 
-// WithPreparedTrafficWindow opens the kernel-timed data-plane gate for the prepared reservation's
-// exact generation and address, only on fresh monitoring health, and never past the monitor's
-// renewal deadline: windows chain through the check interval, and a due check goes first. It is
-// reserved for the trusted data plane: uid comes from local provisioning, never from an application
+// WithPreparedTrafficWindow opens the kernel-timed gate only on fresh monitoring health, and never
+// past the monitor's renewal deadline. uid comes from local provisioning, never from an application
 // or IPC request. A failed window faults the tunnel; the durable hold stays.
 func (l *LabLifecycle) WithPreparedTrafficWindow(
 	ctx context.Context,
@@ -58,9 +56,8 @@ func (l *LabLifecycle) withProfileTrafficWindow(
 	return l.withPreparedTrafficWindow(ctx, state, plane, plane.reservationID, uid, run)
 }
 
-// resolveTrafficWindowState routes the exported entry point, which names only a reservation, to the
-// attempt of the profile whose prepared record holds it. It authorizes nothing: the window checks the
-// record and the lease again under that profile's guard.
+// resolveTrafficWindowState authorizes nothing: the window checks the record and the lease again
+// under that profile's guard.
 func (l *LabLifecycle) resolveTrafficWindowState(
 	reservationID string,
 ) (*profileTunnelState, *candidateRetirementRecord, error) {

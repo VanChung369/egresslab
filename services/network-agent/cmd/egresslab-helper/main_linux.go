@@ -1,23 +1,11 @@
 //go:build linux
 
-// Command egresslab-helper is the lab bootstrap of the privileged network helper. It listens on
-// /run/egresslab/helper.sock, accepts only the configured agent UID (SO_PEERCRED) and answers
-// read-only operations: Ping, RecoverScan and HelperInfo. With -auth-public-key-file it also
-// answers the AuthorizeCheck dry-run, under a random helper ID (epoch) generated at every start.
-// With -enable-lab-lifecycle as well, it creates (signed), verifies and deletes sealed lab
-// namespaces; -enable-vault adds the managed WireGuard vault (StageInfo and the signed
-// StageWireGuardConfigV1, which stages a config for a profile without a lab), and -enable-tunnel the
-// signed ConnectTunnel and Disconnect of a vault stage in a sealed lab (one tunnel per helper; 2, 4
-// or 8 with -experimental-tunnel-slots, and 2 with the older -experimental-dual-tunnel), and
-// -enable-probe (with -probe-uid and -probe-gid) the signed PermitProbe, one diagnostic egress probe
-// run by an unprivileged worker. -enable-multi-probe (with the same IDs, and instead of
-// -enable-probe) enables the signed, generation-bound PermitMultiProbeV2, MultiProbePolicy and
-// MultiProbeTarget instead, with the ident.me pin read from /etc/egresslab/multi-probe-pin at
-// startup. The offline commands vault-init, vault-stage and vault-revoke administer the vault, and
-// check-multi-probe-pin applies the startup rules to a staged pin file. -enable-proxy (with
-// -proxy-uid and -proxy-gid, on top of -enable-multi-probe) adds the signed proxy streams.
+// Command egresslab-helper is the privileged network helper. It listens on
+// /run/egresslab/helper.sock and accepts only the configured agent UID (SO_PEERCRED). Each group of
+// signed operations has its own flag, nested in the usage text under the flags it requires. The
+// helper ID (epoch) is random at every start.
 //
-// In this step it runs as root under sudo; the production design keeps only CAP_NET_ADMIN.
+// It runs as root under sudo for now; the production design keeps only CAP_NET_ADMIN.
 package main
 
 import (
@@ -113,8 +101,7 @@ func main() {
 	}
 }
 
-// resolveTunnelSlots: -experimental-dual-tunnel is -experimental-tunnel-slots 2, and the two are never
-// given together.
+// -experimental-dual-tunnel is -experimental-tunnel-slots 2, and the two are never given together.
 func resolveTunnelSlots(legacyDual bool, slots int, explicitSlots bool) (int, error) {
 	if legacyDual {
 		if explicitSlots {
@@ -136,9 +123,8 @@ func validID(id int) bool {
 	return id > 0 && uint64(id) < uint64(^uint32(0))
 }
 
-// validateProbeFlags allows one probe mode at most. The probe worker never shares the agent's
-// identity: it needs neither the socket nor the vault. The agent's IDs are bounded first, so a
-// value beyond 32 bits cannot compare unequal here and still name the worker once truncated.
+// The probe worker never shares the agent's identity. The agent's IDs are bounded first, so a value
+// beyond 32 bits cannot compare unequal here and still name the worker once truncated.
 func validateProbeFlags(uid, gid int, enableTunnel, enableProbe, enableMultiProbe bool, probeUID, probeGID int) error {
 	if !validID(uid) || !validID(gid) {
 		return errors.New("agent UID and GID must be non-root 32-bit IDs")
@@ -167,8 +153,8 @@ func validateProbeFlags(uid, gid int, enableTunnel, enableProbe, enableMultiProb
 	return nil
 }
 
-// validateExperimentalTunnelSlots: more than one tunnel only on the full generation-bound setup with
-// proxy streams, which is where the multi-tunnel admission and monitor were built and tested.
+// More than one tunnel only on the full generation-bound setup with proxy streams, where the
+// multi-tunnel admission and monitor were built and tested.
 func validateExperimentalTunnelSlots(slots int, publicKeyFile string, lifecycle, vault, tunnel, singleProbe,
 	multiProbe, proxy bool) error {
 	if !helperipc.ValidConfiguredTunnelSlots(slots) {
@@ -193,8 +179,6 @@ type proxyFlags struct {
 	trace    bool
 }
 
-// validateProxyFlags: the proxy user is neither root, the agent nor the probe worker, and exists only
-// on top of the generation-bound multi-source verification.
 func validateProxyFlags(p proxyFlags, uid, gid int, enableMultiProbe bool, probeUID, probeGID int) error {
 	if !p.enable {
 		if p.uid != -1 || p.gid != -1 {
@@ -488,8 +472,6 @@ func run(
 	return err
 }
 
-// prepareSocket creates the helper socket.
-//
 // The directory is root-owned, group-traversable and not writable by the agent. The socket is
 // root-owned with group read/write; SO_PEERCRED still checks the caller's UID.
 func prepareSocket(gid int) (*net.UnixListener, func(), error) {
@@ -543,8 +525,6 @@ func prepareSocket(gid int) (*net.UnixListener, func(), error) {
 	return listener, cleanup, nil
 }
 
-// checkSocketPath creates the socket directory if needed and refuses an unsafe directory or an
-// existing socket path.
 func checkSocketPath() error {
 	dir := filepath.Dir(helperipc.SocketPath)
 
@@ -576,8 +556,7 @@ func checkSocketPath() error {
 	return nil
 }
 
-// scanRecovery reuses the read-only LabRecovery.Scan. Clean/delete and shell commands are not
-// reachable from here.
+// Read-only: clean/delete and shell commands are not reachable from here.
 func scanRecovery(ctx context.Context) ([]helperipc.RecoveryItem, error) {
 	items, err := scanLabResources(ctx)
 	if err != nil {

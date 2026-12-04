@@ -30,8 +30,7 @@ var ErrProxyDialFailed = errors.New("managed proxy dial failed")
 // The socket keeps the namespace's routes and firewall, and the proxy user's UID; no process stays.
 type ProxyDialer func(ctx context.Context, namespace string, destination netip.AddrPort) (*net.TCPConn, error)
 
-// NewProxyDialer verifies the worker binary and the identities once; each dial checks the binary
-// again. There is no fallback to a dial by the helper itself.
+// Each dial checks the binary again; there is no fallback to a dial by the helper itself.
 func NewProxyDialer(uid, gid uint32) (ProxyDialer, error) {
 	if uid == 0 || gid == 0 || uid == ^uint32(0) || gid == ^uint32(0) {
 		return nil, errors.New("invalid proxy identity")
@@ -74,7 +73,7 @@ func validProxyDestination(destination netip.AddrPort) bool {
 	return helperauth.ValidPublicProbeIPv4(destination.Addr()) && port != 0 && port != 53 && port != 853
 }
 
-// proxyDialFailureReason maps the worker's fixed error lines to codes; its raw stderr is never logged.
+// The worker's raw stderr is never logged.
 func proxyDialFailureReason(stderr string) string {
 	switch strings.TrimSpace(stderr) {
 	case "destination refused":
@@ -95,8 +94,7 @@ func proxyDialFailureReason(stderr string) string {
 	}
 }
 
-// dialInNamespace runs the worker in namespace through setpriv and receives exactly one TCP socket,
-// connected to destination, once the worker exited successfully.
+// dialInNamespace returns the socket only once the worker exited successfully.
 func dialInNamespace(
 	ctx context.Context,
 	ipPath, setprivPath, binary, namespace string,
@@ -202,8 +200,7 @@ func dialInNamespace(
 	return nil, fmt.Errorf("%w: WORKER_HANDOFF_FAILED: %w", ErrProxyDialFailed, receiveErr)
 }
 
-// proxyDialCommand is the worker's command line and environment; traced adds only
-// dialtrace.WorkerEnv.
+// traced adds only dialtrace.WorkerEnv.
 func proxyDialCommand(
 	ctx context.Context,
 	ipPath, setprivPath, binary, namespace string,

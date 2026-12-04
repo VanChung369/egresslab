@@ -200,8 +200,6 @@ func TestPreparedTrafficWindowFaults(t *testing.T) {
 	}
 }
 
-// Windows chain through the routine check interval; only a due check or the renewal deadline stops
-// them.
 func TestPreparedTrafficWindowChainsPastInterval(t *testing.T) {
 	f, windows, _, result := newTrafficWindowFixture(t)
 	p := f.labs.tunnelStates.current().preparedLease

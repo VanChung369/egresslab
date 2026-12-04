@@ -457,7 +457,8 @@ export const en = {
   'operations.step.publish_routes': 'Serve the new route',
   'nav.resources': 'Resources',
   'nav.observe': 'Observe',
-  'observe.routesStaleBody': 'Last read {time}. Route health is not shown until the routes are read again.',
+  'observe.routesStaleBody':
+    'Last read {time}. Route health is not shown until the routes are read again.',
   'observe.health.ok': 'Healthy',
   'observe.health.warn': 'Degraded',
   'observe.health.crit': 'Blocked',
@@ -495,7 +496,8 @@ export const en = {
   'activity.event.recovery.stopped': 'Recovery stopped: endpoints stopped',
   'activity.event.recovery.exhausted': 'Recovery out of attempts: endpoints stopped',
   'activity.title': 'Activity & logs',
-  'activity.description': 'What the controller saw or did since it started: operations, runtimes, routes, holds, endpoints and recoveries. Events name resources by ID only.',
+  'activity.description':
+    'What the controller saw or did since it started: operations, runtimes, routes, holds, endpoints and recoveries. Events name resources by ID only.',
   'activity.tabs': 'Activity views',
   'activity.tab.events': 'Events',
   'activity.tab.diagnostics': 'Diagnostics',
@@ -546,10 +548,13 @@ export const en = {
   'activity.noEvents': 'No event yet.',
   'activity.loadFailed': 'Could not read the events',
   'activity.loading': 'Reading the events…',
-  'activity.truncated': 'Some events were dropped from the controller\'s memory before this app read them.',
-  'activity.footnote': 'The controller keeps its latest 1000 events in memory, and this app at most 2000 since it opened. A restarted controller starts a new log; what this app kept from the previous one is dropped.',
+  'activity.truncated':
+    "Some events were dropped from the controller's memory before this app read them.",
+  'activity.footnote':
+    'The controller keeps its latest 1000 events in memory, and this app at most 2000 since it opened. A restarted controller starts a new log; what this app kept from the previous one is dropped.',
   'diagnostics.title': 'Diagnostics',
-  'diagnostics.note': 'Read from the controller\'s memory: no helper call, and never a key, password, config, capability or path.',
+  'diagnostics.note':
+    "Read from the controller's memory: no helper call, and never a key, password, config, capability or path.",
   'diagnostics.copy': 'Copy as JSON',
   'diagnostics.copied': 'Copied',
   'diagnostics.loadFailed': 'Could not read the diagnostics',
@@ -597,7 +602,8 @@ export const en = {
   'diagnostics.lastId': 'Last sequence',
   'diagnostics.ipHistory': 'Exit IP history entries',
   'overview.title': 'Overview',
-  'overview.description': 'What this controller serves now: proxy endpoints, tunnels, exit IPs, traffic, and what needs attention.',
+  'overview.description':
+    'What this controller serves now: proxy endpoints, tunnels, exit IPs, traffic, and what needs attention.',
   'overview.loadFailed': 'Could not read the overview',
   'overview.loading': 'Reading the overview…',
   'overview.tile.endpoints': 'Active proxy endpoints',
@@ -641,7 +647,8 @@ export const en = {
   'overview.recent.open': 'Open logs',
   'overview.recent.empty': 'No event yet.',
   'topology.title': 'Network topology',
-  'topology.description': 'Every path from a proxy endpoint to its exit IP, as the bindings, the routes and the endpoint registry report it. Nothing stands for an application: nothing says which one uses an endpoint.',
+  'topology.description':
+    'Every path from a proxy endpoint to its exit IP, as the bindings, the routes and the endpoint registry report it. Nothing stands for an application: nothing says which one uses an endpoint.',
   'topology.loadFailed': 'Could not read the topology',
   'topology.loading': 'Reading the topology…',
   'topology.empty': 'Nothing to draw yet',
@@ -660,7 +667,8 @@ export const en = {
   'topology.filter.label': 'Paths shown',
   'topology.filter.all': 'All paths',
   'topology.filter.issues': 'Issues only',
-  'topology.summary': '{total} paths · {ok} healthy · {warn} degraded · {crit} blocked · {idle} idle',
+  'topology.summary':
+    '{total} paths · {ok} healthy · {warn} degraded · {crit} blocked · {idle} idle',
   'topology.legend': 'Legend',
   'topology.noIssues': 'No path has an issue.',
   'topology.details': 'Details',
@@ -682,8 +690,10 @@ export const en = {
   'topology.labState.faulted': 'Lab faulted',
   'topology.labState.deleted': 'Lab deleted',
   'traffic.title': 'Traffic monitor',
-  'traffic.description': 'What the proxy endpoints moved through their tunnels, sampled every second by this controller.',
-  'traffic.caveat': 'Counted on the tunnel side for every stream the listeners opened, DNS streams included, without WireGuard overhead: this is not the network card\'s or the VPN\'s total traffic.',
+  'traffic.description':
+    'What the proxy endpoints moved through their tunnels, sampled every second by this controller.',
+  'traffic.caveat':
+    "Counted on the tunnel side for every stream the listeners opened, DNS streams included, without WireGuard overhead: this is not the network card's or the VPN's total traffic.",
   'traffic.loadFailed': 'Could not read the traffic counters',
   'traffic.historyFailed': 'Could not read the traffic history',
   'traffic.range': 'Range',
@@ -713,7 +723,8 @@ export const en = {
   'traffic.chart.live': 'Last 3 minutes, every 2 seconds',
   'traffic.chart.hour': 'Last hour, every minute',
   'traffic.chart.day': 'Last 24 hours, every 15 minutes',
-  'traffic.omitted': 'Listener series not shown: {count}. A reply holds at most 32, the served listeners first, then the most recently ended.',
+  'traffic.omitted':
+    'Listener series not shown: {count}. A reply holds at most 32, the served listeners first, then the most recently ended.',
   'traffic.breakdown.title': 'By endpoint',
   'traffic.breakdown.caption': 'Bytes moved in the range; connections open now.',
   'traffic.breakdown.endpoint': 'Endpoint',
@@ -728,7 +739,8 @@ export const en = {
   'ip.title': 'IP intelligence',
   'ip.description': 'Each exit IP the reservation journal holds, and what verifies it.',
   'ip.noLookup.title': 'No third-party lookup',
-  'ip.noLookup.body': 'No ASN, geolocation or reputation is shown: looking them up would send the exit address to third parties. Only what EgressLab itself recorded is shown.',
+  'ip.noLookup.body':
+    'No ASN, geolocation or reputation is shown: looking them up would send the exit address to third parties. Only what EgressLab itself recorded is shown.',
   'ip.loadFailed': 'Could not read the exit IPs',
   'ip.loading': 'Reading the exit IPs…',
   'ip.empty': 'No exit IPs yet',
@@ -736,17 +748,20 @@ export const en = {
   'ip.list': 'Exit IPs',
   'ip.verification.title': 'Verification',
   'ip.verification.probe': 'Multi-source probe before the reserve',
-  'ip.verification.probeBody': 'The helper saw this address from several sources at {time}, before it was reserved.',
+  'ip.verification.probeBody':
+    'The helper saw this address from several sources at {time}, before it was reserved.',
   'ip.verification.passed': 'Passed',
   'ip.verification.monitor': 'Lease monitor now',
   'ip.verification.monitorBody': 'As the routes read it at {time}.',
-  'ip.verification.monitorStale': 'The routes are out of date or unread: the monitor is not judged.',
+  'ip.verification.monitorStale':
+    'The routes are out of date or unread: the monitor is not judged.',
   'ip.verification.notPrepared': 'Lease not prepared',
   'ip.verification.unknown': 'Unknown',
   'ip.verification.check': 'Last connection check',
   'ip.verification.checkNone': 'None since the controller started.',
   'ip.verification.checkBody': 'Through {endpoint} at {time}.',
-  'ip.verification.mismatchBody': 'The check answered another address than this one; the address it answered is not kept.',
+  'ip.verification.mismatchBody':
+    'The check answered another address than this one; the address it answered is not kept.',
   'ip.check.check_matched': 'Matched',
   'ip.check.check_mismatch': 'Mismatch',
   'ip.check.check_failed': 'Failed',

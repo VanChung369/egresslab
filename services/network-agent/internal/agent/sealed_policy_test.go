@@ -143,9 +143,8 @@ func TestDormantTablesRejected(t *testing.T) {
 	}
 }
 
-// The ip-link-managed-*.json files are REAL captures (iproute2 5.15, kernel 6.6 on WSL2) of a
-// wireguard link with a managed alias: in the root namespace, moved into an anonymous namespace,
-// then renamed to wg0. They pin the JSON keys the inventory relies on.
+// The ip-link-managed-*.json files are REAL captures (iproute2 5.15, kernel 6.6) of a managed link in
+// the root namespace, moved, then renamed to wg0. They pin the JSON keys the inventory relies on.
 func TestLocateManagedTunnelRealCaptures(t *testing.T) {
 	load := func(name string) []managedLink {
 		data, err := os.ReadFile("testdata/" + name)

@@ -72,8 +72,7 @@ func (t *commandTransport) StageConfig(
 	return *resp.Stage, nil
 }
 
-// LeaseInfo reads whether the lab's tunnel holds a prepared lease, and for which reservation. It
-// sends no capability.
+// LeaseInfo sends no capability.
 func (t *commandTransport) LeaseInfo(ctx context.Context, profileID, namespace string) (control.LabLeaseInfo, error) {
 	if !control.ValidProfileID(profileID) || !control.ValidLabNamespace(namespace) {
 		return control.LabLeaseInfo{}, Errorf(CodeInvalidRequest, "invalid lease request")
@@ -91,8 +90,7 @@ func (t *commandTransport) LeaseInfo(ctx context.Context, profileID, namespace s
 	return *resp.Lease, nil
 }
 
-// ConnectTunnel sends the capability on stdin only, and only for the exact intent it signs. It
-// never retries.
+// ConnectTunnel sends the capability on stdin only, for the exact intent it signs, and never retries.
 func (t *commandTransport) ConnectTunnel(
 	ctx context.Context,
 	profileID, namespace, stageID string,

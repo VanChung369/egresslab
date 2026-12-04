@@ -38,9 +38,8 @@ func validPrepareLeaseFields(in Intent) bool {
 		ip.String() == in.EgressIPv4
 }
 
-// NewPrepareEgressLeaseIntent binds one local candidate to the controller's durable reservation.
-// ProbeIPv4 is the ident.me pin of the source policy; EgressIPv4 the reserved address, which the
-// helper checks against its own candidate. It authorizes no application traffic.
+// identPin is the ident.me pin of the source policy; egressIPv4 the reserved address, which the
+// helper checks against its own candidate.
 func NewPrepareEgressLeaseIntent(
 	profileID, namespace, identPin, generation, evidenceNonce, reservationNonce,
 	runtimeID, authorityID, reservationID, egressIPv4 string,

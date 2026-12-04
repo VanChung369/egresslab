@@ -149,7 +149,6 @@ func TestPendingAdmissionProtectsRequests(t *testing.T) {
 	}
 }
 
-// Closing a socket does not give its slot back: only the handler does.
 func TestPendingReclaimWaitsForHandlerRelease(t *testing.T) {
 	ctx := context.Background()
 
@@ -232,7 +231,6 @@ func TestPendingReclaimNeverDispatchesEvicted(t *testing.T) {
 	requirePoolEmpty(t, pool)
 }
 
-// A peer of another UID takes no slot and reclaims none.
 func TestPendingAdmissionChecksPeerFirst(t *testing.T) {
 	ctx := context.Background()
 	allowed := uint32(os.Getuid())
@@ -345,8 +343,6 @@ func TestPendingAdmissionAfterShutdown(t *testing.T) {
 	requirePoolEmpty(t, pool)
 }
 
-// Every pending slot held by a silent connection: a request still gets an answer, by reclaiming the
-// oldest stalled one, and only that one is closed.
 func TestServeReclaimsStalledHandshake(t *testing.T) {
 	requireUnprivileged(t)
 

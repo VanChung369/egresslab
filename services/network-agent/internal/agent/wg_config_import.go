@@ -25,7 +25,7 @@ const (
 
 // ImportedWireGuardConfig holds secrets in memory; never log or serialize it. The only way to
 // persist it is SealedWireGuardStore, which encrypts it. Key material is kept in byte slices so
-// releaseWireGuardConfig can overwrite it; see that function for the limits of this.
+// releaseWireGuardConfig can overwrite it.
 type ImportedWireGuardConfig struct {
 	privateKey       []byte
 	addresses        []netip.Prefix
@@ -112,8 +112,7 @@ func (c *ImportedWireGuardConfig) Summary() WireGuardImportSummary {
 	return summary
 }
 
-// CheckVPNLabCompatibility reports, at import time, whether the VPN egress lab can use cfg. The
-// importer accepts a wider set (for example hostname endpoints) than the lab can connect.
+// The importer accepts a wider set (for example hostname endpoints) than the VPN egress lab can connect.
 func CheckVPNLabCompatibility(cfg *ImportedWireGuardConfig) error {
 	plan, err := planVPNTunnel(cfg)
 	if err != nil {

@@ -5,17 +5,15 @@ import (
 	"sync"
 )
 
-// egressMonitorScheduler runs at most one check per profile and at most slotLimit checks at once,
-// each on its own goroutine, so a slow probe never delays another profile's check. mu is a leaf: it
-// is never held across a probe or together with l.mu.
+// Each check runs on its own goroutine, so a slow probe never delays another profile's check. mu is
+// a leaf: never held across a probe or together with l.mu.
 type egressMonitorScheduler struct {
 	mu     sync.Mutex
 	active map[string]struct{}
 	wg     sync.WaitGroup
 }
 
-// dispatch starts the checks of every registered attempt not already being checked. It never waits
-// for a running check; a busy profile is skipped until a later dispatch.
+// dispatch never waits for a running check; a busy profile is skipped until a later dispatch.
 func (s *egressMonitorScheduler) dispatch(ctx context.Context, l *LabLifecycle, report func(string, error)) error {
 	if l == nil || ctx.Err() != nil || l.safety.isClosed() {
 		return nil
@@ -78,7 +76,7 @@ func (s *egressMonitorScheduler) start(ctx context.Context, l *LabLifecycle, sta
 	}()
 }
 
-// wait returns once every started check ended. Call it only after the last dispatch.
+// Call wait only after the last dispatch.
 func (s *egressMonitorScheduler) wait() {
 	s.wg.Wait()
 }

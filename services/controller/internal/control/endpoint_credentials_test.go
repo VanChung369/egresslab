@@ -16,7 +16,6 @@ import (
 
 var credentialHex = regexp.MustCompile(`^[0-9a-f]+$`)
 
-// credentialFixture stores two endpoints in a new data folder.
 func credentialFixture(t *testing.T) (dir string, store *Store, a, b string) {
 	t.Helper()
 
@@ -56,8 +55,6 @@ func readNonce(t *testing.T, dir, endpointID string) string {
 	return string(data)
 }
 
-// Stable across loads, distinct per endpoint and per key, replaced by a rotation of that endpoint
-// only, and never written to disk.
 func TestEndpointCredentialsStableAndRotatable(t *testing.T) {
 	dir, _, a, b := credentialFixture(t)
 	signer := newSeedSigner()
@@ -227,7 +224,6 @@ func (s *lockedSigner) Sign(message []byte) ([]byte, error) {
 	return s.seedSigner.Sign(message)
 }
 
-// Concurrent first loads choose one nonce between them.
 func TestEndpointCredentialsConcurrentFirstLoads(t *testing.T) {
 	dir, _, a, _ := credentialFixture(t)
 	signer := &lockedSigner{seedSigner: *newSeedSigner()}
@@ -257,7 +253,6 @@ func TestEndpointCredentialsConcurrentFirstLoads(t *testing.T) {
 	}
 }
 
-// A deletion removes the nonce, and a deleted endpoint gets no new one.
 func TestDeleteEndpointForgetsItsCredentials(t *testing.T) {
 	dir, store, a, b := credentialFixture(t)
 	signer := newSeedSigner()
@@ -310,8 +305,6 @@ func TestDeleteEndpointForgetsItsCredentials(t *testing.T) {
 	}
 }
 
-// A listener's credentials stay the stored ones: no process rotates them, or serves the endpoint
-// again, until it closes its serving lock.
 func TestServedEndpointCredentialsHoldTheRotation(t *testing.T) {
 	saved := profileLockWait
 	profileLockWait = 50 * time.Millisecond
@@ -361,7 +354,6 @@ func TestServedEndpointCredentialsHoldTheRotation(t *testing.T) {
 	}
 }
 
-// No process deletes an endpoint another one serves: its port and credentials stay as served.
 func TestServedEndpointIsNotDeleted(t *testing.T) {
 	saved := profileLockWait
 	profileLockWait = 50 * time.Millisecond
@@ -400,8 +392,6 @@ func TestServedEndpointIsNotDeleted(t *testing.T) {
 	}
 }
 
-// A listener that waited for the serving lock a deletion held finds the endpoint gone, and gives it
-// no nonce.
 func TestServingAfterADeletionFindsItGone(t *testing.T) {
 	saved := profileLockWait
 	profileLockWait = 2 * time.Second

@@ -1,11 +1,9 @@
 //go:build linux
 
-// Command egresslab-probe makes one HTTPS request and prints the body. With no arguments it is the
-// legacy Cloudflare trace probe; with "--source SOURCE_ID IPV4" it makes one request to a built-in
-// source, pinned to the numeric address its parent chose. The helper runs it inside a lab namespace
-// through setpriv, as a dedicated user with no groups, no capabilities and no_new_privs; it checks
-// that itself before any request. It takes no URL, host, port, proxy or TLS setting, and touches
-// neither the vault, WireGuard nor the firewall.
+// Command egresslab-probe makes one HTTPS request and prints the body: the legacy Cloudflare trace
+// with no arguments, or with "--source SOURCE_ID IPV4" one built-in source pinned to the address its
+// parent chose. The helper runs it in a lab namespace through setpriv with no groups, no capabilities
+// and no_new_privs, which it checks itself first. It takes no URL, host, port, proxy or TLS setting.
 package main
 
 import (
@@ -33,7 +31,6 @@ func requireProbePrivileges(status string) error {
 	return checkProbeStatus(status)
 }
 
-// checkProbeStatus requires every capability set empty and no_new_privs in /proc/self/status.
 func checkProbeStatus(status string) error {
 	required := map[string]string{
 		"CapInh":     "0000000000000000",

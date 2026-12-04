@@ -11,9 +11,8 @@ var ErrProbeDestination = errors.New("probe destination is not authorized")
 
 type probeDialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-// pinnedProbeDial permits only the exact numeric IPv4 address on TCP port 443, whatever the HTTP
-// client above it asks for. It never passes a hostname to the underlying dialer, so no resolver
-// is ever consulted.
+// pinnedProbeDial permits only target on TCP port 443 and never passes a hostname to dial, so no
+// resolver is ever consulted.
 func pinnedProbeDial(target netip.Addr, dial probeDialFunc) probeDialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if !target.Is4() || dial == nil {
@@ -33,9 +32,7 @@ func pinnedProbeDial(target netip.Addr, dial probeDialFunc) probeDialFunc {
 	}
 }
 
-// pinnedProbeHostDial accepts exactly the expected HTTPS authority (host:443), then connects to its
-// numeric pin through pinnedProbeDial. The underlying dialer never receives a hostname, so no
-// resolver is consulted; TLS still verifies the certificate for host.
+// pinnedProbeHostDial accepts only host:443; TLS still verifies the certificate for host.
 func pinnedProbeHostDial(host string, target netip.Addr, dial probeDialFunc) probeDialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if host == "" || !target.Is4() || dial == nil {

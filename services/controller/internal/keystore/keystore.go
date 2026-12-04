@@ -27,7 +27,6 @@ type seedStore interface {
 	load() ([]byte, error)
 }
 
-// Open returns the platform key store for the controller data directory.
 func Open(dataDir string) (KeyStore, error) {
 	store, err := platformStore(dataDir)
 	if err != nil {
@@ -37,7 +36,6 @@ func Open(dataDir string) (KeyStore, error) {
 	return seedKeyStore{store}, nil
 }
 
-// Backend names the platform storage, for messages.
 func Backend() string { return backendName }
 
 type seedKeyStore struct{ store seedStore }

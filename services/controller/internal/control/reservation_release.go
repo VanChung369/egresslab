@@ -12,9 +12,8 @@ import (
 
 const reservationReleaseType = "release"
 
-// releaseAdmission is assembled only by the trusted controller revocation workflow, from the
-// trusted runtime's transport. It is never decoded from external JSON: the controller's signature
-// authorizes the request, it does not authenticate the helper's receipt.
+// releaseAdmission is never decoded from external JSON: the controller's signature authorizes the
+// request, it does not authenticate the helper's receipt.
 type releaseAdmission struct {
 	hold EgressReservation
 
@@ -31,11 +30,8 @@ type releaseAdmission struct {
 	receivedAt time.Time
 }
 
-// validateReleaseAdmission requires the receipt for exactly this hold, from the helper epoch that
-// held it (or, for a reboot-bound recovery, a later one), the runtime and key that held it,
-// answering a capability this controller signed and submitted while it was valid. The cleanup may
-// outlast the capability: its lifetime is checked at submission. Fresh probe evidence is not
-// required.
+// validateReleaseAdmission: the cleanup may outlast the capability, whose lifetime is checked at
+// submission. Fresh probe evidence is not required.
 func validateReleaseAdmission(authority ReservationAuthorityInfo, a releaseAdmission, now time.Time) error {
 	hold := a.hold
 
@@ -100,8 +96,7 @@ func validateReleaseAdmission(authority ReservationAuthorityInfo, a releaseAdmis
 	return nil
 }
 
-// reservationReleaseRecord is the durable release: the retirement receipt and when it was
-// committed. It holds no key and no reusable authorization.
+// reservationReleaseRecord holds no key and no reusable authorization.
 type reservationReleaseRecord struct {
 	Type       string              `json:"type"`
 	Receipt    LabRevokedLeaseInfo `json:"receipt"`
@@ -149,11 +144,9 @@ func decodeReleasePayload(payload []byte) (reservationReleaseRecord, error) {
 	return record, nil
 }
 
-// releaseDurableEgressJournal commits one release of an exact current hold, under the journal's
-// OS lock: reload and validate the journal, compare the hold, validate the retirement, apply the
-// release to the private replayed state, append and flush. It never takes receipt JSON from
-// outside, and holds no lock while the helper cleans up. After the write began, a failure is
-// uncertain: the journal must be inspected, nothing is retried or rolled back.
+// releaseDurableEgressJournal never takes receipt JSON from outside, and holds no lock while the
+// helper cleans up. After the write began, a failure is uncertain: the journal must be inspected,
+// nothing is retried or rolled back.
 func releaseDurableEgressJournal(ctx context.Context, journal reservationJournalSpec, admission releaseAdmission,
 	now func() time.Time) (result reservationReleaseRecord, resultErr error) {
 	if ctx == nil || now == nil || journal.authority == nil {

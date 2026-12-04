@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// serveTest runs Serve for allowedUID; see serveWith.
 func serveTest(t *testing.T, allowedUID uint32, scan RecoveryScanner) string {
 	t.Helper()
 
