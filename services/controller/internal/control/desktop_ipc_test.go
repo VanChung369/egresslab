@@ -201,10 +201,14 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"PUT", "/operations"},
 		{"GET", "/snapshot"},
 		{"POST", "/runtime-status"},
-		{"POST", "/managed-tunnels"},
+		{"POST", "/routes"},
+		{"GET", "/routes?profile_id=x"},
+		{"GET", "/routes/x"},
+		{"GET", "/managed-tunnels"},
+		{"GET", "/reservations"},
+		{"GET", "/lease-status"},
 		{"DELETE", "/reservations"},
 		{"GET", "/reservations/reservation_00000000000000000000000000000001"},
-		{"GET", "/lease-status?profile_id=x"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
@@ -401,7 +405,7 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 
 	for _, route := range [][2]string{
 		{"GET", "/operations"}, {"POST", "/operations"}, {"GET", "/operations/op_00000000000000000000000000000000"},
-		{"GET", "/runtime-status"}, {"GET", "/managed-tunnels"}, {"GET", "/reservations"}, {"GET", "/lease-status"},
+		{"GET", "/runtime-status"}, {"GET", "/routes"},
 		{"PATCH", "/profiles/" + profile.ID},
 	} {
 		req := httptest.NewRequest(route[0], "http://127.0.0.1/api/v1"+route[1], strings.NewReader("{}"))

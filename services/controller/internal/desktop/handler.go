@@ -45,16 +45,8 @@ func newHandler(manager *Manager, observer *runtimeObserver, base http.Handler) 
 		respond(w, http.StatusOK, observer.Snapshot())
 	})
 
-	mux.HandleFunc("GET /api/v1/managed-tunnels", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, manager.Snapshot().Tunnels())
-	})
-
-	mux.HandleFunc("GET /api/v1/reservations", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, manager.Snapshot().ReservedIPs())
-	})
-
-	mux.HandleFunc("GET /api/v1/lease-status", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, manager.Snapshot().Leases())
+	mux.HandleFunc("GET /api/v1/routes", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, manager.Snapshot().View())
 	})
 
 	mux.HandleFunc("GET /api/v1/operations", func(w http.ResponseWriter, r *http.Request) {

@@ -2226,6 +2226,28 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review of `ab5f0cb`: one route read, one owner, unbind (2026-12-04)
+
+On `ab5f0cb`, with the fixes uncommitted. macOS only; no runtime, VM, hold or authority was touched, and the app the user had open was left running.
+
+- **Request.** A review pasted by the user: two P1 findings (the observer kept the holds of the last reconcile; Ready did not check one owner), two P2 findings (three separate reads that kept stale data; no way to clear a stale binding from the app), and a "not now" list, logged in `docs/NEXT_MILESTONES.md`.
+- **Controller:**
+  - `Refresh` reconciles in full: journal, runtime state, labs and leases. `TestRefreshReadsTheJournalAgain` adds a hold and then removes it between two rounds.
+  - Ready needs the trusted helper (`RequireSigningRuntime`), the same helper epoch in the binding, the hold and the helper that answered, the same namespace in all three, the hold's key equal to the runtime's pinned key, and a lease for the journal's authority ID. `TestReadyNeedsOneOwner` has 14 cases, each reading `attention` with one part changed.
+  - `GET /routes` replaced `/managed-tunnels`, `/reservations` and `/lease-status`; the IPC allowlist changed with it, and the three old paths are denied.
+  - `unbind_profile`: the recovery lock and listener checks, the trusted helper, no hold for the profile, then `labops.UnbindProfile`. Tests: `TestUnbindOnlyWhatHoldsNothing`, `TestUnbindRefusals`, `TestUnbindRunsTheEngine` and the admission cases.
+- **Mutations:** 15 against the new checks. 13 failed a test at once. "Hold namespace" survived and got a case of its own. "Reached runtime" survived because `RequireSigningRuntime` already compares the runtime ID, so that check was removed. "Unbind signing" had died only from an unused variable and was run again so that it compiled; a test then caught it.
+- **Frontend:** one `getRoutes()` read; the view is cleared after a failed read; the routes count as read only while the view has an `observed_at`, no error code and is at most 90 s old, with a 5 s clock. The Unbind button and its confirm dialog appear on a bound profile that reads `disconnected`. A bound profile connects only through its binding's runtime.
+- **Checks:** `go vet` (macOS, Linux, Windows), `gofmt`, `go test ./...` for the controller, Prettier, `yarn run check` (0 errors, 236 keys), `yarn build` and `git diff --check` passed.
+- **In the browser** (Vite on 5199, the IPC stub serving `/routes`, three profiles: one ready, one bound and disconnected, one unbound):
+  - Read: Ready with the reserved address, lease and monitor; Connect and Unbind on the bound one, with no runtime choice; Connect and a runtime choice on the unbound one.
+  - With `observed_at` 85 s old the card still read Ready; 11 s of clock ticks later, with no new request, every card read Unknown with neutral guarantees and the out-of-date banner.
+  - A 503 read: every card Unknown and the error banner. `RESERVATION_BUSY` in the view: every card Unknown and the busy banner. VPN tunnels showed no route and no hold in all three cases, and the full view again once read.
+  - Unbind asked first, then sent `{"kind": "unbind_profile", "profile_id": …}` and nothing else.
+  - The console had no errors.
+- **`yarn build` replaced the frontend build** that `yarn tauri:dev` embeds, and the app's sidecar (09:14) still serves the old reads. The app has to be started again.
+- **Not run:** a real runtime, an unbind of a real profile (it changes `runtimes.json`, so it needs the user's go-ahead), and the Tauri window.
+
 ### Review of `6283cdc`: helper interface, route refresh and operation follow-up (2026-12-04)
 
 On `6283cdc`, with the fixes uncommitted. macOS only; no runtime, VM, hold or authority was touched.

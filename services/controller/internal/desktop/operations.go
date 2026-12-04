@@ -22,6 +22,7 @@ const (
 	OpTrustRuntime OperationKind = "trust_runtime"
 	OpConnect      OperationKind = "connect_profile"
 	OpDisconnect   OperationKind = "disconnect_profile"
+	OpUnbind       OperationKind = "unbind_profile"
 )
 
 type OperationStatus string
@@ -76,7 +77,7 @@ func (r OperationRequest) validate() error {
 			return errInvalidRequest
 		}
 
-	case OpDisconnect:
+	case OpDisconnect, OpUnbind:
 		if !control.ValidProfileID(r.ProfileID) || r.RuntimeID != "" || r.StageID != "" || r.Provider != "" || r.Target != "" {
 			return errInvalidRequest
 		}
@@ -98,6 +99,7 @@ type Engine interface {
 	TrustRuntime(ctx context.Context, provider, target string, step Step) (runtimeID string, err error)
 	Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (usedStageID string, err error)
 	Disconnect(ctx context.Context, profileID string, step Step) error
+	Unbind(ctx context.Context, profileID string, step Step) error
 	Reconcile(ctx context.Context) Snapshot
 	Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot
 }
@@ -353,6 +355,9 @@ func (m *Manager) run(op storedOperation) {
 
 		case OpDisconnect:
 			err = m.engine.Disconnect(ctx, op.ProfileID, step)
+
+		case OpUnbind:
+			err = m.engine.Unbind(ctx, op.ProfileID, step)
 
 		default:
 			err = errInvalidRequest

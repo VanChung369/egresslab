@@ -83,6 +83,7 @@ type labOps interface {
 	LeaseInfo(profileID, namespace string) (control.LabLeaseInfo, error)
 	ReleaseEgress(reservationID string) (labops.ReleaseResult, error)
 	DeleteLab(profileID, namespace string) (control.LabInfo, error)
+	UnbindProfile(profileID string) (*control.RuntimeState, error)
 }
 
 type sessionOps struct{ *labops.Session }
@@ -158,7 +159,7 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 
 		return r.RuntimeID, nil
 
-	case OpDisconnect:
+	case OpDisconnect, OpUnbind:
 		state, err := control.LoadRuntimeState(e.dataDir)
 		if err != nil {
 			return "", err
@@ -439,52 +440,16 @@ func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step)
 		return err
 	}
 
-	state, err := control.LoadRuntimeState(e.dataDir)
+	state, binding, rt, err := e.boundRuntime(profileID)
 	if err != nil {
 		return err
 	}
 
-	binding, ok := state.Binding(profileID)
-	if !ok {
-		return labruntime.Errorf(CodeProfileNotBound, "profile has no runtime binding")
-	}
-
-	rt, ok := trustedRuntime(state, binding.RuntimeID)
-	if !ok {
-		return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "the profile's runtime is not trusted")
-	}
-
-	if e.deps.ReservationRoot == nil {
-		return labops.ReservationError(control.ErrReservationUnavailable)
-	}
-
-	root, err := e.deps.ReservationRoot()
-	if err != nil {
-		return labops.ReservationError(errors.Join(control.ErrReservationUnavailable, err))
-	}
-
-	// Held to the end, so that no serve-endpoint -recover rebuilds the route meanwhile.
-	supervisor, err := control.LockProfileRecovery(root, profileID)
-	if errors.Is(err, control.ErrProfileSupervised) {
-		return labruntime.Errorf(CodeEndpointActive, "a serve-endpoint -recover process supervises this profile; stop it first")
-	}
-
+	release, err := e.holdRecovery(profileID)
 	if err != nil {
 		return err
 	}
-	defer supervisor.Close()
-
-	// The app manages no listener yet: one it can see is left running, and refuses the disconnect.
-	store, err := control.NewStore(filepath.Join(e.dataDir, "state.json"))
-	if err != nil {
-		return err
-	}
-
-	for _, endpoint := range store.Endpoints() {
-		if endpoint.ProfileID == profileID && e.listening(endpoint.Port) {
-			return labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is listening; stop it first", endpoint.ID))
-		}
-	}
+	defer release()
 
 	provider, err := e.runtimeFor(rt)
 	if err != nil {
@@ -594,6 +559,130 @@ func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step)
 	}
 
 	return step("disconnected", false)
+}
+
+// Unbind frees the profile from its runtime once nothing of it is left there: no hold in the journal
+// and no lab in the runtime's trusted helper. It releases and deletes nothing itself.
+func (e *labEngine) Unbind(ctx context.Context, profileID string, step Step) error {
+	if err := step("check_route", false); err != nil {
+		return err
+	}
+
+	state, _, rt, err := e.boundRuntime(profileID)
+	if err != nil {
+		return err
+	}
+
+	release, err := e.holdRecovery(profileID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	provider, err := e.runtimeFor(rt)
+	if err != nil {
+		return err
+	}
+
+	// After an unbind a disconnect has no runtime to release a hold through.
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
+		_, info, err := s.CurrentRuntime(state)
+		if err != nil {
+			return err
+		}
+
+		if err := labops.RequireSigningRuntime(rt, info); err != nil {
+			return err
+		}
+
+		holds, err := s.ListReservations()
+		if err != nil {
+			return err
+		}
+
+		for _, hold := range holds.Reservations {
+			if hold.Owner.ProfileID == profileID {
+				return labruntime.Errorf(labops.CodeReservationHeld, "the profile still holds an address; disconnect it first")
+			}
+		}
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := step("unbind", true); err != nil {
+		return err
+	}
+
+	if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
+		_, err := s.UnbindProfile(profileID)
+		return err
+	}); err != nil {
+		return err
+	}
+
+	return step("unbound", false)
+}
+
+func (e *labEngine) boundRuntime(profileID string) (*control.RuntimeState, control.RuntimeBinding, control.TrustedRuntime, error) {
+	state, err := control.LoadRuntimeState(e.dataDir)
+	if err != nil {
+		return nil, control.RuntimeBinding{}, control.TrustedRuntime{}, err
+	}
+
+	binding, ok := state.Binding(profileID)
+	if !ok {
+		return nil, control.RuntimeBinding{}, control.TrustedRuntime{}, labruntime.Errorf(CodeProfileNotBound, "profile has no runtime binding")
+	}
+
+	rt, ok := trustedRuntime(state, binding.RuntimeID)
+	if !ok {
+		return nil, control.RuntimeBinding{}, control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
+			"the profile's runtime is not trusted")
+	}
+
+	return state, binding, rt, nil
+}
+
+// holdRecovery keeps any serve-endpoint -recover from rebuilding the profile's route until release.
+// It refuses while one supervises the profile, or while one of its endpoints listens: the app
+// manages no listener yet, so one it can see is left running.
+func (e *labEngine) holdRecovery(profileID string) (func(), error) {
+	if e.deps.ReservationRoot == nil {
+		return nil, labops.ReservationError(control.ErrReservationUnavailable)
+	}
+
+	root, err := e.deps.ReservationRoot()
+	if err != nil {
+		return nil, labops.ReservationError(errors.Join(control.ErrReservationUnavailable, err))
+	}
+
+	supervisor, err := control.LockProfileRecovery(root, profileID)
+	if errors.Is(err, control.ErrProfileSupervised) {
+		return nil, labruntime.Errorf(CodeEndpointActive, "a serve-endpoint -recover process supervises this profile; stop it first")
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	release := func() { _ = supervisor.Close() }
+
+	store, err := control.NewStore(filepath.Join(e.dataDir, "state.json"))
+	if err != nil {
+		release()
+		return nil, err
+	}
+
+	for _, endpoint := range store.Endpoints() {
+		if endpoint.ProfileID == profileID && e.listening(endpoint.Port) {
+			release()
+			return nil, labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is listening; stop it first", endpoint.ID))
+		}
+	}
+
+	return release, nil
 }
 
 func (e *labEngine) profileHold(ctx context.Context, provider labruntime.RuntimeProvider, profileID string) (*control.EgressReservation, error) {

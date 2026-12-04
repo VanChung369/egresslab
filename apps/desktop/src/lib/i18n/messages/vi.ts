@@ -141,8 +141,11 @@ export const vi: Record<MessageKey, string> = {
   'profiles.description':
     'Tạo profile và kết nối từng profile qua cấu hình WireGuard đã stage trên một runtime được tin cậy. Mỗi thay đổi route chạy như một thao tác, lần lượt từng thao tác.',
   'profiles.loadFailed': 'Không đọc được danh sách profile',
-  'profiles.routesFailed': 'Không đọc được tunnel, IP đang giữ hoặc lease',
+  'profiles.routesFailed': 'Không đọc được route',
   'profiles.routesUnread': 'Không đọc được trạng thái route',
+  'profiles.routesStale': 'Dữ liệu route đã cũ',
+  'profiles.routesStaleBody':
+    'Đọc lần cuối lúc {time}. Mọi route hiện là không rõ cho tới khi đọc lại được.',
   'profiles.loading': 'Đang đọc profile…',
   'profiles.empty': 'Chưa có profile nào.',
   'profiles.create': 'Profile mới',
@@ -168,6 +171,11 @@ export const vi: Record<MessageKey, string> = {
   'profiles.runtime': 'Runtime để kết nối',
   'profiles.connect': 'Kết nối',
   'profiles.disconnect': 'Ngắt kết nối',
+  'profiles.unbind': 'Gỡ runtime',
+  'profiles.unbindTitle': 'Gỡ {name} khỏi runtime?',
+  'profiles.unbindBody':
+    'Profile được gỡ khỏi {runtime}, để lần kết nối sau có thể chọn runtime. Không tạo hay xoá gì; bị từ chối khi profile còn giữ IP hoặc còn lab ở đó.',
+  'profiles.boundUntrusted': 'Runtime của profile không còn được tin cậy.',
   'profiles.disconnectTitle': 'Ngắt kết nối {name}?',
   'profiles.disconnectBody':
     'Nhả IP đang giữ, xác nhận thế hệ tunnel đã kết thúc rồi xóa lab. Thao tác dừng ở bước đầu tiên không được xác nhận và không dọn gì sau bước đó.',
@@ -185,6 +193,7 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.observedAt': 'Đọc từ helper lúc {time}.',
   'tunnels.notObserved': 'Chưa đọc.',
   'tunnels.empty': 'Chưa có tunnel được quản lý.',
+  'tunnels.unread': 'Chưa hiển thị gì cho tới khi đọc được route.',
   'tunnels.lifecycle': 'Vòng đời route',
   'tunnels.step.lab': 'Lab',
   'tunnels.step.tunnel': 'Tunnel',
@@ -230,6 +239,7 @@ export const vi: Record<MessageKey, string> = {
   'operations.kind.trust_runtime': 'Tin cậy runtime',
   'operations.kind.connect_profile': 'Kết nối profile',
   'operations.kind.disconnect_profile': 'Ngắt kết nối profile',
+  'operations.kind.unbind_profile': 'Gỡ profile khỏi runtime',
   'operations.status.queued': 'Đang chờ',
   'operations.status.running': 'Đang chạy',
   'operations.status.succeeded': 'Thành công',
@@ -254,6 +264,9 @@ export const vi: Record<MessageKey, string> = {
   'operations.step.recheck_reservation': 'Kiểm tra lại IP đang giữ',
   'operations.step.delete_lab': 'Xóa lab',
   'operations.step.disconnected': 'Đã ngắt kết nối',
+  'operations.step.check_route': 'Kiểm tra không còn gì',
+  'operations.step.unbind': 'Gỡ khỏi runtime',
+  'operations.step.unbound': 'Đã gỡ',
   'operations.step.read_helper': 'Đọc định danh helper',
   'operations.step.trust_runtime': 'Tin cậy runtime'
 };

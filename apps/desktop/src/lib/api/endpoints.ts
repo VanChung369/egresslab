@@ -4,9 +4,7 @@ export const endpoints = {
   runtimeStatus: '/runtime-status',
   profiles: '/profiles',
   profile: (id: string) => `/profiles/${encodeURIComponent(id)}`,
-  managedTunnels: '/managed-tunnels',
-  reservations: '/reservations',
-  leaseStatus: '/lease-status',
+  routes: '/routes',
   operations: '/operations',
   operation: (id: string) => `/operations/${encodeURIComponent(id)}`
 } as const;

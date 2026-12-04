@@ -4,12 +4,12 @@
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
   import Table from '$lib/components/data/Table.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
-  import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Skeleton from '$lib/components/feedback/Skeleton.svelte';
   import Lifecycle from '$lib/components/patterns/Lifecycle.svelte';
   import type { LifecycleState } from '$lib/components/patterns/lifecycle';
   import Badge from '$lib/components/status/Badge.svelte';
   import PageHeader from '$lib/features/PageHeader.svelte';
+  import RoutesNotice from '$lib/features/RoutesNotice.svelte';
   import { codeText, routeTone, shortId } from '$lib/features/presentation';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
   import { activeOperation } from '$lib/state/operations.svelte';
@@ -17,18 +17,21 @@
     profileName,
     profileRoute,
     profilesState,
+    readRoutes,
     refreshProfiles,
     type ProfileRoute
   } from '$lib/state/profiles.svelte';
   import { runtimeLabel } from '$lib/state/runtime.svelte';
-  import type { ManagedTunnel } from '$lib/types/tunnels';
+  import type { ManagedTunnel } from '$lib/types/routes';
 
   const profiles = profilesState();
 
+  // Only a fresh, readable view is listed: an old one could show a route that is gone.
+  const routes = $derived(readRoutes());
   const tunnels = $derived(
-    (profiles.tunnels?.items ?? []).filter((tunnel) => tunnel.state !== 'disconnected')
+    (routes?.tunnels ?? []).filter((tunnel) => tunnel.state !== 'disconnected')
   );
-  const reservations = $derived(profiles.reservations?.items ?? []);
+  const reservations = $derived(routes?.reservations ?? []);
 
   function lifecycle(tunnel: ManagedTunnel, route: ProfileRoute) {
     const reached = [
@@ -64,9 +67,7 @@
   {/snippet}
 </PageHeader>
 
-{#if profiles.routesError}
-  <ErrorBanner error={profiles.routesError} title={t('profiles.routesFailed')} />
-{/if}
+<RoutesNotice />
 
 {#if !profiles.loaded}
   <Card>
@@ -77,17 +78,18 @@
   </Card>
 {:else}
   <p class="text-secondary observed">
-    {#if profiles.tunnels?.observed_at}
-      {t('tunnels.observedAt', { time: formatDateTime(profiles.tunnels.observed_at) })}
+    {#if profiles.routes?.observed_at}
+      {t('tunnels.observedAt', { time: formatDateTime(profiles.routes.observed_at) })}
     {:else}
       {t('tunnels.notObserved')}
     {/if}
-    {#if profiles.tunnels?.error_code}
-      · {codeText(profiles.tunnels.error_code)}
-    {/if}
   </p>
 
-  {#if tunnels.length === 0}
+  {#if !routes}
+    <Card>
+      <EmptyState icon="network" title={t('tunnels.unread')} />
+    </Card>
+  {:else if tunnels.length === 0}
     <Card>
       <EmptyState icon="network" title={t('tunnels.empty')} />
     </Card>
@@ -143,13 +145,14 @@
     </div>
   {/if}
 
-  <Card title={t('tunnels.reservations.title')} count={reservations.length} flush>
-    {#if profiles.reservations?.error_code}
-      <div class="card-note">
-        <p class="text-secondary">{codeText(profiles.reservations.error_code)}</p>
-      </div>
-    {/if}
-    {#if reservations.length === 0}
+  <Card
+    title={t('tunnels.reservations.title')}
+    count={routes ? reservations.length : undefined}
+    flush
+  >
+    {#if !routes}
+      <EmptyState icon="globe" title={t('tunnels.unread')} />
+    {:else if reservations.length === 0}
       <EmptyState icon="globe" title={t('tunnels.reservations.empty')} />
     {:else}
       <Table label={t('tunnels.reservations.title')}>
@@ -207,10 +210,5 @@
   .note {
     margin: 0;
     font-size: 12px;
-  }
-
-  .card-note {
-    padding: var(--space-md) var(--space-lg);
-    border-bottom: 1px solid var(--color-border);
   }
 </style>

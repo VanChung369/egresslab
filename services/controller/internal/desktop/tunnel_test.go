@@ -54,7 +54,11 @@ type fakeOps struct {
 	leases  []control.LabLeaseInfo // one answer per LeaseInfo; the last repeats
 	release labops.ReleaseResult
 
-	helperBehind int // levels the helper's interface is below the app's
+	helperBehind int    // levels the helper's interface is below the app's
+	reached      string // the runtime CurrentRuntime finds, when not testRuntime
+	helperID     string // when not testHelper
+	helperKey    string // when not testKey
+	authority    string // the journal's, when not testAuthority
 
 	errs map[string][]error // per call, in order; nil once spent
 }
@@ -78,10 +82,17 @@ func (f *fakeOps) TrustRuntime() (control.TrustedRuntime, error) {
 	return control.TrustedRuntime{ID: testRuntime}, f.call("TrustRuntime")
 }
 
+func or(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
 func (f *fakeOps) CurrentRuntime(*control.RuntimeState) (control.TrustedRuntime, control.LabHelperInfo, error) {
-	rt := control.TrustedRuntime{ID: testRuntime, PublicKeySHA256: testKey}
-	info := control.LabHelperInfo{RuntimeID: testRuntime, HelperID: testHelper, PublicKeySHA256: testKey, AuthorizationConfigured: true,
-		Interface: control.LabHelperInterface - f.helperBehind}
+	rt := control.TrustedRuntime{ID: or(f.reached, testRuntime), PublicKeySHA256: testKey}
+	info := control.LabHelperInfo{RuntimeID: rt.ID, HelperID: or(f.helperID, testHelper), PublicKeySHA256: or(f.helperKey, testKey),
+		AuthorizationConfigured: true, Interface: control.LabHelperInterface - f.helperBehind}
 	return rt, info, f.call("CurrentRuntime")
 }
 
@@ -112,7 +123,8 @@ func (f *fakeOps) ListReservations() (labops.ReservationListResult, error) {
 		}
 	}
 
-	return labops.ReservationListResult{Reservations: holds}, f.call("ListReservations")
+	return labops.ReservationListResult{Authority: control.ReservationAuthorityInfo{ID: or(f.authority, testAuthority)},
+		Reservations: holds}, f.call("ListReservations")
 }
 
 func (f *fakeOps) ReserveEgress(profileID, namespace string) (labops.ReserveResult, error) {
@@ -137,6 +149,10 @@ func (f *fakeOps) ReleaseEgress(string) (labops.ReleaseResult, error) {
 
 func (f *fakeOps) DeleteLab(string, string) (control.LabInfo, error) {
 	return control.LabInfo{}, f.call("DeleteLab")
+}
+
+func (f *fakeOps) UnbindProfile(string) (*control.RuntimeState, error) {
+	return nil, f.call("UnbindProfile")
 }
 
 func (f *fakeOps) count(name string) int {
@@ -232,6 +248,15 @@ func newEngineFixture(t *testing.T, namespace string) *engineFixture {
 	f.engine.healthWait = 50 * time.Millisecond
 
 	return f
+}
+
+func (f *engineFixture) rebind(namespace, helper string) {
+	if _, err := control.UpdateRuntimeState(f.dataDir, func(s *control.RuntimeState) error {
+		return s.SetBinding(control.RuntimeBinding{ProfileID: f.profileID, RuntimeID: testRuntime, Namespace: namespace,
+			HelperEpoch: helper, UpdatedAt: time.Unix(2, 0)})
+	}); err != nil {
+		panic(err)
+	}
 }
 
 func (f *engineFixture) step(name string, mutating bool) error {
@@ -588,8 +613,96 @@ func TestAdmitReadsLocalState(t *testing.T) {
 		t.Fatalf("unbound: %v", err)
 	}
 
+	if id, err := f.engine.Admit(OperationRequest{Kind: OpUnbind, ProfileID: f.profileID}); err != nil || id != testRuntime {
+		t.Fatalf("unbind: %q %v", id, err)
+	}
+
+	if _, err := f.engine.Admit(OperationRequest{Kind: OpUnbind, ProfileID: testProfile}); code(err) != CodeProfileNotBound {
+		t.Fatalf("unbind unbound: %v", err)
+	}
+
 	if len(f.ops.calls) != 0 {
 		t.Fatalf("admission reached the runtime: %v", f.ops.calls)
+	}
+}
+
+func TestUnbindOnlyWhatHoldsNothing(t *testing.T) {
+	f := newEngineFixture(t, "")
+
+	if err := f.engine.Unbind(context.Background(), f.profileID, f.step); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "CurrentRuntime,ListReservations,UnbindProfile"; strings.Join(f.ops.calls, ",") != want {
+		t.Fatalf("calls %v", f.ops.calls)
+	}
+
+	if want := "check_route,unbind!,unbound"; strings.Join(f.steps, ",") != want {
+		t.Fatalf("steps %v", f.steps)
+	}
+}
+
+func TestUnbindRefusals(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, f *engineFixture)
+		code  string
+		steps string
+	}{
+		{"a hold left", func(_ *testing.T, f *engineFixture) {
+			f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}}
+		}, labops.CodeReservationHeld, "check_route"},
+		{"another helper key", func(_ *testing.T, f *engineFixture) {
+			f.ops.helperKey = "2222222222222222222222222222222222222222222222222222222222222222"
+		},
+			labruntime.CodeRuntimeUntrusted, "check_route"},
+		{"another runtime reached", func(_ *testing.T, f *engineFixture) { f.ops.reached = "runtime_00000000000000000000000000000002" },
+			labruntime.CodeRuntimeUntrusted, "check_route"},
+		{"runtime unreachable", func(_ *testing.T, f *engineFixture) {
+			f.ops.errs["CurrentRuntime"] = []error{labruntime.Errorf(labruntime.CodeRuntimeUnavailable, "x")}
+		}, labruntime.CodeRuntimeUnavailable, "check_route"},
+		{"journal unreadable", func(_ *testing.T, f *engineFixture) {
+			f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationBusy, "x")}
+		}, labops.CodeReservationBusy, "check_route"},
+		{"a listener", func(_ *testing.T, f *engineFixture) { f.listening[1080] = true }, CodeEndpointActive, "check_route"},
+		{"a supervisor", func(t *testing.T, f *engineFixture) {
+			lock, err := control.LockProfileRecovery(f.root, f.profileID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Close() })
+		}, CodeEndpointActive, "check_route"},
+		{"a lab left", func(_ *testing.T, f *engineFixture) {
+			f.ops.errs["UnbindProfile"] = []error{labruntime.Errorf(labruntime.CodeLabExists, "x")}
+		}, labruntime.CodeLabExists, "check_route,unbind!"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEngineFixture(t, "")
+			tc.setup(t, f)
+
+			if err := f.engine.Unbind(context.Background(), f.profileID, f.step); code(err) != tc.code {
+				t.Fatalf("unbind: %v", err)
+			}
+
+			if strings.Join(f.steps, ",") != tc.steps {
+				t.Fatalf("steps %v", f.steps)
+			}
+
+			if tc.steps == "check_route" && f.ops.count("UnbindProfile") != 0 {
+				t.Fatalf("unbound anyway: %v", f.ops.calls)
+			}
+		})
+	}
+
+	f := newEngineFixture(t, "")
+	if err := f.engine.Unbind(context.Background(), testProfile, f.step); code(err) != CodeProfileNotBound || len(f.ops.calls) != 0 {
+		t.Fatalf("not bound: %v, calls %v", err, f.ops.calls)
+	}
+
+	if status, code := classify(labruntime.Errorf(labruntime.CodeLabExists, "x"), true); status != OpFailed || code != labruntime.CodeLabExists {
+		t.Fatalf("a lab left reads %s %s", status, code)
 	}
 }
 
@@ -613,26 +726,23 @@ func TestReconcileReadsResources(t *testing.T) {
 
 	f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
 
-	snapshot := f.engine.Reconcile(context.Background())
+	view := f.engine.Reconcile(context.Background()).View()
 
-	tunnels := snapshot.Tunnels()
-	if len(tunnels.Items) != 1 || tunnels.ObservedAt == nil || tunnels.Items[0] != (ManagedTunnel{ProfileID: f.profileID,
+	if view.ObservedAt == nil || view.ErrorCode != "" || len(view.Tunnels) != 1 || view.Tunnels[0] != (ManagedTunnel{ProfileID: f.profileID,
 		RuntimeID: testRuntime, Namespace: testNamespace, LabState: control.LabTunnelConfigured, Generation: testGeneration,
 		State: RouteReady}) {
-		t.Fatalf("tunnels %+v", tunnels)
+		t.Fatalf("tunnels %+v", view)
 	}
 
-	holds := snapshot.ReservedIPs()
-	if len(holds.Items) != 1 || holds.ObservedAt == nil || holds.Items[0] != (ReservedIP{ID: testHold, ProfileID: f.profileID,
+	if len(view.Reservations) != 1 || view.Reservations[0] != (ReservedIP{ID: testHold, ProfileID: f.profileID,
 		RuntimeID: testRuntime, Namespace: testNamespace, Generation: testGeneration, EgressIPv4: "192.0.2.10",
 		ReservedAt: time.Unix(100, 0).UTC()}) {
-		t.Fatalf("reservations %+v", holds)
+		t.Fatalf("reservations %+v", view.Reservations)
 	}
 
-	leases := snapshot.Leases()
-	if len(leases.Items) != 1 || leases.Items[0] != (LeaseStatus{ProfileID: f.profileID, ReservationID: testHold, Prepared: true,
+	if len(view.Leases) != 1 || view.Leases[0] != (LeaseStatus{ProfileID: f.profileID, ReservationID: testHold, Prepared: true,
 		MonitorHealthy: true}) {
-		t.Fatalf("leases %+v", leases)
+		t.Fatalf("leases %+v", view.Leases)
 	}
 
 	f.ops.leases = []control.LabLeaseInfo{f.lease(false)}
@@ -645,21 +755,20 @@ func TestReconcileReadsResources(t *testing.T) {
 	other.ReservationID = "reservation_00000000000000000000000000000002"
 	f.ops.leases = []control.LabLeaseInfo{other}
 	if snapshot := f.engine.Reconcile(context.Background()); snapshot.Routes[0].State != RouteAttention ||
-		snapshot.Leases().Items[0].Prepared || snapshot.Leases().Items[0].MonitorHealthy || snapshot.Routes[0].Generation != "" {
+		snapshot.View().Leases[0].Prepared || snapshot.View().Leases[0].MonitorHealthy || snapshot.Routes[0].Generation != "" {
 		t.Fatalf("another hold's lease: %+v", snapshot)
 	}
 
 	f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationJournalCorrupt, "x")}
-	if snapshot := f.engine.Reconcile(context.Background()); snapshot.Routes[0].State != RouteUnknown ||
-		snapshot.Tunnels().ErrorCode != labops.CodeReservationJournalCorrupt || len(snapshot.ReservedIPs().Items) != 0 ||
-		snapshot.ReservedIPs().ErrorCode != labops.CodeReservationJournalCorrupt {
-		t.Fatalf("journal unreadable: %+v", snapshot)
+	if view := f.engine.Reconcile(context.Background()).View(); view.Tunnels[0].State != RouteUnknown ||
+		view.ErrorCode != labops.CodeReservationJournalCorrupt || len(view.Reservations) != 0 || len(view.Leases) != 0 {
+		t.Fatalf("journal unreadable: %+v", view)
 	}
 
 	// A lab whose hold names another namespace shows no generation, even with that hold's lease.
 	f.ops.labs[0].Namespace = "egresslab-lab-0000000000000002"
 	f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
-	if tunnel := f.engine.Reconcile(context.Background()).Tunnels().Items[0]; tunnel.Generation != "" || tunnel.State != RouteAttention {
+	if tunnel := f.engine.Reconcile(context.Background()).View().Tunnels[0]; tunnel.Generation != "" || tunnel.State != RouteAttention {
 		t.Fatalf("another lab: %+v", tunnel)
 	}
 	f.ops.labs[0].Namespace = testNamespace
@@ -693,33 +802,132 @@ func TestReconcileStopsAtAnOldHelper(t *testing.T) {
 	}
 }
 
-func TestRefreshReadsOnlyTheHelpers(t *testing.T) {
+// Every round reads the journal: a hold released or made elsewhere (the lab CLI, say) shows at once,
+// and a journal that turns unreadable is not covered by the last read.
+func TestRefreshReadsTheJournalAgain(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
 	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}, nil}
 	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
-	f.ops.leases = []control.LabLeaseInfo{f.lease(true), f.lease(false)}
+	f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
 
 	if refreshed := f.engine.Refresh(context.Background(), Snapshot{}, nil); refreshed.ObservedAt != nil || len(f.ops.calls) != 0 {
 		t.Fatalf("refreshed before any reconcile: %+v, calls %v", refreshed, f.ops.calls)
 	}
 
 	last := f.engine.Reconcile(context.Background())
+	if last.Routes[0].State != RouteReady {
+		t.Fatalf("reconcile %+v", last.Routes)
+	}
+
 	refreshed := f.engine.Refresh(context.Background(), last, nil)
-
-	if f.ops.count("ListReservations") != 1 || f.ops.count("LeaseInfo") != 2 {
-		t.Fatalf("calls %v", f.ops.calls)
+	if f.ops.count("ListReservations") != 2 || len(refreshed.Reservations) != 0 || len(refreshed.View().Leases) != 0 ||
+		refreshed.Routes[0].ReservationID != "" || refreshed.Routes[0].State != RouteAttention {
+		t.Fatalf("hold released elsewhere: %+v, calls %v", refreshed, f.ops.calls)
 	}
 
-	if refreshed.ReconciledAt != last.ReconciledAt || len(refreshed.ReservedIPs().Items) != 1 ||
-		refreshed.Leases().Items[0].MonitorHealthy || refreshed.Routes[0].State != RouteAttention {
-		t.Fatalf("refreshed %+v", refreshed)
+	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}}
+	if refreshed := f.engine.Refresh(context.Background(), refreshed, nil); refreshed.Routes[0].State != RouteReady {
+		t.Fatalf("hold made elsewhere: %+v", refreshed.Routes)
 	}
 
-	// A runtime the observer found down is not called.
-	calls := len(f.ops.calls)
+	f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationBusy, "x")}
+	broken := f.engine.Refresh(context.Background(), last, nil)
+	if broken.JournalErrorCode != labops.CodeReservationBusy || len(broken.Reservations) != 0 ||
+		broken.Routes[0].ReservationID != "" || broken.Routes[0].State != RouteUnknown || broken.View().ErrorCode != labops.CodeReservationBusy {
+		t.Fatalf("journal unreadable: %+v", broken)
+	}
+
+	// A runtime the observer found down is not called; the journal still is.
+	calls := f.ops.count("CurrentRuntime")
 	down := f.engine.Refresh(context.Background(), last, map[string]string{testRuntime: labruntime.CodeRuntimeUnavailable})
-	if len(f.ops.calls) != calls || down.Routes[0].State != RouteUnknown || down.Routes[0].ErrorCode != labruntime.CodeRuntimeUnavailable {
-		t.Fatalf("down: %+v, calls %v", down.Routes, f.ops.calls[calls:])
+	if f.ops.count("CurrentRuntime") != calls || f.ops.count("ListReservations") != 5 || down.Routes[0].State != RouteUnknown ||
+		down.Routes[0].ErrorCode != labruntime.CodeRuntimeUnavailable || len(down.Reservations) != 1 {
+		t.Fatalf("down: %+v, calls %v", down, f.ops.calls)
+	}
+}
+
+// Ready takes one owner from the binding, the hold, the journal's authority, the trusted runtime and
+// the helper running now; a disagreement is attention, an untrusted helper is unread.
+func TestReadyNeedsOneOwner(t *testing.T) {
+	other := map[string]string{
+		"runtime": "runtime_00000000000000000000000000000002",
+		"helper":  "helper_00000000000000000000000000000002",
+		"key":     "2222222222222222222222222222222222222222222222222222222222222222",
+	}
+
+	cases := []struct {
+		name   string
+		change func(f *engineFixture, hold *control.EgressReservation, lease *control.LabLeaseInfo)
+		state  string
+		code   string
+	}{
+		{"one owner", func(*engineFixture, *control.EgressReservation, *control.LabLeaseInfo) {}, RouteReady, ""},
+		{"helper key not the pinned one", func(f *engineFixture, _ *control.EgressReservation, _ *control.LabLeaseInfo) {
+			f.ops.helperKey = other["key"]
+		}, RouteUnknown, labruntime.CodeRuntimeUntrusted},
+		{"another runtime reached", func(f *engineFixture, _ *control.EgressReservation, _ *control.LabLeaseInfo) {
+			f.ops.reached = other["runtime"]
+		}, RouteUnknown, labruntime.CodeRuntimeUntrusted},
+		{"hold on another runtime", func(_ *engineFixture, hold *control.EgressReservation, _ *control.LabLeaseInfo) {
+			hold.Owner.RuntimeID = other["runtime"]
+		}, RouteAttention, ""},
+		{"hold under another key", func(_ *engineFixture, hold *control.EgressReservation, _ *control.LabLeaseInfo) {
+			hold.PublicKeySHA256 = other["key"]
+		}, RouteAttention, ""},
+		{"hold of another helper", func(_ *engineFixture, hold *control.EgressReservation, _ *control.LabLeaseInfo) {
+			hold.Owner.HelperEpoch = other["helper"]
+		}, RouteAttention, ""},
+		{"binding of another helper", func(f *engineFixture, _ *control.EgressReservation, _ *control.LabLeaseInfo) {
+			f.rebind(testNamespace, other["helper"])
+		}, RouteAttention, ""},
+		{"another helper running now", func(f *engineFixture, _ *control.EgressReservation, _ *control.LabLeaseInfo) {
+			f.ops.helperID = other["helper"]
+		}, RouteAttention, ""},
+		{"hold of another lab", func(_ *engineFixture, hold *control.EgressReservation, _ *control.LabLeaseInfo) {
+			hold.Owner.Namespace = "egresslab-lab-0000000000000002"
+		}, RouteAttention, ""},
+		{"binding of another lab", func(f *engineFixture, _ *control.EgressReservation, _ *control.LabLeaseInfo) {
+			f.rebind("egresslab-lab-0000000000000002", testHelper)
+		}, RouteAttention, ""},
+		{"lease of another authority", func(_ *engineFixture, _ *control.EgressReservation, lease *control.LabLeaseInfo) {
+			lease.AuthorityID = "authority_00000000000000000000000000000002"
+		}, RouteAttention, ""},
+		{"journal of another authority", func(f *engineFixture, _ *control.EgressReservation, _ *control.LabLeaseInfo) {
+			f.ops.authority = "authority_00000000000000000000000000000002"
+		}, RouteAttention, ""},
+		{"lease of another lab", func(_ *engineFixture, _ *control.EgressReservation, lease *control.LabLeaseInfo) {
+			lease.Namespace = "egresslab-lab-0000000000000002"
+		}, RouteAttention, ""},
+		{"lease of another profile", func(_ *engineFixture, _ *control.EgressReservation, lease *control.LabLeaseInfo) {
+			lease.ProfileID = testProfile
+		}, RouteAttention, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEngineFixture(t, testNamespace)
+			hold, lease := f.hold(testNamespace), f.lease(true)
+			tc.change(f, &hold, &lease)
+
+			f.ops.holds = [][]control.EgressReservation{{hold}}
+			f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
+			f.ops.leases = []control.LabLeaseInfo{lease}
+
+			snapshot := f.engine.Reconcile(context.Background())
+			if r := snapshot.Routes[0]; r.State != tc.state || r.ErrorCode != tc.code {
+				t.Fatalf("route %+v", r)
+			}
+
+			if tc.code != "" && f.ops.count("ListLabs") != 0 {
+				t.Fatalf("an untrusted helper was read: %v", f.ops.calls)
+			}
+
+			if lease := snapshot.View().Leases[0]; strings.HasPrefix(tc.name, "lease") || strings.HasPrefix(tc.name, "journal") {
+				if lease.Prepared || lease.MonitorHealthy {
+					t.Fatalf("lease %+v", lease)
+				}
+			}
+		})
 	}
 }
 

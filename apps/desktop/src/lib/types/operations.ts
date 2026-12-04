@@ -1,4 +1,9 @@
-export const operationKinds = ['trust_runtime', 'connect_profile', 'disconnect_profile'] as const;
+export const operationKinds = [
+  'trust_runtime',
+  'connect_profile',
+  'disconnect_profile',
+  'unbind_profile'
+] as const;
 
 export type OperationKind = (typeof operationKinds)[number];
 
@@ -32,6 +37,7 @@ export const trustableProviders = ['wsl', 'lima'] as const;
 export type OperationRequest =
   | { kind: 'trust_runtime'; provider: (typeof trustableProviders)[number]; target: string }
   | { kind: 'connect_profile'; profile_id: string; runtime_id: string }
-  | { kind: 'disconnect_profile'; profile_id: string };
+  | { kind: 'disconnect_profile'; profile_id: string }
+  | { kind: 'unbind_profile'; profile_id: string };
 
 export const isActive = (op: Operation) => op.status === 'queued' || op.status === 'running';

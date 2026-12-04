@@ -2,7 +2,7 @@ import type { Tone } from '$lib/components/tone';
 import { hasMessage, t } from '$lib/i18n/index.svelte';
 import type { OperationStatus } from '$lib/types/operations';
 import type { ObservedStatus } from '$lib/types/runtime-status';
-import type { RouteState } from '$lib/types/tunnels';
+import type { RouteState } from '$lib/types/routes';
 
 export function shortId(value: string, length = 16): string {
   return value.length > length ? `${value.slice(0, length)}…` : value;

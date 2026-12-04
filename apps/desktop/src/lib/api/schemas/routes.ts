@@ -1,0 +1,44 @@
+import {
+  routeStates,
+  type LeaseStatus,
+  type ManagedTunnel,
+  type ReservedIP,
+  type RouteView
+} from '$lib/types/routes';
+import { array, boolean, object, oneOf, optional, string, timestamp } from '../decode';
+
+const decodeManagedTunnel = object<ManagedTunnel>({
+  profile_id: string,
+  runtime_id: optional(string),
+  namespace: optional(string),
+  lab_state: optional(string),
+  generation: optional(string),
+  state: oneOf(routeStates),
+  error_code: optional(string)
+});
+
+const decodeReservedIP = object<ReservedIP>({
+  id: string,
+  profile_id: string,
+  runtime_id: string,
+  namespace: string,
+  generation: string,
+  egress_ipv4: string,
+  reserved_at: timestamp
+});
+
+const decodeLeaseStatus = object<LeaseStatus>({
+  profile_id: string,
+  reservation_id: string,
+  prepared: boolean,
+  monitor_healthy: boolean,
+  error_code: optional(string)
+});
+
+export const decodeRouteView = object<RouteView>({
+  observed_at: optional(timestamp),
+  tunnels: array(decodeManagedTunnel),
+  reservations: array(decodeReservedIP),
+  leases: array(decodeLeaseStatus),
+  error_code: optional(string)
+});

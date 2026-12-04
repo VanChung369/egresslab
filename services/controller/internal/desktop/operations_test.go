@@ -69,6 +69,11 @@ func (f *fakeEngine) Disconnect(ctx context.Context, profileID string, step Step
 	return nil
 }
 
+func (f *fakeEngine) Unbind(ctx context.Context, profileID string, step Step) error {
+	f.record("unbind")
+	return step("unbind", true)
+}
+
 func (f *fakeEngine) Reconcile(ctx context.Context) Snapshot {
 	f.record("reconcile")
 	if f.reconcile != nil {
@@ -588,6 +593,24 @@ func TestLostRecordKeepsTheOutcome(t *testing.T) {
 	}
 }
 
+func TestUnbindRunsTheEngine(t *testing.T) {
+	engine := &fakeEngine{}
+	m := NewManager(t.TempDir(), engine, &sync.Mutex{}, time.Now, nil)
+	m.Wait()
+
+	op, err := m.Submit(OperationRequest{Kind: OpUnbind, ProfileID: testProfile})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.Wait()
+
+	done, ok, err := m.Operation(op.ID)
+	if err != nil || !ok || done.Status != OpSucceeded || done.Step != "unbind" || !slices.Contains(engine.Calls(), "unbind") {
+		t.Fatalf("operation %+v %v, calls %v", done, err, engine.Calls())
+	}
+}
+
 func TestRequestShapes(t *testing.T) {
 	stage := "wgstage_00000000000000000000000000000001"
 	runtime := "runtime_00000000000000000000000000000001"
@@ -597,6 +620,7 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime},
 		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, StageID: stage},
 		{Kind: OpDisconnect, ProfileID: testProfile},
+		{Kind: OpUnbind, ProfileID: testProfile},
 	}
 
 	invalid := []OperationRequest{
@@ -609,6 +633,8 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpConnect, ProfileID: testProfile, RuntimeID: runtime, Provider: "wsl"},
 		{Kind: OpDisconnect, ProfileID: testProfile, RuntimeID: runtime},
 		{Kind: OpDisconnect, ProfileID: testProfile, Target: "x"},
+		{Kind: OpUnbind},
+		{Kind: OpUnbind, ProfileID: testProfile, RuntimeID: runtime},
 	}
 
 	for _, r := range valid {

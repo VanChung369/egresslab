@@ -88,6 +88,14 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
     - **Review of `6283cdc` (2026-12-04):** nine findings fixed (see `docs/DEV-LINUX-VM.md`). Left for the user:
       - The runtime installed in WSL (`b05085b-dirty`, helper `aab5c96d`) prints `interface` in `helper-info`, so an alpha.5 controller or lab CLI cannot read it. Reinstalling the runtime from this tree restores the old shape. A controller from this tree reads it either way.
       - Both Lima instances run a runtime from this tree (`6283cdc-fix`, helper `799aad78`). An alpha.5 lab CLI read them, and a connect and its teardown from the app with these fixes left no hold or lab.
+    - **Review of `ab5f0cb`, pasted by the user (2026-12-04): fixed, not committed.** See "Shared engine and desktop operations" and "App screens" in `docs/ARCHITECTURE.md`.
+      - Each observer round reconciles in full, the journal included, instead of keeping the holds of the last reconcile.
+      - Ready needs one owner: the trusted helper's key and runtime ID, the same helper epoch in the binding, the hold and the helper that answered, the same namespace, and a lease for the journal's authority ID.
+      - `GET /routes` replaced `/managed-tunnels`, `/reservations` and `/lease-status`: one reconcile, one reply. The app clears the view after a failed read and shows every route `unknown` while the view is failed, coded or older than 90 s.
+      - An `unbind_profile` operation, offered only for a bound profile that reads `disconnected`. It refuses a hold (`RESERVATION_HELD`), a lab (`LAB_EXISTS`), another runtime (`OWNERSHIP_MISMATCH`) and a listener (`ENDPOINT_ACTIVE`).
+      - Costs: a journal busy at the moment of a round leaves that round's routes `unknown` for 30 s (nothing retries); a long operation lets the view go stale until the reconcile after it.
+      - **Not run:** against a real runtime. Unbinding a real profile changes `runtimes.json` and needs the user's go-ahead.
+      - **Left for later by the same review (logged only):** WireGuard import (provisioning batch), a runtime installer (provisioning batch), controller key initialization (first-run setup), helper crash recovery (runtime lifecycle), profile deletion (after binding and hold control), detecting an ad-hoc `serve-socks` (Batch 3), `Menu` positioning (backlog) and the component gallery in production builds (packaging).
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
 - Handle app/window lifecycle and system tray

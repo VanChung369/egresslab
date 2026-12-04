@@ -95,8 +95,7 @@ func TestOperationRoutes(t *testing.T) {
 
 	// The engine is still blocked: reads answer from memory.
 	start := time.Now()
-	for _, path := range []string{"/operations", "/operations/" + op.ID, "/managed-tunnels", "/reservations", "/lease-status",
-		"/runtime-status"} {
+	for _, path := range []string{"/operations", "/operations/" + op.ID, "/routes", "/runtime-status"} {
 		if rec := serve(t, h, http.MethodGet, path, ""); rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d", path, rec.Code)
 		}
@@ -161,7 +160,7 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 	at := time.Unix(100, 0).UTC()
 	engine := &fakeEngine{snapshot: Snapshot{
-		ReconciledAt: &at, ObservedAt: &at,
+		ObservedAt: &at,
 		Routes: []ProfileRoute{{ProfileID: testProfile, RuntimeID: testRuntime, Namespace: testNamespace,
 			LabState: control.LabTunnelConfigured, Generation: testGeneration, ReservationID: testHold, EgressIPv4: "192.0.2.10",
 			LeasePrepared: true, MonitorHealthy: true, State: RouteReady, holdNamespace: testNamespace}},
@@ -182,39 +181,38 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), http.NotFoundHandler())
 
 	want := map[string][]string{
-		"/managed-tunnels": {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},
-		"/reservations":    {"egress_ipv4", "generation", "id", "namespace", "profile_id", "reserved_at", "runtime_id"},
-		"/lease-status":    {"monitor_healthy", "prepared", "profile_id", "reservation_id"},
+		"tunnels":      {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},
+		"reservations": {"egress_ipv4", "generation", "id", "namespace", "profile_id", "reserved_at", "runtime_id"},
+		"leases":       {"monitor_healthy", "prepared", "profile_id", "reservation_id"},
 	}
 
-	for path := range want {
-		if rec := serve(t, h, http.MethodGet, path, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
-			t.Fatalf("%s before the reconcile: %d %s", path, rec.Code, rec.Body)
-		}
+	if rec := serve(t, h, http.MethodGet, "/routes", ""); rec.Code != http.StatusOK ||
+		strings.TrimSpace(rec.Body.String()) != `{"tunnels":[],"reservations":[],"leases":[]}` {
+		t.Fatalf("before the reconcile: %d %s", rec.Code, rec.Body)
 	}
 
 	endReconcile()
 	m.Wait()
 
-	for path, keys := range want {
-		rec := serve(t, h, http.MethodGet, path, "")
+	rec := serve(t, h, http.MethodGet, "/routes", "")
 
-		var reply map[string]json.RawMessage
-		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %v", path, rec.Code, err)
-		}
+	var reply map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("routes: %d %v", rec.Code, err)
+	}
 
-		if got := slices.Sorted(maps.Keys(reply)); !slices.Equal(got, []string{"items", "observed_at"}) {
-			t.Fatalf("%s: %v", path, got)
-		}
+	if got := slices.Sorted(maps.Keys(reply)); !slices.Equal(got, []string{"leases", "observed_at", "reservations", "tunnels"}) {
+		t.Fatalf("routes: %v", got)
+	}
 
+	for section, keys := range want {
 		var items []map[string]any
-		if err := json.Unmarshal(reply["items"], &items); err != nil || len(items) != 1 {
-			t.Fatalf("%s items: %s", path, reply["items"])
+		if err := json.Unmarshal(reply[section], &items); err != nil || len(items) != 1 {
+			t.Fatalf("%s: %s", section, reply[section])
 		}
 
 		if got := slices.Sorted(maps.Keys(items[0])); !slices.Equal(got, keys) {
-			t.Fatalf("%s keys: %v", path, got)
+			t.Fatalf("%s keys: %v", section, got)
 		}
 	}
 }

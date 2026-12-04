@@ -139,8 +139,11 @@ export const en = {
   'profiles.description':
     'Create profiles and connect each one through its staged WireGuard config on a trusted runtime. Every route change runs as an operation, one at a time.',
   'profiles.loadFailed': 'Could not read the profiles',
-  'profiles.routesFailed': 'Could not read the tunnels, reservations or leases',
+  'profiles.routesFailed': 'Could not read the routes',
   'profiles.routesUnread': 'The routes could not be read',
+  'profiles.routesStale': 'The routes are out of date',
+  'profiles.routesStaleBody':
+    'Last read {time}. Every route reads unknown until they are read again.',
   'profiles.loading': 'Reading the profiles…',
   'profiles.empty': 'No profile yet.',
   'profiles.create': 'New profile',
@@ -166,6 +169,11 @@ export const en = {
   'profiles.runtime': 'Runtime to connect on',
   'profiles.connect': 'Connect',
   'profiles.disconnect': 'Disconnect',
+  'profiles.unbind': 'Unbind',
+  'profiles.unbindTitle': 'Unbind {name}?',
+  'profiles.unbindBody':
+    'The profile is released from {runtime}, so that its next connect can choose a runtime. Nothing is created or deleted; it is refused while the profile holds an IP or a lab there.',
+  'profiles.boundUntrusted': 'Its runtime is no longer trusted.',
   'profiles.disconnectTitle': 'Disconnect {name}?',
   'profiles.disconnectBody':
     'Releases the reserved IP, confirms its tunnel generation retired, then deletes the lab. It stops at the first step that is not confirmed and cleans up nothing past it.',
@@ -183,6 +191,7 @@ export const en = {
   'tunnels.observedAt': 'Helpers read {time}.',
   'tunnels.notObserved': 'Not read yet.',
   'tunnels.empty': 'No managed tunnel.',
+  'tunnels.unread': 'Nothing is shown until the routes are read.',
   'tunnels.lifecycle': 'Route lifecycle',
   'tunnels.step.lab': 'Lab',
   'tunnels.step.tunnel': 'Tunnel',
@@ -228,6 +237,7 @@ export const en = {
   'operations.kind.trust_runtime': 'Trust runtime',
   'operations.kind.connect_profile': 'Connect profile',
   'operations.kind.disconnect_profile': 'Disconnect profile',
+  'operations.kind.unbind_profile': 'Unbind profile',
   'operations.status.queued': 'Queued',
   'operations.status.running': 'Running',
   'operations.status.succeeded': 'Succeeded',
@@ -252,6 +262,9 @@ export const en = {
   'operations.step.recheck_reservation': 'Check the reservation again',
   'operations.step.delete_lab': 'Delete the lab',
   'operations.step.disconnected': 'Disconnected',
+  'operations.step.check_route': 'Check that nothing is left',
+  'operations.step.unbind': 'Unbind from the runtime',
+  'operations.step.unbound': 'Unbound',
   'operations.step.read_helper': 'Read the helper identity',
   'operations.step.trust_runtime': 'Trust the runtime'
 };

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
@@ -32,14 +33,26 @@ type ProfileRoute struct {
 	ErrorCode      string
 
 	recorded       string // the binding's namespace
+	recordedEpoch  string // the binding's helper epoch
+	runtimeKey     string // pinned at trust-runtime
+	helperEpoch    string // of the helper that answered
+	holdRuntime    string
+	holdEpoch      string
+	holdKey        string
 	holdNamespace  string
 	holdGeneration string
 }
 
-// Snapshot is the last reconcile. Reservations come from the journal; Refresh reads the helpers
-// again and keeps them.
+// owned: the binding, the hold and the helper that answered name one owner: the bound runtime and
+// its pinned key, the bound lab, and the helper process running now.
+func (r *ProfileRoute) owned() bool {
+	return r.ReservationID != "" && r.holdRuntime == r.RuntimeID && r.runtimeKey != "" && r.holdKey == r.runtimeKey &&
+		r.holdNamespace == r.Namespace && r.recorded == r.Namespace &&
+		r.helperEpoch != "" && r.recordedEpoch == r.helperEpoch && r.holdEpoch == r.helperEpoch
+}
+
+// Snapshot is one reconcile: the journal and every helper, read in the same round.
 type Snapshot struct {
-	ReconciledAt     *time.Time
 	ObservedAt       *time.Time
 	Routes           []ProfileRoute
 	Reservations     []ReservedIP
@@ -62,7 +75,7 @@ func (s Snapshot) clean() bool {
 	return true
 }
 
-// The IPC views: IDs, states and the reserved address, never a nonce, key or config.
+// The IPC view: IDs, states and the reserved address, never a nonce, key or config.
 type (
 	ManagedTunnel struct {
 		ProfileID  string `json:"profile_id"`
@@ -92,10 +105,13 @@ type (
 		ErrorCode      string `json:"error_code,omitempty"`
 	}
 
-	Listing[T any] struct {
-		ObservedAt *time.Time `json:"observed_at,omitempty"`
-		Items      []T        `json:"items"`
-		ErrorCode  string     `json:"error_code,omitempty"`
+	// RouteView is the tunnels, holds and leases of one snapshot, so that they never disagree.
+	RouteView struct {
+		ObservedAt   *time.Time      `json:"observed_at,omitempty"`
+		Tunnels      []ManagedTunnel `json:"tunnels"`
+		Reservations []ReservedIP    `json:"reservations"`
+		Leases       []LeaseStatus   `json:"leases"`
+		ErrorCode    string          `json:"error_code,omitempty"`
 	}
 )
 
@@ -107,87 +123,71 @@ func (s Snapshot) errorCode() string {
 	return s.JournalErrorCode
 }
 
-func (s Snapshot) Tunnels() Listing[ManagedTunnel] {
-	out := Listing[ManagedTunnel]{ObservedAt: s.ObservedAt, Items: []ManagedTunnel{}, ErrorCode: s.errorCode()}
+// View lists every bound or held profile's route, every hold, and the lease of every held profile;
+// a lease the helper did not report reads as not prepared.
+func (s Snapshot) View() RouteView {
+	out := RouteView{ObservedAt: s.ObservedAt, Tunnels: []ManagedTunnel{}, Reservations: append([]ReservedIP{}, s.Reservations...),
+		Leases: []LeaseStatus{}, ErrorCode: s.errorCode()}
 
 	for _, r := range s.Routes {
-		out.Items = append(out.Items, ManagedTunnel{ProfileID: r.ProfileID, RuntimeID: r.RuntimeID, Namespace: r.Namespace,
+		out.Tunnels = append(out.Tunnels, ManagedTunnel{ProfileID: r.ProfileID, RuntimeID: r.RuntimeID, Namespace: r.Namespace,
 			LabState: r.LabState, Generation: r.Generation, State: r.State, ErrorCode: r.ErrorCode})
-	}
 
-	return out
-}
-
-func (s Snapshot) ReservedIPs() Listing[ReservedIP] {
-	return Listing[ReservedIP]{ObservedAt: s.ReconciledAt, Items: append([]ReservedIP{}, s.Reservations...),
-		ErrorCode: s.JournalErrorCode}
-}
-
-// Leases lists every held profile; a lease the helper did not report reads as not prepared.
-func (s Snapshot) Leases() Listing[LeaseStatus] {
-	out := Listing[LeaseStatus]{ObservedAt: s.ObservedAt, Items: []LeaseStatus{}, ErrorCode: s.errorCode()}
-
-	for _, r := range s.Routes {
-		if r.ReservationID == "" {
-			continue
+		if r.ReservationID != "" {
+			out.Leases = append(out.Leases, LeaseStatus{ProfileID: r.ProfileID, ReservationID: r.ReservationID,
+				Prepared: r.LeasePrepared, MonitorHealthy: r.MonitorHealthy, ErrorCode: r.ErrorCode})
 		}
-
-		out.Items = append(out.Items, LeaseStatus{ProfileID: r.ProfileID, ReservationID: r.ReservationID,
-			Prepared: r.LeasePrepared, MonitorHealthy: r.MonitorHealthy, ErrorCode: r.ErrorCode})
 	}
 
 	return out
 }
 
-// Reconcile reads the journal and every bound or held profile's helper. It runs at startup and
-// after an operation; on the observer's timer only while the last journal read failed.
+// Reconcile reads the journal and every bound or held profile's helper, at startup, after an
+// operation and on every round of the observer.
 func (e *labEngine) Reconcile(ctx context.Context) Snapshot {
 	return e.reconcile(ctx, nil)
 }
 
 func (e *labEngine) reconcile(ctx context.Context, down map[string]string) Snapshot {
-	now := e.deps.Now().UTC()
-	holds := []ReservedIP{}
+	var list labops.ReservationListResult
+
 	journalCode := ""
 
 	_ = e.within(ctx, nil, e.readTimeout, func(s labOps) error {
-		list, err := s.ListReservations()
+		read, err := s.ListReservations()
 		if err != nil {
 			journalCode = labruntime.ErrorCode(err)
 			return err
 		}
 
-		for _, hold := range list.Reservations {
-			holds = append(holds, ReservedIP{ID: hold.ID, ProfileID: hold.Owner.ProfileID, RuntimeID: hold.Owner.RuntimeID,
-				Namespace: hold.Owner.Namespace, Generation: hold.Owner.TunnelGeneration, EgressIPv4: hold.IPv4.String(),
-				ReservedAt: hold.ReservedAt})
-		}
+		list = read
 
 		return nil
 	})
 
-	return e.assemble(ctx, &now, holds, journalCode, down)
+	return e.assemble(ctx, list, journalCode, down)
 }
 
-// Refresh reads the helpers again against the holds of the last reconcile. A runtime in down
+// Refresh reconciles again for the observer, once the startup reconcile has run. A runtime in down
 // (runtime ID to code) is not called; its routes carry the code.
 func (e *labEngine) Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot {
-	if last.ReconciledAt == nil {
+	if last.ObservedAt == nil {
 		return last
 	}
 
-	if last.JournalErrorCode != "" {
-		return e.reconcile(ctx, down)
-	}
-
-	return e.assemble(ctx, last.ReconciledAt, last.Reservations, last.JournalErrorCode, down)
+	return e.reconcile(ctx, down)
 }
 
-func (e *labEngine) assemble(ctx context.Context, reconciled *time.Time, holds []ReservedIP, journalCode string,
+func (e *labEngine) assemble(ctx context.Context, list labops.ReservationListResult, journalCode string,
 	down map[string]string) Snapshot {
 	now := e.deps.Now().UTC()
-	snapshot := Snapshot{ReconciledAt: reconciled, ObservedAt: &now, Routes: []ProfileRoute{}, Reservations: holds,
-		JournalErrorCode: journalCode}
+	snapshot := Snapshot{ObservedAt: &now, Routes: []ProfileRoute{}, Reservations: []ReservedIP{}, JournalErrorCode: journalCode}
+
+	for _, hold := range list.Reservations {
+		snapshot.Reservations = append(snapshot.Reservations, ReservedIP{ID: hold.ID, ProfileID: hold.Owner.ProfileID,
+			RuntimeID: hold.Owner.RuntimeID, Namespace: hold.Owner.Namespace, Generation: hold.Owner.TunnelGeneration,
+			EgressIPv4: hold.IPv4.String(), ReservedAt: hold.ReservedAt})
+	}
 
 	state, err := control.LoadRuntimeState(e.dataDir)
 	if err != nil {
@@ -210,22 +210,22 @@ func (e *labEngine) assemble(ctx context.Context, reconciled *time.Time, holds [
 
 	for _, binding := range state.Bindings {
 		r := route(binding.ProfileID, binding.RuntimeID)
-		r.recorded = binding.Namespace
+		r.recorded, r.recordedEpoch = binding.Namespace, binding.HelperEpoch
 		r.Namespace = binding.Namespace
 	}
 
-	for _, hold := range holds {
-		r := route(hold.ProfileID, hold.RuntimeID)
-		r.ReservationID = hold.ID
-		r.EgressIPv4 = hold.EgressIPv4
-		r.holdNamespace = hold.Namespace
-		r.holdGeneration = hold.Generation
+	for _, hold := range list.Reservations {
+		r := route(hold.Owner.ProfileID, hold.Owner.RuntimeID)
+		r.ReservationID, r.EgressIPv4 = hold.ID, hold.IPv4.String()
+		r.holdRuntime, r.holdEpoch, r.holdKey = hold.Owner.RuntimeID, hold.Owner.HelperEpoch, hold.PublicKeySHA256
+		r.holdNamespace, r.holdGeneration = hold.Owner.Namespace, hold.Owner.TunnelGeneration
 	}
 
 	for _, rt := range state.Runtimes {
 		var mine []*ProfileRoute
 		for _, r := range routes {
 			if r.RuntimeID == rt.ID {
+				r.runtimeKey = rt.PublicKeySHA256
 				mine = append(mine, r)
 			}
 		}
@@ -235,7 +235,7 @@ func (e *labEngine) assemble(ctx context.Context, reconciled *time.Time, holds [
 				r.ErrorCode = code
 			}
 		} else if len(mine) > 0 {
-			e.readHelper(ctx, state, rt, mine)
+			e.readHelper(ctx, state, rt, list.Authority.ID, mine)
 		}
 	}
 
@@ -255,8 +255,10 @@ func (e *labEngine) assemble(ctx context.Context, reconciled *time.Time, holds [
 	return snapshot
 }
 
-// readHelper fills in the labs and leases of one runtime's profiles, from its trusted helper only.
-func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState, rt control.TrustedRuntime, routes []*ProfileRoute) {
+// readHelper fills in the labs and leases of one runtime's profiles, from its trusted helper only: the
+// runtime's ID and the key pinned at trust-runtime. A lease counts only for the journal's authority.
+func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState, rt control.TrustedRuntime, authority string,
+	routes []*ProfileRoute) {
 	fail := func(err error) {
 		for _, r := range routes {
 			r.ErrorCode = labruntime.ErrorCode(err)
@@ -271,6 +273,10 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 
 	_ = e.within(ctx, provider, e.readTimeout, func(s labOps) error {
 		_, info, err := s.CurrentRuntime(state)
+		if err == nil {
+			err = labops.RequireSigningRuntime(rt, info)
+		}
+
 		if err == nil {
 			err = requireHelperInterface(info)
 		}
@@ -287,6 +293,8 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 		}
 
 		for _, r := range routes {
+			r.helperEpoch = info.HelperID
+
 			for _, lab := range labs {
 				if lab.ProfileID != r.ProfileID {
 					continue
@@ -304,7 +312,8 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 					break
 				}
 
-				r.LeasePrepared = lease.Prepared && lease.ReservationID == r.ReservationID
+				r.LeasePrepared = lease.Prepared && lease.ProfileID == r.ProfileID && lease.Namespace == lab.Namespace &&
+					lease.ReservationID == r.ReservationID && authority != "" && lease.AuthorityID == authority
 				r.MonitorHealthy = r.LeasePrepared && lease.Healthy
 
 				// A reconnect in the same lab makes a new generation: the hold's is shown only while
@@ -327,8 +336,7 @@ func routeState(r *ProfileRoute, journalRead bool) string {
 		return RouteUnknown
 	case r.LabState == "" && r.ReservationID == "":
 		return RouteDisconnected
-	case r.LabState == control.LabTunnelConfigured && r.ReservationID != "" && r.holdNamespace == r.Namespace &&
-		r.recorded == r.Namespace && r.LeasePrepared && r.MonitorHealthy:
+	case r.LabState == control.LabTunnelConfigured && r.owned() && r.LeasePrepared && r.MonitorHealthy:
 		return RouteReady
 	default:
 		return RouteAttention

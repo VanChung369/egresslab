@@ -17,6 +17,7 @@
     operationsState,
     refreshOperations
   } from '$lib/state/operations.svelte';
+  import { startClock } from '$lib/state/clock.svelte';
   import { refreshUntil, startPolling } from '$lib/state/polling';
   import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
   import { refreshRuntimes, runtimeState } from '$lib/state/runtime.svelte';
@@ -37,6 +38,7 @@
 
   onMount(() => {
     const stops = [
+      startClock(),
       startHealthMonitor(),
       startPolling(refreshRuntimes),
       startPolling(refreshProfiles),
@@ -47,7 +49,7 @@
           const runtimes = runtimeState();
           const operations = operationsState();
           return Boolean(
-            routes.tunnels?.observed_at &&
+            routes.routes?.observed_at &&
             runtimes.status?.observed_at &&
             operations.loaded &&
             !operations.error

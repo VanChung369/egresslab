@@ -1,18 +1,21 @@
+import { apiConfig } from '$lib/api/config';
 import { toApiError, type ApiError } from '$lib/api/errors';
 import { createProfile, getProfiles, renameProfile } from '$lib/api/services/profiles';
-import { getLeaseStatus, getReservations } from '$lib/api/services/reservations';
-import { getManagedTunnels } from '$lib/api/services/tunnels';
+import { getRoutes } from '$lib/api/services/routes';
 import { createRefreshGate } from '$lib/refresh';
-import type { Listing } from '$lib/types/listing';
 import type { RoutingProfile } from '$lib/types/profile';
-import type { LeaseStatus, ReservedIP } from '$lib/types/reservations';
-import type { ManagedTunnel } from '$lib/types/tunnels';
+import type {
+  LeaseStatus,
+  ManagedTunnel,
+  ReservedIP,
+  RouteState,
+  RouteView
+} from '$lib/types/routes';
+import { currentTime } from './clock.svelte';
 
 type ProfilesState = {
   profiles: RoutingProfile[];
-  tunnels: Listing<ManagedTunnel> | null;
-  reservations: Listing<ReservedIP> | null;
-  leases: Listing<LeaseStatus> | null;
+  routes: RouteView | null;
   profilesError: ApiError | null;
   routesError: ApiError | null;
   loaded: boolean;
@@ -24,11 +27,12 @@ export type ProfileRoute = {
   lease?: LeaseStatus;
 };
 
+// read: one fresh view without an error. Anything else shows every route as unknown.
+export type RoutesCondition = 'loading' | 'failed' | 'unread' | 'stale' | 'read';
+
 const state = $state<ProfilesState>({
   profiles: [],
-  tunnels: null,
-  reservations: null,
-  leases: null,
+  routes: null,
   profilesError: null,
   routesError: null,
   loaded: false
@@ -45,12 +49,7 @@ export async function refreshProfiles(quiet = false): Promise<void> {
   if (ticket === undefined) return;
 
   try {
-    const [profiles, tunnels, reservations, leases] = await Promise.allSettled([
-      getProfiles(),
-      getManagedTunnels(),
-      getReservations(),
-      getLeaseStatus()
-    ]);
+    const [profiles, routes] = await Promise.allSettled([getProfiles(), getRoutes()]);
     if (!refreshes.isLatest(ticket)) return;
 
     if (profiles.status === 'fulfilled') {
@@ -60,15 +59,45 @@ export async function refreshProfiles(quiet = false): Promise<void> {
       state.profilesError = toApiError(profiles.reason);
     }
 
-    const failed = [tunnels, reservations, leases].find((r) => r.status === 'rejected');
-    if (tunnels.status === 'fulfilled') state.tunnels = tunnels.value;
-    if (reservations.status === 'fulfilled') state.reservations = reservations.value;
-    if (leases.status === 'fulfilled') state.leases = leases.value;
-    state.routesError = failed ? toApiError(failed.reason) : null;
+    if (routes.status === 'fulfilled') {
+      state.routes = routes.value;
+      state.routesError = null;
+    } else {
+      state.routes = null;
+      state.routesError = toApiError(routes.reason);
+    }
   } finally {
     if (refreshes.isLatest(ticket)) state.loaded = true;
     refreshes.finish();
   }
+}
+
+export function routesCondition(): RoutesCondition {
+  if (state.routesError) return 'failed';
+  const routes = state.routes;
+  if (!routes) return 'loading';
+  if (!routes.observed_at || routes.error_code) return 'unread';
+  const age = currentTime() - Date.parse(routes.observed_at);
+  return age > apiConfig.routeStaleMs ? 'stale' : 'read';
+}
+
+export function readRoutes(): RouteView | null {
+  return routesCondition() === 'read' ? state.routes : null;
+}
+
+export function routeStateOf(profileId: string): RouteState {
+  const routes = readRoutes();
+  if (!routes) return 'unknown';
+  return routes.tunnels.find((r) => r.profile_id === profileId)?.state ?? 'disconnected';
+}
+
+export function profileRoute(profileId: string): ProfileRoute {
+  const routes = readRoutes();
+  return {
+    tunnel: routes?.tunnels.find((r) => r.profile_id === profileId),
+    reservation: routes?.reservations.find((r) => r.profile_id === profileId),
+    lease: routes?.leases.find((r) => r.profile_id === profileId)
+  };
 }
 
 export async function addProfile(name: string): Promise<RoutingProfile> {
@@ -85,12 +114,4 @@ export async function changeProfileName(id: string, name: string): Promise<Routi
 
 export function profileName(id: string): string {
   return state.profiles.find((p) => p.id === id)?.name ?? id;
-}
-
-export function profileRoute(id: string): ProfileRoute {
-  return {
-    tunnel: state.tunnels?.items.find((r) => r.profile_id === id),
-    reservation: state.reservations?.items.find((r) => r.profile_id === id),
-    lease: state.leases?.items.find((r) => r.profile_id === id)
-  };
 }

@@ -15,6 +15,7 @@
   import type { Tone } from '$lib/components/tone';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import PageHeader from '$lib/features/PageHeader.svelte';
+  import RoutesNotice from '$lib/features/RoutesNotice.svelte';
   import {
     codeText,
     operationTone,
@@ -35,7 +36,9 @@
     changeProfileName,
     profileRoute,
     profilesState,
-    refreshProfiles
+    refreshProfiles,
+    routeStateOf,
+    type ProfileRoute
   } from '$lib/state/profiles.svelte';
   import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import type { RoutingProfile } from '$lib/types/profile';
@@ -50,6 +53,7 @@
   let saving = $state(false);
 
   let disconnecting = $state<RoutingProfile | null>(null);
+  let unbinding = $state<RoutingProfile | null>(null);
   let actionError = $state<{ profileId: string; error: ApiError } | null>(null);
   let chosenRuntime = $state<Record<string, string>>({});
 
@@ -57,9 +61,6 @@
     (runtimes.config?.runtimes ?? []).map((r) => ({ value: r.id, label: runtimeLabel(r.id) }))
   );
   const running = $derived(activeOperation());
-  const routesRead = $derived(
-    Boolean(profiles.tunnels?.observed_at) && !profiles.tunnels?.error_code && !profiles.routesError
-  );
 
   function bindingOf(profileId: string) {
     return runtimes.config?.bindings.find((b) => b.profile_id === profileId);
@@ -69,13 +70,11 @@
     return runtimeOptions.some((option) => option.value === id) ? id : undefined;
   }
 
-  // A binding can name a runtime no longer trusted.
+  // A bound profile connects only on its runtime, and only while that runtime is trusted.
   function runtimeFor(profileId: string): string | undefined {
-    return (
-      trusted(chosenRuntime[profileId]) ??
-      trusted(bindingOf(profileId)?.runtime_id) ??
-      runtimeOptions[0]?.value
-    );
+    const binding = bindingOf(profileId);
+    if (binding) return trusted(binding.runtime_id);
+    return trusted(chosenRuntime[profileId]) ?? runtimeOptions[0]?.value;
   }
 
   function openCreate(): void {
@@ -133,31 +132,53 @@
     void act(profile.id, () => submit({ kind: 'disconnect_profile', profile_id: profile.id }));
   }
 
+  function confirmUnbind(): void {
+    const profile = unbinding;
+    unbinding = null;
+    if (!profile) return;
+    void act(profile.id, () => submit({ kind: 'unbind_profile', profile_id: profile.id }));
+  }
+
   function refresh(): void {
     void refreshProfiles();
     void refreshRuntimes();
   }
 
-  function leaseItem(prepared: boolean | undefined) {
-    return {
-      label: t('profiles.lease'),
-      value: prepared ? t('profiles.lease.prepared') : t('profiles.lease.notPrepared'),
-      tone: (prepared ? 'success' : 'neutral') as Tone,
-      icon: 'lock' as const
-    };
-  }
-
-  function monitorItem(healthy: boolean | undefined, prepared: boolean | undefined) {
-    return {
-      label: t('profiles.monitor'),
-      value: !prepared
-        ? t('common.empty')
-        : healthy
-          ? t('profiles.monitor.healthy')
-          : t('profiles.monitor.unhealthy'),
-      tone: (!prepared ? 'neutral' : healthy ? 'success' : 'warning') as Tone,
-      icon: 'activity' as const
-    };
+  // An unread route shows no guarantee, green or not.
+  function guarantees(route: ProfileRoute, read: boolean) {
+    const unknown = t('routes.state.unknown');
+    const prepared = route.lease?.prepared === true;
+    const healthy = route.lease?.monitor_healthy === true;
+    return [
+      {
+        label: t('profiles.egress'),
+        value: !read ? unknown : (route.reservation?.egress_ipv4 ?? t('profiles.egress.none')),
+        tone: (read && route.reservation ? 'success' : 'neutral') as Tone,
+        icon: 'globe' as const
+      },
+      {
+        label: t('profiles.lease'),
+        value: !read
+          ? unknown
+          : prepared
+            ? t('profiles.lease.prepared')
+            : t('profiles.lease.notPrepared'),
+        tone: (read && prepared ? 'success' : 'neutral') as Tone,
+        icon: 'lock' as const
+      },
+      {
+        label: t('profiles.monitor'),
+        value: !read
+          ? unknown
+          : !prepared
+            ? t('common.empty')
+            : healthy
+              ? t('profiles.monitor.healthy')
+              : t('profiles.monitor.unhealthy'),
+        tone: (!read || !prepared ? 'neutral' : healthy ? 'success' : 'warning') as Tone,
+        icon: 'activity' as const
+      }
+    ];
   }
 </script>
 
@@ -177,13 +198,7 @@
 {#if profiles.profilesError}
   <ErrorBanner error={profiles.profilesError} title={t('profiles.loadFailed')} />
 {/if}
-{#if profiles.routesError}
-  <ErrorBanner error={profiles.routesError} title={t('profiles.routesFailed')} />
-{:else if profiles.tunnels?.error_code}
-  <Banner tone="warning" title={t('profiles.routesUnread')}>
-    {codeText(profiles.tunnels.error_code)}
-  </Banner>
-{/if}
+<RoutesNotice />
 
 {#if !profiles.loaded}
   <Card>
@@ -203,9 +218,7 @@
     {#each profiles.profiles as profile (profile.id)}
       {@const route = profileRoute(profile.id)}
       {@const binding = bindingOf(profile.id)}
-      {@const routeState = profiles.routesError
-        ? 'unknown'
-        : (route.tunnel?.state ?? (routesRead ? 'disconnected' : 'unknown'))}
+      {@const routeState = routeStateOf(profile.id)}
       {@const last = latestFor(profile.id)}
       {@const stage = latestConnectFor(profile.id)?.stage_id}
       <Card title={profile.name}>
@@ -223,18 +236,7 @@
             })}
           </p>
 
-          <Guarantees
-            items={[
-              {
-                label: t('profiles.egress'),
-                value: route.reservation?.egress_ipv4 ?? t('profiles.egress.none'),
-                tone: route.reservation ? 'success' : 'neutral',
-                icon: 'globe'
-              },
-              leaseItem(route.lease?.prepared),
-              monitorItem(route.lease?.monitor_healthy, route.lease?.prepared)
-            ]}
-          />
+          <Guarantees items={guarantees(route, routeState !== 'unknown')} />
 
           <KeyValueList
             items={[
@@ -277,17 +279,21 @@
 
           <div class="route-actions">
             {#if routeState === 'disconnected'}
-              <div class="runtime-select">
-                <Select
-                  compact
-                  aria-label={t('profiles.runtime')}
-                  value={runtimeFor(profile.id)}
-                  options={runtimeOptions}
-                  disabled={runtimeOptions.length === 0}
-                  onchange={(event) =>
-                    (chosenRuntime[profile.id] = (event.currentTarget as HTMLSelectElement).value)}
-                />
-              </div>
+              {#if !binding}
+                <div class="runtime-select">
+                  <Select
+                    compact
+                    aria-label={t('profiles.runtime')}
+                    value={runtimeFor(profile.id)}
+                    options={runtimeOptions}
+                    disabled={runtimeOptions.length === 0}
+                    onchange={(event) =>
+                      (chosenRuntime[profile.id] = (
+                        event.currentTarget as HTMLSelectElement
+                      ).value)}
+                  />
+                </div>
+              {/if}
               <Button
                 variant="primary"
                 icon="plug"
@@ -296,6 +302,19 @@
               >
                 {t('profiles.connect')}
               </Button>
+              {#if binding}
+                <Button
+                  variant="ghost"
+                  icon="link"
+                  disabled={mutationsLocked()}
+                  onclick={() => (unbinding = profile)}
+                >
+                  {t('profiles.unbind')}
+                </Button>
+                {#if !runtimeFor(profile.id)}
+                  <p class="note text-secondary">{t('profiles.boundUntrusted')}</p>
+                {/if}
+              {/if}
             {:else if routeState === 'ready' || routeState === 'attention'}
               <Button
                 variant="danger"
@@ -360,6 +379,24 @@
     <Button onclick={() => (disconnecting = null)}>{t('common.cancel')}</Button>
     <Button variant="danger" disabled={mutationsLocked()} onclick={confirmDisconnect}
       >{t('profiles.disconnect')}</Button
+    >
+  {/snippet}
+</Modal>
+
+<Modal
+  open={unbinding !== null}
+  tone="warning"
+  icon="link"
+  title={t('profiles.unbindTitle', { name: unbinding?.name ?? '' })}
+  description={t('profiles.unbindBody', {
+    runtime: unbinding ? runtimeLabel(bindingOf(unbinding.id)?.runtime_id ?? '') : ''
+  })}
+  onclose={() => (unbinding = null)}
+>
+  {#snippet footer()}
+    <Button onclick={() => (unbinding = null)}>{t('common.cancel')}</Button>
+    <Button variant="primary" disabled={mutationsLocked()} onclick={confirmUnbind}
+      >{t('profiles.unbind')}</Button
     >
   {/snippet}
 </Modal>

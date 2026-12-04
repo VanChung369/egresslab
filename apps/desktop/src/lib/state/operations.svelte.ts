@@ -175,7 +175,7 @@ async function settle(op: Operation): Promise<void> {
 
       const settled = trust
         ? fresh(runtimes.status?.observed_at)
-        : fresh(routes.tunnels?.observed_at);
+        : fresh(routes.routes?.observed_at);
       if (settled) return;
 
       await delay(apiConfig.operationPollMs);
