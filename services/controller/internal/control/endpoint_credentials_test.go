@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -357,5 +358,92 @@ func TestServedEndpointCredentialsHoldTheRotation(t *testing.T) {
 		t.Fatalf("serving after a failed signature: %v", err)
 	} else {
 		_ = serving.Close()
+	}
+}
+
+// No process deletes an endpoint another one serves: its port and credentials stay as served.
+func TestServedEndpointIsNotDeleted(t *testing.T) {
+	saved := profileLockWait
+	profileLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { profileLockWait = saved })
+
+	dir, store, a, _ := credentialFixture(t)
+	signer := newSeedSigner()
+
+	_, serving, err := ServedEndpointCredentials(dir, signer, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DeleteEndpoint(a); !errors.Is(err, ErrEndpointServed) || !errors.Is(err, ErrConflict) {
+		t.Fatalf("deletion while served: %v", err)
+	}
+
+	if err := requireStoredEndpoint(dir, a); err != nil {
+		t.Fatalf("the served endpoint was deleted: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, a)); err != nil {
+		t.Fatalf("the served endpoint's nonce: %v", err)
+	}
+
+	if err := serving.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DeleteEndpoint(a); err != nil {
+		t.Fatalf("deletion once stopped: %v", err)
+	}
+
+	if err := store.DeleteEndpoint("../" + a); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an invalid id: %v", err)
+	}
+}
+
+// A listener that waited for the serving lock a deletion held finds the endpoint gone, and gives it
+// no nonce.
+func TestServingAfterADeletionFindsItGone(t *testing.T) {
+	saved := profileLockWait
+	profileLockWait = 2 * time.Second
+	t.Cleanup(func() { profileLockWait = saved })
+
+	dir, _, a, _ := credentialFixture(t)
+
+	deleting, err := lockEndpointServing(dir, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	served := make(chan error, 1)
+
+	go func() {
+		_, serving, err := ServedEndpointCredentials(dir, newSeedSigner(), a)
+		if serving != nil {
+			_ = serving.Close()
+		}
+		served <- err
+	}()
+
+	// Past its first check, the listener waits for the serving lock; the deletion commits meanwhile.
+	time.Sleep(200 * time.Millisecond)
+
+	other, err := NewStore(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other.proxies = slices.DeleteFunc(other.proxies, func(endpoint ProxyEndpoint) bool { return endpoint.ID == a })
+	if err := other.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = deleting.Close()
+
+	if err := <-served; !errors.Is(err, ErrNotFound) {
+		t.Fatalf("served a deleted endpoint: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, a)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a deleted endpoint got a nonce: %v", err)
 	}
 }

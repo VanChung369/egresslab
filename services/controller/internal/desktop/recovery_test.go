@@ -279,6 +279,19 @@ func TestSupervisorKeepsItsBudget(t *testing.T) {
 	}
 }
 
+// While a second recovery runs, the endpoint shows the hold that faulted, not the one it started on.
+func TestRecoveringEndpointShowsItsLastHold(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.serve(t, endpointA, holdOne)
+
+	f.engine.endpoints.publish(f.profile, map[string]*labops.EndpointLive{endpointA: testLive(endpointA, holdTwo)})
+	f.engine.endpoints.suspend(f.profile)
+
+	if got := f.state(endpointA, Snapshot{}); got.State != EndpointRecovering || got.ReservationID != holdTwo {
+		t.Fatalf("recovering: %+v", got)
+	}
+}
+
 func TestSupervisorRecoversNothingOnceItsEndpointsLeft(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.serve(t, endpointA, holdOne)
@@ -916,6 +929,31 @@ func TestLostListenersAreReported(t *testing.T) {
 
 	if recorded, err := f.engine.endpoints.record.read(); err != nil || len(recorded) != 0 {
 		t.Fatalf("a stopped endpoint still recorded: %v %v", recorded, err)
+	}
+}
+
+// A record that cannot be cleared at startup still reports what it names.
+func TestLostListenersAreReportedWhenTheRecordStays(t *testing.T) {
+	f := newEndpointFixture(t)
+	f.engine.endpoints.record = newServedRecord(f.dataDir)
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	failWrites(t)
+
+	next := newEndpointRegistry()
+	next.record = newServedRecord(f.dataDir)
+	next.reportLost()
+
+	stored, err := storedEndpoints(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := next.view(stored, "", Snapshot{}).Items[0]; got.State != EndpointFaulted || got.ErrorCode != CodeListenerLost {
+		t.Fatalf("after a restart: %+v", got)
 	}
 }
 

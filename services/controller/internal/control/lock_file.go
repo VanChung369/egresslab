@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	// ErrProfileSupervised: another serve-endpoint process already recovers this profile's route.
-	ErrProfileSupervised = errors.New("another serve-endpoint -recover already supervises this profile")
+	// ErrProfileSupervised: another process, the app or serve-endpoint -recover, holds the profile's
+	// recovery lock.
+	ErrProfileSupervised = errors.New("another process (the app or serve-endpoint -recover) supervises this profile")
 
 	// ErrProfileBindingBusy: another create-lab or unbind-profile of this profile is running.
 	ErrProfileBindingBusy = errors.New("another create-lab or unbind-profile of this profile is running")

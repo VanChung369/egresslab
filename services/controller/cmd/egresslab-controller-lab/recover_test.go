@@ -524,9 +524,7 @@ func TestServeEndpointRecoveryNeedsTheSameHelperAndEndpoint(t *testing.T) {
 			e.rt.mu.Unlock()
 		}, want: "helper changed"},
 		{mode: "endpoint deleted", change: func(e *endpointHarness) {
-			if err := e.store.DeleteEndpoint(e.endpoint.ID); err != nil {
-				t.Error(err)
-			}
+			removeStoredEndpoint(t, e.dir, e.endpoint.ID)
 		}, want: "endpoint"},
 		// The listener keeps its protocol and port: a route stored with others is not recovered.
 		{mode: "protocol changed", change: func(e *endpointHarness) {

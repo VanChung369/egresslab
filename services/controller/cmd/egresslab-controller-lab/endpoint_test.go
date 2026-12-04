@@ -277,9 +277,7 @@ func TestServeEndpointRevalidatesEachConnect(t *testing.T) {
 	e.rt.onHelperInfo = func(call int) {
 		// The third call since start: the listener's own, the first CONNECT's, then this one.
 		if call == start+3 {
-			if err := e.store.DeleteEndpoint(e.endpoint.ID); err != nil {
-				t.Error(err)
-			}
+			removeStoredEndpoint(t, e.dir, e.endpoint.ID)
 		}
 	}
 
@@ -445,6 +443,57 @@ func editStoredEndpoint(t *testing.T, dir, old, new string) {
 	edited := bytes.Replace(state, []byte(old), []byte(new), 1)
 	if bytes.Equal(edited, state) {
 		t.Errorf("no %s to edit", old)
+		return
+	}
+
+	tmp := path + ".edit"
+	if err := os.WriteFile(tmp, edited, 0o600); err != nil {
+		t.Error(err)
+		return
+	}
+
+	if err := os.Rename(tmp, path); err != nil {
+		t.Error(err)
+	}
+}
+
+// removeStoredEndpoint deletes the endpoint from state.json by hand: the store refuses a served one.
+func removeStoredEndpoint(t *testing.T, dir, endpointID string) {
+	t.Helper()
+
+	path := filepath.Join(dir, "state.json")
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Error(err)
+		return
+	}
+
+	endpoints, _ := state["endpoints"].([]any)
+	kept := []any{}
+
+	for _, endpoint := range endpoints {
+		if fields, _ := endpoint.(map[string]any); fields["id"] != endpointID {
+			kept = append(kept, endpoint)
+		}
+	}
+
+	if len(kept) == len(endpoints) {
+		t.Errorf("no endpoint %s to remove", endpointID)
+		return
+	}
+
+	state["endpoints"] = kept
+
+	edited, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Error(err)
 		return
 	}
 

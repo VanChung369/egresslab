@@ -373,19 +373,7 @@ func (s *session) trustRuntime() (control.TrustedRuntime, error) { return s.ops(
 
 func (s *session) untrustRuntime(id string) (any, error) { return s.ops().UntrustRuntime(id) }
 
-func (s *session) lockBinding(ctx context.Context, profileID string, wait time.Duration) (func(), error) {
-	return s.ops().LockBinding(ctx, profileID, wait)
-}
-
 func (s *session) createLab(profileID string) (control.LabInfo, error) {
-	return s.ops().CreateLab(profileID)
-}
-
-func (s *session) newLab(profileID string, recovering bool) (control.LabInfo, error) {
-	if recovering {
-		return s.ops().CreateLabForRecovery(profileID)
-	}
-
 	return s.ops().CreateLab(profileID)
 }
 

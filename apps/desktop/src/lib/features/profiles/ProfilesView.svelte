@@ -49,9 +49,15 @@
     endpointsFor,
     endpointsState,
     isServed,
+    refreshEndpoints,
     servedFor
   } from '$lib/state/proxy-endpoints.svelte';
-  import { policiesState, policyFor, savePolicy } from '$lib/state/recovery-policies.svelte';
+  import {
+    policiesState,
+    policyFor,
+    refreshPolicies,
+    savePolicy
+  } from '$lib/state/recovery-policies.svelte';
   import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
   import { nameLengthRange, type RoutingProfile } from '$lib/types/profile';
@@ -140,7 +146,10 @@
     nameError = null;
     try {
       if (editing) await changeProfileName(editing.id, name.trim());
-      else await addProfile(name.trim());
+      else {
+        await addProfile(name.trim());
+        void refreshPolicies();
+      }
       closeNameDialog();
     } catch (error) {
       nameError = toApiError(error);
@@ -223,8 +232,11 @@
     });
   }
 
+  // Only a policy read from the controller is edited: a default shown after a failed read would be
+  // saved over the stored one.
   function openRecovery(profile: RoutingProfile): void {
-    const policy = policyFor(profile.id) ?? defaultRecoveryPolicy;
+    const policy = policyFor(profile.id);
+    if (!policy) return;
     recoveryDraft = {
       enabled: policy.enabled,
       sameIp: policy.same_ip,
@@ -270,6 +282,8 @@
   function refresh(): void {
     void refreshProfiles();
     void refreshRuntimes();
+    void refreshEndpoints();
+    void refreshPolicies();
   }
 
   // An unread route shows no guarantee, green or not.
@@ -519,7 +533,13 @@
                 {t('profiles.stopEndpoints')}
               </Button>
             {/if}
-            <Button variant="ghost" icon="shield-check" onclick={() => openRecovery(profile)}>
+            <Button
+              variant="ghost"
+              icon="shield-check"
+              disabled={policyFor(profile.id) === undefined}
+              title={policies.error ? t('profiles.recovery.unavailable') : undefined}
+              onclick={() => openRecovery(profile)}
+            >
               {t('profiles.recovery.edit')}
             </Button>
             {#if proxy}

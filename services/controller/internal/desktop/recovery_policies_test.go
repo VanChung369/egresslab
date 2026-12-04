@@ -126,7 +126,9 @@ func TestRecoveryPolicyRoutes(t *testing.T) {
 	}
 }
 
-func TestUnreadablePoliciesStartNothing(t *testing.T) {
+// An unreadable policy file reads as unavailable, to the app and to the start that reads it. No test
+// runs listenEndpoint itself (docs/NEXT_MILESTONES.md, test gaps).
+func TestUnreadablePoliciesAreUnavailable(t *testing.T) {
 	f := newEngineFixture(t, "")
 	h := policyHandler(t, f)
 

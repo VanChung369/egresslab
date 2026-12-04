@@ -325,10 +325,12 @@ func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string
 		started := s.startedAt
 		item.ReservationID, item.StartedAt = s.reservationID, &started
 
+		// The endpoint's last route, the faulted one while its profile recovers: never the hold it
+		// started on once a recovery replaced that.
 		p := r.profiles[item.ProfileID]
 		if p != nil {
-			if current := p.routes.Route(item.EndpointID); current != nil {
-				item.ReservationID = current.ReservationID
+			if live := p.lives[item.EndpointID]; live != nil {
+				item.ReservationID = live.Plan.ReservationID
 			}
 		}
 

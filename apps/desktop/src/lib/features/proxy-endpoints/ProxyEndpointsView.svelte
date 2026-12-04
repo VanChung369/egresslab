@@ -194,6 +194,16 @@
     passwordShown = false;
   }
 
+  // An operation queued or running on the endpoint, a start of its whole profile's included.
+  const operatedOn = (item: EndpointStatus) =>
+    running?.endpoint_id === item.endpoint_id ||
+    (running?.kind === operationKind.startProfileEndpoints &&
+      running.profile_id === item.profile_id);
+
+  // Credentials read during a rotation would be the old ones, out of force once it commits.
+  const rotatingNow = (item: EndpointStatus) =>
+    running?.kind === operationKind.rotateCredentials && running.endpoint_id === item.endpoint_id;
+
   const listen = (item: EndpointStatus) => `${item.listen_host}:${item.port}`;
 
   const protocolText = (protocol: string) =>
@@ -366,6 +376,7 @@
                     variant="ghost"
                     icon="key"
                     label={t('endpoints.credentials')}
+                    disabled={rotatingNow(item)}
                     onclick={() => void reveal(item)}
                   />
                 {/if}
@@ -374,7 +385,7 @@
                   variant="ghost"
                   icon="trash"
                   label={t('endpoints.delete')}
-                  disabled={served || !item.name || running?.endpoint_id === item.endpoint_id}
+                  disabled={served || !item.name || operatedOn(item)}
                   onclick={() => (deleting = item)}
                 />
               </div>
@@ -462,7 +473,11 @@
 >
   {#snippet footer()}
     <Button onclick={() => (deleting = null)}>{t('common.cancel')}</Button>
-    <Button variant="danger" onclick={confirmDelete}>{t('endpoints.delete')}</Button>
+    <Button
+      variant="danger"
+      disabled={deleting !== null && operatedOn(deleting)}
+      onclick={confirmDelete}>{t('endpoints.delete')}</Button
+    >
   {/snippet}
 </Modal>
 

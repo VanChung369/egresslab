@@ -294,7 +294,27 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 	return endpoint, nil
 }
 
+// DeleteEndpoint is refused while any process serves the endpoint: its listener keeps the port and the
+// credentials it checks. The serving lock is taken before the store's own, and held until the nonce is gone.
 func (s *Store) DeleteEndpoint(id string) error {
+	s.mu.RLock()
+	known := slices.ContainsFunc(s.proxies, func(endpoint ProxyEndpoint) bool { return endpoint.ID == id })
+	s.mu.RUnlock()
+
+	if !known || !ValidEndpointID(id) {
+		return ErrNotFound
+	}
+
+	serving, err := lockEndpointServing(filepath.Dir(s.path), id)
+	if errors.Is(err, ErrEndpointServed) {
+		return fmt.Errorf("%w: %w", ErrConflict, ErrEndpointServed)
+	}
+
+	if err != nil {
+		return err
+	}
+	defer serving.Close()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

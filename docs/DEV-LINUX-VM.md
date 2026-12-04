@@ -2226,6 +2226,65 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review of Batch 3 on Windows (2026-12-04)
+
+On `e70f03f`, uncommitted. Windows, and WSL for unit tests only. No runtime, helper, hold, reservation authority or real profile was touched; the WSL helper of run `app-20261204-iface` kept running.
+
+- **Request.** "review di", once the user had committed Batch 3 and its fixes (`e991679`, `7824895`, `d199fe2`, `e70f03f`).
+- **Reviewers:**
+  - Codex was not run: its config still names the model that failed on 2026-12-01 (not available to a ChatGPT account), and the config is the user's to change.
+  - agy (read-only, `--mode plan`) reviewed the whole range.
+  - A general-purpose agent reviewed the app, the Rust shell, and the app's schemas against the Go JSON.
+  - Another compared the recovery moved into `labops` with the CLI's old code.
+  - My own pass covered the desktop controller.
+- **The move of the recovery:** `serve-endpoint -recover` behaves as before.
+  - Unchanged: the order of steps, what stops it, retries and their timings, the budget, the operation timeouts, cancellation, the log lines and the locks.
+  - One harmless difference: `WatchRoute` starts a new ticker for each watch, so the first read after a recovery comes up to one poll (5 s) later.
+- **Fixed, controller:**
+  - **Deleting an endpoint that another process served.** `Store.DeleteEndpoint` deleted an endpoint, and its nonce, while the CLI's `serve-endpoint` served it. That listener kept its port and refused its CONNECTs, and the port could be given to a new endpoint.
+    - It now takes the endpoint's serving lock before the store's own, and refuses with `CONFLICT` (`ErrEndpointServed`) while any process serves the endpoint. This predates Batch 3, which added the lock.
+    - A behaviour change: the HTTP API, and the app, answer `409 CONFLICT` for such an endpoint, where they deleted it.
+    - A deletion takes the serving lock first, and a listener or a rotation takes it after the credentials lock. So a listener that passed its stored check, then waited for the serving lock a deletion held, would have served the deleted endpoint and written it a nonce. It now checks the stored endpoint again once it holds the serving lock.
+    - Cost: while another process serves the endpoint, a deletion waits up to 2 s for the lock before refusing, and the app's delete holds the registry lock during that wait.
+    - Tests: `TestServedEndpointIsNotDeleted` and `TestServingAfterADeletionFindsItGone`. Two CLI tests delete an endpoint while it is served. They now remove it from `state.json` by hand (`removeStoredEndpoint`), a case the per-CONNECT check still guards.
+  - **Connect and Import config after an endpoint started.** Both checked for a served endpoint of the profile only at admission, and `Submit` admits before it takes the operation slot. An endpoint that started in between let a connect build a lab while that endpoint's recovery rebuilt the route.
+    - Both now check again under the gate (`refuseServed`), for the endpoints this controller serves.
+    - Still open, and logged: neither takes `recover-<id>.lock`, as Disconnect, Unbind and Delete do. A connect beside a lab CLI `serve-endpoint -recover` of the same profile is not refused. This predates Batch 3.
+    - Test: `TestServedEndpointBlocksConnectAndImport`.
+  - **Lost listeners.** If `served-endpoints.json` could not be cleared at startup, the endpoints it named were dropped and read `stopped` instead of `LISTENER_LOST`.
+    - They are now reported, and the next controller reads them again.
+    - Test: `TestLostListenersAreReportedWhenTheRecordStays`.
+  - **The hold shown during a second recovery.** `endpoint-status` showed the hold the endpoint started on, which the first recovery had retired.
+    - It now shows the hold of the endpoint's last route.
+    - Test: `TestRecoveringEndpointShowsItsLastHold`.
+  - **Folder sync.** The desktop's own files (`desktop-operations.json`, `served-endpoints.json` and `profile-recovery.json`) were replaced without syncing their folder, unlike `state.json`. On Linux or macOS, a crash could undo the replace.
+    - `writeJSONFile` now syncs the folder (`control.SyncStateDir`). Windows has no folder sync.
+  - **Cleanups:**
+    - The recovery lock's refusal named only `serve-endpoint -recover`; it now names the app too.
+    - `ReservationAuthorityAbsent` had taken over `canonicalAuthorityDirectory`'s doc comment.
+    - The move left three unused CLI wrappers (`lockBinding`, `newLab`, `proxySetupTimeout`), removed along with an older unused alias (`errRouteRecovering`).
+- **Fixed, app:**
+  - **Delete during "Start endpoints".** An endpoint's Delete stayed enabled while `start_profile_endpoints` ran on its profile, and a delete then stopped that start at the deleted endpoint.
+    - Delete and its confirmation are now disabled while an operation runs on the endpoint or starts its profile.
+  - **Credentials during a rotation.** They could be read while a rotation of the endpoint was queued or running, and showed the old ones.
+    - The button is now disabled meanwhile.
+  - **Overlapping settles.** `settling` was a single flag: a recovery's settle that ended first unlocked mutations while a user operation's settle still waited for fresh routes.
+    - It now counts settles.
+  - **The Recovery dialog after a failed read.** After a failed policy read, the dialog opened with the defaults and could save them over the stored policy.
+    - It now opens only on a policy read from the controller.
+    - The page's Refresh now also reads endpoints and policies, and a new profile's policy is read at once.
+- **Mutations:** undoing each of the five main controller fixes made its new test fail, the second check of the stored endpoint included.
+- **Test names:** `TestUnreadablePoliciesStartNothing` started nothing; it is now `TestUnreadablePoliciesAreUnavailable`. `TestProxyListenerCountsItsClients` wraps the stream itself, so `countStream` in `ListenProxy` is untested (logged).
+- **A flaky test.** One `go test -race ./...` run of the controller in WSL failed in `egresslab-controller-lab`, while every package ran at once. The log kept only its last 40 lines, so the failing test's name was lost. On the same tree, the next runs passed: seven of the package and two of the module. After the fixes, the module passed twice more.
+- **Checks:**
+  - On Windows: `gofmt`, `go vet` (Windows, `GOOS=linux`, `GOOS=darwin`) and `go test ./...` for the controller.
+  - In WSL: `go test -race ./...` for the controller, after the fixes.
+  - `npm run check` (0 errors, 394 keys), `npm run build`, and Prettier on the changed files.
+- **Not run:**
+  - the Tauri window with these app changes;
+  - `cargo test` (no MSVC linker here); the Rust shell did not change;
+  - a real runtime.
+
 ### Batch 3 review fixes: stop, drain and recorded recovery (2026-12-04)
 
 On `7824895`; committed by the user as `d199fe2`. The work and checks below touched no runtime, VM, hold, reservation authority or real profile; the user's app was not running when the sidecar was rebuilt. The real run that followed, with the user's OK, is at the end of this entry.

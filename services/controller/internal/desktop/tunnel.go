@@ -389,6 +389,10 @@ func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID strin
 		return "", err
 	}
 
+	if err := e.refuseServed(profileID); err != nil {
+		return "", err
+	}
+
 	state, err := control.LoadRuntimeState(e.dataDir)
 	if err != nil {
 		return "", err
@@ -473,6 +477,10 @@ func pause(ctx context.Context, d time.Duration) error {
 // whatever exists for the snapshot and for disconnect.
 func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (string, error) {
 	if err := step("validate", false); err != nil {
+		return "", err
+	}
+
+	if err := e.refuseServed(profileID); err != nil {
 		return "", err
 	}
 
@@ -891,6 +899,16 @@ func (e *labEngine) boundRuntime(profileID string) (*control.RuntimeState, contr
 	}
 
 	return state, binding, rt, nil
+}
+
+// refuseServed checks again under the gate what Admit checked before it: an endpoint of the profile
+// may have started in between, and its recovery may be rebuilding the route.
+func (e *labEngine) refuseServed(profileID string) error {
+	if id, ok := e.endpoints.activeFor(profileID); ok {
+		return labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
+	}
+
+	return nil
 }
 
 // holdRecovery keeps any serve-endpoint -recover from rebuilding the profile's route until release.

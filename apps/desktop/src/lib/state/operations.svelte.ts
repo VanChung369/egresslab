@@ -44,6 +44,8 @@ const state = $state<OperationsState>({
 const refreshes = createRefreshGate();
 
 let following: string | null = null;
+// Settles running now: a recovery's may overlap a user operation's, and the first to end unlocks nothing.
+let settles = 0;
 // Counts operations a submit added, so that a list read that started before one is not applied over it.
 let submitted = 0;
 // Operations this app saw queued or running: whichever read first sees one end announces it.
@@ -241,6 +243,7 @@ async function settle(op: Operation): Promise<void> {
   const deadline = Date.now() + apiConfig.settleTimeoutMs;
   const fresh = (at: string | undefined) => at !== undefined && Date.parse(at) >= ended;
 
+  settles += 1;
   state.settling = true;
   try {
     for (;;) {
@@ -262,6 +265,7 @@ async function settle(op: Operation): Promise<void> {
       await delay(apiConfig.operationPollMs);
     }
   } finally {
-    state.settling = false;
+    settles -= 1;
+    state.settling = settles > 0;
   }
 }

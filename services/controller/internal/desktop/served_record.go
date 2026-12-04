@@ -76,7 +76,8 @@ func (r *servedRecord) remove(endpointID string) error {
 }
 
 // takeLost returns what a previous controller left served, and clears it. An unreadable record is
-// cleared too, so that it refuses no later start; what it named is then reported in the log only.
+// cleared too, so that it refuses no later start; what it named is then reported in the log only. A
+// record that cannot be cleared is still reported, and read again by the next controller.
 func (r *servedRecord) takeLost() ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -87,7 +88,7 @@ func (r *servedRecord) takeLost() ([]string, error) {
 	}
 
 	if err := writeJSONFile(r.path, servedRecordFile{Version: 1, Endpoints: []string{}}); err != nil {
-		return nil, errors.Join(readErr, err)
+		return ids, errors.Join(readErr, err)
 	}
 
 	return ids, readErr

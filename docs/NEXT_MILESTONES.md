@@ -147,9 +147,16 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
         - Review of 2026-12-04 (pasted by the user): Stop All waiting past a slow listener, a stop waiting for a recovery's gate, the drain not ending the old clients, and recovery phases running unrecorded are fixed (see `docs/DEV-LINUX-VM.md`). Its P3 items stay here as logged: the stage left after a delete, the untrust and reserve race, endpoint operations kept in memory, and no SOCKS5 connection check test.
         - A profile being ended (route lost, say) reads `recovering` until its stop gets the operation gate, since its clients are refused at once.
         - A `Preflight` refusal inside a recovery attempt is recorded as `uncertain` (`INTERNAL`), because the attempt's step is already mutating; the release before it did change the runtime.
+      - **Review of Batch 3 on Windows (2026-12-04): fixed, not committed.** Nine findings fixed; see `docs/DEV-LINUX-VM.md`.
+        - Controller: an endpoint another process served could be deleted; Connect and Import config were checked for a served endpoint only at admission; lost listeners were dropped when their record could not be cleared; the hold shown during a second recovery; the desktop's files replaced without a folder sync.
+        - App: Delete during "Start endpoints", credentials read during a rotation, overlapping settles, and the Recovery dialog showing defaults after a failed read.
+        - One `go test -race` run of the controller in WSL failed in `egresslab-controller-lab`, and the log kept too little to name the test. Every run since passed.
+        - **Open, logged only:** Connect and Import config do not take `recover-<id>.lock`, as Disconnect, Unbind and Delete do. A connect beside a lab CLI `serve-endpoint -recover` of the same profile is not refused. This predates Batch 3.
+        - **Behaviour change to confirm:** deleting an endpoint that another process serves is now refused (`409 CONFLICT`), where it was deleted.
       - **Test gaps:**
         - No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a policy enabled. The desktop tests use a fake supervision, and the moved recovery runs through the CLI's recovery tests.
         - The connection check is tested through a fake HTTP CONNECT proxy only, not over SOCKS5.
+        - No test runs `countStream` inside `ListenProxy`: `TestProxyListenerCountsItsClients` wraps the stream itself.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
 - Handle app/window lifecycle and system tray

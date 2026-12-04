@@ -15,11 +15,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/socks5"
 )
 
-const proxySetupTimeout = labops.ProxySetupTimeout
-
 type proxyRoute = labops.ProxyRoute
-
-var errRouteRecovering = labops.ErrRouteRecovering
 
 func validSocksPort(raw string) bool { return labops.ValidProxyPort(raw) }
 

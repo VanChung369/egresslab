@@ -67,8 +67,6 @@ func newReservationAuthorityID() (string, error) {
 	return "authority_" + hex.EncodeToString(raw[:]), nil
 }
 
-// canonicalAuthorityDirectory resolves aliases of one directory to one path. A moved directory no
-// longer matches its marker. It does not defend against an administrator changing the filesystem.
 // ReservationAuthorityAbsent reports that root was never provisioned: the folder does not exist, or
 // neither the marker nor the journal does, not even as a broken symlink. Anything unreadable is an error.
 func ReservationAuthorityAbsent(root string) (bool, error) {
@@ -99,6 +97,8 @@ func ReservationAuthorityAbsent(root string) (bool, error) {
 	return true, nil
 }
 
+// canonicalAuthorityDirectory resolves aliases of one directory to one path. A moved directory no
+// longer matches its marker. It does not defend against an administrator changing the filesystem.
 func canonicalAuthorityDirectory(root string) (string, error) {
 	if root == "" || !filepath.IsAbs(root) {
 		return "", ErrReservationUnavailable

@@ -106,6 +106,13 @@ func endpointCredentials(dataDir string, signer LabSigner, endpointID string, us
 		if serving, err = lockEndpointServing(dataDir, endpointID); err != nil {
 			return EndpointCredentials{}, nil, err
 		}
+
+		// A deletion takes the serving lock before this lock: one that held it while this waited has
+		// removed the endpoint by now.
+		if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+			_ = serving.Close()
+			return EndpointCredentials{}, nil, err
+		}
 	}
 
 	credentials, err := endpointNonceCredentials(dataDir, signer, endpointID, use == credentialsRotate)

@@ -259,6 +259,28 @@ func TestEndpointStopThatOutlastsItsWaitIsUncertain(t *testing.T) {
 	waitFor(t, "the listener to end", func() bool { return !f.engine.endpoints.active(f.endpointID) })
 }
 
+// A connect or an import admitted before an endpoint of the profile started is refused under the gate.
+func TestServedEndpointBlocksConnectAndImport(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	f.steps = nil
+
+	if _, err := f.connect(testStage); code(err) != CodeEndpointActive || !slices.Equal(f.steps, []string{"validate"}) {
+		t.Fatalf("connect: %v %v", err, f.steps)
+	}
+
+	f.steps = nil
+
+	if _, err := f.importConfig([]byte("[Interface]\n")); code(err) != CodeEndpointActive ||
+		!slices.Equal(f.steps, []string{"validate"}) {
+		t.Fatalf("import: %v %v", err, f.steps)
+	}
+}
+
 func TestServedEndpointBlocksDisconnectAndUnbind(t *testing.T) {
 	f := newEndpointFixture(t)
 
