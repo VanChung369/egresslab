@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
+    ops::RangeInclusive,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -16,9 +17,24 @@ use tauri_plugin_shell::ShellExt;
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024 + 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const IPC_VERSION: u64 = 1;
+const REPLY_STATUSES: RangeInclusive<u64> = 200..=599;
+
+const SIDECAR: &str = "egresslab-controller";
+const DESKTOP_FLAG: &str = "-desktop";
+
+// The only window whose commands are answered.
+pub(crate) const MAIN_WINDOW: &str = "main";
 
 // The controller's exit status when another controller holds the data directory.
 const EXIT_CONTROLLER_RUNNING: i32 = 3;
+const EXIT_STATUS_WAIT: Duration = Duration::from_millis(500);
+const EXIT_STATUS_POLL: Duration = Duration::from_millis(20);
+
+pub(crate) const WINDOW_NOT_AUTHORIZED: &str = "Window is not authorized";
+const REQUEST_EXPIRED: &str = "Controller busy; the request expired before it was sent";
+const SUPERVISOR_UNAVAILABLE: &str = "Controller supervisor unavailable";
+const SHUTTING_DOWN: &str = "Application is shutting down";
 
 type Reply = Result<Value, String>;
 type Job = (Vec<u8>, Instant, mpsc::Sender<Reply>);
@@ -47,7 +63,7 @@ impl DesktopRequest {
 
     fn encode(self) -> Result<Vec<u8>, String> {
         let payload = json!({
-            "version": 1,
+            "version": IPC_VERSION,
             "method": self.method,
             "path": self.path,
             "body": self.body
@@ -74,7 +90,7 @@ impl ControllerSession {
     fn start(app: &AppHandle) -> Result<Self, String> {
         let command: Command = app
             .shell()
-            .sidecar("egresslab-controller")
+            .sidecar(SIDECAR)
             .map_err(|_| "Controller sidecar is missing".to_string())?
             .into();
 
@@ -83,7 +99,7 @@ impl ControllerSession {
 
     fn spawn(mut command: Command) -> Result<Self, String> {
         let mut child = command
-            .arg("-desktop")
+            .arg(DESKTOP_FLAG)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -111,9 +127,7 @@ impl ControllerSession {
                 for (request, deadline, reply) in receiver {
                     let result = (|| -> Reply {
                         if Instant::now() >= deadline {
-                            return Err(
-                                "Controller busy; the request expired before it was sent".into()
-                            );
+                            return Err(REQUEST_EXPIRED.into());
                         }
 
                         input
@@ -137,8 +151,8 @@ impl ControllerSession {
 
                         let status = value["status"].as_u64();
 
-                        if value["version"].as_u64() != Some(1)
-                            || !matches!(status, Some(200..=599))
+                        if value["version"].as_u64() != Some(IPC_VERSION)
+                            || !status.is_some_and(|status| REPLY_STATUSES.contains(&status))
                             || value.get("body").is_none()
                         {
                             return Err("Unsupported controller response".into());
@@ -196,7 +210,7 @@ impl Drop for ControllerSession {
 
 // Why a controller that failed a request stopped, when it says so through its exit status.
 fn exit_reason(child: &Arc<Mutex<Child>>) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = Instant::now() + EXIT_STATUS_WAIT;
 
     loop {
         if let Some(status) = child.lock().ok()?.try_wait().ok()? {
@@ -210,7 +224,7 @@ fn exit_reason(child: &Arc<Mutex<Child>>) -> Option<String> {
             return None;
         }
 
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(EXIT_STATUS_POLL);
     }
 }
 
@@ -246,31 +260,25 @@ impl ControllerSupervisor {
 
         let deadline = Instant::now() + self.timeout;
 
-        let mut session = self
-            .session
-            .lock()
-            .map_err(|_| "Controller supervisor unavailable")?;
+        let mut session = self.session.lock().map_err(|_| SUPERVISOR_UNAVAILABLE)?;
 
         if self.closing.load(Ordering::Acquire) {
-            return Err("Application is shutting down".into());
+            return Err(SHUTTING_DOWN.into());
         }
 
         if Instant::now() >= deadline {
-            return Err("Controller busy; the request expired before it was sent".into());
+            return Err(REQUEST_EXPIRED.into());
         }
 
         if session.is_none() {
             let started = start()?;
 
-            let mut running = self
-                .running
-                .lock()
-                .map_err(|_| "Controller supervisor unavailable")?;
+            let mut running = self.running.lock().map_err(|_| SUPERVISOR_UNAVAILABLE)?;
 
             if self.closing.load(Ordering::Acquire) {
                 drop(running);
                 drop(started);
-                return Err("Application is shutting down".into());
+                return Err(SHUTTING_DOWN.into());
             }
 
             *running = Some(Arc::clone(&started.child));
@@ -280,7 +288,7 @@ impl ControllerSupervisor {
         }
 
         if Instant::now() >= deadline {
-            return Err("Controller busy; the request expired before it was sent".into());
+            return Err(REQUEST_EXPIRED.into());
         }
 
         let result = session
@@ -322,8 +330,8 @@ pub async fn controller_request(
     supervisor: State<'_, Arc<ControllerSupervisor>>,
     request: DesktopRequest,
 ) -> Reply {
-    if window.label() != "main" {
-        return Err("Window is not authorized".into());
+    if window.label() != MAIN_WINDOW {
+        return Err(WINDOW_NOT_AUTHORIZED.into());
     }
 
     let supervisor = Arc::clone(supervisor.inner());
@@ -346,7 +354,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
             .join(format!(
-                "egresslab-controller-{}{}",
+                "{SIDECAR}-{}{}",
                 env!("EGRESSLAB_TARGET_TRIPLE"),
                 std::env::consts::EXE_SUFFIX
             ));
@@ -469,8 +477,8 @@ mod tests {
             &format!("/profiles/{id}"),
             Value::Null,
         );
-        assert_eq!(deleted["status"], 204);
-        assert_eq!(deleted["body"], Value::Null);
+        assert_eq!(deleted["status"], 403);
+        assert_eq!(deleted["body"]["error"]["code"], "IPC_OPERATION_DENIED");
     }
 
     #[test]
@@ -484,7 +492,7 @@ mod tests {
         );
 
         let mut second = controller(&data)
-            .arg("-desktop")
+            .arg(DESKTOP_FLAG)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

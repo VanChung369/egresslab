@@ -1,4 +1,4 @@
-use crate::controller::{ControllerSupervisor, DesktopRequest};
+use crate::controller::{ControllerSupervisor, DesktopRequest, MAIN_WINDOW, WINDOW_NOT_AUTHORIZED};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -12,6 +12,19 @@ use tauri_plugin_dialog::DialogExt;
 
 // The helper's bound on one staged config.
 const MAX_CONFIG: usize = 16 * 1024;
+
+// The controller operation an import sends.
+const IMPORT_METHOD: &str = "POST";
+const IMPORT_PATH: &str = "/operations";
+const IMPORT_KIND: &str = "import_wireguard";
+
+const PROFILE_ID_PREFIX: &str = "profile_";
+const PROFILE_ID_HEX: usize = 16;
+const RUNTIME_ID_PREFIX: &str = "runtime_";
+const RUNTIME_ID_HEX: usize = 32;
+
+const PICKER_FILTER: &str = "WireGuard";
+const PICKER_EXTENSIONS: &[&str] = &["conf"];
 
 // Codes the webview shows for a file the app would not send.
 const CONFIG_EMPTY: &str = "CONFIG_EMPTY";
@@ -64,10 +77,10 @@ fn read_config(path: &Path) -> Result<Vec<u8>, String> {
 
 fn import_request(profile_id: &str, runtime_id: &str, config: &[u8]) -> DesktopRequest {
     DesktopRequest::new(
-        "POST",
-        "/operations",
+        IMPORT_METHOD,
+        IMPORT_PATH,
         json!({
-            "kind": "import_wireguard",
+            "kind": IMPORT_KIND,
             "profile_id": profile_id,
             "runtime_id": runtime_id,
             "config": STANDARD.encode(config),
@@ -85,11 +98,13 @@ pub async fn import_wireguard_config(
     profile_id: String,
     runtime_id: String,
 ) -> Result<Option<Value>, String> {
-    if window.label() != "main" {
-        return Err("Window is not authorized".into());
+    if window.label() != MAIN_WINDOW {
+        return Err(WINDOW_NOT_AUTHORIZED.into());
     }
 
-    if !valid_id(&profile_id, "profile_", 16) || !valid_id(&runtime_id, "runtime_", 32) {
+    if !valid_id(&profile_id, PROFILE_ID_PREFIX, PROFILE_ID_HEX)
+        || !valid_id(&runtime_id, RUNTIME_ID_PREFIX, RUNTIME_ID_HEX)
+    {
         return Err("Invalid import request".into());
     }
 
@@ -100,7 +115,7 @@ pub async fn import_wireguard_config(
             .dialog()
             .file()
             .set_parent(&window)
-            .add_filter("WireGuard", &["conf"])
+            .add_filter(PICKER_FILTER, PICKER_EXTENSIONS)
             .blocking_pick_file()
         else {
             return Ok(None);
@@ -210,13 +225,21 @@ mod tests {
 
     #[test]
     fn checks_the_ids() {
-        assert!(valid_id("profile_0123456789abcdef", "profile_", 16));
-        assert!(!valid_id("profile_0123456789ABCDEF", "profile_", 16));
-        assert!(!valid_id("profile_0123", "profile_", 16));
+        assert!(valid_id(
+            "profile_0123456789abcdef",
+            PROFILE_ID_PREFIX,
+            PROFILE_ID_HEX
+        ));
+        assert!(!valid_id(
+            "profile_0123456789ABCDEF",
+            PROFILE_ID_PREFIX,
+            PROFILE_ID_HEX
+        ));
+        assert!(!valid_id("profile_0123", PROFILE_ID_PREFIX, PROFILE_ID_HEX));
         assert!(!valid_id(
             "runtime_0123456789abcdef0123456789abcdef/..",
-            "runtime_",
-            32
+            RUNTIME_ID_PREFIX,
+            RUNTIME_ID_HEX
         ));
     }
 }

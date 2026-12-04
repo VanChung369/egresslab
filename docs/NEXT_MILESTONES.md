@@ -119,7 +119,7 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
     - **Trust form (2026-12-04): done, not committed.** The form reads `GET /runtime-targets` and offers the detected provider's targets that are not trusted yet, instead of a provider choice and a typed name; this fixes the `INVALID_REQUEST` a Mac got from the `wsl` default. A typed name only when the list cannot be read. A trust of a target that does not exist can no longer be asked for from the list.
       - **Costs:** a refused config says only that it was refused (`CONFIG_INVALID`); `vault-stage` on the same file in the runtime prints why. An import interrupted by a controller restart is lost, and the file must be picked again.
       - **Copies left in memory (decision needed):** the base64 request the Rust supervisor encodes and writes to the sidecar is not zeroed (a change to `controller.rs`, beyond the picker command), nor are the copies Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader make, nor, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer. They are freed, not cleared, and stay in memory until reused. Found by the agy review.
-    - [ ] **Batch 3, Proxy Integration (2026-12-04): implemented, not committed; acceptance open.** From the user's pasted plan ("Gộp toàn bộ phần còn lại của Proxy Integration vào một đợt"). See "Proxy integration, Batch 3" in `docs/ARCHITECTURE.md` and the entry in `docs/DEV-LINUX-VM.md`.
+    - [ ] **Batch 3, Proxy Integration (2026-12-04): implemented, committed by the user as `e991679` (the Rust constants and the Rust test patch after it are not); acceptance open.** From the user's pasted plan ("Gộp toàn bộ phần còn lại của Proxy Integration vào một đợt"). See "Proxy integration, Batch 3" in `docs/ARCHITECTURE.md` and the entry in `docs/DEV-LINUX-VM.md`.
       - Delivered:
         - `delete_profile` replaces the IPC delete, and the HTTP delete runs the same checks;
         - `rotate_credentials`, only while stopped, with a serving lock shared with the CLI;
@@ -143,7 +143,6 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
         - The runtime observer skips a round whose gate is held, a recovery phase's included. A refresh asked for after a tracked operation then waits for the next round, up to 30 s.
         - A profile being ended (route lost, say) reads `recovering` until its stop gets the operation gate, since its clients are refused at once.
         - A `Preflight` refusal inside a recovery attempt is recorded as `uncertain` (`INTERNAL`), because the attempt's step is already mutating; the release before it did change the runtime.
-        - `cargo test` would fail `manages_profiles_and_refuses_activation`, which still expects the IPC delete of a profile to return `204`. The patch waits for the user's OK, as a Rust change.
       - **Test gaps:**
         - No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a policy enabled. The desktop tests use a fake supervision, and the moved recovery runs through the CLI's recovery tests.
         - The connection check is tested through a fake HTTP CONNECT proxy only, not over SOCKS5.
