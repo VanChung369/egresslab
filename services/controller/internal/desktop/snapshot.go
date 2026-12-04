@@ -191,7 +191,7 @@ func (e *labEngine) assemble(ctx context.Context, list labops.ReservationListRes
 
 	state, err := control.LoadRuntimeState(e.dataDir)
 	if err != nil {
-		snapshot.ErrorCode = "RUNTIME_STATE_UNAVAILABLE"
+		snapshot.ErrorCode = control.CodeRuntimeStateUnavailable
 		return snapshot
 	}
 

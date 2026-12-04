@@ -73,7 +73,7 @@ func TestDesktopIPC(t *testing.T) {
 	}
 }
 
-func TestDesktopIPCDelete(t *testing.T) {
+func TestDesktopIPCRefusesProfileDelete(t *testing.T) {
 	api := desktopTestAPI(t)
 
 	profile, err := api.Store.CreateProfile("Desktop Delete")
@@ -90,7 +90,8 @@ func TestDesktopIPCDelete(t *testing.T) {
 	}
 
 	reply := desktopReplies(t, output.Bytes(), 1)[0]
-	if reply.Status != 204 || string(reply.Body) != "null" || len(api.Store.Profiles()) != 0 {
+	if reply.Status != http.StatusForbidden || !strings.Contains(string(reply.Body), "IPC_OPERATION_DENIED") ||
+		len(api.Store.Profiles()) != 1 {
 		t.Fatalf("delete through IPC: %d %s", reply.Status, reply.Body)
 	}
 }
@@ -175,6 +176,7 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"PATCH", "/profiles"},
 		{"PATCH", "/profiles/" + profile.ID + "/"},
 		{"PATCH", "/endpoints/proxy_0123456789abcdef"},
+		{"DELETE", "/profiles/" + profile.ID},
 		{"DELETE", "/profiles/profile_xyz"},
 		{"DELETE", "/profiles/../endpoints"},
 		{"DELETE", "/profiles/" + profile.ID + "/"},
@@ -222,6 +224,14 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/endpoints/../profiles/credentials"},
 		{"POST", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"DELETE", "/endpoints/proxy_0123456789abcdef/credentials"},
+		{"PUT", "/profiles/" + profile.ID},
+		{"PUT", "/profiles/profile_xyz/recovery"},
+		{"PUT", "/profiles/" + profile.ID + "/recovery/"},
+		{"PUT", "/profiles/../endpoints/recovery"},
+		{"PUT", "/endpoints/proxy_0123456789abcdef/recovery"},
+		{"GET", "/profiles/" + profile.ID + "/recovery"},
+		{"POST", "/recovery-policies"},
+		{"GET", "/recovery-policies?limit=2&offset=0"},
 	} {
 		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
 
@@ -439,6 +449,7 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 		{"GET", "/runtime-status"}, {"GET", "/runtime-targets"}, {"GET", "/routes"}, {"GET", "/endpoint-status"},
 		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"PATCH", "/profiles/" + profile.ID},
+		{"GET", "/recovery-policies"}, {"PUT", "/profiles/" + profile.ID + "/recovery"},
 	} {
 		req := httptest.NewRequest(route[0], "http://127.0.0.1/api/v1"+route[1], strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")
@@ -459,6 +470,8 @@ func TestDesktopRoutesAllowed(t *testing.T) {
 		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"DELETE", "/endpoints/proxy_0123456789abcdef"},
 		{"POST", "/endpoints"},
+		{"GET", "/recovery-policies"},
+		{"PUT", "/profiles/profile_0123456789abcdef/recovery"},
 	} {
 		if !desktopRouteAllowed(route[0], route[1]) {
 			t.Errorf("%s %s refused", route[0], route[1])

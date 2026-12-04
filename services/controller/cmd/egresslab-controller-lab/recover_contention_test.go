@@ -81,7 +81,7 @@ func TestRecoveryContentionStopsOnUncertainty(t *testing.T) {
 
 		_, err := retryRecoveryContention(context.Background(), true, func() (int, error) {
 			calls++
-			return 0, &recoveryStop{labruntime.Errorf(labruntime.CodeLabBusy, "busy, but final")}
+			return 0, &recoveryStop{Err: labruntime.Errorf(labruntime.CodeLabBusy, "busy, but final")}
 		})
 
 		var stop *recoveryStop

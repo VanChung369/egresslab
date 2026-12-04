@@ -528,6 +528,11 @@ func TestServeEndpointKeepsItsCredentials(t *testing.T) {
 		t.Fatalf("CONNECT with the new credentials answered %d", code)
 	}
 
+	// While it serves, no process replaces what it checks.
+	if err := e.run("rotate-endpoint-credentials", e.endpoint.ID); !errors.Is(err, control.ErrEndpointServed) {
+		t.Fatalf("rotation while served: %v", err)
+	}
+
 	if err := third.stop(); err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,14 @@ type RuntimeObservation struct {
 	HelperEpoch string `json:"helper_epoch,omitempty"`
 }
 
+const (
+	RuntimeOnline       = "online"
+	RuntimeIncompatible = "incompatible"
+	RuntimeUntrusted    = "untrusted"
+	RuntimeUnreachable  = "unreachable"
+	RuntimeUnknown      = "unknown"
+)
+
 // InspectRuntime checks the helper's identity and reachability only, not that a tunnel is safe:
 // every mutation still checks the controller key and its own authorization.
 func InspectRuntime(
@@ -27,7 +35,7 @@ func InspectRuntime(
 		ID:       rt.ID,
 		Provider: rt.Provider,
 		Target:   rt.Target,
-		Status:   "unknown",
+		Status:   RuntimeUnknown,
 	}
 
 	provider, err := labruntime.New(
@@ -43,39 +51,39 @@ func InspectRuntime(
 
 	if provider.Kind() != rt.Provider ||
 		provider.Target() != rt.Target {
-		out.Status = "untrusted"
+		out.Status = RuntimeUntrusted
 		return out
 	}
 
 	if err := provider.Detect(ctx); err != nil {
-		out.Status = "unreachable"
+		out.Status = RuntimeUnreachable
 		return out
 	}
 
 	info, err := provider.Transport().HelperInfo(ctx)
 	if err != nil {
-		out.Status = "unreachable"
+		out.Status = RuntimeUnreachable
 		return out
 	}
 
-	if out.Status = helperStatus(rt, info); out.Status != "untrusted" {
+	if out.Status = helperStatus(rt, info); out.Status != RuntimeUntrusted {
 		out.HelperEpoch = info.HelperID
 	}
 
 	return out
 }
 
-// helperStatus is "incompatible" for a trusted helper older than the app needs: a connect through it
+// helperStatus is RuntimeIncompatible for a trusted helper older than the app needs: a connect through it
 // would stop after the reserve.
 func helperStatus(rt control.TrustedRuntime, info control.LabHelperInfo) string {
 	switch {
 	case !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != rt.ID ||
 		info.PublicKeySHA256 != rt.PublicKeySHA256:
-		return "untrusted"
+		return RuntimeUntrusted
 	case info.Interface < control.LabHelperInterface:
-		return "incompatible"
+		return RuntimeIncompatible
 	default:
-		return "online"
+		return RuntimeOnline
 	}
 }
 
@@ -91,7 +99,7 @@ func (s RuntimeSnapshot) allOnline() bool {
 	}
 
 	for _, rt := range s.Runtimes {
-		if rt.Status != "online" {
+		if rt.Status != RuntimeOnline {
 			return false
 		}
 	}
@@ -170,7 +178,7 @@ func (o *runtimeObserver) observe(ctx context.Context) {
 
 	state, err := control.LoadRuntimeState(o.dataDir)
 	if err != nil {
-		o.store(RuntimeSnapshot{Runtimes: []RuntimeObservation{}, ErrorCode: "RUNTIME_STATE_UNAVAILABLE"})
+		o.store(RuntimeSnapshot{Runtimes: []RuntimeObservation{}, ErrorCode: control.CodeRuntimeStateUnavailable})
 		return
 	}
 

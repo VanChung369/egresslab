@@ -15,7 +15,7 @@ export function refreshUntil(
   ready: () => boolean,
   refresh: () => Promise<unknown>,
   intervalMs: number = apiConfig.operationPollMs,
-  maxMs = 30_000
+  maxMs: number = apiConfig.startupRefreshMs
 ): () => void {
   const deadline = Date.now() + maxMs;
   let stopped = false;

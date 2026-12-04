@@ -308,3 +308,54 @@ func TestDeleteEndpointForgetsItsCredentials(t *testing.T) {
 		t.Fatalf("a busy lock kept the nonce: %v", err)
 	}
 }
+
+// A listener's credentials stay the stored ones: no process rotates them, or serves the endpoint
+// again, until it closes its serving lock.
+func TestServedEndpointCredentialsHoldTheRotation(t *testing.T) {
+	saved := profileLockWait
+	profileLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { profileLockWait = saved })
+
+	dir, _, a, b := credentialFixture(t)
+	signer := newSeedSigner()
+
+	served, serving, err := ServedEndpointCredentials(dir, signer, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := RotateEndpointCredentials(dir, signer, a); !errors.Is(err, ErrEndpointServed) {
+		t.Fatalf("rotation while served: %v", err)
+	}
+
+	if _, _, err := ServedEndpointCredentials(dir, signer, a); !errors.Is(err, ErrEndpointServed) {
+		t.Fatalf("a second listener: %v", err)
+	}
+
+	if loaded, err := LoadEndpointCredentials(dir, signer, a); err != nil || loaded != served {
+		t.Fatalf("a read while served: %v", err)
+	}
+
+	if _, err := RotateEndpointCredentials(dir, signer, b); err != nil {
+		t.Fatalf("another endpoint: %v", err)
+	}
+
+	if err := serving.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated, err := RotateEndpointCredentials(dir, signer, a)
+	if err != nil || rotated == served {
+		t.Fatalf("rotation once stopped: %v", err)
+	}
+
+	if _, _, err := ServedEndpointCredentials(dir, &refusingSigner{}, a); err == nil {
+		t.Fatal("a failed signature served")
+	}
+
+	if again, serving, err := ServedEndpointCredentials(dir, signer, a); err != nil || again != rotated {
+		t.Fatalf("serving after a failed signature: %v", err)
+	} else {
+		_ = serving.Close()
+	}
+}

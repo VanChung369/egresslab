@@ -2,6 +2,7 @@ import {
   endpointStates,
   proxyProtocols,
   type EndpointCredentials,
+  type EndpointMetrics,
   type EndpointStatus,
   type EndpointView,
   type ProxyEndpoint
@@ -19,16 +20,26 @@ export const decodeProxyEndpoint = object<ProxyEndpoint>({
   created_at: timestamp
 });
 
+const decodeEndpointMetrics = object<EndpointMetrics>({
+  active_connections: integer,
+  accepted: integer,
+  failures: integer,
+  bytes_sent: integer,
+  bytes_received: integer
+});
+
 const decodeEndpointStatus = object<EndpointStatus>({
   endpoint_id: string,
   name: string,
   profile_id: string,
   protocol: string,
+  listen_host: string,
   port: integer,
   state: oneOf(endpointStates),
   reservation_id: optional(string),
   started_at: optional(timestamp),
-  error_code: optional(string)
+  error_code: optional(string),
+  metrics: optional(decodeEndpointMetrics)
 });
 
 export const decodeEndpointView = object<EndpointView>({

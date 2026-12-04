@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -105,8 +106,20 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 		return nil
 	}
 
+	// Held until the listener ends: no rotation while it serves, and no second listener.
+	var servingLock io.Closer
+
+	defer func() {
+		if servingLock != nil {
+			_ = servingLock.Close()
+		}
+	}()
+
 	credentials := func() (control.EndpointCredentials, error) {
-		return control.LoadEndpointCredentials(s.dataDir, keys, endpointID)
+		served, lock, err := control.ServedEndpointCredentials(s.dataDir, keys, endpointID)
+		servingLock = lock
+
+		return served, err
 	}
 
 	if !policy.enabled {

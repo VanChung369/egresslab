@@ -106,6 +106,31 @@ func (f *fakeEngine) ImportConfig(ctx context.Context, profileID, runtimeID stri
 	return "", step("stage_config", true)
 }
 
+func (f *fakeEngine) DeleteProfile(ctx context.Context, profileID string, step Step) error {
+	f.record("delete_profile")
+	return step("delete_profile", true)
+}
+
+func (f *fakeEngine) RotateCredentials(ctx context.Context, endpointID string, step Step) error {
+	f.record("rotate_credentials")
+	return step("rotate_credentials", true)
+}
+
+func (f *fakeEngine) StartProfileEndpoints(ctx context.Context, profileID string, step Step) error {
+	f.record("start_profile_endpoints")
+	return step("listening", false)
+}
+
+func (f *fakeEngine) StopProfileEndpoints(ctx context.Context, profileID string, step Step) error {
+	f.record("stop_profile_endpoints")
+	return step("stop_listener", true)
+}
+
+func (f *fakeEngine) CheckConnection(ctx context.Context, endpointID, checkURL string, step Step) (string, error) {
+	f.record("check_connection " + checkURL)
+	return "192.0.2.1", step("request", false)
+}
+
 func (f *fakeEngine) Reconcile(ctx context.Context) Snapshot {
 	f.record("reconcile")
 	if f.reconcile != nil {
@@ -502,6 +527,21 @@ func TestRefreshRoutesSkipsAFreshRead(t *testing.T) {
 	}
 }
 
+// A recovery the controller ran on its own changed routes the last reconcile read.
+func TestRefreshRoutesReadsAfterATrackedOperation(t *testing.T) {
+	now := time.Now()
+	engine := &fakeEngine{snapshot: Snapshot{ObservedAt: &now}}
+	m := newTestManager(t, t.TempDir(), engine)
+	m.Wait()
+
+	m.track(OpRecoverProfile, testProfile).finish(context.Background(), nil)
+
+	m.RefreshRoutes(context.Background(), RuntimeSnapshot{})
+	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "refresh"}) {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
 // A fresh read is skipped only when it read everything and the round found every runtime online.
 func TestRefreshRoutesReadsAgainAfterAProblem(t *testing.T) {
 	now := time.Now()
@@ -752,9 +792,14 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpDisconnect, ProfileID: testProfile},
 		{Kind: OpUnbind, ProfileID: testProfile},
 		{Kind: OpUntrust, RuntimeID: runtime},
+		{Kind: OpDeleteProfile, ProfileID: testProfile},
+		{Kind: OpRotateCredentials, EndpointID: testEndpoint},
 		{Kind: OpStartProxy, EndpointID: testEndpoint},
 		{Kind: OpStopProxy, EndpointID: testEndpoint},
 		{Kind: OpImportConfig, ProfileID: testProfile, RuntimeID: runtime, Config: []byte("[Interface]\n")},
+		{Kind: OpStartProfile, ProfileID: testProfile},
+		{Kind: OpStopProfile, ProfileID: testProfile},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, CheckURL: "https://check.test/ip?format=text"},
 	}
 
 	invalid := []OperationRequest{
@@ -769,6 +814,24 @@ func TestRequestShapes(t *testing.T) {
 		{Kind: OpDisconnect, ProfileID: testProfile, Target: "x"},
 		{Kind: OpUnbind},
 		{Kind: OpUnbind, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpDeleteProfile},
+		{Kind: OpDeleteProfile, ProfileID: "../x"},
+		{Kind: OpDeleteProfile, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpDeleteProfile, ProfileID: testProfile, EndpointID: testEndpoint},
+		{Kind: OpRotateCredentials},
+		{Kind: OpRotateCredentials, EndpointID: testEndpoint, ProfileID: testProfile},
+		{Kind: OpStartProfile},
+		{Kind: OpStartProfile, ProfileID: testProfile, EndpointID: testEndpoint},
+		{Kind: OpStopProfile, ProfileID: testProfile, RuntimeID: runtime},
+		{Kind: OpStartProxy, EndpointID: testEndpoint, CheckURL: "https://check.test/"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint},
+		{Kind: OpCheckConnection, CheckURL: "https://check.test/"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, ProfileID: testProfile, CheckURL: "https://check.test/"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, CheckURL: "http://check.test/"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, CheckURL: "https://user:pass@check.test/"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, CheckURL: "https:///ip"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, CheckURL: "https://check.test/#x"},
+		{Kind: OpCheckConnection, EndpointID: testEndpoint, CheckURL: "https://check.test/" + strings.Repeat("a", maxCheckURL)},
 		{Kind: OpUntrust},
 		{Kind: OpUntrust, RuntimeID: "wsl"},
 		{Kind: OpUntrust, RuntimeID: runtime, ProfileID: testProfile},

@@ -2226,6 +2226,87 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Proxy integration Batch 3 in the desktop app (2026-12-04)
+
+On `d0ddc36`, uncommitted. macOS only. No runtime, VM, hold, reservation authority or real profile was touched, and the user's app was not running.
+
+- **Request.** The user's pasted Batch 3 plan; "Gộp toàn bộ phần còn lại của Proxy Integration vào một đợt". What was built is in "Proxy integration, Batch 3" in `docs/ARCHITECTURE.md`.
+- **Tests added:**
+  - `labops`: `TestDeleteProfile*`, `TestProfileDeleterForTheHTTPAPI` and `TestReservationAuthorityAbsent` (`profile_test.go`), `TestRecoveryPolicy`, `TestRecoveryBudget` (moved from the CLI), and `TestProxyListenerCountsItsClients`.
+  - The CLI: `TestDeleteProfileWaitsForTheRouteToBeGone`, `TestCreateLabReadsTheProfileUnderTheBindingLock`, and a rotation refused while served.
+  - `control`: `TestServedEndpointCredentialsHoldTheRotation`, `TestAPIDeleteProfileNeedsItsGuard`, `TestDesktopIPCRefusesProfileDelete`, and the new allowed and refused IPC routes.
+  - `desktop`:
+    - profile delete, rotation (`OnlyWhileStopped`, `WithoutAKeyChangesNothing`), route publication and its copy, one hold per profile;
+    - the supervisor: replacing every route, stopping the profile with each code, keeping its budget, and ending with the last stop;
+    - drain, `lockGate`, tracked recoveries across a restart, lost listeners, an unreadable served record;
+    - the policy routes and unreadable policies;
+    - start and stop of every endpoint, listener operations kept in memory, the connection check and its refusals, and metrics in the view.
+  - Mutations: reading the profile before the binding lock in `newLab` fails the race test, and a rotation without the serving lock fails the CLI and `control` tests.
+- **Checks:**
+  - `gofmt`, `go vet`, and `go test -race ./...` for the controller, twice.
+  - `yarn run check` (0 errors, 393 keys), Prettier, `yarn build` and `build:sidecar`.
+  - CI's soak tests now run as `python3 -I -B`, and the line in "Review list of 2026-12-04" says so.
+- **Over desktop IPC with the built sidecar.**
+  - Set-up: a scratch `EGRESSLAB_DATA_DIR`, and a scratch `HOME`, so the reservation root is not the real one (the lock it made was found there, and nothing new in the real directory).
+  - Results:
+    - Policy GET and PUT, including a partial body and 21 attempts refused with `400`.
+    - `DELETE /profiles/{id}` refused (`IPC_OPERATION_DENIED`).
+    - `delete_profile` refused with an endpoint (`PROFILE_HAS_ENDPOINTS`), then succeeded, and the policy went with it.
+    - `check_connection` on a stopped endpoint: `ENDPOINT_NOT_SERVED`.
+    - `start_profile_endpoints` unbound: `PROFILE_NOT_BOUND`.
+    - After a `served-endpoints.json` naming an endpoint, the next controller showed it `faulted` with `LISTENER_LOST` and cleared the record.
+  - **Found and fixed:** a rotation with no key in that data directory read `uncertain` (`INTERNAL`). The key is now read before the mutating step: `KEYS_UNAVAILABLE`, `failed`. The scratch directory has its own Keychain item, so the real key was not read.
+- **In the browser** (Vite on 5199, and a stub that forwards to that sidecar over IPC and adds a ready route, a served and a recovering endpoint with metrics, a running recovery and a check result):
+  - Profiles: the recovering banner, "2/2 đang chạy", the policy line, Stop endpoints, Disconnect disabled, and Delete disabled for the profile with endpoints.
+  - The Recovery dialog was locked for the served profile. For the other profile it saved a policy through the real controller.
+  - Delete with its confirmation ran the real operation; a toast confirmed it, and the operations page names the deleted profile by its ID.
+  - Endpoints: the Traffic column, Check enabled only on the ready row, the exit IP note, the `Đang khôi phục` badge.
+  - The credentials dialog showed the protocol, the proxy URL masked and then shown (its password percent-encoded), and Rotate disabled while served.
+  - **Found and fixed:** the Recovery dialog threw `locked is not defined`, because a `{@const}` in the dialog's body is not seen by its footer snippet, and `svelte-check` did not report it. It is now a `$derived`.
+- **agy review** (read-only, `--mode plan`): 17 findings, each checked in the code.
+  - **Fixed, backend:**
+    - A recovery with no endpoint left (the last one stopped between the reading and the suspend) passed a nil endpoint to `Recovery.Run`, a panic that would end the controller. The supervisor now returns on an empty or cancelled recovery, after the drain too, and `lockGate` reads the context before the gate.
+    - The byte counter wrapped the runtime stream and hid `Done()` and `ReadEndedByFin()` from the relay, so a stream the runtime ended no longer ended its client at once. `countStream` keeps them; `TestCountedStreamKeepsItsEnd` pins `*labruntime.ProxyStream` to that interface.
+    - Ending a profile (route lost, recovery stopped or exhausted) did not hold the operation gate, so an endpoint midway through its start was refused its stop and then served on with no supervisor. The profile's clients are now refused at once and its stop waits for the gate.
+    - An ended listener freed its claim before it left its profile's routes and the served record, so a quick restart could lose both. It now frees its claim last.
+    - A stop read the supervisor only when its endpoint was the last one, so it did not wait for a supervisor that another endpoint's concurrent end left to it. It now waits whenever the profile ended.
+    - A tracked recovery ended without a reconcile, and the observer skipped a read under 5 s old: recovered endpoints read `degraded` and every button waited up to 30 s. Its end now makes the next round read the routes.
+  - `TestSupervisorRecoversNothingOnceItsEndpointsLeft`, `TestARouteLostWaitsForTheStartUnderway` and `TestAStopWaitsForTheSupervisorItsEndpointEnds` each failed with its fix undone. `TestAnEndedListenerLeavesBeforeItsClaim` failed only with a delay injected, as noted below. `TestRefreshRoutesReadsAfterATrackedOperation` was added for the last fix.
+  - **Fixed, app:** Connect disabled while an endpoint of the profile is served; Delete enabled only once the bindings and endpoints are read and no lab or hold is seen (an unread route, as with no authority, is left to the controller); the exit IP note only until the endpoint starts again or its profile recovers; Rotate follows the endpoint's state while the dialog is open; the profile counts as recovering from its endpoints' state, before the operation exists; the Recovery dialog saves a disabled policy whatever the attempts field holds.
+  - **Fixed, docs and copy:** `rotate-endpoint-credentials` (not `endpoint-credentials -rotate`), what a recovery locks, and "new clients are refused" in the banner and the state's comment.
+  - **Kept:** a rotation stays in memory, because a controller from before it refuses `endpoint_id` in the history. Logged as open.
+  - **Not applied:** `manages_profiles_and_refuses_activation` in `src-tauri/src/controller.rs` still expects `DELETE /profiles/{id}` to return `204`. The IPC now refuses it, so `cargo test` would fail there. The patch waits for the user's OK, as a Rust change.
+  - `TestAStopOfTheLastEndpointEndsAnEndWaitingForTheGate`: a stop holding the gate, against a supervisor waiting for it in its end, returns (5 runs under `-race`).
+  - Checks after the fixes: `gofmt`, `go vet` (macOS and `GOOS=linux`), `go test -race ./...`, `yarn run check` (0 errors, 394 keys), Prettier, `yarn build` and `build:sidecar`.
+  - **Second agy pass, on the backend fix delta only.** It found no deadlock between the gate, the registry lock and the supervisor, and three bugs, all fixed:
+    - The byte counter also hid `Exited()`, which the resolver waits on before a CONNECT takes the DNS stream's slot. `countStream` keeps it, and the test pins it.
+    - A stop found no supervisor to wait for when the endpoint's own end had already left the profile, before freeing its claim. The registry now knows every running supervisor until its goroutine ends, and a stop waits for those of its profile whose last endpoint left. `stop_profile_endpoints` waits for them after its loop too.
+    - Ending a profile gave up the operation gate before the recovery lock, so the next operation could find the profile supervised. Once every listener stopped, the lock is given up under the gate. A listener cleaning up after its own end now reads `stopping`, and is not briefly `ready` or `degraded`.
+  - Tests: `TestAStopWaitsForASupervisorWhoseProfileAlreadyLeft`, and `TestAnEndedProfileIsUnlockedBeforeTheGateIsFree`, which records whether the gate was held at the lock's close. `lockGate` with an ended context and a free gate is also tested.
+    - The first two passed with their fixes undone: the supervisor had not reached its watch, and the window was shorter than the poll. They now wait for the watch, and record the gate at the close. Each then failed with its fix undone, as did the earlier stop test.
+    - `TestAnEndedListenerLeavesBeforeItsClaim` failed with its fix undone only with a 20 ms delay injected. Without one, the window is too short to hit, so it guards the order only loosely.
+  - Checks: `gofmt`, `go vet` (macOS and `GOOS=linux`), `go test -race ./...`, and `build:sidecar`.
+  - **In the browser after the fixes.** Same set-up as above: Vite on 5199, and a stub whose replies change with a mode file. Scratch profiles Beta (one endpoint) and Gamma (none) were added, and the stub adds a trusted runtime.
+    - Beta's endpoint served with its route disconnected: Connect and Import disabled. Gamma: both enabled.
+    - Gamma's Delete: enabled with the routes read, and with the routes unread (`INTERNAL`, as with no authority). Disabled while `endpoint-status` reads `STATE_UNAVAILABLE`.
+    - Alpha with an endpoint recovering and no `recover_profile` operation: the banner reads "chờ các client đang mở kết thúc". Start endpoints and the stopped endpoint's Start are disabled.
+    - The exit IP note: shown for a check after the endpoint's start, not for one before it.
+    - Rotate in an open credentials dialog went from disabled to enabled when the endpoint stopped, and back when it served again.
+    - Recovery dialog: with recovery on and attempts empty, Save was disabled. Turning recovery off enabled Save, and the real controller saved `enabled: false, max_attempts: 3`.
+    - No console errors. The tab was closed, and the stub and Vite were stopped by PID.
+- **Hardcoded values removed.** The user asked: "'check_connection'  da co sao con hard codecheck tat ca nhung cho dang hardcode di".
+  - App: every value the controller sends or accepts now comes from one named object, with its list and type derived from it. That covers operation kinds and statuses, endpoint, route and observed states, runtime providers, proxy protocols and their URL schemes, the lab state, lifecycle states, route conditions, the operations filter, controller error codes, HTTP methods, name lengths, ID lengths, the default recovery policy and the startup refresh window. The unused `RuntimeStatus`, `TunnelStatus` and `EndpointStatus` types in `types/runtime.ts` were deleted.
+  - Go: the protocols, `ValidProxyProtocol`, the listen host, the draft status, the port range and the name lengths are constants in `control`. The store, the listener's bind, the lab CLI and the connection check use them. The two poll intervals in `recovery.go` are named.
+  - `endpoint-status` now carries `listen_host`, so the Endpoints view and the proxy URL no longer assume `127.0.0.1`. The tests' pinned key lists include it.
+  - Kept as literals: component props (tone, variant, size), i18n keys, operation step names, test fixtures, the loopback checks of the controller's own HTTP address, and the legacy local agent's statuses (`agent_client.go`, behind `/agents`, which no UI calls).
+  - **agy review of the pass** (read-only): every app constant matches what the controller sends, character for character, and no comparison, `Record` key or filter changed its value. Four Go spots were still literal, all fixed: the stored-name message (`2-64`, now from the bounds), the profile status `unconfigured` (now `control.ProfileUnconfigured`, in the store, its validation and the four signers), the listen host in `LookupEndpoint`'s message, and the observed runtime statuses (now constants in `desktop/runtime.go`, used by `RefreshRoutes`).
+  - **A second sweep, from the definitions rather than guessed words:** every value of every Go constant block was searched across the controller, and every app constant value in all three quote styles. It found the HTTP API's error codes still inline (`BAD_JSON` three times, `RUNTIME_STATE_UNAVAILABLE` in three files, and eleven more), now one block in `control/api.go` (17 lines). In the app only CSS class names and ARIA attributes matched. Numbers in the app's scripts are component sizes, SVG geometry, HTTP statuses and named constants; the copy button's 1.5 s and the byte unit step were named. The proxy bind through `net.ParseIP` is covered by the lab CLI tests that dial the listener (`TestServeEndpointConcurrentClients`, `TestServeHTTPConnectEndpoint`).
+  - **Rust, listed and not changed** (a Rust change waits for the user): `wireguard_import.rs` sends `"POST"`, `"/operations"` and the kind `"import_wireguard"` inline; `controller.rs` has the `-desktop` flag and the 500 ms and 20 ms exit-wait timings inline.
+  - **Not applied:** agy noted that the app's decoder refuses an `endpoint-status` without `listen_host`, from an older controller. The app only talks to the sidecar built with it, as every other Batch 3 field assumes, so the field stays required.
+  - Checks: `gofmt`, `go vet` (macOS, `GOOS=linux`, `GOOS=windows`), `go test -race ./...` after the agy fixes, `yarn run check` (0 errors, 394 keys), Prettier, `yarn build` and `build:sidecar`.
+  - In the browser (same stub, the sidecar rebuilt after `listen_host`, before agy's fixes and the second sweep): the Listen column read `127.0.0.1:<port>` for served and stopped endpoints, and the HTTP CONNECT endpoint's proxy URL read `http://stub-user:…@127.0.0.1:41091`. No console errors; the tab was closed and the stub and Vite stopped.
+- **Not run:** a real runtime, a real fault or recovery, a real endpoint, the connection check against the internet, and the Tauri window.
+
 ### Proxy endpoint manager in the desktop app (2026-12-04)
 
 On `8be6dcc`, uncommitted. macOS only; no runtime, VM, hold, authority or real profile was touched, and the app the user had open was left running.
@@ -2325,7 +2406,7 @@ On `5891418`, uncommitted, with the untrust and trust form changes. macOS only; 
 - **`TestServeReclaimsStalledHandshake` as root** (`network-agent/internal/helperipc`): confirmed. `Serve` refuses UID 0 and every other `serveTest` caller but `TestPeerRejection` (which never allows the caller's UID) calls `requireUnprivileged`; it now does too. A WSL distribution made with `wsl --import` runs as root by default. Not run as root here; `go vet` for Linux passed.
 - **SOCKS5 address sent as a name** (`ATYP=3`, `socks5/server.go`): confirmed. `93.184.216.34` passed `validHostname` and went to DoH, which has no answer for it, so the client got a failure; HTTP CONNECT parses the address first. A name that parses as an address is now dialed as one, after the port checks and through the same dial policy as `ATYP=1`; an IPv6 one, `::ffff:` form included, gets "address type not supported" as `ATYP=4` does. `TestConnectByIPv4Literal` and four rows of `TestDomainRefusals`; both failed with the fix disabled. Also written into "Isolated DNS for domain names" in `docs/PRIVILEGED-HELPER.md`, `docs/ARCHITECTURE.md` and the `ServeConnWithResolver` comment.
 - **README quickstart, step 7 (now 4)**: half confirmed. The desktop app at `5891418` does create endpoints (the Proxy endpoints page, `POST /endpoints`), but `scripts/build-release.sh` ships no desktop app. The step now gives the two HTTP calls, which were run as written against a controller on a scratch data directory (a `201` profile, then a `201` draft endpoint).
-- **CI**: confirmed and added. The 182 soak tests (`python3 -I -m unittest discover`, Python 3.12 as on Ubuntu 24.04; all pass here on 3.14 and on the system 3.9, stdlib only), the controlled-origin `gofmt`, `go vet` and `go test` (built from its files, as it has no module), `yarn build` in the desktop job, and the Rust supervisor job on `windows-latest` as well as macOS. The workflow files parse; the Windows job was not run.
+- **CI**: confirmed and added. The 182 soak tests (`python3 -I -B -m unittest discover`, Python 3.12 as on Ubuntu 24.04; all pass here on 3.14 and on the system 3.9, stdlib only), the controlled-origin `gofmt`, `go vet` and `go test` (built from its files, as it has no module), `yarn build` in the desktop job, and the Rust supervisor job on `windows-latest` as well as macOS. The workflow files parse; the Windows job was not run.
 - **`release.yml`**: its default was `v0.3.0-alpha.4`; the version now has no default, so a run always names the one it builds.
 - **Keychain**: confirmed on a scratch keychain (created in the scratchpad, an item added with `security add-generic-password`, then deleted; the search list was unchanged): the item's `decrypt` access trusts only `/usr/bin/security`, with `don't-require-password`, and another process read it back with `find-generic-password -w` at once, with no dialog. Written into "Controller and runtimes" in `docs/PRIVILEGED-HELPER.md`. The real key was not read.
 - **Checks:** `gofmt`, `go vet` and `go test` for the changed packages (the full suites with the rest of this batch), and `git diff --check`.

@@ -417,7 +417,7 @@ func TestEndpointRoutes(t *testing.T) {
 	}
 
 	if got := slices.Sorted(maps.Keys(view.Items[0])); !slices.Equal(got,
-		[]string{"endpoint_id", "name", "port", "profile_id", "protocol", "state"}) {
+		[]string{"endpoint_id", "listen_host", "name", "port", "profile_id", "protocol", "state"}) {
 		t.Fatalf("status keys: %v", got)
 	}
 
@@ -455,7 +455,8 @@ func TestEndpointRoutes(t *testing.T) {
 	}
 
 	if got := slices.Sorted(maps.Keys(view.Items[0])); !slices.Equal(got,
-		[]string{"endpoint_id", "name", "port", "profile_id", "protocol", "reservation_id", "started_at", "state"}) ||
+		[]string{"endpoint_id", "listen_host", "name", "port", "profile_id", "protocol", "reservation_id", "started_at",
+			"state"}) ||
 		strings.Contains(rec.Body.String(), credentials.Password) || strings.Contains(rec.Body.String(), credentials.Username) {
 		t.Fatalf("served status keys: %v", got)
 	}

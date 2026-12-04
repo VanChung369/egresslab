@@ -4,12 +4,13 @@ import { createProfile, getProfiles, renameProfile } from '$lib/api/services/pro
 import { getRoutes } from '$lib/api/services/routes';
 import { createRefreshGate } from '$lib/refresh';
 import type { RoutingProfile } from '$lib/types/profile';
-import type {
-  LeaseStatus,
-  ManagedTunnel,
-  ReservedIP,
-  RouteState,
-  RouteView
+import {
+  routeState,
+  type LeaseStatus,
+  type ManagedTunnel,
+  type ReservedIP,
+  type RouteState,
+  type RouteView
 } from '$lib/types/routes';
 import { currentTime } from './clock.svelte';
 
@@ -28,7 +29,15 @@ export type ProfileRoute = {
 };
 
 // read: one fresh view without an error. Anything else shows every route as unknown.
-export type RoutesCondition = 'loading' | 'failed' | 'unread' | 'stale' | 'read';
+export const routesConditions = {
+  loading: 'loading',
+  failed: 'failed',
+  unread: 'unread',
+  stale: 'stale',
+  read: 'read'
+} as const;
+
+export type RoutesCondition = (typeof routesConditions)[keyof typeof routesConditions];
 
 const state = $state<ProfilesState>({
   profiles: [],
@@ -73,22 +82,22 @@ export async function refreshProfiles(quiet = false): Promise<void> {
 }
 
 export function routesCondition(): RoutesCondition {
-  if (state.routesError) return 'failed';
+  if (state.routesError) return routesConditions.failed;
   const routes = state.routes;
-  if (!routes) return 'loading';
-  if (!routes.observed_at || routes.error_code) return 'unread';
+  if (!routes) return routesConditions.loading;
+  if (!routes.observed_at || routes.error_code) return routesConditions.unread;
   const age = currentTime() - Date.parse(routes.observed_at);
-  return age > apiConfig.routeStaleMs ? 'stale' : 'read';
+  return age > apiConfig.routeStaleMs ? routesConditions.stale : routesConditions.read;
 }
 
 export function readRoutes(): RouteView | null {
-  return routesCondition() === 'read' ? state.routes : null;
+  return routesCondition() === routesConditions.read ? state.routes : null;
 }
 
 export function routeStateOf(profileId: string): RouteState {
   const routes = readRoutes();
-  if (!routes) return 'unknown';
-  return routes.tunnels.find((r) => r.profile_id === profileId)?.state ?? 'disconnected';
+  if (!routes) return routeState.unknown;
+  return routes.tunnels.find((r) => r.profile_id === profileId)?.state ?? routeState.disconnected;
 }
 
 export function profileRoute(profileId: string): ProfileRoute {

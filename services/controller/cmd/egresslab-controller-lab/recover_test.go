@@ -683,32 +683,6 @@ func TestServeEndpointOneSupervisorPerProfile(t *testing.T) {
 	}
 }
 
-// Without a window every attempt counts for good; with one, only those within it.
-func TestRecoveryBudget(t *testing.T) {
-	at := time.Unix(1795500000, 0)
-
-	lifetime := &recoveryBudget{limit: 2}
-	lifetime.spend(at)
-	lifetime.spend(at.Add(time.Hour))
-
-	if !lifetime.exhausted(at.Add(30 * 24 * time.Hour)) {
-		t.Fatal("a lifetime budget refilled")
-	}
-
-	windowed := &recoveryBudget{limit: 2, window: 24 * time.Hour}
-	windowed.spend(at)
-	windowed.spend(at.Add(time.Hour))
-
-	switch {
-	case !windowed.exhausted(at.Add(23 * time.Hour)):
-		t.Fatal("two attempts within the window left room")
-	case windowed.exhausted(at.Add(24 * time.Hour)):
-		t.Fatal("an attempt older than the window still counted")
-	case windowed.used(at.Add(25*time.Hour)) != 0:
-		t.Fatalf("used %d after the window", windowed.used(at.Add(25*time.Hour)))
-	}
-}
-
 // A lab a failed attempt left is not deleted once a hold for the profile exists: that lab may carry
 // another process's reservation.
 func TestRecoveryLeavesALabWithAHold(t *testing.T) {

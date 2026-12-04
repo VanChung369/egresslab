@@ -13,6 +13,8 @@ import (
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop"
+	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 )
 
 func main() {
@@ -63,10 +65,15 @@ func main() {
 		Store:   store,
 		Started: time.Now(),
 		Agent:   agent,
+		ProfileDelete: labops.ProfileDeleter(labops.Deps{
+			OpenKeys:        keystore.Open,
+			Now:             time.Now,
+			ReservationRoot: labops.DefaultReservationRoot,
+		}, root, store.DeleteProfile),
 	}
 
 	if *desktopIPC {
-		handler := desktop.Start(context.Background(), root, control.DesktopProfileHandler(api.Store, control.DesktopRuntimeHandler(root, api.Handler())))
+		handler := desktop.Start(context.Background(), root, api.Store, control.DesktopProfileHandler(api.Store, control.DesktopRuntimeHandler(root, api.Handler())))
 
 		if err := control.ServeDesktopIPC(os.Stdin, os.Stdout, handler); err != nil {
 			log.Fatal("Desktop IPC: ", err)

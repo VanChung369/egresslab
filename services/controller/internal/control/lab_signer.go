@@ -145,7 +145,7 @@ func MintCreateLab(signer LabSigner, profile RoutingProfile, info LabHelperInfo,
 	if !ValidProfileID(profile.ID) ||
 		!profile.UniqueIPRequired ||
 		!profile.KillSwitchRequired ||
-		profile.Status != "unconfigured" ||
+		profile.Status != ProfileUnconfigured ||
 		profile.TunnelID != "" {
 		return LabCapability{}, errors.New("profile does not satisfy sealed lab policy")
 	}

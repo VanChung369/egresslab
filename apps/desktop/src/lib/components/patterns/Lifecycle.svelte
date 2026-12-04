@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '$lib/components/icons/Icon.svelte';
   import type { IconName } from '$lib/components/icons';
-  import type { LifecycleState } from './lifecycle';
+  import { lifecycleState, type LifecycleState } from './lifecycle';
 
   let {
     steps,
@@ -9,19 +9,26 @@
   }: { steps: readonly { label: string; state: LifecycleState }[]; label: string } = $props();
 
   const stateIcon: Record<LifecycleState, IconName | undefined> = {
-    done: 'check',
-    current: 'loader',
-    failed: 'close',
-    pending: undefined
+    [lifecycleState.done]: 'check',
+    [lifecycleState.current]: 'loader',
+    [lifecycleState.failed]: 'close',
+    [lifecycleState.pending]: undefined
   };
 </script>
 
 <ol class="lifecycle" aria-label={label}>
   {#each steps as step, index (index)}
-    <li class="step {step.state}" aria-current={step.state === 'current' ? 'step' : undefined}>
+    <li
+      class="step {step.state}"
+      aria-current={step.state === lifecycleState.current ? 'step' : undefined}
+    >
       <span class="dot">
         {#if stateIcon[step.state]}
-          <Icon name={stateIcon[step.state]!} size={12} spin={step.state === 'current'} />
+          <Icon
+            name={stateIcon[step.state]!}
+            size={12}
+            spin={step.state === lifecycleState.current}
+          />
         {/if}
       </span>
       <span class="text-caption">{step.label}</span>

@@ -69,7 +69,7 @@ func desktopRouteAllowed(method, path string) bool {
 
 		switch path {
 		case "/health", "/overview", "/profiles", "/endpoints", "/agents", "/tunnels", "/discovery", "/runtime-config",
-			"/runtime-status", "/runtime-targets", "/routes", "/endpoint-status", "/operations":
+			"/runtime-status", "/runtime-targets", "/routes", "/endpoint-status", "/operations", "/recovery-policies":
 			return true
 		}
 
@@ -90,11 +90,13 @@ func desktopRouteAllowed(method, path string) bool {
 			return profileIDPattern.MatchString(id)
 		}
 
-	case http.MethodDelete:
-		if id, ok := strings.CutPrefix(path, "/profiles/"); ok {
-			return profileIDPattern.MatchString(id)
+	case http.MethodPut:
+		if rest, ok := strings.CutPrefix(path, "/profiles/"); ok {
+			id, tail, _ := strings.Cut(rest, "/")
+			return tail == "recovery" && profileIDPattern.MatchString(id)
 		}
 
+	case http.MethodDelete:
 		if id, ok := strings.CutPrefix(path, "/endpoints/"); ok {
 			return endpointIDPattern.MatchString(id)
 		}
@@ -108,12 +110,12 @@ func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopRespo
 
 	// The allowlist comes first: httptest.NewRequest panics on a malformed method or target.
 	if !desktopRouteAllowed(request.Method, request.Path) {
-		fail(recorder, http.StatusForbidden, "IPC_OPERATION_DENIED", "Operation is not available through desktop IPC")
+		fail(recorder, http.StatusForbidden, CodeIPCOperationDenied, "Operation is not available through desktop IPC")
 	} else {
 		req := httptest.NewRequest(request.Method, "http://127.0.0.1/api/v1"+request.Path,
 			bytes.NewReader(request.Body))
 
-		if request.Method == http.MethodPost || request.Method == http.MethodPatch {
+		if request.Method == http.MethodPost || request.Method == http.MethodPatch || request.Method == http.MethodPut {
 			req.Header.Set("Content-Type", "application/json")
 		}
 
@@ -128,7 +130,7 @@ func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopRespo
 	// Too large for one frame: the session goes on, and the desktop sees why.
 	if len(body) > maxDesktopReply {
 		tooLarge := httptest.NewRecorder()
-		fail(tooLarge, http.StatusInternalServerError, "IPC_REPLY_TOO_LARGE",
+		fail(tooLarge, http.StatusInternalServerError, CodeIPCReplyTooLarge,
 			"The reply is larger than the desktop IPC allows")
 
 		return DesktopResponse{Version: desktopIPCVersion, Status: tooLarge.Code,

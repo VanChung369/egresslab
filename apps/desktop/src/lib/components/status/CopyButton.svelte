@@ -5,6 +5,8 @@
 
   let { value }: { value: string } = $props();
 
+  const copiedMs = 1500;
+
   let copied = $state(false);
   let timer: number | undefined;
 
@@ -16,7 +18,7 @@
     }
     copied = true;
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => (copied = false), 1500);
+    timer = window.setTimeout(() => (copied = false), copiedMs);
   }
 
   onDestroy(() => window.clearTimeout(timer));

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,7 @@ const endpointCredentialDomain = "egresslab/endpoint-credentials/v1\x00"
 const (
 	endpointCredentialDir  = "endpoint-credentials"
 	endpointCredentialLock = "endpoint-credentials.lock"
+	endpointServingDir     = "endpoint-serving"
 )
 
 var (
@@ -33,6 +35,7 @@ var (
 	ErrEndpointCredentialsBusy    = errors.New("endpoint credentials are locked by another process")
 	ErrEndpointCredentialsDamaged = errors.New("the endpoint's credential nonce is damaged; rotate its credentials")
 	ErrEndpointNonceUnsynced      = errors.New("the endpoint's new credentials are in force, but their folder was not synced: a crash could undo them")
+	ErrEndpointServed             = errors.New("the endpoint is served; stop it first")
 )
 
 // EndpointCredentials authenticate the local clients of one served endpoint.
@@ -41,38 +44,81 @@ type EndpointCredentials struct {
 	Password string `json:"password"`
 }
 
+type credentialUse int
+
+const (
+	credentialsRead credentialUse = iota
+	credentialsRotate
+	credentialsServe
+)
+
 // LoadEndpointCredentials returns endpointID's credentials, choosing its first nonce if it has none.
 func LoadEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
-	return endpointCredentials(dataDir, signer, endpointID, false)
+	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRead)
+	return credentials, err
 }
 
-// RotateEndpointCredentials replaces endpointID's nonce and returns the new credentials. A listener
-// already running keeps the ones it started with.
+// RotateEndpointCredentials replaces endpointID's nonce and returns the new credentials. It is
+// refused with ErrEndpointServed while any process serves the endpoint.
 func RotateEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
-	return endpointCredentials(dataDir, signer, endpointID, true)
+	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRotate)
+	return credentials, err
+}
+
+// ServedEndpointCredentials returns endpointID's credentials for a listener with the endpoint's
+// serving lock: until the listener closes it, no process rotates them or serves the endpoint again,
+// so what the listener checks is what the store says. A held lock is ErrEndpointServed.
+func ServedEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, io.Closer, error) {
+	credentials, serving, err := endpointCredentials(dataDir, signer, endpointID, credentialsServe)
+	if err != nil {
+		return EndpointCredentials{}, nil, err
+	}
+
+	return credentials, serving, nil
 }
 
 // endpointCredentials works under the credentials lock: the endpoint must still be stored, and a new
-// nonce is written only once its credentials are derived, so a failed signature changes nothing.
-func endpointCredentials(dataDir string, signer LabSigner, endpointID string, rotate bool) (EndpointCredentials, error) {
+// nonce is written only once its credentials are derived, so a failed signature changes nothing. A
+// rotation and a listener take the serving lock under it too; only a listener keeps it.
+func endpointCredentials(dataDir string, signer LabSigner, endpointID string, use credentialUse) (EndpointCredentials, *os.File, error) {
 	if !ValidEndpointID(endpointID) {
-		return EndpointCredentials{}, ErrValidation
+		return EndpointCredentials{}, nil, ErrValidation
 	}
 
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return EndpointCredentials{}, err
+		return EndpointCredentials{}, nil, err
 	}
 
 	lock, err := lockEndpointCredentials(dataDir, endpointCredentialLockWait)
 	if err != nil {
-		return EndpointCredentials{}, err
+		return EndpointCredentials{}, nil, err
 	}
 	defer lock.Close()
 
 	// Checked under the lock: a deletion either comes first, or removes the nonce after this.
 	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
-		return EndpointCredentials{}, err
+		return EndpointCredentials{}, nil, err
 	}
+
+	var serving *os.File
+
+	if use != credentialsRead {
+		if serving, err = lockEndpointServing(dataDir, endpointID); err != nil {
+			return EndpointCredentials{}, nil, err
+		}
+	}
+
+	credentials, err := endpointNonceCredentials(dataDir, signer, endpointID, use == credentialsRotate)
+
+	if serving != nil && (err != nil || use != credentialsServe) {
+		_ = serving.Close()
+		serving = nil
+	}
+
+	return credentials, serving, err
+}
+
+func endpointNonceCredentials(dataDir string, signer LabSigner, endpointID string, rotate bool) (EndpointCredentials, error) {
 
 	dir := filepath.Join(dataDir, endpointCredentialDir)
 	path := filepath.Join(dir, endpointID)
@@ -131,6 +177,22 @@ func deriveEndpointCredentials(signer LabSigner, endpointID, nonce string) (Endp
 	defer clear(digest[:])
 
 	return EndpointCredentials{Username: hex.EncodeToString(digest[:8]), Password: hex.EncodeToString(digest[8:24])}, nil
+}
+
+// lockEndpointServing waits as long as LockProfileRecovery does, for a lock a listener just closed.
+func lockEndpointServing(dataDir, endpointID string) (*os.File, error) {
+	dir := filepath.Join(dataDir, endpointServingDir)
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+
+	lock, err := lockNamedFileWithin(filepath.Join(dir, endpointID+".lock"), profileLockWait, 20*time.Millisecond)
+	if errors.Is(err, ErrReservationBusy) {
+		return nil, ErrEndpointServed
+	}
+
+	return lock, err
 }
 
 func lockEndpointCredentials(dataDir string, wait time.Duration) (*os.File, error) {

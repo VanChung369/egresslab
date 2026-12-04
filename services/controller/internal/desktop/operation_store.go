@@ -22,15 +22,14 @@ const (
 	keptOperations = 100
 )
 
-// replaceFile is a variable so that tests can fail a write.
-var replaceFile = control.ReplaceStateFile
-
-// storedOperation keeps a trust intent's provider and target store-side; the API shows Operation only.
+// storedOperation keeps a trust intent's provider and target store-side, and a connection check's
+// address in memory; the API shows Operation only.
 type storedOperation struct {
 	Operation
 
 	Provider string `json:"provider,omitempty"`
 	Target   string `json:"target,omitempty"`
+	CheckURL string `json:"-"`
 }
 
 type operationFile struct {
@@ -101,11 +100,11 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 }
 
 // put records op durably, replacing the record with its ID; memory changes only once the file did.
-// An endpoint's operations stay in memory: what they change ends with this process, and a controller
-// from before them could not read the history with their endpoint ID in it.
+// Listener operations stay in memory: what they change ends with this process, and a controller from
+// before them could not read the history with their endpoint ID in it.
 func (s *operationStore) put(op storedOperation) error {
 	next := s.with(op)
-	if op.EndpointID == "" {
+	if !op.listenerOnly() {
 		if err := s.write(next); err != nil {
 			return err
 		}
@@ -128,17 +127,17 @@ func (s *operationStore) with(op storedOperation) []storedOperation {
 		next = append(next, op)
 	}
 
-	// Each kind is trimmed on its own count, so endpoint operations never push a written one out.
-	for _, endpoint := range []bool{false, true} {
+	// Each kind is trimmed on its own count, so listener operations never push a written one out.
+	for _, listenerOnly := range []bool{false, true} {
 		extra := -keptOperations
 		for _, o := range next {
-			if (o.EndpointID != "") == endpoint {
+			if o.listenerOnly() == listenerOnly {
 				extra++
 			}
 		}
 
 		next = slices.DeleteFunc(next, func(o storedOperation) bool {
-			if extra > 0 && (o.EndpointID != "") == endpoint {
+			if extra > 0 && o.listenerOnly() == listenerOnly {
 				extra--
 				return true
 			}
@@ -170,42 +169,7 @@ func (s *operationStore) get(id string) (Operation, bool) {
 }
 
 func (s *operationStore) write(ops []storedOperation) error {
-	durable := slices.DeleteFunc(slices.Clone(ops), func(op storedOperation) bool { return op.EndpointID != "" })
+	durable := slices.DeleteFunc(slices.Clone(ops), func(op storedOperation) bool { return op.listenerOnly() })
 
-	contents, err := json.MarshalIndent(operationFile{Version: 1, Operations: durable}, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, ".desktop-operations-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-
-	if _, err := tmp.Write(contents); err != nil {
-		tmp.Close()
-		return err
-	}
-
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-
-	return replaceFile(tmp.Name(), s.path)
+	return writeJSONFile(s.path, operationFile{Version: 1, Operations: durable})
 }

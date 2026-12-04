@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -214,5 +215,46 @@ func TestIsLoopbackHost(t *testing.T) {
 		if isLoopbackHost(host) {
 			t.Errorf("non-loopback host %q accepted", host)
 		}
+	}
+}
+
+func TestAPIDeleteProfileNeedsItsGuard(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := store.CreateProfile("Guarded")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remove := func(path string, api *API) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		api.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "http://127.0.0.1/api/v1/profiles/"+path, nil))
+		return rec
+	}
+
+	if rec := remove(profile.ID, &API{Store: store}); rec.Code != http.StatusConflict ||
+		!bytes.Contains(rec.Body.Bytes(), []byte("PROFILE_DELETE_UNAVAILABLE")) || len(store.Profiles()) != 1 {
+		t.Fatalf("without a guard: %d %s", rec.Code, rec.Body)
+	}
+
+	refused := &API{Store: store, ProfileDelete: func(context.Context, string) error {
+		return &ProfileRefusal{Code: "PROFILE_BOUND", Message: "bound"}
+	}}
+
+	if rec := remove(profile.ID, refused); rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte("PROFILE_BOUND")) {
+		t.Fatalf("refused: %d %s", rec.Code, rec.Body)
+	}
+
+	guarded := &API{Store: store, ProfileDelete: func(_ context.Context, id string) error { return store.DeleteProfile(id) }}
+
+	if rec := remove(profile.ID, guarded); rec.Code != http.StatusNoContent || len(store.Profiles()) != 0 {
+		t.Fatalf("guarded: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec := remove(profile.ID, guarded); rec.Code != http.StatusNotFound {
+		t.Fatalf("again: %d %s", rec.Code, rec.Body)
 	}
 }

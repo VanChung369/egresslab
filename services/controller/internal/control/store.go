@@ -36,6 +36,30 @@ type RoutingProfile struct {
 	CreatedAt          time.Time `json:"created_at"`
 }
 
+const (
+	ProxyProtocolSOCKS5      = "socks5"
+	ProxyProtocolHTTPConnect = "http-connect"
+
+	// EndpointListenHost is the only address an endpoint listens on: nothing is served to the LAN.
+	EndpointListenHost = "127.0.0.1"
+
+	// EndpointDraft is a stored endpoint's only status; whether it is served is the controller's.
+	EndpointDraft = "draft"
+
+	// ProfileUnconfigured is a stored profile's only status; its route is read from the runtime.
+	ProfileUnconfigured = "unconfigured"
+
+	MinProxyPort = 1024
+	MaxProxyPort = 65535
+
+	minNameRunes = 2
+	maxNameRunes = 64
+)
+
+func ValidProxyProtocol(protocol string) bool {
+	return protocol == ProxyProtocolSOCKS5 || protocol == ProxyProtocolHTTPConnect
+}
+
 type ProxyEndpoint struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
@@ -122,8 +146,8 @@ func nameKey(name string) string { return strings.ToLower(name) }
 
 func validateName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if utf8.RuneCountInString(name) < 2 || utf8.RuneCountInString(name) > 64 {
-		return "", fmt.Errorf("%w: name must be 2-64 characters", ErrValidation)
+	if utf8.RuneCountInString(name) < minNameRunes || utf8.RuneCountInString(name) > maxNameRunes {
+		return "", fmt.Errorf("%w: name must be %d-%d characters", ErrValidation, minNameRunes, maxNameRunes)
 	}
 
 	return name, nil
@@ -161,7 +185,7 @@ func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
 	profile := RoutingProfile{
 		ID:                 newID("profile"),
 		Name:               name,
-		Status:             "unconfigured",
+		Status:             ProfileUnconfigured,
 		UniqueIPRequired:   true,
 		KillSwitchRequired: true,
 		CreatedAt:          time.Now().UTC(),
@@ -215,12 +239,13 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 		return ProxyEndpoint{}, err
 	}
 
-	if protocol != "socks5" && protocol != "http-connect" {
-		return ProxyEndpoint{}, fmt.Errorf("%w: protocol must be socks5 or http-connect", ErrValidation)
+	if !ValidProxyProtocol(protocol) {
+		return ProxyEndpoint{}, fmt.Errorf("%w: protocol must be %s or %s", ErrValidation, ProxyProtocolSOCKS5,
+			ProxyProtocolHTTPConnect)
 	}
 
-	if port < 1024 || port > 65535 {
-		return ProxyEndpoint{}, fmt.Errorf("%w: port must be 1024-65535", ErrValidation)
+	if port < MinProxyPort || port > MaxProxyPort {
+		return ProxyEndpoint{}, fmt.Errorf("%w: port must be %d-%d", ErrValidation, MinProxyPort, MaxProxyPort)
 	}
 
 	s.mu.Lock()
@@ -252,10 +277,10 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 		ID:         newID("proxy"),
 		Name:       name,
 		Protocol:   protocol,
-		ListenHost: "127.0.0.1",
+		ListenHost: EndpointListenHost,
 		Port:       port,
 		ProfileID:  profileID,
-		Status:     "draft",
+		Status:     EndpointDraft,
 		CreatedAt:  time.Now().UTC(),
 	}
 

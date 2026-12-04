@@ -186,6 +186,7 @@ type engineFixture struct {
 	ops       *fakeOps
 	dataDir   string
 	root      string
+	store     *control.Store
 	listening map[int]bool
 	steps     []string
 	profileID string
@@ -253,7 +254,8 @@ func newEngineFixture(t *testing.T, namespace string) *engineFixture {
 		stage: control.LabStageInfo{StageID: testStage, Compatible: true},
 	}
 
-	f.engine = newLabEngine(f.dataDir, labops.Deps{Now: time.Now, ReservationRoot: func() (string, error) { return f.root, nil }})
+	f.store = store
+	f.engine = newLabEngine(f.dataDir, labops.Deps{Now: time.Now, ReservationRoot: func() (string, error) { return f.root, nil }}, store)
 	f.engine.open = func(context.Context, labruntime.RuntimeProvider) labOps { return f.ops }
 	f.engine.newRuntime = func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error) {
 		return fakeProvider{kind: kind, target: opts.WSLDistro}, nil
@@ -585,7 +587,7 @@ func TestDisconnectKeepsTheRecoveryLock(t *testing.T) {
 }
 
 func TestAdmitTrustTargets(t *testing.T) {
-	e := newLabEngine(t.TempDir(), labops.Deps{})
+	e := newLabEngine(t.TempDir(), labops.Deps{}, nil)
 
 	for _, r := range []OperationRequest{
 		{Kind: OpTrustRuntime, Provider: "lima", Target: "-x"},

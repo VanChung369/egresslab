@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,12 +22,37 @@ type API struct {
 	Store   *Store
 	Started time.Time
 	Agent   *AgentClient
+
+	// ProfileDelete deletes a profile once its runtime state allows it; without it nothing is deleted.
+	ProfileDelete func(ctx context.Context, profileID string) error
 }
+
+// ProfileRefusal is a profile deletion refused for the profile's runtime state, with the engine's code.
+type ProfileRefusal struct{ Code, Message string }
+
+func (e *ProfileRefusal) Error() string { return e.Message }
 
 type apiError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
+
+// The API's error codes.
+const (
+	CodeBadJSON                  = "BAD_JSON"
+	CodeValidation               = "VALIDATION_ERROR"
+	CodeConflict                 = "CONFLICT"
+	CodeNotFound                 = "NOT_FOUND"
+	CodeInternalError            = "INTERNAL_ERROR"
+	CodeBadPage                  = "BAD_PAGE"
+	CodeProfileDeleteUnavailable = "PROFILE_DELETE_UNAVAILABLE"
+	CodeRouteNotVerified         = "ROUTE_NOT_VERIFIED"
+	CodeHostBlocked              = "HOST_BLOCKED"
+	CodeOriginBlocked            = "ORIGIN_BLOCKED"
+	CodeIPCOperationDenied       = "IPC_OPERATION_DENIED"
+	CodeIPCReplyTooLarge         = "IPC_REPLY_TOO_LARGE"
+	CodeRuntimeStateUnavailable  = "RUNTIME_STATE_UNAVAILABLE"
+)
 
 func respond(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -67,16 +93,16 @@ func requestJSON(r *http.Request, into any) error {
 func errorFor(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrValidation):
-		fail(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		fail(w, http.StatusBadRequest, CodeValidation, err.Error())
 
 	case errors.Is(err, ErrConflict):
-		fail(w, http.StatusConflict, "CONFLICT", err.Error())
+		fail(w, http.StatusConflict, CodeConflict, err.Error())
 
 	case errors.Is(err, ErrNotFound):
-		fail(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+		fail(w, http.StatusNotFound, CodeNotFound, err.Error())
 
 	default:
-		fail(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Could not save the requested change")
+		fail(w, http.StatusInternalServerError, CodeInternalError, "Could not save the requested change")
 	}
 }
 
@@ -96,7 +122,7 @@ func respondPage[T any](w http.ResponseWriter, r *http.Request, items []T) {
 
 	if queryErr != nil || len(query) != 2 || len(query["limit"]) != 1 || len(query["offset"]) != 1 || limitErr != nil ||
 		offsetErr != nil || limit < 1 || limit > maxPageLimit || offset < 0 {
-		fail(w, http.StatusBadRequest, "BAD_PAGE", fmt.Sprintf("Use limit (1-%d) and offset (0 or more)", maxPageLimit))
+		fail(w, http.StatusBadRequest, CodeBadPage, fmt.Sprintf("Use limit (1-%d) and offset (0 or more)", maxPageLimit))
 		return
 	}
 
@@ -150,7 +176,7 @@ func (a *API) Handler() http.Handler {
 			Name string `json:"name"`
 		}
 		if err := requestJSON(r, &input); err != nil {
-			fail(w, 400, "BAD_JSON", err.Error())
+			fail(w, 400, CodeBadJSON, err.Error())
 			return
 		}
 
@@ -164,7 +190,17 @@ func (a *API) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("DELETE /api/v1/profiles/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := a.Store.DeleteProfile(r.PathValue("id")); err != nil {
+		if a.ProfileDelete == nil {
+			fail(w, http.StatusConflict, CodeProfileDeleteUnavailable, "Profile deletion needs the runtime and reservation checks")
+			return
+		}
+
+		var refusal *ProfileRefusal
+
+		if err := a.ProfileDelete(r.Context(), r.PathValue("id")); errors.As(err, &refusal) {
+			fail(w, http.StatusConflict, refusal.Code, refusal.Message)
+			return
+		} else if err != nil {
 			errorFor(w, err)
 			return
 		}
@@ -184,7 +220,7 @@ func (a *API) Handler() http.Handler {
 			Port      int    `json:"port"`
 		}
 		if err := requestJSON(r, &input); err != nil {
-			fail(w, 400, "BAD_JSON", err.Error())
+			fail(w, 400, CodeBadJSON, err.Error())
 			return
 		}
 
@@ -210,7 +246,7 @@ func (a *API) Handler() http.Handler {
 		fail(
 			w,
 			409,
-			"ROUTE_NOT_VERIFIED",
+			CodeRouteNotVerified,
 			"Proxy activation is disabled until VPN isolation, egress IP verification, and the kill-switch are enforced",
 		)
 	})
@@ -266,14 +302,14 @@ func protectBrowserAccess(next http.Handler) http.Handler {
 		// 127.0.0.1 makes same-origin GETs, which carry no Origin header for the
 		// check below to catch. The browser still sends the attacker's hostname.
 		if !isLoopbackHost(r.Host) {
-			fail(w, 403, "HOST_BLOCKED", "Host not allowed")
+			fail(w, 403, CodeHostBlocked, "Host not allowed")
 			return
 		}
 
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			if !allowed[origin] {
-				fail(w, 403, "ORIGIN_BLOCKED", "Browser origin not allowed")
+				fail(w, 403, CodeOriginBlocked, "Browser origin not allowed")
 				return
 			}
 

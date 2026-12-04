@@ -6,6 +6,13 @@ export const clientErrorCodes = {
   unknown: 'UNKNOWN_ERROR'
 } as const;
 
+// The controller's codes the app acts on, beyond showing them.
+export const controllerErrorCodes = {
+  endpointNotFound: 'ENDPOINT_NOT_FOUND',
+  operationActive: 'OPERATION_ACTIVE',
+  operationNotFound: 'OPERATION_NOT_FOUND'
+} as const;
+
 // The desktop app's own refusals of a picked config file, before anything is sent.
 export const configFileCodes: ReadonlySet<string> = new Set([
   'CONFIG_EMPTY',

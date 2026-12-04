@@ -17,6 +17,9 @@ apps/desktop/src-tauri/target/
 # Local runtime and controller builds (Step 45B.2)
 /build/
 /services/controller/bin/
+# Python bytecode
+__pycache__/
+*.py[cod]
 # Go / state
 *.exe
 *.test

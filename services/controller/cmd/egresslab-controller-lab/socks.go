@@ -93,7 +93,7 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 		return fresh, err
 	}
 
-	return s.serveProxy(portArg, "socks5", credentials, authority, keys, func() *proxyRoute { return route })
+	return s.serveProxy(portArg, control.ProxyProtocolSOCKS5, credentials, authority, keys, func() *proxyRoute { return route })
 }
 
 func (s *session) trustedRuntime() (control.TrustedRuntime, error) { return s.ops().TrustedRuntime() }

@@ -305,15 +305,15 @@ From the user's progress table ("Proxy Endpoint Manager: Chưa triển khai"). T
 - **Stop** (`stop_endpoint`): `stop_listener` (mutating) closes the port and ends its clients, waiting up to 10 s; past that the operation is `uncertain` with `STATE_UNCERTAIN`. An endpoint still starting is `ENDPOINT_ACTIVE`; a stopped one has nothing to do.
 - **Registry** (`internal/desktop/endpoints.go`). The listeners live in `endpointRegistry`, with its own lock: no CONNECT and no status read waits for the operation gate. A listener that ends on its own (not by a stop) leaves a fault, shown until the next start. Client errors are logged as their code only.
 - **Routes** (desktop only; the IPC allowlist names each one):
-  - `GET /api/v1/endpoint-status`: `{observed_at, items, error_code}`, one item per stored endpoint: ID, name, profile, protocol, port and state, plus the hold and start time while served, and an error code. `observed_at` is the routes snapshot's. It never carries credentials. An unreadable store answers `200` with `STATE_UNAVAILABLE` and only the endpoints starting or served, as they were when started, so they can still be seen and stopped.
+  - `GET /api/v1/endpoint-status`: `{observed_at, items, error_code}`, one item per stored endpoint: ID, name, profile, protocol, listen host (since Batch 3), port and state, plus the hold and start time while served, and an error code. `observed_at` is the routes snapshot's. It never carries credentials. An unreadable store answers `200` with `STATE_UNAVAILABLE` and only the endpoints starting or served, as they were when started, so they can still be seen and stopped.
   - `GET /api/v1/endpoints/{id}/credentials`: the endpoint's username and password, derived from the controller key (`control.LoadEndpointCredentials`), with `Cache-Control: no-store`. `404 ENDPOINT_NOT_FOUND`; `503 KEYS_UNAVAILABLE` when the key cannot be opened or used, or does not answer within 5 s (a request past the supervisor's 15 s would restart the controller and drop every listener).
   - `DELETE /api/v1/endpoints/{id}` is refused with `409 ENDPOINT_ACTIVE` while the endpoint starts or is served. The check and the deletion run under the registry's lock, so no start claims the endpoint in between; a start that read it before the deletion fails when it reads it again.
 - **States.** `stopped`; `starting`; `listening` (served, but the routes are unread, unknown or carry an error code); `ready` (served, and the route reads ready on the hold it started on); `degraded` (served, but the route is not ready on that hold); `faulted` (`ENDPOINT_FAILED`, the listener ended on its own). An endpoint deleted after a start claimed it (from outside the app) stays listed, with the name, protocol and port it was claimed with, as `starting` or `degraded` with `ENDPOINT_NOT_FOUND` until it is stopped: its CONNECTs are refused, its port stays bound.
 - **Disconnect and unbind** refuse with `ENDPOINT_ACTIVE` while the app starts or serves an endpoint of the profile (in `Admit`, and again under the recovery lock).
 - **The page** (`/endpoints`). A table of the endpoints with their profile, listen address, protocol, state and start time; Start (only while the profile's route reads ready), Stop, Credentials and Delete (only while stopped), and New endpoint (name, profile, protocol as radios, port 1024–65535). A served endpoint reads `ready` or `degraded` only while the routes are read (the same 90 s rule as the profiles), otherwise `listening`. An endpoint with its own error code reads its state whatever the routes say. Credentials are read only when their dialog opens, masked until shown, and dropped when it closes. Delete is disabled while an operation on that endpoint is queued or runs. An endpoint's last failed, uncertain or interrupted operation is noted in its row. The startup reads (see "State") wait for the endpoint view too. On the profiles page a profile with a served endpoint offers no Disconnect or Unbind, and says which endpoint to stop.
 - **Limits:**
-  - **Lifetime.** A listener lives in the controller. The app's exit, or a request the supervisor gives up on (15 s, a broken frame), kills the controller and every listener with it; afterwards every endpoint reads `stopped`, and nothing starts again on its own.
-  - **No recovery.** A served endpoint never rebuilds its route; `serve-endpoint -recover` remains the CLI's.
+  - **Lifetime.** A listener lives in the controller. The app's exit, or a request the supervisor gives up on (15 s, a broken frame), kills the controller and every listener with it; since Batch 3 the next controller reports those endpoints `faulted` with `LISTENER_LOST`, and nothing starts again on its own.
+  - **Recovery** is off by default; Batch 3 adds it per profile, enabled by the user (below).
   - **Not run** on a real runtime: the tests use a stand-in listener, and the moved serve path keeps the CLI's tests.
 
 ### WireGuard import (2026-12-04)
@@ -334,6 +334,96 @@ The user asked for the import from the app and chose its design: a new signed he
   - The operation records the new stage ID. The import binds nothing: the stage lives in that runtime's vault, and a connect on another runtime uses that runtime's stage.
 - **Helper.** See "Managed WireGuard vault" in `docs/PRIVILEGED-HELPER.md`: the helper checks the digest, then the profile's guard and that it owns no lab, and only then consumes the capability; a refused config answers `CONFIG_INVALID` with a fixed message. An older helper refuses the request frame, and an older `helperctl` answers with its usage; both read as `OPERATION_DISABLED`. Using it needs the runtime reinstalled with this build (interface 2).
 - **Screen.** A disconnected profile offers **Import config** next to Connect, on the runtime Connect would use; it is disabled while an endpoint of the profile is served. A dialog says what happens before the picker opens. Mutations stay locked while the picker is open. The result shows as the profile's last operation, and a refused file as the action's error.
+
+### Proxy integration, Batch 3 (2026-12-04)
+
+The user's Batch 3 plan, after a review that found no traffic leak and no break of the reservation invariant. It closes five findings and finishes the endpoint work in one batch. Nothing here has run on a real runtime; the plan's ten acceptance runs wait for the user's go-ahead.
+
+- **Findings closed:**
+  - P1, an unprotected profile delete: now the `delete_profile` operation.
+  - P1, no automatic recovery in the app: a supervisor per profile, opt-in.
+  - P2, a CLI rotation while the app serves: rotation is refused while any process serves the endpoint.
+  - P2, a restart losing every listener: still true, but now reported as `LISTENER_LOST`, never as recovered.
+  - P3, committed `.pyc` files: untracked, ignored, and CI runs `python3 -I -B`.
+- **Profile delete** (`delete_profile`):
+  - The IPC allowlist no longer has `DELETE /profiles/{id}`.
+  - The HTTP API's `DELETE` goes through `labops.ProfileDeleter`, which runs the same checks; without it, the handler answers `409 PROFILE_DELETE_UNAVAILABLE`.
+  - Admission order: the profile exists (`PROFILE_NOT_FOUND`), has no endpoint (`PROFILE_HAS_ENDPOINTS`), none starting or served (`ENDPOINT_ACTIVE`), and no binding (`PROFILE_BOUND`).
+  - The run: `check_profile`, then `labops.Session.DeleteProfile`, which holds the profile's recovery lock (`PROFILE_SUPERVISED` while the CLI's `serve-endpoint -recover` has it) and its binding lock.
+  - Under both locks it reads the binding again and the journal's holds (`EGRESS_RESERVATION_HELD`), then runs `delete_profile` (mutating, last): the store's delete and the policy's removal.
+  - Decisions:
+    - No binding means no lab. `create-lab` binds before it creates, and `newLab` now reads the profile under the binding lock, so a delete either comes first or finds the binding.
+    - A reservation authority that was never provisioned (neither file exists) holds nothing, so the journal is not read.
+  - A WireGuard stage of the deleted profile stays in the helper's vault, since no helper operation deletes a stage (`docs/NEXT_MILESTONES.md`).
+- **Credentials:**
+  - **Rotation** is the `rotate_credentials` operation, only while the endpoint is stopped. Admission and the run both refuse a served endpoint with `ENDPOINT_ACTIVE`.
+  - The key is read before the mutating step, so a missing key is a definite `KEYS_UNAVAILABLE`. A failed signature writes nothing anyway, since the nonce is written only after the derivation.
+  - **The serving lock.** A listener holds `endpoint-serving/<id>.lock` in the data directory for as long as it serves; both the app and the CLI's `serve-endpoint` take it. A rotation takes the same lock, from the app or from `rotate-endpoint-credentials`.
+  - While any process serves the endpoint, its credentials cannot change (`ErrEndpointServed`), and a second listener for it is refused.
+- **Recovery policy:**
+  - One per profile, in `profile-recovery.json`: `{version: 1, profiles: {id: {enabled, same_ip, max_attempts}}}`. `state.json` stays as older controllers and the CLI read it.
+  - The default is off, same IP, 3 attempts; the user turns it on. Attempts range from 1 to 20 over the supervisor's life. The window field (`json:"-"`) is never stored and stays 0.
+  - `GET /api/v1/recovery-policies` lists every profile's policy.
+  - `PUT /api/v1/profiles/{id}/recovery` takes exactly the three fields. It answers `404` for an unknown profile, and `409 ENDPOINT_ACTIVE` while an endpoint of the profile is served, because a supervisor keeps the policy it started with.
+  - An unreadable file is `503 RECOVERY_POLICY_UNAVAILABLE` and refuses every start. Policies of deleted profiles are dropped.
+- **The recovery supervisor:**
+  - **Where the code lives.**
+    - In `internal/labops`: `recovery.go` (`Recovery`, `WatchRoute`, `RecoveredEndpoint`, the release and the attempts) and `recovery_policy.go` (`RecoveryPolicy`, `RecoveryBudget`).
+    - The lab CLI's `recover.go` is wrappers over these, so `serve-endpoint -recover` behaves as before.
+    - In `internal/desktop`: `recovery.go` and `recovery_policies.go`.
+  - **One per profile.** It starts with the profile's first endpoint when its policy is enabled, and holds `recover-<id>.lock` in the reservation root, the CLI's lock. With the policy off there is no supervisor, and an endpoint stays pinned to its hold as before.
+  - **Routes.** All of a profile's listeners read one `profileRoutes`: an `atomic.Pointer` to an immutable set, with `Suspend`, `Route(endpointID)` and `Publish`, which copies the map. A client keeps the route it found when it connected. With the set suspended, a new client is refused.
+  - **Order:**
+    1. The helper confirms a faulted lab; the route is read every 5 s.
+    2. Suspend the set.
+    3. Check the budget (`RECOVERY_EXHAUSTED`).
+    4. Drain: wait up to 10 s for the faulted route's clients.
+    5. Release the old hold: its generation retires.
+    6. Attempts. Each one takes the binding lock and checks that every served endpoint is still stored and unchanged. It then creates the lab, connects the tunnel, probes and checks the same IP if required, reserves, and confirms the lease. Finally every served endpoint is verified again on the new hold (`RecoveredEndpoint`).
+    7. Publish, only once all are verified. If one fails, none is published, the recovery stops, and every listener of the profile ends with the code.
+  - **Stops.** A release that is unconfirmed or has unknown ownership stops the recovery (`RECOVERY_STOPPED`, or the release's own code); a hold is never deleted by force. A route that can no longer be read ends the profile's listeners with `ROUTE_LOST`.
+  - **Locking.**
+    - The release and each attempt hold the operation gate; the backoff (30 s, doubling to 5 min) and the drain do not.
+    - A user's operation is still admitted, and waits on the gate during a phase.
+    - Connect is refused while the profile is served.
+  - **Record.** A recovery is a tracked `recover_profile` operation, written to the history with the steps `release`, `attempt` and `publish_routes`. A restart reads it as interrupted.
+  - **Stopping.** Stopping the profile's last endpoint ends the supervisor, and the stop waits for it (`STATE_UNCERTAIN` after 10 s).
+    - The registry keeps every running supervisor, so a stop also waits for one whose profile already left, as when the profile's last listener is ending on its own at the time of the stop. A listener that ended before any stop leaves its supervisor ending in the background.
+    - A recovery that ends the profile releases `recover-<id>.lock` while it still holds the gate, so the next gated operation finds the lock free.
+    - A listener reads `stopping` from the moment its `Serve` returns until it has left its profile and the restart record.
+  - **New states and codes.** The endpoint states `recovering` and `stopping`, and the codes `PROFILE_RECOVERING`, `RECOVERY_EXHAUSTED`, `RECOVERY_STOPPED` and `ROUTE_LOST`.
+- **After a restart.**
+  - `served-endpoints.json` names the endpoints this controller serves. An endpoint is written there before its port binds and removed when its listener ends.
+  - The next controller reports what is left as `faulted` with `LISTENER_LOST` and clears the record. It never starts a listener again.
+  - An unreadable record is cleared at startup, with the error logged. A record that cannot be written refuses the start (`OPERATION_STORE_UNAVAILABLE`).
+- **Start and stop every endpoint of a profile:**
+  - `start_profile_endpoints` starts the stopped endpoints in ID order, each as `start_endpoint` would. It stops at the first failure, and the endpoints already started stay served. Admission needs a binding and at least one stopped endpoint.
+  - `stop_profile_endpoints` stops every served endpoint of the profile; the last stop ends the supervisor.
+  - Every operation with an endpoint ID, and these two, stays in memory: a controller from before them reads the history strictly and would refuse `endpoint_id`. What a listener operation changes ends with the process. A rotation changes the credentials on disk, so a crash during one is not reported after a restart (open item).
+- **Connection check** (`check_connection`):
+  - The request carries `check_url`: HTTPS, at most 2048 bytes, no user info or fragment. The app's `apiConfig.connectionCheckUrl` is `https://api4.ipify.org/`. ident.me and the probe addresses cannot be used, because the proxy refuses them.
+  - The controller sends a `GET` through the endpoint's own listener, with its credentials, as a client would. The transport dials only the endpoint's `listen_host:port` (always `127.0.0.1`), verifies the certificate against the system's roots, and gives up after 30 s.
+  - The answer must be at most 64 bytes, one IPv4 address, equal to the hold's address. A different address is `EGRESS_MISMATCH`; any other failure is `CONNECTION_CHECK_FAILED`. Checking a stopped endpoint is `ENDPOINT_NOT_SERVED`, and checking a recovering one is `PROFILE_RECOVERING`.
+  - On success the in-memory operation records `egress_ip`.
+- **Metrics.** Each listener counts its active connections and the connections it accepted, and its failures: a full queue, a slot timeout, or a client error.
+  - It also counts the bytes sent and received on every stream it opened, DNS streams included.
+  - `endpoint-status` shows them as `metrics` while the endpoint is served. They start from zero with each start.
+- **Listen address.** `endpoint-status` carries `listen_host` for every endpoint, served or stopped, so the Endpoints view and the proxy URL show the stored address and never assume one.
+- **Constants.**
+  - Go (`internal/control/store.go`): `ProxyProtocolSOCKS5`, `ProxyProtocolHTTPConnect`, `ValidProxyProtocol`, `EndpointListenHost`, `EndpointDraft`, `ProfileUnconfigured`, `MinProxyPort`/`MaxProxyPort` and the name length bounds. The store, its validation, the signers, the listener, the lab CLI and the connection check use them. `internal/desktop/runtime.go` names the observed runtime statuses (`RuntimeOnline` and the rest), which the routes refresh switches on. The HTTP API's error codes (`CodeBadJSON`, `CodeRuntimeStateUnavailable` and the rest) are one block in `internal/control/api.go`. A timing is a named field set once in its constructor (`stopWait`, `drainWait`…) or a named constant (`gatePoll`, `drainPoll`).
+  - App: every value the controller sends or accepts is a named object with its derived list and type, in `src/lib/types` (`operationKind`, `operationStatus`, `endpointState`, `proxyProtocol`, `proxyUrlSchemes`, `routeState`, `labState`, `observedStatus`, `runtimeProvider`, `nameLengthRange`, `defaultRecoveryPolicy`), `api/errors.ts` (`controllerErrorCodes`) and `api/transport/types.ts` (`httpMethod`). Timings stay in `api/config.ts`; a component's own UI timing or size is a named constant in it (`copiedMs`, `bytesPerUnit`).
+- **No system-wide proxy.** The app never changes the system's proxy settings. The credentials dialog shows the protocol and a proxy URL, masked until shown, which a client can be given. For SOCKS5 the URL is `socks5h://`, so a client resolves names through the proxy (as the README says), not through its own DNS.
+- **Screens:**
+  - **Profiles:**
+    - Delete, with a confirmation. It is enabled only once the bindings and endpoints are read, while the profile is unbound, has no endpoint, and no lab or hold is seen for it. An unread route, as with no reservation authority, is left to the controller's checks.
+    - The number of served endpoints, and the recovery policy.
+    - Start endpoints (route ready, some stopped) and Stop endpoints.
+    - A Recovery dialog: checkboxes in a fieldset and an attempts field, locked while an endpoint is served.
+    - A banner while the profile recovers: from the moment its endpoints read `recovering`, before the `recover_profile` operation exists. A recovery takes no active slot. While it runs, only the profile's starts are disabled. When it ends, every mutation waits for routes read after it, as after any operation.
+  - **Endpoints:**
+    - A Traffic column.
+    - Check connection, only on a `ready` endpoint. The exit IP is noted after a successful check, until the endpoint is started again or its profile recovers.
+    - Rotate in the credentials dialog, only while stopped, with a confirmation.
 
 ### Shared egress reservation authority (Step 31B)
 

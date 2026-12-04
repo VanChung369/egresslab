@@ -25,7 +25,7 @@ func MintStageConfig(signer LabSigner, profile RoutingProfile, config []byte, in
 	if !ValidProfileID(profile.ID) ||
 		!profile.UniqueIPRequired ||
 		!profile.KillSwitchRequired ||
-		profile.Status != "unconfigured" ||
+		profile.Status != ProfileUnconfigured ||
 		profile.TunnelID != "" {
 		return LabCapability{}, errors.New("profile does not satisfy sealed lab policy")
 	}

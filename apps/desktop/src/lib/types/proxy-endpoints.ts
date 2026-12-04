@@ -1,17 +1,35 @@
-export const endpointStates = [
-  'stopped',
-  'starting',
-  'listening',
-  'ready',
-  'degraded',
-  'faulted'
-] as const;
+export const endpointState = {
+  stopped: 'stopped',
+  starting: 'starting',
+  listening: 'listening',
+  ready: 'ready',
+  degraded: 'degraded',
+  faulted: 'faulted',
+  recovering: 'recovering',
+  stopping: 'stopping'
+} as const;
+
+export const endpointStates = Object.values(endpointState);
 
 export type EndpointState = (typeof endpointStates)[number];
 
-export const proxyProtocols = ['socks5', 'http-connect'] as const;
+export const proxyProtocol = {
+  socks5: 'socks5',
+  httpConnect: 'http-connect'
+} as const;
+
+export const proxyProtocols = Object.values(proxyProtocol);
 
 export type ProxyProtocol = (typeof proxyProtocols)[number];
+
+export const isProxyProtocol = (value: string): value is ProxyProtocol =>
+  proxyProtocols.some((protocol) => protocol === value);
+
+// The URL scheme a client is given: socks5h resolves names through the proxy, not its own DNS.
+export const proxyUrlSchemes: Record<ProxyProtocol, string> = {
+  [proxyProtocol.socks5]: 'socks5h',
+  [proxyProtocol.httpConnect]: 'http'
+};
 
 export type ProxyEndpoint = {
   id: string;
@@ -29,11 +47,21 @@ export type EndpointStatus = {
   name: string;
   profile_id: string;
   protocol: string;
+  listen_host: string;
   port: number;
   state: EndpointState;
   reservation_id?: string;
   started_at?: string;
   error_code?: string;
+  metrics?: EndpointMetrics;
+};
+
+export type EndpointMetrics = {
+  active_connections: number;
+  accepted: number;
+  failures: number;
+  bytes_sent: number;
+  bytes_received: number;
 };
 
 export type EndpointView = {

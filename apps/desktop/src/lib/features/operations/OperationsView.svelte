@@ -15,24 +15,33 @@
   import { profileName } from '$lib/state/profiles.svelte';
   import { endpointName } from '$lib/state/proxy-endpoints.svelte';
   import { runtimeLabel } from '$lib/state/runtime.svelte';
-  import { isActive, type Operation } from '$lib/types/operations';
+  import { isActive, isUnfinished, operationStatus, type Operation } from '$lib/types/operations';
 
-  type Filter = 'all' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain';
+  const operationFilter = {
+    all: 'all',
+    running: 'running',
+    completed: 'completed',
+    failed: 'failed',
+    interrupted: 'interrupted',
+    uncertain: 'uncertain'
+  } as const;
+
+  type Filter = (typeof operationFilter)[keyof typeof operationFilter];
 
   const operations = operationsState();
 
-  let filter = $state<Filter>('all');
+  let filter = $state<Filter>(operationFilter.all);
 
   const matches: Record<Filter, (op: Operation) => boolean> = {
-    all: () => true,
-    running: isActive,
-    completed: (op) => op.status === 'succeeded',
-    failed: (op) => op.status === 'failed',
-    interrupted: (op) => op.status === 'interrupted',
-    uncertain: (op) => op.status === 'uncertain'
+    [operationFilter.all]: () => true,
+    [operationFilter.running]: isActive,
+    [operationFilter.completed]: (op) => op.status === operationStatus.succeeded,
+    [operationFilter.failed]: (op) => op.status === operationStatus.failed,
+    [operationFilter.interrupted]: (op) => op.status === operationStatus.interrupted,
+    [operationFilter.uncertain]: (op) => op.status === operationStatus.uncertain
   };
 
-  const filters: Filter[] = ['all', 'running', 'completed', 'failed', 'interrupted', 'uncertain'];
+  const filters: Filter[] = Object.values(operationFilter);
 
   const tabs = $derived(
     filters.map((value) => ({
@@ -42,9 +51,7 @@
     }))
   );
   const shown = $derived(operations.items.filter(matches[filter]));
-  const unfinished = $derived(
-    operations.items.some((op) => op.status === 'uncertain' || op.status === 'interrupted')
-  );
+  const unfinished = $derived(operations.items.some(isUnfinished));
 
   function subject(op: Operation): string {
     if (op.endpoint_id) return endpointName(op.endpoint_id);

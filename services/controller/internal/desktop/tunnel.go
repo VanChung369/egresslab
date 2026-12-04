@@ -2,11 +2,13 @@ package desktop
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -18,6 +20,7 @@ import (
 // reserves nothing itself, and cleans up nothing after a failure.
 type labEngine struct {
 	dataDir    string
+	profiles   profileStore
 	deps       labops.Deps
 	newRuntime func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error)
 	listening  func(port int) bool
@@ -25,6 +28,18 @@ type labEngine struct {
 	endpoints  *endpointRegistry
 	listen     func(ctx context.Context, endpointID string, step Step) (endpointListener, error)
 	stopWait   time.Duration
+
+	// Automatic recovery: each profile's policy, the gate its runtime phases hold, and their record.
+	policies        *recoveryPolicies
+	gate            *sync.Mutex
+	tracker         func(kind OperationKind, profileID string) *trackedOperation
+	recoveryTimings labops.RecoveryTimings
+	drainWait       time.Duration
+
+	// A connection check's request, through the endpoint, and the roots its HTTPS answer is checked on
+	// (nil: the system's).
+	checkTimeout time.Duration
+	checkRoots   *x509.CertPool
 
 	stepTimeout time.Duration // per labops call, as per CLI command
 	readTimeout time.Duration
@@ -39,9 +54,10 @@ type labEngine struct {
 	healthGap  time.Duration
 }
 
-func newLabEngine(dataDir string, deps labops.Deps) *labEngine {
+func newLabEngine(dataDir string, deps labops.Deps, profiles profileStore) *labEngine {
 	e := &labEngine{
 		dataDir:       dataDir,
+		profiles:      profiles,
 		deps:          deps,
 		newRuntime:    labruntime.New,
 		listening:     portListening,
@@ -55,6 +71,11 @@ func newLabEngine(dataDir string, deps labops.Deps) *labEngine {
 		healthGap:     2 * time.Second,
 		endpoints:     newEndpointRegistry(),
 		stopWait:      10 * time.Second,
+
+		policies:        newRecoveryPolicies(dataDir),
+		recoveryTimings: labops.DefaultRecoveryTimings(),
+		drainWait:       10 * time.Second,
+		checkTimeout:    30 * time.Second,
 	}
 	e.open = e.openSession
 	e.listen = e.listenEndpoint
@@ -64,7 +85,7 @@ func newLabEngine(dataDir string, deps labops.Deps) *labEngine {
 
 // portListening: a port that cannot be bound counts as served, whatever the reason.
 func portListening(port int) bool {
-	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	listener, err := net.Listen("tcp4", net.JoinHostPort(control.EndpointListenHost, strconv.Itoa(port)))
 	if err != nil {
 		return true
 	}
@@ -115,6 +136,14 @@ func (e *labEngine) within(ctx context.Context, provider labruntime.RuntimeProvi
 	defer cancel()
 
 	return fn(e.open(ctx, provider))
+}
+
+func (e *labEngine) track(kind OperationKind, profileID string) *trackedOperation {
+	if e.tracker == nil {
+		return nil
+	}
+
+	return e.tracker(kind, profileID)
 }
 
 func (e *labEngine) runtimeFor(rt control.TrustedRuntime) (labruntime.RuntimeProvider, error) {
@@ -177,6 +206,11 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 			return "", labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
 		}
 
+		// A served profile keeps its route; one of its endpoints may be recovering it.
+		if id, ok := e.endpoints.activeFor(r.ProfileID); ok {
+			return "", labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
+		}
+
 		return r.RuntimeID, nil
 
 	case OpDisconnect, OpUnbind:
@@ -198,6 +232,30 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 
 	case OpStartProxy:
 		return e.admitEndpoint(r.EndpointID)
+
+	case OpDeleteProfile:
+		return "", e.admitProfileDelete(r.ProfileID)
+
+	case OpStartProfile:
+		return e.admitProfileStart(r.ProfileID)
+
+	case OpStopProfile:
+		return "", nil
+
+	case OpCheckConnection:
+		_, err := e.endpoints.checkTarget(r.EndpointID)
+		return "", err
+
+	case OpRotateCredentials:
+		if _, err := labops.LookupEndpoint(e.dataDir, r.EndpointID); err != nil {
+			return "", labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
+		}
+
+		if e.endpoints.active(r.EndpointID) {
+			return "", labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first")
+		}
+
+		return "", nil
 
 	case OpImportConfig:
 		if _, err := labops.LoadProfile(e.dataDir, r.ProfileID); err != nil {

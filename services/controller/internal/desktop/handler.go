@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ import (
 
 // Start wires the desktop controller's routes in front of base, starts the runtime observer, and
 // marks interrupted operations. Only the -desktop controller calls it; the HTTP API has none of this.
-func Start(ctx context.Context, dataDir string, base http.Handler) http.Handler {
+func Start(ctx context.Context, dataDir string, profiles *control.Store, base http.Handler) http.Handler {
 	gate := &sync.Mutex{}
 
 	observer := newRuntimeObserver(dataDir, gate, time.Now)
@@ -28,15 +29,20 @@ func Start(ctx context.Context, dataDir string, base http.Handler) http.Handler 
 		OpenKeys:        keystore.Open,
 		Now:             time.Now,
 		ReservationRoot: labops.DefaultReservationRoot,
-	})
+	}, profiles)
+
+	engine.endpoints.record = newServedRecord(dataDir)
+	engine.endpoints.reportLost()
 
 	manager := NewManager(dataDir, engine, gate, time.Now, observer.Refresh)
 	observer.after = manager.RefreshRoutes
 
+	engine.gate, engine.tracker = gate, manager.track
+
 	go observer.run(ctx)
 
 	return newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.Open,
-		credentialsWait: 5 * time.Second}, machineTargets(), base)
+		credentialsWait: 5 * time.Second, policies: engine.policies, profiles: profiles}, machineTargets(), base)
 }
 
 // endpointAccess reads the stored endpoints, the listeners this controller serves and, on its own
@@ -49,6 +55,52 @@ type endpointAccess struct {
 	// credentialsWait bounds a credentials read well under the supervisor's 15 s per request: a
 	// request it gives up on restarts the controller, and every listener with it.
 	credentialsWait time.Duration
+
+	policies *recoveryPolicies
+	profiles profileStore
+}
+
+func (a endpointAccess) profileIDs() []string {
+	ids := []string{}
+
+	for _, profile := range a.profiles.Profiles() {
+		ids = append(ids, profile.ID)
+	}
+
+	return ids
+}
+
+// maxPolicyRequest fits a recovery policy.
+const maxPolicyRequest = 1024
+
+func decodePolicy(r *http.Request) (labops.RecoveryPolicy, error) {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		return labops.RecoveryPolicy{}, errInvalidRequest
+	}
+
+	var input struct {
+		Enabled     *bool `json:"enabled"`
+		SameIP      *bool `json:"same_ip"`
+		MaxAttempts *int  `json:"max_attempts"`
+	}
+
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxPolicyRequest))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&input); err != nil || input.Enabled == nil || input.SameIP == nil || input.MaxAttempts == nil {
+		return labops.RecoveryPolicy{}, errInvalidRequest
+	}
+
+	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		return labops.RecoveryPolicy{}, errInvalidRequest
+	}
+
+	policy := labops.RecoveryPolicy{Enabled: *input.Enabled, SameIP: *input.SameIP, MaxAttempts: *input.MaxAttempts}
+	if policy.Validate() != nil {
+		return labops.RecoveryPolicy{}, errInvalidRequest
+	}
+
+	return policy, nil
 }
 
 type credentialsRead struct {
@@ -120,6 +172,58 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 		if !endpoints.registry.whileIdle(r.PathValue("id"), func() { base.ServeHTTP(w, r) }) {
 			fail(w, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first"))
 		}
+	})
+
+	mux.HandleFunc("GET /api/v1/recovery-policies", func(w http.ResponseWriter, r *http.Request) {
+		if endpoints.policies == nil || endpoints.profiles == nil {
+			fail(w, labruntime.Errorf(CodeRecoveryPolicyUnavailable, "recovery policies are unavailable"))
+			return
+		}
+
+		items, err := endpoints.policies.views(endpoints.profileIDs())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+
+		respond(w, http.StatusOK, map[string]any{"items": items})
+	})
+
+	// A profile's policy changes only while none of its endpoints is served: a supervisor keeps the
+	// policy it started with.
+	mux.HandleFunc("PUT /api/v1/profiles/{id}/recovery", func(w http.ResponseWriter, r *http.Request) {
+		if endpoints.policies == nil || endpoints.profiles == nil {
+			fail(w, labruntime.Errorf(CodeRecoveryPolicyUnavailable, "recovery policies are unavailable"))
+			return
+		}
+
+		policy, err := decodePolicy(r)
+		if err != nil {
+			fail(w, errInvalidRequest)
+			return
+		}
+
+		id := r.PathValue("id")
+		ids := endpoints.profileIDs()
+
+		if !slices.Contains(ids, id) {
+			fail(w, labruntime.Errorf(CodeProfileNotFound, "profile not found"))
+			return
+		}
+
+		if !endpoints.registry.whileProfileIdle(id, func() {
+			err = endpoints.policies.set(id, policy, func(kept string) bool { return slices.Contains(ids, kept) })
+		}) {
+			fail(w, labruntime.Errorf(CodeEndpointActive, "the profile has a served endpoint; stop it first"))
+			return
+		}
+
+		if err != nil {
+			fail(w, err)
+			return
+		}
+
+		respond(w, http.StatusOK, RecoveryPolicyView{ProfileID: id, RecoveryPolicy: policy})
 	})
 
 	mux.HandleFunc("GET /api/v1/runtime-status", func(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +339,7 @@ func fail(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case CodeOperationUnknown, CodeProfileNotFound, CodeEndpointNotFound:
 		status = http.StatusNotFound
-	case CodeOperationStore, CodeKeysUnavailable, labruntime.CodeInternal:
+	case CodeOperationStore, CodeKeysUnavailable, CodeRecoveryPolicyUnavailable, labruntime.CodeInternal:
 		status = http.StatusServiceUnavailable
 	}
 
@@ -262,6 +366,10 @@ func message(code string) string {
 		return "The endpoint is served or the profile has a served endpoint; stop it first"
 	case CodeKeysUnavailable:
 		return "The controller key could not be opened"
+	case CodeRecoveryPolicyUnavailable:
+		return "Recovery policies could not be read or written"
+	case CodeProfileRecovering:
+		return "The profile's route is being recovered"
 	case labruntime.CodeRuntimeUntrusted:
 		return "Runtime is not trusted"
 	default:

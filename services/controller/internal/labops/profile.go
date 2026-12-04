@@ -1,0 +1,119 @@
+package labops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+)
+
+const (
+	CodeProfileBound        = "PROFILE_BOUND"
+	CodeProfileSupervised   = "PROFILE_SUPERVISED"
+	CodeProfileHasEndpoints = "PROFILE_HAS_ENDPOINTS"
+	CodeProfileNotFound     = "PROFILE_NOT_FOUND"
+)
+
+// DeleteProfile runs remove for profileID only while nothing of the profile is left outside the
+// store: no automatic recovery supervises it, no create-lab or unbind runs for it, it has no runtime
+// binding, and the reservation journal holds no address for it. create-lab binds a profile before
+// it asks a helper for a lab, and unbind asks the helper before it removes the binding, so a profile
+// without a binding has no lab. Both locks are held through remove, which checks the stored
+// endpoints under the store's own lock.
+func (s *Session) DeleteProfile(profileID string, remove func(profileID string) error) error {
+	if !control.ValidProfileID(profileID) {
+		return labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid profile id")
+	}
+
+	if s.ReservationRoot == nil {
+		return ReservationError(control.ErrReservationUnavailable)
+	}
+
+	root, err := s.ReservationRoot()
+	if err != nil {
+		return ReservationError(errors.Join(control.ErrReservationUnavailable, err))
+	}
+
+	supervisor, err := control.LockProfileRecovery(root, profileID)
+	if errors.Is(err, control.ErrProfileSupervised) {
+		return labruntime.Errorf(CodeProfileSupervised, "an automatic recovery supervises this profile; stop its endpoints first")
+	}
+
+	if err != nil {
+		return err
+	}
+	defer supervisor.Close()
+
+	unlock, err := s.LockBinding(s.Ctx, profileID, s.bindingWait())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	state, err := control.LoadRuntimeState(s.DataDir)
+	if err != nil {
+		return err
+	}
+
+	if binding, bound := state.Binding(profileID); bound {
+		return labruntime.Errorf(CodeProfileBound, fmt.Sprintf("the profile is bound to runtime %s; disconnect and unbind it first",
+			binding.RuntimeID))
+	}
+
+	// A user who never provisioned the authority holds nothing; the binding lock keeps a lab, and so
+	// a hold, from appearing for the profile until remove returns.
+	absent, err := control.ReservationAuthorityAbsent(root)
+	if err != nil {
+		return ReservationError(err)
+	}
+
+	if !absent {
+		holds, err := s.ListReservations()
+		if err != nil {
+			return err
+		}
+
+		for _, hold := range holds.Reservations {
+			if hold.Owner.ProfileID == profileID {
+				return labruntime.Errorf(CodeReservationHeld, "the profile still holds an address; release it first")
+			}
+		}
+	}
+
+	return remove(profileID)
+}
+
+// ProfileDeleter is DeleteProfile for the HTTP API, which knows no engine codes: the guard's refusals
+// come back as control.ProfileRefusal, the store's own as they are.
+func ProfileDeleter(deps Deps, dataDir string, remove func(profileID string) error) func(context.Context, string) error {
+	return func(ctx context.Context, profileID string) error {
+		if !control.ValidProfileID(profileID) {
+			return control.ErrNotFound
+		}
+
+		session := &Session{Deps: deps, DataDir: dataDir, Ctx: ctx}
+
+		err := session.DeleteProfile(profileID, remove)
+		if code := labruntime.ErrorCode(err); err != nil && code != labruntime.CodeInternal {
+			return &control.ProfileRefusal{Code: code, Message: err.Error()}
+		}
+
+		return err
+	}
+}
+
+// StoreDeleteError gives Store.DeleteProfile's refusals their codes.
+func StoreDeleteError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, control.ErrNotFound):
+		return labruntime.Errorf(CodeProfileNotFound, "profile not found")
+	case errors.Is(err, control.ErrConflict):
+		return labruntime.Errorf(CodeProfileHasEndpoints, "the profile has endpoints; delete them first")
+	}
+
+	return err
+}

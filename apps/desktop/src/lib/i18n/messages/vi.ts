@@ -126,6 +126,26 @@ export const vi: Record<MessageKey, string> = {
   'errors.VALIDATION_ERROR': 'Hãy kiểm tra giá trị: tên dài từ 2 đến 64 ký tự.',
   'errors.CONFLICT': 'Thay đổi xung đột với dữ liệu đã lưu, ví dụ tên đã được dùng.',
   'errors.NOT_FOUND': 'Không tìm thấy.',
+  'errors.PROFILE_BOUND': 'Profile đang gắn với một runtime. Hãy ngắt kết nối và bỏ gắn trước.',
+  'errors.PROFILE_SUPERVISED':
+    'Một tiến trình khác đang khôi phục route của profile này, ví dụ serve-endpoint -recover của lab CLI. Hãy dừng nó trước.',
+  'errors.PROFILE_HAS_ENDPOINTS': 'Profile còn proxy endpoint. Hãy xóa chúng trước.',
+  'errors.PROFILE_DELETE_UNAVAILABLE': 'Không thể xóa profile qua API này.',
+  'errors.PROFILE_RECOVERING':
+    'Route của profile đang được khôi phục. Hãy chờ khôi phục xong, hoặc dừng các endpoint của nó.',
+  'errors.RECOVERY_EXHAUSTED':
+    'Khôi phục tự động đã dùng hết số lần chính sách cho phép. Các endpoint đã được dừng.',
+  'errors.RECOVERY_STOPPED':
+    'Khôi phục tự động dừng ở một bước không được lặp lại. Các endpoint đã được dừng; hãy kiểm tra trang VPN tunnel.',
+  'errors.ROUTE_LOST': 'Không còn đọc được route của profile. Các endpoint của nó đã được dừng.',
+  'errors.LISTENER_LOST':
+    'Listener đã kết thúc cùng controller trước, sau khi khởi động lại hoặc bị lỗi. Hãy bắt đầu lại.',
+  'errors.CREDENTIALS_BUSY':
+    'Thông tin đăng nhập của endpoint đang bị một tiến trình khác khóa. Hãy thử lại sau ít phút.',
+  'errors.RECOVERY_POLICY_UNAVAILABLE': 'Không đọc hoặc ghi được chính sách khôi phục.',
+  'errors.ENDPOINT_NOT_SERVED': 'Endpoint chưa lắng nghe. Hãy bắt đầu nó trước.',
+  'errors.CONNECTION_CHECK_FAILED': 'Request kiểm tra qua endpoint đã thất bại.',
+  'errors.EGRESS_MISMATCH': 'Dịch vụ kiểm tra trả về một IP khác với IP profile đã giữ.',
 
   'routes.state.ready': 'Sẵn sàng',
   'routes.state.disconnected': 'Chưa kết nối',
@@ -230,6 +250,34 @@ export const vi: Record<MessageKey, string> = {
   'profiles.lastFailed': 'Thao tác gần nhất thất bại ở bước {step}',
   'profiles.actionFailed': 'Thao tác chưa được bắt đầu',
   'profiles.stateUnknown': 'Không đọc được route; chưa cho phép thay đổi cho tới khi đọc được.',
+  'profiles.delete': 'Xóa',
+  'profiles.deleteTitle': 'Xóa {name}?',
+  'profiles.deleteBody':
+    'Profile sẽ bị xóa. Việc xóa chạy như một thao tác và bị từ chối khi profile còn proxy endpoint, còn gắn với runtime, còn lab hoặc còn giữ IP.',
+  'profiles.deleteBlocked': 'Hãy xóa các endpoint và bỏ gắn runtime trước.',
+  'profiles.endpoints': 'Proxy endpoint',
+  'profiles.endpointsCount': '{served}/{total} đang chạy',
+  'profiles.startEndpoints': 'Bắt đầu các endpoint',
+  'profiles.stopEndpoints': 'Dừng các endpoint',
+  'profiles.recovering': 'Đang khôi phục route: {step}',
+  'profiles.recoveringDrain': 'chờ các client đang mở kết thúc',
+  'profiles.recoveringBody':
+    'Client mới bị từ chối; client đang mở sẽ kết thúc trước. Các endpoint chỉ phục vụ lại khi tất cả đã được xác minh trên route mới.',
+  'profiles.recovery': 'Khôi phục tự động',
+  'profiles.recovery.off': 'Tắt',
+  'profiles.recovery.on': 'Bật · tối đa {count} lần',
+  'profiles.recovery.onSameIp': 'Bật · giữ IP · tối đa {count} lần',
+  'profiles.recovery.unavailable': 'Không đọc được',
+  'profiles.recovery.edit': 'Khôi phục',
+  'profiles.recovery.title': 'Khôi phục tự động cho {name}',
+  'profiles.recovery.body':
+    'Khi helper báo route bị lỗi, ứng dụng ngừng nhận client mới, chờ client đang mở, trả IP lỗi, dựng lại tunnel và chỉ phục vụ lại khi mọi endpoint đã được xác minh. Nó dừng ở bước đầu tiên không xác nhận được và không bao giờ xóa hold bằng cách cưỡng ép.',
+  'profiles.recovery.enabled': 'Tự động khôi phục route',
+  'profiles.recovery.sameIp': 'Giữ nguyên IP',
+  'profiles.recovery.sameIpHint': 'Nếu tắt, tunnel có thể quay lại với một IP mới.',
+  'profiles.recovery.attempts': 'Số lần thử',
+  'profiles.recovery.attemptsHint': 'Từ {min} đến {max}, trong suốt thời gian các endpoint chạy.',
+  'profiles.recovery.servedLocked': 'Hãy dừng các endpoint của profile này để thay đổi.',
 
   'endpoints.title': 'Proxy endpoint',
   'endpoints.description':
@@ -256,6 +304,20 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.state.ready': 'Sẵn sàng',
   'endpoints.state.degraded': 'Suy giảm',
   'endpoints.state.faulted': 'Lỗi',
+  'endpoints.state.recovering': 'Đang khôi phục',
+  'endpoints.state.stopping': 'Đang dừng',
+  'endpoints.traffic': 'Lưu lượng',
+  'endpoints.metrics': '{active} đang mở · ↑ {sent} · ↓ {received}',
+  'endpoints.failures': '{count} lỗi',
+  'endpoints.check': 'Kiểm tra kết nối',
+  'endpoints.checkNeedsReady': 'Endpoint phải ở trạng thái sẵn sàng.',
+  'endpoints.checked': 'IP ra {ip}, kiểm tra qua endpoint này.',
+  'endpoints.proxyUrl': 'Proxy URL',
+  'endpoints.rotate': 'Đổi',
+  'endpoints.rotateTitle': 'Đổi thông tin đăng nhập của {name}?',
+  'endpoints.rotateBody':
+    'Thông tin đăng nhập mới thay cho thông tin hiện tại, và mọi client phải dùng thông tin mới. Việc đổi chạy như một thao tác, chỉ khi endpoint đã dừng.',
+  'endpoints.rotateNeedsStopped': 'Hãy dừng endpoint để đổi thông tin đăng nhập.',
   'endpoints.started': 'Bắt đầu lúc',
   'endpoints.actions': 'Thao tác',
   'endpoints.start': 'Bắt đầu',
@@ -278,7 +340,7 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.showPassword': 'Hiện mật khẩu',
   'endpoints.hidePassword': 'Ẩn mật khẩu',
   'endpoints.footnote':
-    'Endpoint chỉ lắng nghe khi ứng dụng đang chạy: sau khi ứng dụng hoặc controller khởi động lại, nó hiện là đã dừng và không bao giờ tự bắt đầu lại. Sẵn sàng nghĩa là route của profile đang sẵn sàng trên đúng IP lúc endpoint bắt đầu.',
+    'Endpoint chỉ lắng nghe khi ứng dụng đang chạy: sau khi ứng dụng hoặc controller khởi động lại, nó hiện là lỗi (mất listener) và không bao giờ tự bắt đầu lại. Sẵn sàng nghĩa là route của profile đang sẵn sàng trên IP endpoint đang phục vụ: IP lúc bắt đầu, hoặc IP mà một lần khôi phục tự động đã xác minh.',
   'profiles.endpointServed': 'Proxy endpoint {name} đang chạy trên profile này. Hãy dừng nó trước.',
 
   'tunnels.title': 'VPN tunnel',
@@ -308,7 +370,7 @@ export const vi: Record<MessageKey, string> = {
 
   'operations.title': 'Thao tác',
   'operations.description':
-    'Mọi thao tác kết nối, ngắt kết nối, tin cậy, nhập cấu hình, bắt đầu và dừng endpoint mà ứng dụng đã chạy, mới nhất trước. Một thao tác không bao giờ chạy lại sau khi controller dừng.',
+    'Mọi thao tác kết nối, ngắt kết nối, tin cậy, nhập cấu hình, xóa profile, thay đổi endpoint và kiểm tra kết nối mà ứng dụng đã chạy, cùng mọi lần khôi phục route controller tự chạy, mới nhất trước. Một thao tác không bao giờ chạy lại sau khi controller dừng.',
   'operations.loadFailed': 'Không đọc được danh sách thao tác',
   'operations.loading': 'Đang đọc thao tác…',
   'operations.empty': 'Không có thao tác nào.',
@@ -339,6 +401,12 @@ export const vi: Record<MessageKey, string> = {
   'operations.kind.start_endpoint': 'Bắt đầu endpoint',
   'operations.kind.stop_endpoint': 'Dừng endpoint',
   'operations.kind.import_wireguard': 'Nhập cấu hình WireGuard',
+  'operations.kind.delete_profile': 'Xóa profile',
+  'operations.kind.rotate_credentials': 'Đổi thông tin đăng nhập',
+  'operations.kind.recover_profile': 'Khôi phục route',
+  'operations.kind.start_profile_endpoints': 'Bắt đầu các endpoint của profile',
+  'operations.kind.stop_profile_endpoints': 'Dừng các endpoint của profile',
+  'operations.kind.check_connection': 'Kiểm tra kết nối',
   'operations.status.queued': 'Đang chờ',
   'operations.status.running': 'Đang chạy',
   'operations.status.succeeded': 'Thành công',
@@ -376,5 +444,12 @@ export const vi: Record<MessageKey, string> = {
   'operations.step.trust_runtime': 'Tin cậy runtime',
   'operations.step.check_runtime': 'Kiểm tra không còn gì dùng nó',
   'operations.step.untrust_runtime': 'Bỏ tin cậy runtime',
-  'operations.step.untrusted': 'Đã bỏ tin cậy'
+  'operations.step.untrusted': 'Đã bỏ tin cậy',
+  'operations.step.check_profile': 'Kiểm tra profile',
+  'operations.step.delete_profile': 'Xóa profile',
+  'operations.step.rotate_credentials': 'Đổi thông tin đăng nhập',
+  'operations.step.request': 'Gửi request qua endpoint',
+  'operations.step.release': 'Trả IP bị lỗi',
+  'operations.step.attempt': 'Dựng lại route',
+  'operations.step.publish_routes': 'Phục vụ route mới'
 };

@@ -21,6 +21,7 @@
   import { refreshUntil, startPolling } from '$lib/state/polling';
   import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
   import { endpointsState, refreshEndpoints } from '$lib/state/proxy-endpoints.svelte';
+  import { refreshPolicies } from '$lib/state/recovery-policies.svelte';
   import { refreshRuntimes, runtimeState } from '$lib/state/runtime.svelte';
   import type { IconName } from '$lib/components/icons';
 
@@ -46,6 +47,7 @@
       startPolling(refreshProfiles),
       startPolling(refreshEndpoints),
       startPolling(refreshOperations),
+      startPolling(refreshPolicies),
       refreshUntil(
         () => {
           const routes = profilesState();

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -29,7 +30,8 @@ var ErrRouteRecovering = errors.New("the route is being recovered")
 func ValidProxyPort(raw string) bool {
 	port, err := strconv.ParseUint(raw, 10, 16)
 
-	return err == nil && port >= 1024 && strconv.FormatUint(port, 10) == raw
+	return err == nil && port >= control.MinProxyPort && port <= control.MaxProxyPort &&
+		strconv.FormatUint(port, 10) == raw
 }
 
 // ProxyRoute is what one CONNECT is minted for: the hold, its ident pin for the resolver's answers,
@@ -40,6 +42,77 @@ type ProxyRoute struct {
 	IdentIPv4     string
 	Guard         func() error
 	DNS           *socks5.DNSCache
+
+	// Clients counts the clients being served on this route, so a recovery can wait for them.
+	Clients *atomic.Int64
+}
+
+// ProxyMetrics counts what one listener served, on this side of the tunnel. Bytes are those of every
+// stream it opened, the resolver's DNS streams included.
+type ProxyMetrics struct {
+	active, accepted, failed, sent, received atomic.Int64
+}
+
+type ProxyMetricsView struct {
+	ActiveConnections int64 `json:"active_connections"`
+	Accepted          int64 `json:"accepted"`
+	Failures          int64 `json:"failures"`
+	BytesSent         int64 `json:"bytes_sent"`
+	BytesReceived     int64 `json:"bytes_received"`
+}
+
+func (m *ProxyMetrics) View() ProxyMetricsView {
+	return ProxyMetricsView{ActiveConnections: m.active.Load(), Accepted: m.accepted.Load(), Failures: m.failed.Load(),
+		BytesSent: m.sent.Load(), BytesReceived: m.received.Load()}
+}
+
+// countedStream counts a stream's bytes into its listener's metrics.
+type countedStream struct {
+	socks5.Stream
+	metrics *ProxyMetrics
+}
+
+func (c countedStream) Read(p []byte) (int, error) {
+	n, err := c.Stream.Read(p)
+	c.metrics.received.Add(int64(n))
+
+	return n, err
+}
+
+func (c countedStream) Write(p []byte) (int, error) {
+	n, err := c.Stream.Write(p)
+	c.metrics.sent.Add(int64(n))
+
+	return n, err
+}
+
+// endingStream is a runtime stream that says when the runtime ended it, which the relay and the
+// resolver read.
+type endingStream interface {
+	socks5.Stream
+	Done() <-chan struct{}
+	ReadEndedByFin() bool
+	Exited() <-chan struct{}
+}
+
+type countedEndingStream struct {
+	countedStream
+	ending endingStream
+}
+
+func (c countedEndingStream) Done() <-chan struct{}   { return c.ending.Done() }
+func (c countedEndingStream) ReadEndedByFin() bool    { return c.ending.ReadEndedByFin() }
+func (c countedEndingStream) Exited() <-chan struct{} { return c.ending.Exited() }
+
+// countStream counts stream's bytes and keeps what the relay reads of its end.
+func countStream(stream socks5.Stream, metrics *ProxyMetrics) socks5.Stream {
+	counted := countedStream{Stream: stream, metrics: metrics}
+
+	if ending, ok := stream.(endingStream); ok {
+		return countedEndingStream{countedStream: counted, ending: ending}
+	}
+
+	return counted
 }
 
 // TrustedRuntime is the trust record of the session's runtime, read again on every call.
@@ -65,6 +138,7 @@ type ProxyListener struct {
 	first       string
 	handlers    func(current *ProxyRoute) (socks5.DialFunc, socks5.ResolveFunc)
 	route       func() *ProxyRoute
+	metrics     *ProxyMetrics
 }
 
 // ListenProxy binds the port for protocol, once the route, the trust record and the runtime's stream
@@ -76,8 +150,8 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 	serveConn := socks5.ServeConnWithResolver
 
 	switch protocol {
-	case "socks5":
-	case "http-connect":
+	case control.ProxyProtocolSOCKS5:
+	case control.ProxyProtocolHTTPConnect:
 		serveConn = socks5.ServeHTTPConnect
 	default:
 		return nil, errors.New("unsupported proxy protocol")
@@ -101,7 +175,7 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 		return nil, labruntime.Errorf(labruntime.CodeOperationDisabled, "runtime has no proxy stream transport")
 	}
 
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP(control.EndpointListenHost), Port: port})
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +192,7 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 	}
 
 	now := s.Now
+	metrics := &ProxyMetrics{}
 
 	// A client is served on the route it found when it connected, for its DNS and its CONNECT: a
 	// recovery meanwhile never mixes the old route with the new one. Without a route, both refuse.
@@ -162,7 +237,12 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 				}
 			}
 
-			return streams.OpenProxyStream(ctx, capability)
+			stream, err := streams.OpenProxyStream(ctx, capability)
+			if err != nil {
+				return nil, err
+			}
+
+			return countStream(stream, metrics), nil
 		}
 
 		// DNS goes through dial too: the same trust, reservation, binding and signed capability checks.
@@ -189,7 +269,7 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 	}
 
 	return &ProxyListener{listener: listener, serveConn: serveConn, credentials: served, first: first.ReservationID,
-		handlers: handlers, route: route}, nil
+		handlers: handlers, route: route, metrics: metrics}, nil
 }
 
 func (p *ProxyListener) Addr() string { return p.listener.Addr().String() }
@@ -200,6 +280,8 @@ func (p *ProxyListener) Credentials() control.EndpointCredentials { return p.cre
 func (p *ProxyListener) ReservationID() string { return p.first }
 
 func (p *ProxyListener) Close() error { return p.listener.Close() }
+
+func (p *ProxyListener) Metrics() ProxyMetricsView { return p.metrics.View() }
 
 // Serve serves up to proxyMaxClients clients at once until ctx ends (nil) or the listener fails (its
 // error), and closes the listener. clientError, if set, learns why a client ended with an error.
@@ -238,10 +320,14 @@ func (p *ProxyListener) Serve(ctx context.Context, clientError func(error)) erro
 			return err
 		}
 
+		p.metrics.accepted.Add(1)
+
 		select {
 		case waiting <- struct{}{}:
 		default:
+			p.metrics.failed.Add(1)
 			_ = conn.Close()
+
 			continue
 		}
 
@@ -258,6 +344,7 @@ func (p *ProxyListener) Serve(ctx context.Context, clientError func(error)) erro
 				<-waiting
 			case <-timer.C:
 				<-waiting
+				p.metrics.failed.Add(1)
 				_ = conn.Close()
 
 				return
@@ -270,10 +357,23 @@ func (p *ProxyListener) Serve(ctx context.Context, clientError func(error)) erro
 
 			defer func() { <-slot }()
 
-			dial, resolve := p.handlers(p.route())
+			p.metrics.active.Add(1)
+			defer p.metrics.active.Add(-1)
 
-			if err := p.serveConn(ctx, conn, username, password, dial, resolve); err != nil && clientError != nil {
-				clientError(err)
+			current := p.route()
+			if current != nil && current.Clients != nil {
+				current.Clients.Add(1)
+				defer current.Clients.Add(-1)
+			}
+
+			dial, resolve := p.handlers(current)
+
+			if err := p.serveConn(ctx, conn, username, password, dial, resolve); err != nil {
+				p.metrics.failed.Add(1)
+
+				if clientError != nil {
+					clientError(err)
+				}
 			}
 		}()
 	}

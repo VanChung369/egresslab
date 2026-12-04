@@ -3,7 +3,9 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,8 +22,11 @@ const (
 	EndpointStarting  = "starting"
 	EndpointListening = "listening" // served, but the route could not be read
 	EndpointReady     = "ready"
-	EndpointDegraded  = "degraded" // served, but the route is not ready on the hold it was started on
-	EndpointFaulted   = "faulted"  // the listener ended on its own
+	EndpointDegraded  = "degraded" // served, but the route is not ready on the hold it serves
+	EndpointFaulted   = "faulted"  // the listener ended on its own, or was lost
+
+	EndpointRecovering = "recovering" // served; new clients are refused until its profile's route is replaced
+	EndpointStopping   = "stopping"   // asked to stop; its clients are ending
 )
 
 const (
@@ -29,6 +34,7 @@ const (
 	CodeEndpointFailed   = "ENDPOINT_FAILED"
 	CodeStateUnavailable = "STATE_UNAVAILABLE"
 	CodeKeysUnavailable  = "KEYS_UNAVAILABLE"
+	CodeCredentialsBusy  = "CREDENTIALS_BUSY"
 )
 
 // EndpointStatus is one stored endpoint as the app serves it: never its credentials.
@@ -37,11 +43,14 @@ type EndpointStatus struct {
 	Name          string     `json:"name"`
 	ProfileID     string     `json:"profile_id"`
 	Protocol      string     `json:"protocol"`
+	ListenHost    string     `json:"listen_host"`
 	Port          int        `json:"port"`
 	State         string     `json:"state"`
 	ReservationID string     `json:"reservation_id,omitempty"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
 	ErrorCode     string     `json:"error_code,omitempty"`
+
+	Metrics *labops.ProxyMetricsView `json:"metrics,omitempty"`
 }
 
 // EndpointView judges every served endpoint by the routes read at ObservedAt.
@@ -57,27 +66,63 @@ type endpointListener interface {
 	Close() error
 }
 
+type measuredListener interface {
+	Metrics() labops.ProxyMetricsView
+}
+
 // servedEndpoint keeps what the endpoint was when it was claimed, so it can still be shown and
 // stopped once it is no longer stored or the store cannot be read.
 type servedEndpoint struct {
 	endpoint      control.ProxyEndpoint
-	reservationID string
+	reservationID string // the hold found when the port was bound
 	startedAt     time.Time
 	serving       bool
+	stopping      bool
+	metrics       func() labops.ProxyMetricsView
 	stop          context.CancelFunc
 	done          chan struct{}
 }
 
-// endpointRegistry holds the listeners this controller serves. It has its own lock: no CONNECT and
-// no status read waits for the operation gate.
+// endpointRegistry holds the listeners this controller serves and their profiles' routes. It has its
+// own lock: no CONNECT and no status read waits for the operation gate.
 type endpointRegistry struct {
-	mu     sync.Mutex
-	served map[string]*servedEndpoint
-	faults map[string]string
+	mu       sync.Mutex
+	served   map[string]*servedEndpoint
+	faults   map[string]string
+	profiles map[string]*profileServe
+
+	// Every supervisor whose goroutine runs, its profile's or one its profile's last endpoint ended.
+	supervisors map[*profileSupervisor]struct{}
+
+	record *servedRecord // nil: what is served is not recorded
 }
 
 func newEndpointRegistry() *endpointRegistry {
-	return &endpointRegistry{served: map[string]*servedEndpoint{}, faults: map[string]string{}}
+	return &endpointRegistry{served: map[string]*servedEndpoint{}, faults: map[string]string{},
+		profiles: map[string]*profileServe{}, supervisors: map[*profileSupervisor]struct{}{}}
+}
+
+// reportLost marks what an earlier controller left served as lost: its listeners ended with it.
+func (r *endpointRegistry) reportLost() {
+	if r.record == nil {
+		return
+	}
+
+	lost, err := r.record.takeLost()
+	if err != nil {
+		log.Print("served endpoints of an earlier controller unreadable: ", err)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, id := range lost {
+		r.faults[id] = CodeListenerLost
+	}
+
+	if len(lost) > 0 {
+		log.Printf("%d endpoint(s) served by an earlier controller were lost with it", len(lost))
+	}
 }
 
 // claim marks the endpoint as starting, so that nothing deletes it or starts it twice meanwhile.
@@ -126,6 +171,10 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 	r.mu.Lock()
 	s := r.served[endpointID]
 	s.reservationID, s.startedAt, s.serving, s.stop, s.done = listener.ReservationID(), now, true, stop, done
+
+	if measured, ok := listener.(measuredListener); ok {
+		s.metrics = measured.Metrics
+	}
 	r.mu.Unlock()
 
 	go func() {
@@ -134,6 +183,20 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 		err := listener.Serve(ctx, func(err error) {
 			log.Printf("endpoint %s client: %s", endpointID, labruntime.ErrorCode(err))
 		})
+
+		// Still claimed until its route and record are gone, so a new start never meets either; it
+		// reads as stopping meanwhile.
+		r.mu.Lock()
+		s.stopping = true
+		r.mu.Unlock()
+
+		r.leave(s.endpoint.ProfileID, endpointID)
+
+		if r.record != nil {
+			if err := r.record.remove(endpointID); err != nil {
+				log.Printf("endpoint %s: stop not recorded: %v", endpointID, err)
+			}
+		}
 
 		r.mu.Lock()
 		delete(r.served, endpointID)
@@ -154,6 +217,10 @@ func (r *endpointRegistry) stop(endpointID string, wait time.Duration) (bool, er
 	if ok && !s.serving {
 		r.mu.Unlock()
 		return true, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting")
+	}
+
+	if ok {
+		s.stopping = true
 	}
 	r.mu.Unlock()
 
@@ -199,12 +266,12 @@ func (r *endpointRegistry) activeFor(profileID string) (string, bool) {
 
 func endpointItem(endpoint control.ProxyEndpoint) EndpointStatus {
 	return EndpointStatus{EndpointID: endpoint.ID, Name: endpoint.Name, ProfileID: endpoint.ProfileID,
-		Protocol: endpoint.Protocol, Port: endpoint.Port, State: EndpointStopped}
+		Protocol: endpoint.Protocol, ListenHost: endpoint.ListenHost, Port: endpoint.Port, State: EndpointStopped}
 }
 
 // view lists every stored endpoint, or with storeCode (the store could not be read) every served one.
-// A served one is ready only while the snapshot reads its profile's route ready on the hold it was
-// started on.
+// A served one is ready only while the snapshot reads its profile's route ready on the hold the
+// endpoint serves now: the one it was started on, or the one a recovery published.
 func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string, snapshot Snapshot) EndpointView {
 	out := EndpointView{ObservedAt: snapshot.ObservedAt, Items: []EndpointStatus{}, ErrorCode: storeCode}
 
@@ -224,12 +291,28 @@ func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string
 		started := s.startedAt
 		item.ReservationID, item.StartedAt = s.reservationID, &started
 
+		p := r.profiles[item.ProfileID]
+		if p != nil {
+			if current := p.routes.Route(item.EndpointID); current != nil {
+				item.ReservationID = current.ReservationID
+			}
+		}
+
+		if s.metrics != nil {
+			metrics := s.metrics()
+			item.Metrics = &metrics
+		}
+
 		route, ok := routes[item.ProfileID]
 
 		switch {
+		case s.stopping:
+			item.State = EndpointStopping
+		case p != nil && p.recovering:
+			item.State = EndpointRecovering
 		case !read || (ok && route.State == RouteUnknown):
 			item.State = EndpointListening
-		case ok && route.State == RouteReady && route.ReservationID == s.reservationID:
+		case ok && route.State == RouteReady && route.ReservationID == item.ReservationID:
 			item.State = EndpointReady
 		default:
 			item.State = EndpointDegraded
@@ -265,7 +348,7 @@ func (r *endpointRegistry) view(stored []control.ProxyEndpoint, storeCode string
 		// Deleted after it was claimed: its CONNECTs are refused, but its port stays bound until stopped.
 		if storeCode == "" {
 			item.ErrorCode = CodeEndpointNotFound
-			if s.serving {
+			if s.serving && !s.stopping {
 				item.State = EndpointDegraded
 			}
 		}
@@ -307,6 +390,10 @@ func (e *labEngine) admitEndpoint(endpointID string) (string, error) {
 		return "", labruntime.Errorf(CodeProfileNotBound, "the endpoint's profile has no runtime binding")
 	}
 
+	if e.endpoints.recovering(endpoint.ProfileID) {
+		return "", labruntime.Errorf(CodeProfileRecovering, "the profile's route is being recovered")
+	}
+
 	return binding.RuntimeID, nil
 }
 
@@ -326,13 +413,32 @@ func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step S
 		return err
 	}
 
+	if e.endpoints.recovering(endpoint.ProfileID) {
+		return labruntime.Errorf(CodeProfileRecovering, "the profile's route is being recovered")
+	}
+
 	if err := e.endpoints.claim(endpoint); err != nil {
 		return err
+	}
+
+	// Recorded before the port is bound: a controller that ends without stopping it leaves it here.
+	if record := e.endpoints.record; record != nil {
+		if err := record.add(endpointID); err != nil {
+			e.endpoints.unclaim(endpointID)
+			return labruntime.Errorf(CodeOperationStore, "the served endpoint could not be recorded")
+		}
 	}
 
 	listener, err := e.listen(ctx, endpointID, step)
 	if err != nil {
 		e.endpoints.unclaim(endpointID)
+
+		if record := e.endpoints.record; record != nil {
+			if err := record.remove(endpointID); err != nil {
+				log.Printf("endpoint %s: failed start not recorded: %v", endpointID, err)
+			}
+		}
+
 		return err
 	}
 
@@ -341,7 +447,9 @@ func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step S
 	return step("listening", false)
 }
 
-// listenEndpoint is serve-endpoint without -recover, pinned to the hold and generation found now.
+// listenEndpoint binds the endpoint on the hold its profile's route has now. Its profile's policy
+// decides whether a supervisor replaces that route after a fault, as serve-endpoint -recover does;
+// without one the endpoint stays pinned to this hold and generation.
 func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step Step) (endpointListener, error) {
 	session := &labops.Session{Deps: e.deps, DataDir: e.dataDir, Ctx: ctx}
 
@@ -362,12 +470,22 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 
 	session.Provider = provider
 
+	policy := labops.DefaultRecoveryPolicy()
+
+	if e.policies != nil {
+		if policy, err = e.policies.policy(plan.ProfileID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Each helper read has its own bound; a busy lease is read again for up to the lease busy wait.
 	if err := session.RequirePreparingHelper(ctx, plan.Owner, plan.PublicKeySHA256); err != nil {
 		return nil, err
 	}
 
-	if err := session.RequirePreparedLease(plan.ProfileID, plan.Namespace, plan.ReservationID, authority.Info().ID, false); err != nil {
+	// With a supervisor, a faulted lab passes: its first reading replaces the route.
+	if err := session.RequirePreparedLease(plan.ProfileID, plan.Namespace, plan.ReservationID, authority.Info().ID,
+		policy.Enabled); err != nil {
 		return nil, err
 	}
 
@@ -380,13 +498,142 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		return nil, err
 	}
 
+	p, first, err := e.endpoints.join(live)
+	if err != nil {
+		return nil, err
+	}
+
+	// One supervisor per profile, started with its first endpoint, against the lab CLI's too.
+	var supervisor *os.File
+
+	if first && policy.Enabled {
+		if supervisor, err = e.lockRecovery(plan.ProfileID); err != nil {
+			e.endpoints.leave(plan.ProfileID, endpointID)
+			return nil, err
+		}
+	}
+
+	var serving io.Closer
+
 	credentials := func() (control.EndpointCredentials, error) {
-		return control.LoadEndpointCredentials(e.dataDir, keys, endpointID)
+		served, lock, err := control.ServedEndpointCredentials(e.dataDir, keys, endpointID)
+		serving = lock
+
+		return served, err
 	}
 
 	session.Ctx = nil
 
-	return session.ListenProxy(plan.Port, plan.Protocol, credentials, authority, keys, func() *labops.ProxyRoute { return &live.Route })
+	listener, err := session.ListenProxy(plan.Port, plan.Protocol, credentials, authority, keys,
+		func() *labops.ProxyRoute { return p.routes.Route(endpointID) })
+	if err != nil {
+		if serving != nil {
+			_ = serving.Close()
+		}
+
+		if supervisor != nil {
+			_ = supervisor.Close()
+		}
+
+		e.endpoints.leave(plan.ProfileID, endpointID)
+
+		return nil, endpointCredentialsError(err)
+	}
+
+	if supervisor != nil {
+		watching := &labops.Session{Deps: e.deps, DataDir: e.dataDir, Provider: provider}
+		e.startSupervisor(p, policy, e.runtimeSupervision(p, watching, authority, policy), supervisor)
+	}
+
+	return &servingListener{ProxyListener: listener, serving: serving}, nil
+}
+
+func (e *labEngine) lockRecovery(profileID string) (*os.File, error) {
+	if e.deps.ReservationRoot == nil {
+		return nil, labops.ReservationError(control.ErrReservationUnavailable)
+	}
+
+	root, err := e.deps.ReservationRoot()
+	if err != nil {
+		return nil, labops.ReservationError(errors.Join(control.ErrReservationUnavailable, err))
+	}
+
+	lock, err := control.LockProfileRecovery(root, profileID)
+	if errors.Is(err, control.ErrProfileSupervised) {
+		return nil, labruntime.Errorf(labops.CodeProfileSupervised, "another process recovers this profile's route")
+	}
+
+	return lock, err
+}
+
+// servingListener keeps the endpoint's serving lock until its listener ends: no process rotates the
+// credentials it checks, or serves the endpoint twice.
+type servingListener struct {
+	*labops.ProxyListener
+	serving io.Closer
+	once    sync.Once
+}
+
+func (l *servingListener) Serve(ctx context.Context, clientError func(error)) error {
+	defer l.release()
+
+	return l.ProxyListener.Serve(ctx, clientError)
+}
+
+func (l *servingListener) Close() error {
+	defer l.release()
+
+	return l.ProxyListener.Close()
+}
+
+func (l *servingListener) release() { l.once.Do(func() { _ = l.serving.Close() }) }
+
+func endpointCredentialsError(err error) error {
+	switch {
+	case errors.Is(err, control.ErrEndpointServed):
+		return labruntime.Errorf(CodeEndpointActive, "another process serves the endpoint")
+	case errors.Is(err, control.ErrEndpointCredentialsBusy):
+		return labruntime.Errorf(CodeCredentialsBusy, "the endpoint credentials are locked by another process")
+	}
+
+	return err
+}
+
+// RotateCredentials replaces a stopped endpoint's credentials. No start of this controller runs
+// meanwhile, as both are operations; another process's listener holds the serving lock, and the
+// rotation is refused before anything is written.
+func (e *labEngine) RotateCredentials(ctx context.Context, endpointID string, step Step) error {
+	if err := step("check_endpoint", false); err != nil {
+		return err
+	}
+
+	if e.endpoints.active(endpointID) {
+		return labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first")
+	}
+
+	if e.deps.OpenKeys == nil {
+		return labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")
+	}
+
+	keys, err := e.deps.OpenKeys(e.dataDir)
+	if err != nil {
+		return labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")
+	}
+
+	if _, err := keys.PublicKey(); err != nil {
+		return labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be read")
+	}
+
+	if err := step("rotate_credentials", true); err != nil {
+		return err
+	}
+
+	_, err = control.RotateEndpointCredentials(e.dataDir, keys, endpointID)
+	if errors.Is(err, control.ErrNotFound) {
+		return labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
+	}
+
+	return endpointCredentialsError(err)
 }
 
 // StopEndpoint closes a served listener and ends its clients; a stopped one has nothing to do.
@@ -395,8 +642,18 @@ func (e *labEngine) StopEndpoint(ctx context.Context, endpointID string, step St
 		return err
 	}
 
+	profileID := e.endpoints.profileOf(endpointID)
+
 	if _, err := e.endpoints.stop(endpointID, e.stopWait); err != nil {
 		return err
+	}
+
+	// The last endpoint of a supervised profile ends its supervisor, whichever left last; it gives up
+	// the gate it waits for.
+	if profileID != "" {
+		if err := e.awaitEndedSupervisors(profileID); err != nil {
+			return err
+		}
 	}
 
 	return step("stopped", false)

@@ -124,6 +124,26 @@ export const en = {
   'errors.VALIDATION_ERROR': 'Check the values: a name has 2 to 64 characters.',
   'errors.CONFLICT': 'The change conflicts with saved data, for example a name already in use.',
   'errors.NOT_FOUND': 'Not found.',
+  'errors.PROFILE_BOUND': 'The profile is bound to a runtime. Disconnect and unbind it first.',
+  'errors.PROFILE_SUPERVISED':
+    "Another process recovers this profile's route, such as the lab CLI's serve-endpoint -recover. Stop it first.",
+  'errors.PROFILE_HAS_ENDPOINTS': 'The profile has proxy endpoints. Delete them first.',
+  'errors.PROFILE_DELETE_UNAVAILABLE': 'Profiles cannot be deleted through this API.',
+  'errors.PROFILE_RECOVERING':
+    "The profile's route is being recovered. Wait for the recovery to end, or stop its endpoints.",
+  'errors.RECOVERY_EXHAUSTED':
+    'Automatic recovery used every attempt its policy allows. The endpoints were stopped.',
+  'errors.RECOVERY_STOPPED':
+    'Automatic recovery stopped at a step it may not repeat. The endpoints were stopped; check the VPN tunnels page.',
+  'errors.ROUTE_LOST': "The profile's route could no longer be read. Its endpoints were stopped.",
+  'errors.LISTENER_LOST':
+    'The listener ended with the previous controller, after a restart or a crash. Start it again.',
+  'errors.CREDENTIALS_BUSY':
+    'The endpoint credentials are locked by another process. Try again shortly.',
+  'errors.RECOVERY_POLICY_UNAVAILABLE': 'The recovery policies could not be read or written.',
+  'errors.ENDPOINT_NOT_SERVED': 'The endpoint is not listening. Start it first.',
+  'errors.CONNECTION_CHECK_FAILED': 'The check request through the endpoint failed.',
+  'errors.EGRESS_MISMATCH': 'The check answered another IP than the one the profile reserved.',
 
   'routes.state.ready': 'Ready',
   'routes.state.disconnected': 'Disconnected',
@@ -228,6 +248,34 @@ export const en = {
   'profiles.lastFailed': 'The last operation failed at {step}',
   'profiles.actionFailed': 'The operation was not started',
   'profiles.stateUnknown': 'The route could not be read; no change is offered until it can.',
+  'profiles.delete': 'Delete',
+  'profiles.deleteTitle': 'Delete {name}?',
+  'profiles.deleteBody':
+    'The profile is removed. It runs as an operation and is refused while the profile has proxy endpoints, a runtime binding, a lab or a reserved IP.',
+  'profiles.deleteBlocked': 'Delete its endpoints and unbind it first.',
+  'profiles.endpoints': 'Proxy endpoints',
+  'profiles.endpointsCount': '{served} of {total} served',
+  'profiles.startEndpoints': 'Start endpoints',
+  'profiles.stopEndpoints': 'Stop endpoints',
+  'profiles.recovering': 'Recovering the route: {step}',
+  'profiles.recoveringDrain': 'waiting for open clients to end',
+  'profiles.recoveringBody':
+    'New clients are refused; open ones end first. The endpoints serve again once every one is verified on the new route.',
+  'profiles.recovery': 'Automatic recovery',
+  'profiles.recovery.off': 'Off',
+  'profiles.recovery.on': 'On · up to {count} attempts',
+  'profiles.recovery.onSameIp': 'On · same IP · up to {count} attempts',
+  'profiles.recovery.unavailable': 'Unavailable',
+  'profiles.recovery.edit': 'Recovery',
+  'profiles.recovery.title': 'Automatic recovery for {name}',
+  'profiles.recovery.body':
+    'When the helper reports the route faulted, the app stops new clients, waits for open ones, releases the faulted IP, rebuilds the tunnel and serves it again only once every endpoint is verified. It stops at the first step it cannot confirm and never deletes a hold by force.',
+  'profiles.recovery.enabled': 'Recover the route automatically',
+  'profiles.recovery.sameIp': 'Keep the same IP',
+  'profiles.recovery.sameIpHint': 'Otherwise the tunnel may come back on a new IP.',
+  'profiles.recovery.attempts': 'Attempts',
+  'profiles.recovery.attemptsHint': 'From {min} to {max}, for as long as the endpoints are served.',
+  'profiles.recovery.servedLocked': 'Stop the endpoints of this profile to change it.',
 
   'endpoints.title': 'Proxy endpoints',
   'endpoints.description':
@@ -254,6 +302,20 @@ export const en = {
   'endpoints.state.ready': 'Ready',
   'endpoints.state.degraded': 'Degraded',
   'endpoints.state.faulted': 'Faulted',
+  'endpoints.state.recovering': 'Recovering',
+  'endpoints.state.stopping': 'Stopping',
+  'endpoints.traffic': 'Traffic',
+  'endpoints.metrics': '{active} open · ↑ {sent} · ↓ {received}',
+  'endpoints.failures': '{count} failed',
+  'endpoints.check': 'Check connection',
+  'endpoints.checkNeedsReady': 'The endpoint must be ready.',
+  'endpoints.checked': 'Exit IP {ip}, checked through this endpoint.',
+  'endpoints.proxyUrl': 'Proxy URL',
+  'endpoints.rotate': 'Rotate',
+  'endpoints.rotateTitle': 'Rotate the credentials of {name}?',
+  'endpoints.rotateBody':
+    'New credentials replace the current ones, and every client must use the new ones. It runs as an operation, only while the endpoint is stopped.',
+  'endpoints.rotateNeedsStopped': 'Stop the endpoint to rotate its credentials.',
   'endpoints.started': 'Started',
   'endpoints.actions': 'Actions',
   'endpoints.start': 'Start',
@@ -276,7 +338,7 @@ export const en = {
   'endpoints.showPassword': 'Show password',
   'endpoints.hidePassword': 'Hide password',
   'endpoints.footnote':
-    "An endpoint listens only while this app runs: it reads stopped after the app or its controller restarts, and is never started again on its own. Ready means its profile's route is ready on the IP it started with.",
+    "An endpoint listens only while this app runs: after the app or its controller restarts it reads faulted, its listener lost, and is never started again on its own. Ready means its profile's route is ready on the IP it serves now: the one it started with, or the one an automatic recovery verified.",
   'profiles.endpointServed': 'Proxy endpoint {name} is served from this profile. Stop it first.',
 
   'tunnels.title': 'VPN tunnels',
@@ -306,7 +368,7 @@ export const en = {
 
   'operations.title': 'Operations',
   'operations.description':
-    'Every connect, disconnect, trust, config import and endpoint start or stop the app ran, newest first. An operation never runs again after the controller stops.',
+    'Every connect, disconnect, trust, config import, profile delete, endpoint change and connection check the app ran, and every route recovery the controller ran on its own, newest first. An operation never runs again after the controller stops.',
   'operations.loadFailed': 'Could not read the operations',
   'operations.loading': 'Reading the operations…',
   'operations.empty': 'No operation here.',
@@ -337,6 +399,12 @@ export const en = {
   'operations.kind.start_endpoint': 'Start endpoint',
   'operations.kind.stop_endpoint': 'Stop endpoint',
   'operations.kind.import_wireguard': 'Import WireGuard config',
+  'operations.kind.delete_profile': 'Delete profile',
+  'operations.kind.rotate_credentials': 'Rotate credentials',
+  'operations.kind.recover_profile': 'Recover route',
+  'operations.kind.start_profile_endpoints': 'Start profile endpoints',
+  'operations.kind.stop_profile_endpoints': 'Stop profile endpoints',
+  'operations.kind.check_connection': 'Check connection',
   'operations.status.queued': 'Queued',
   'operations.status.running': 'Running',
   'operations.status.succeeded': 'Succeeded',
@@ -374,7 +442,14 @@ export const en = {
   'operations.step.trust_runtime': 'Trust the runtime',
   'operations.step.check_runtime': 'Check that nothing uses it',
   'operations.step.untrust_runtime': 'Untrust the runtime',
-  'operations.step.untrusted': 'Untrusted'
+  'operations.step.untrusted': 'Untrusted',
+  'operations.step.check_profile': 'Check the profile',
+  'operations.step.delete_profile': 'Delete the profile',
+  'operations.step.rotate_credentials': 'Rotate the credentials',
+  'operations.step.request': 'Request through the endpoint',
+  'operations.step.release': 'Release the faulted IP',
+  'operations.step.attempt': 'Rebuild the route',
+  'operations.step.publish_routes': 'Serve the new route'
 };
 
 export type MessageKey = keyof typeof en;

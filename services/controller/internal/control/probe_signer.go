@@ -93,7 +93,7 @@ func validateProbeTarget(profile RoutingProfile, binding RuntimeBinding, info La
 	if !ValidProfileID(profile.ID) ||
 		!profile.UniqueIPRequired ||
 		!profile.KillSwitchRequired ||
-		profile.Status != "unconfigured" ||
+		profile.Status != ProfileUnconfigured ||
 		profile.TunnelID != "" {
 		return errors.New("profile does not satisfy probe policy")
 	}

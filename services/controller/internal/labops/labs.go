@@ -23,19 +23,20 @@ func (s *Session) CreateLabForRecovery(profileID string) (control.LabInfo, error
 }
 
 func (s *Session) newLab(profileID string, recovering bool) (control.LabInfo, error) {
-	profile, err := LoadProfile(s.DataDir, profileID)
-	if err != nil {
-		return control.LabInfo{}, err
-	}
-
 	// Held from the first binding update to the record: an unbind-profile or another create-lab of
-	// this profile in between would be undone, or would leave a lab on two runtimes.
+	// this profile in between would be undone, or would leave a lab on two runtimes. The profile is
+	// read under it, so a profile deleted meanwhile is never bound.
 	if !recovering {
-		unlock, err := s.LockBinding(s.Ctx, profile.ID, s.bindingWait())
+		unlock, err := s.LockBinding(s.Ctx, profileID, s.bindingWait())
 		if err != nil {
 			return control.LabInfo{}, err
 		}
 		defer unlock()
+	}
+
+	profile, err := LoadProfile(s.DataDir, profileID)
+	if err != nil {
+		return control.LabInfo{}, err
 	}
 
 	state, err := control.LoadRuntimeState(s.DataDir)

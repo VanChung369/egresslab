@@ -11,7 +11,7 @@ func DesktopProfileHandler(store *Store, base http.Handler) http.Handler {
 			Name string `json:"name"`
 		}
 		if err := requestJSON(r, &input); err != nil {
-			fail(w, 400, "BAD_JSON", err.Error())
+			fail(w, 400, CodeBadJSON, err.Error())
 			return
 		}
 

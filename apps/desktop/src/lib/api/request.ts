@@ -2,7 +2,7 @@ import { reportConnection } from './connection';
 import { DecodeError, type Decoder } from './decode';
 import { ApiError, clientErrorCodes, errorFromResponse, isUnreachable, toApiError } from './errors';
 import { currentTransport } from './transport';
-import type { ApiResponse, HttpMethod } from './transport/types';
+import { httpMethod, type ApiResponse, type HttpMethod } from './transport/types';
 
 export type RequestOptions = { method?: HttpMethod; body?: unknown };
 
@@ -48,7 +48,7 @@ export async function request<T>(
   options: RequestOptions = {}
 ): Promise<T> {
   const response = await receive(() =>
-    currentTransport()({ method: options.method ?? 'GET', path, body: options.body })
+    currentTransport()({ method: options.method ?? httpMethod.get, path, body: options.body })
   );
   return settle(response, decode);
 }

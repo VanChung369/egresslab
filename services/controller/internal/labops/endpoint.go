@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -67,9 +68,9 @@ func ReadEndpointRoute(dataDir, endpointID string) (EndpointRoute, error) {
 		return EndpointRoute{}, err
 	}
 
-	if (endpoint.Protocol != "socks5" && endpoint.Protocol != "http-connect") || endpoint.ListenHost != "127.0.0.1" ||
+	if !control.ValidProxyProtocol(endpoint.Protocol) || endpoint.ListenHost != control.EndpointListenHost ||
 		!ValidProxyPort(strconv.Itoa(endpoint.Port)) {
-		return EndpointRoute{}, errors.New("unsupported proxy endpoint: only SOCKS5 or HTTP CONNECT on 127.0.0.1 is served")
+		return EndpointRoute{}, errors.New("unsupported proxy endpoint: only SOCKS5 or HTTP CONNECT on " + control.EndpointListenHost + " is served")
 	}
 
 	state, err := control.LoadRuntimeState(dataDir)
@@ -264,8 +265,9 @@ func (s *Session) EndpointLive(endpointID string, plan EndpointPlan, authority *
 	}
 
 	return &EndpointLive{
-		Plan:  plan,
-		Hold:  hold,
-		Route: ProxyRoute{ReservationID: plan.ReservationID, IdentIPv4: hold.IdentIPv4, Guard: guard, DNS: socks5.NewDNSCache()},
+		Plan: plan,
+		Hold: hold,
+		Route: ProxyRoute{ReservationID: plan.ReservationID, IdentIPv4: hold.IdentIPv4, Guard: guard, DNS: socks5.NewDNSCache(),
+			Clients: new(atomic.Int64)},
 	}, nil
 }

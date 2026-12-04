@@ -1,4 +1,16 @@
-export const routeStates = ['ready', 'disconnected', 'attention', 'unknown'] as const;
+export const routeState = {
+  ready: 'ready',
+  disconnected: 'disconnected',
+  attention: 'attention',
+  unknown: 'unknown'
+} as const;
+
+export const routeStates = Object.values(routeState);
+
+// The lab states the controller reports that the app reads.
+export const labState = {
+  tunnelConfigured: 'tunnel_configured'
+} as const;
 
 export type RouteState = (typeof routeStates)[number];
 

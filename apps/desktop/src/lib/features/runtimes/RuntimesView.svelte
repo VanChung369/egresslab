@@ -31,7 +31,15 @@
     runtimeLabel,
     runtimeState
   } from '$lib/state/runtime.svelte';
-  import { isTrustable, runtimeTargetPattern } from '$lib/types/operations';
+  import {
+    isTrustable,
+    isUnfinished,
+    operationKind,
+    operationStatus,
+    runtimeTargetPattern
+  } from '$lib/types/operations';
+  import { runtimeProvider } from '$lib/types/runtime';
+  import { observedStatus } from '$lib/types/runtime-status';
   import type { TrustedRuntime } from '$lib/types/runtime-config';
 
   const runtimes = runtimeState();
@@ -69,14 +77,18 @@
   );
   const target = $derived(listed ? (picked?.name ?? '') : typedTarget.trim());
   const typedInvalid = $derived(!listed && target !== '' && !runtimeTargetPattern.test(target));
-  const stoppedLima = $derived(listed && provider === 'lima' && picked?.running === false);
+  const stoppedLima = $derived(
+    listed && provider === runtimeProvider.lima && picked?.running === false
+  );
   const canTrust = $derived(
     provider !== undefined &&
       runtimeTargetPattern.test(target) &&
       !stoppedLima &&
       !mutationsLocked()
   );
-  const lastUntrust = $derived(operationsState().items.find((op) => op.kind === 'untrust_runtime'));
+  const lastUntrust = $derived(
+    operationsState().items.find((op) => op.kind === operationKind.untrustRuntime)
+  );
 
   const boundCount = (runtimeId: string) =>
     runtimes.config?.bindings.filter((binding) => binding.runtime_id === runtimeId).length ?? 0;
@@ -85,7 +97,7 @@
     if (!provider) return;
     trustError = null;
     try {
-      await submit({ kind: 'trust_runtime', provider, target });
+      await submit({ kind: operationKind.trustRuntime, provider, target });
       chosenTarget = '';
       typedTarget = '';
     } catch (error) {
@@ -99,7 +111,7 @@
     if (!runtime) return;
     untrustError = null;
     try {
-      await submit({ kind: 'untrust_runtime', runtime_id: runtime.id });
+      await submit({ kind: operationKind.untrustRuntime, runtime_id: runtime.id });
     } catch (error) {
       untrustError = toApiError(error);
     }
@@ -157,7 +169,7 @@
       {#if untrustError}
         <ErrorBanner error={untrustError} title={t('runtimes.untrust.failed')} />
       {/if}
-      {#if lastUntrust && (lastUntrust.status === 'uncertain' || lastUntrust.status === 'interrupted')}
+      {#if lastUntrust && isUnfinished(lastUntrust)}
         <Banner
           tone={operationTone(lastUntrust.status)}
           title={t(`operations.status.${lastUntrust.status}`)}
@@ -167,7 +179,7 @@
             step: stepText(lastUntrust.step)
           })}
         </Banner>
-      {:else if lastUntrust?.status === 'failed' && lastUntrust.error_code}
+      {:else if lastUntrust?.status === operationStatus.failed && lastUntrust.error_code}
         <Banner
           tone="critical"
           title={t('runtimes.untrust.lastFailed', {
@@ -203,7 +215,7 @@
               <td class="text-code">{runtime.target ?? t('common.empty')}</td>
               <td>
                 <Badge tone={seen ? observedTone[seen.status] : 'neutral'}>
-                  {t(`runtimes.status.${seen?.status ?? 'unknown'}`)}
+                  {t(`runtimes.status.${seen?.status ?? observedStatus.unknown}`)}
                 </Badge>
               </td>
               <td class="text-code" title={seen?.helper_epoch}

@@ -6,11 +6,12 @@ import {
   getEndpointStatus
 } from '$lib/api/services/proxy-endpoints';
 import { createRefreshGate } from '$lib/refresh';
-import type {
-  EndpointState,
-  EndpointStatus,
-  EndpointView,
-  NewProxyEndpoint
+import {
+  endpointState,
+  type EndpointState,
+  type EndpointStatus,
+  type EndpointView,
+  type NewProxyEndpoint
 } from '$lib/types/proxy-endpoints';
 import { currentTime } from './clock.svelte';
 
@@ -24,7 +25,14 @@ const state = $state<EndpointsState>({ view: null, error: null, loaded: false })
 
 const refreshes = createRefreshGate();
 
-const served: readonly EndpointState[] = ['starting', 'listening', 'ready', 'degraded'];
+const served: readonly EndpointState[] = [
+  endpointState.starting,
+  endpointState.listening,
+  endpointState.ready,
+  endpointState.degraded,
+  endpointState.recovering,
+  endpointState.stopping
+];
 
 export function endpointsState(): Readonly<EndpointsState> {
   return state;
@@ -59,8 +67,12 @@ function routesFresh(): boolean {
 
 // An endpoint with its own error code (deleted while served) is degraded whatever the routes say.
 export function shownState(item: EndpointStatus): EndpointState {
-  if (item.error_code || (item.state !== 'ready' && item.state !== 'degraded')) return item.state;
-  return routesFresh() ? item.state : 'listening';
+  if (
+    item.error_code ||
+    (item.state !== endpointState.ready && item.state !== endpointState.degraded)
+  )
+    return item.state;
+  return routesFresh() ? item.state : endpointState.listening;
 }
 
 export function isServed(item: EndpointStatus): boolean {
@@ -69,6 +81,10 @@ export function isServed(item: EndpointStatus): boolean {
 
 export function servedFor(profileId: string): EndpointStatus | undefined {
   return state.view?.items.find((item) => item.profile_id === profileId && isServed(item));
+}
+
+export function endpointsFor(profileId: string): EndpointStatus[] {
+  return state.view?.items.filter((item) => item.profile_id === profileId) ?? [];
 }
 
 export function endpointName(id: string): string {

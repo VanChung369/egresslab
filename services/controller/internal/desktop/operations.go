@@ -19,14 +19,20 @@ import (
 type OperationKind string
 
 const (
-	OpTrustRuntime OperationKind = "trust_runtime"
-	OpUntrust      OperationKind = "untrust_runtime"
-	OpConnect      OperationKind = "connect_profile"
-	OpDisconnect   OperationKind = "disconnect_profile"
-	OpUnbind       OperationKind = "unbind_profile"
-	OpStartProxy   OperationKind = "start_endpoint"
-	OpStopProxy    OperationKind = "stop_endpoint"
-	OpImportConfig OperationKind = "import_wireguard"
+	OpTrustRuntime      OperationKind = "trust_runtime"
+	OpUntrust           OperationKind = "untrust_runtime"
+	OpConnect           OperationKind = "connect_profile"
+	OpDisconnect        OperationKind = "disconnect_profile"
+	OpUnbind            OperationKind = "unbind_profile"
+	OpStartProxy        OperationKind = "start_endpoint"
+	OpStopProxy         OperationKind = "stop_endpoint"
+	OpImportConfig      OperationKind = "import_wireguard"
+	OpDeleteProfile     OperationKind = "delete_profile"
+	OpRotateCredentials OperationKind = "rotate_credentials"
+	OpRecoverProfile    OperationKind = "recover_profile"
+	OpStartProfile      OperationKind = "start_profile_endpoints"
+	OpStopProfile       OperationKind = "stop_profile_endpoints"
+	OpCheckConnection   OperationKind = "check_connection"
 )
 
 type OperationStatus string
@@ -48,6 +54,7 @@ type Operation struct {
 	RuntimeID   string          `json:"runtime_id,omitempty"`
 	StageID     string          `json:"stage_id,omitempty"`
 	EndpointID  string          `json:"endpoint_id,omitempty"`
+	EgressIP    string          `json:"egress_ip,omitempty"`
 	Step        string          `json:"step"`
 	ErrorCode   string          `json:"error_code,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
@@ -56,6 +63,12 @@ type Operation struct {
 }
 
 func (o Operation) active() bool { return o.Status == OpQueued || o.Status == OpRunning }
+
+// listenerOnly operations stay in memory: what most change ends with the process, and a controller
+// from before them refuses a history with an endpoint ID, a rotation's included.
+func (o Operation) listenerOnly() bool {
+	return o.EndpointID != "" || o.Kind == OpStartProfile || o.Kind == OpStopProfile
+}
 
 type OperationRequest struct {
 	Kind       OperationKind `json:"kind"`
@@ -66,11 +79,17 @@ type OperationRequest struct {
 	Provider   string        `json:"provider,omitempty"`
 	Target     string        `json:"target,omitempty"`
 	Config     []byte        `json:"config,omitempty"`
+	CheckURL   string        `json:"check_url,omitempty"`
 }
 
 // validate checks the shape only; Engine.Admit checks the request against local state.
 func (r OperationRequest) validate() error {
-	if r.EndpointID != "" && r.Kind != OpStartProxy && r.Kind != OpStopProxy {
+	if r.EndpointID != "" && r.Kind != OpStartProxy && r.Kind != OpStopProxy && r.Kind != OpRotateCredentials &&
+		r.Kind != OpCheckConnection {
+		return errInvalidRequest
+	}
+
+	if r.CheckURL != "" && r.Kind != OpCheckConnection {
 		return errInvalidRequest
 	}
 
@@ -95,14 +114,20 @@ func (r OperationRequest) validate() error {
 			return errInvalidRequest
 		}
 
-	case OpDisconnect, OpUnbind:
+	case OpDisconnect, OpUnbind, OpDeleteProfile, OpStartProfile, OpStopProfile:
 		if !control.ValidProfileID(r.ProfileID) || r.RuntimeID != "" || r.StageID != "" || r.Provider != "" || r.Target != "" {
 			return errInvalidRequest
 		}
 
-	case OpStartProxy, OpStopProxy:
+	case OpStartProxy, OpStopProxy, OpRotateCredentials:
 		if !control.ValidEndpointID(r.EndpointID) || r.ProfileID != "" || r.RuntimeID != "" || r.StageID != "" ||
 			r.Provider != "" || r.Target != "" {
+			return errInvalidRequest
+		}
+
+	case OpCheckConnection:
+		if !control.ValidEndpointID(r.EndpointID) || !validCheckURL(r.CheckURL) || r.ProfileID != "" || r.RuntimeID != "" ||
+			r.StageID != "" || r.Provider != "" || r.Target != "" {
 			return errInvalidRequest
 		}
 
@@ -132,6 +157,11 @@ type Engine interface {
 	StartEndpoint(ctx context.Context, endpointID string, step Step) error
 	StopEndpoint(ctx context.Context, endpointID string, step Step) error
 	ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (stageID string, err error)
+	DeleteProfile(ctx context.Context, profileID string, step Step) error
+	RotateCredentials(ctx context.Context, endpointID string, step Step) error
+	StartProfileEndpoints(ctx context.Context, profileID string, step Step) error
+	StopProfileEndpoints(ctx context.Context, profileID string, step Step) error
+	CheckConnection(ctx context.Context, endpointID, checkURL string, step Step) (egressIP string, err error)
 	Reconcile(ctx context.Context) Snapshot
 	Refresh(ctx context.Context, last Snapshot, down map[string]string) Snapshot
 }
@@ -144,7 +174,7 @@ const (
 	CodeOperationUnknown    = "OPERATION_NOT_FOUND"
 	CodeEndpointActive      = "ENDPOINT_ACTIVE"
 	CodeMonitorUnhealthy    = "MONITOR_UNHEALTHY"
-	CodeProfileNotFound     = "PROFILE_NOT_FOUND"
+	CodeProfileNotFound     = labops.CodeProfileNotFound
 	CodeProfileNotBound     = "PROFILE_NOT_BOUND"
 	CodeHelperIncompatible  = "HELPER_INCOMPATIBLE"
 	CodeRuntimeHoldsAddress = "RUNTIME_RESERVATION_HELD"
@@ -173,9 +203,12 @@ var definite = map[string]bool{
 	labops.CodeReservationCollision: true, labops.CodeReservationHeld: true, labops.CodeReservationLimit: true,
 	labops.CodeReservationExpired: true, labops.CodeReservationInvalid: true, labops.CodeReservationNotFound: true,
 	labops.CodeReservationOwnerRetired: true, labops.CodeReservationReleaseInvalid: true,
+	labops.CodeProfileBound: true, labops.CodeProfileSupervised: true, labops.CodeProfileHasEndpoints: true,
 
 	CodeOperationStore: true, CodeEndpointActive: true, CodeMonitorUnhealthy: true, CodeProfileNotFound: true,
-	CodeProfileNotBound: true, CodeHelperIncompatible: true, CodeEndpointNotFound: true,
+	CodeProfileNotBound: true, CodeHelperIncompatible: true, CodeEndpointNotFound: true, CodeCredentialsBusy: true,
+	CodeProfileRecovering: true, CodeRecoveryExhausted: true, CodeRecoveryPolicyUnavailable: true,
+	CodeEndpointNotServed: true, CodeCheckFailed: true, CodeEgressMismatch: true,
 }
 
 func classify(err error, mutating bool) (OperationStatus, string) {
@@ -216,6 +249,7 @@ type Manager struct {
 	store    *operationStore // nil when it could not be read
 	active   bool
 	snapshot Snapshot
+	changed  bool // a tracked operation ended after snapshot was read
 
 	wg sync.WaitGroup
 }
@@ -276,6 +310,7 @@ func (m *Manager) Submit(r OperationRequest) (Operation, error) {
 		},
 		Provider: r.Provider,
 		Target:   r.Target,
+		CheckURL: r.CheckURL,
 	}
 
 	// No 202 without a durable record.
@@ -398,6 +433,21 @@ func (m *Manager) run(op storedOperation, config []byte) {
 		case OpStopProxy:
 			err = m.engine.StopEndpoint(ctx, op.EndpointID, step)
 
+		case OpDeleteProfile:
+			err = m.engine.DeleteProfile(ctx, op.ProfileID, step)
+
+		case OpRotateCredentials:
+			err = m.engine.RotateCredentials(ctx, op.EndpointID, step)
+
+		case OpStartProfile:
+			err = m.engine.StartProfileEndpoints(ctx, op.ProfileID, step)
+
+		case OpStopProfile:
+			err = m.engine.StopProfileEndpoints(ctx, op.ProfileID, step)
+
+		case OpCheckConnection:
+			op.EgressIP, err = m.engine.CheckConnection(ctx, op.EndpointID, op.CheckURL, step)
+
 		case OpImportConfig:
 			var stageID string
 			if stageID, err = m.engine.ImportConfig(ctx, op.ProfileID, op.RuntimeID, config, step); stageID != "" {
@@ -426,12 +476,13 @@ func (m *Manager) run(op storedOperation, config []byte) {
 // observer just found down. The caller holds the gate.
 func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 	m.mu.Lock()
-	last := m.snapshot
+	last, changed := m.snapshot, m.changed
+	m.changed = false
 	m.mu.Unlock()
 
 	// The startup or operation reconcile that kicked this round has just read every helper, and this
-	// round found nothing it would change.
-	if last.ObservedAt != nil && last.clean() && runtimes.allOnline() {
+	// round found nothing it would change. A tracked operation reconciles nothing when it ends.
+	if !changed && last.ObservedAt != nil && last.clean() && runtimes.allOnline() {
 		if age := m.now().Sub(*last.ObservedAt); age >= 0 && age < freshRoutes {
 			return
 		}
@@ -441,10 +492,10 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 
 	for _, rt := range runtimes.Runtimes {
 		switch rt.Status {
-		case "online":
-		case "untrusted":
+		case RuntimeOnline:
+		case RuntimeUntrusted:
 			down[rt.ID] = labruntime.CodeRuntimeUntrusted
-		case "incompatible":
+		case RuntimeIncompatible:
 			down[rt.ID] = CodeHelperIncompatible
 		default:
 			down[rt.ID] = labruntime.CodeRuntimeUnavailable
@@ -477,6 +528,76 @@ func (m *Manager) finish() {
 	m.mu.Lock()
 	m.active = false
 	m.mu.Unlock()
+}
+
+// trackedOperation records an operation the controller runs on its own, a profile's automatic
+// recovery: Submit admits nothing for it and refuses nothing because of it, and a lost record never
+// stops it. A restart reads it as interrupted, as any other.
+type trackedOperation struct {
+	m        *Manager
+	op       storedOperation
+	mutating bool
+}
+
+func (m *Manager) track(kind OperationKind, profileID string) *trackedOperation {
+	now := m.now().UTC()
+
+	t := &trackedOperation{m: m, op: storedOperation{Operation: Operation{
+		ID: newOperationID(), Kind: kind, Status: OpRunning, ProfileID: profileID, Step: "starting", CreatedAt: now, StartedAt: &now,
+	}}}
+	t.save()
+
+	return t
+}
+
+func (t *trackedOperation) save() {
+	t.m.mu.Lock()
+	stored := t.m.store != nil
+	t.m.mu.Unlock()
+
+	if stored {
+		_ = t.m.save(t.op)
+	}
+}
+
+func (t *trackedOperation) step(name string, mutating bool) {
+	if t == nil {
+		return
+	}
+
+	t.op.Step, t.mutating = name, mutating
+	t.save()
+}
+
+func (t *trackedOperation) finish(ctx context.Context, err error) {
+	if t == nil {
+		return
+	}
+
+	if errors.Is(err, labops.ErrRecoveryExceeded) {
+		err = labruntime.Errorf(CodeRecoveryExhausted, err.Error())
+	}
+
+	completed := t.m.now().UTC()
+	t.op.CompletedAt = &completed
+
+	if err != nil && ctx.Err() != nil {
+		t.op.Status, t.op.ErrorCode = OpInterrupted, ""
+	} else {
+		t.op.Status, t.op.ErrorCode = classify(err, t.mutating)
+	}
+
+	if err != nil {
+		log.Printf("desktop operation %s %s at %s: %v", t.op.Kind, t.op.Status, t.op.Step, err)
+	}
+
+	t.save()
+
+	t.m.mu.Lock()
+	t.m.changed = true
+	t.m.mu.Unlock()
+
+	t.m.notify()
 }
 
 func (m *Manager) notify() {

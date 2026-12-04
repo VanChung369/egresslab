@@ -45,7 +45,7 @@ func validateSnapshot(state snapshot) error {
 		}
 		profileNames[folded] = true
 
-		if p.Status != "unconfigured" {
+		if p.Status != ProfileUnconfigured {
 			return invalidState(where, "unsupported status")
 		}
 
@@ -88,16 +88,16 @@ func validateSnapshot(state snapshot) error {
 		}
 		endpointNames[folded] = true
 
-		if e.Protocol != "socks5" && e.Protocol != "http-connect" {
+		if !ValidProxyProtocol(e.Protocol) {
 			return invalidState(where, "unsupported protocol")
 		}
 
-		if e.ListenHost != "127.0.0.1" {
-			return invalidState(where, "listen_host must be 127.0.0.1")
+		if e.ListenHost != EndpointListenHost {
+			return invalidState(where, "listen_host must be "+EndpointListenHost)
 		}
 
-		if e.Port < 1024 || e.Port > 65535 {
-			return invalidState(where, "port must be 1024-65535")
+		if e.Port < MinProxyPort || e.Port > MaxProxyPort {
+			return invalidState(where, fmt.Sprintf("port must be %d-%d", MinProxyPort, MaxProxyPort))
 		}
 
 		if ports[e.Port] {
@@ -109,7 +109,7 @@ func validateSnapshot(state snapshot) error {
 			return invalidState(where, "profile_id does not reference a stored profile")
 		}
 
-		if e.Status != "draft" {
+		if e.Status != EndpointDraft {
 			return invalidState(where, "unsupported status")
 		}
 
@@ -125,7 +125,7 @@ func validateSnapshot(state snapshot) error {
 func validateStoredName(name string) error {
 	trimmed, err := validateName(name)
 	if err != nil {
-		return errors.New("name must be 2-64 characters")
+		return fmt.Errorf("name must be %d-%d characters", minNameRunes, maxNameRunes)
 	}
 
 	if trimmed != name {

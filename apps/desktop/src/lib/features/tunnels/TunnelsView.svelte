@@ -6,11 +6,11 @@
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import Skeleton from '$lib/components/feedback/Skeleton.svelte';
   import Lifecycle from '$lib/components/patterns/Lifecycle.svelte';
-  import type { LifecycleState } from '$lib/components/patterns/lifecycle';
+  import { lifecycleState, type LifecycleState } from '$lib/components/patterns/lifecycle';
   import Badge from '$lib/components/status/Badge.svelte';
   import PageHeader from '$lib/features/PageHeader.svelte';
   import RoutesNotice from '$lib/features/RoutesNotice.svelte';
-  import { codeText, routeTone, shortId } from '$lib/features/presentation';
+  import { codeText, idLength, routeTone, shortId } from '$lib/features/presentation';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
   import { activeOperation } from '$lib/state/operations.svelte';
   import {
@@ -22,21 +22,21 @@
     type ProfileRoute
   } from '$lib/state/profiles.svelte';
   import { runtimeLabel } from '$lib/state/runtime.svelte';
-  import type { ManagedTunnel } from '$lib/types/routes';
+  import { labState, routeState, type ManagedTunnel } from '$lib/types/routes';
 
   const profiles = profilesState();
 
   // Only a fresh, readable view is listed: an old one could show a route that is gone.
   const routes = $derived(readRoutes());
   const tunnels = $derived(
-    (routes?.tunnels ?? []).filter((tunnel) => tunnel.state !== 'disconnected')
+    (routes?.tunnels ?? []).filter((tunnel) => tunnel.state !== routeState.disconnected)
   );
   const reservations = $derived(routes?.reservations ?? []);
 
   function lifecycle(tunnel: ManagedTunnel, route: ProfileRoute) {
     const reached = [
       tunnel.lab_state !== undefined,
-      tunnel.lab_state === 'tunnel_configured',
+      tunnel.lab_state === labState.tunnelConfigured,
       route.reservation !== undefined,
       route.lease?.prepared === true,
       route.lease?.monitor_healthy === true
@@ -52,10 +52,14 @@
     const next = reached.indexOf(false);
 
     return labels.map((label, index) => {
-      let state: LifecycleState = 'pending';
-      if (reached[index]) state = 'done';
+      let state: LifecycleState = lifecycleState.pending;
+      if (reached[index]) state = lifecycleState.done;
       else if (index === next)
-        state = busy ? 'current' : tunnel.state === 'attention' ? 'failed' : 'pending';
+        state = busy
+          ? lifecycleState.current
+          : tunnel.state === routeState.attention
+            ? lifecycleState.failed
+            : lifecycleState.pending;
       return { label, state };
     });
   }
@@ -113,7 +117,9 @@
                 },
                 {
                   label: t('tunnels.generation'),
-                  value: tunnel.generation ? shortId(tunnel.generation, 22) : t('common.empty'),
+                  value: tunnel.generation
+                    ? shortId(tunnel.generation, idLength.generation)
+                    : t('common.empty'),
                   mono: true
                 },
                 {
@@ -173,7 +179,9 @@
               <td title={hold.profile_id}>{profileName(hold.profile_id)}</td>
               <td title={hold.runtime_id}>{runtimeLabel(hold.runtime_id)}</td>
               <td class="text-code">{hold.namespace}</td>
-              <td class="text-code" title={hold.generation}>{shortId(hold.generation, 22)}</td>
+              <td class="text-code" title={hold.generation}
+                >{shortId(hold.generation, idLength.generation)}</td
+              >
               <td><time datetime={hold.reserved_at}>{formatDateTime(hold.reserved_at)}</time></td>
             </tr>
           {/each}

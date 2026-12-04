@@ -10,6 +10,8 @@ export const endpoints = {
   proxyEndpoint: (id: string) => `/endpoints/${encodeURIComponent(id)}`,
   proxyEndpointCredentials: (id: string) => `/endpoints/${encodeURIComponent(id)}/credentials`,
   endpointStatus: '/endpoint-status',
+  recoveryPolicies: '/recovery-policies',
+  profileRecovery: (id: string) => `/profiles/${encodeURIComponent(id)}/recovery`,
   operations: '/operations',
   operation: (id: string) => `/operations/${encodeURIComponent(id)}`
 } as const;

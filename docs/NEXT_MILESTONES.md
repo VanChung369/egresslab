@@ -78,7 +78,7 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
       - [x] Runtime identity and trust shown, and a runtime can be trusted from the app.
       - [x] The operation manager does not block IPC (reads answer from memory while the engine is blocked; tested).
       - [x] An interrupted operation is never replayed (tested).
-      - [x] Create and manage profiles from the app: create and rename. Deletion is not offered: the store does not check a profile's binding or hold.
+      - [x] Create and manage profiles from the app: create and rename. Deletion was not offered then, since the store did not check a profile's binding or hold; Batch 3 added it as an operation.
       - [x] Connect two staged WireGuard profiles, with two different reserved IPs: from the Tauri app on Windows and WSL, 2026-12-04 (after the first try showed the installed helper predated `lease-info`; see `docs/DEV-LINUX-VM.md`).
       - [x] Lease health shown, refreshed with each observer round.
       - [x] Safe disconnect and cleanup on a real runtime: both profiles disconnected from the app on 2026-12-04, then no hold, no lab and no leftover in WSL. The first failed connect was cleaned up with the lab CLI.
@@ -119,6 +119,34 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
     - **Trust form (2026-12-04): done, not committed.** The form reads `GET /runtime-targets` and offers the detected provider's targets that are not trusted yet, instead of a provider choice and a typed name; this fixes the `INVALID_REQUEST` a Mac got from the `wsl` default. A typed name only when the list cannot be read. A trust of a target that does not exist can no longer be asked for from the list.
       - **Costs:** a refused config says only that it was refused (`CONFIG_INVALID`); `vault-stage` on the same file in the runtime prints why. An import interrupted by a controller restart is lost, and the file must be picked again.
       - **Copies left in memory (decision needed):** the base64 request the Rust supervisor encodes and writes to the sidecar is not zeroed (a change to `controller.rs`, beyond the picker command), nor are the copies Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader make, nor, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer. They are freed, not cleared, and stay in memory until reused. Found by the agy review.
+    - [ ] **Batch 3, Proxy Integration (2026-12-04): implemented, not committed; acceptance open.** From the user's pasted plan ("Gộp toàn bộ phần còn lại của Proxy Integration vào một đợt"). See "Proxy integration, Batch 3" in `docs/ARCHITECTURE.md` and the entry in `docs/DEV-LINUX-VM.md`.
+      - Delivered:
+        - `delete_profile` replaces the IPC delete, and the HTTP delete runs the same checks;
+        - `rotate_credentials`, only while stopped, with a serving lock shared with the CLI;
+        - per-profile recovery policies, off by default, and one recovery supervisor per profile, with its logic moved into `labops`;
+        - `LISTENER_LOST` after a restart;
+        - `start_profile_endpoints` and `stop_profile_endpoints`;
+        - `check_connection`;
+        - listener metrics;
+        - the proxy URL in the credentials dialog;
+        - the `recovering` and `stopping` states;
+        - the `.pyc` cleanup.
+      - **Acceptance (the plan's section 9, ten runs): not run.** Each needs a real runtime and profile, and the user's go-ahead.
+      - **Open, logged only:**
+        - Deleting a profile leaves its WireGuard stage in the helper's vault on each runtime that has one. No helper operation deletes a stage; a later profile never reuses the ID.
+        - A connection check holds the controller's one operation slot for up to 30 s. Nothing else can be submitted meanwhile, though a recovery's phases still run.
+        - The check asks a third party (`api4.ipify.org`, in `apiConfig`), through the VPN exit only. ident.me cannot be used, because the proxy refuses the probe sources.
+        - With a policy enabled, a start accepts a faulted lab (as `serve-endpoint -recover` does), and the supervisor's first reading recovers it. With the policy off, a start still refuses one.
+        - Bytes are counted on the tunnel side, on every stream the listener opened, DNS included. They are not the client's TCP bytes.
+        - A rotation is kept in memory, like every operation with an endpoint ID, since an older controller refuses `endpoint_id` in the history. A controller killed during one leaves no `interrupted` record of it.
+        - `recover-<id>.lock` is kept until the supervisor's goroutine ends when a profile ends and one of its listeners outlasts its stop wait, and also when the profile's last listener ends on its own with no stop waiting for it. An operation in that moment is refused with `PROFILE_SUPERVISED`. A retry passes.
+        - The runtime observer skips a round whose gate is held, a recovery phase's included. A refresh asked for after a tracked operation then waits for the next round, up to 30 s.
+        - A profile being ended (route lost, say) reads `recovering` until its stop gets the operation gate, since its clients are refused at once.
+        - A `Preflight` refusal inside a recovery attempt is recorded as `uncertain` (`INTERNAL`), because the attempt's step is already mutating; the release before it did change the runtime.
+        - `cargo test` would fail `manages_profiles_and_refuses_activation`, which still expects the IPC delete of a profile to return `204`. The patch waits for the user's OK, as a Rust change.
+      - **Test gaps:**
+        - No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a policy enabled. The desktop tests use a fake supervision, and the moved recovery runs through the CLI's recovery tests.
+        - The connection check is tested through a fake HTTP CONNECT proxy only, not over SOCKS5.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
 - Handle app/window lifecycle and system tray

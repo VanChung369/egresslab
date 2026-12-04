@@ -1,5 +1,5 @@
 import { apiConfig } from '$lib/api/config';
-import { isUnreachable, toApiError, type ApiError } from '$lib/api/errors';
+import { controllerErrorCodes, isUnreachable, toApiError, type ApiError } from '$lib/api/errors';
 import {
   getOperation,
   getOperations,
@@ -10,15 +10,19 @@ import { showToast } from '$lib/components/feedback/toasts.svelte';
 import { t } from '$lib/i18n/index.svelte';
 import { createRefreshGate } from '$lib/refresh';
 import {
+  controllerKinds,
   endpointKinds,
   isActive,
+  operationKind,
+  operationStatus,
   runtimeKinds,
   type Operation,
   type OperationRequest
 } from '$lib/types/operations';
+import { endpointState, type EndpointStatus } from '$lib/types/proxy-endpoints';
 import { operationTone } from '$lib/features/presentation';
 import { profilesState, refreshProfiles } from './profiles.svelte';
-import { endpointsState, refreshEndpoints } from './proxy-endpoints.svelte';
+import { endpointsFor, endpointsState, refreshEndpoints } from './proxy-endpoints.svelte';
 import { refreshRuntimes, runtimeState } from './runtime.svelte';
 
 type OperationsState = {
@@ -50,9 +54,24 @@ export function operationsState(): Readonly<OperationsState> {
   return state;
 }
 
-// The controller admits one operation at a time; the app offers no mutation meanwhile.
+// The controller admits one operation at a time; the app offers no mutation meanwhile. A recovery
+// the controller runs on its own locks nothing: the endpoints it recovers can still be stopped.
 export function activeOperation(): Operation | undefined {
-  return state.items.find(isActive);
+  return state.items.find((op) => isActive(op) && !controllerKinds.includes(op.kind));
+}
+
+export function recoveryFor(profileId: string): Operation | undefined {
+  return state.items.find(
+    (op) => op.kind === operationKind.recoverProfile && op.profile_id === profileId && isActive(op)
+  );
+}
+
+// A profile recovers from the moment its endpoints read recovering, before its operation exists.
+export function profileRecovering(profileId: string): boolean {
+  return (
+    recoveryFor(profileId) !== undefined ||
+    endpointsFor(profileId).some((item) => item.state === endpointState.recovering)
+  );
 }
 
 export function mutationsLocked(): boolean {
@@ -67,14 +86,36 @@ export function latestForEndpoint(endpointId: string): Operation | undefined {
   return state.items.find((op) => op.endpoint_id === endpointId);
 }
 
+// The exit address the last check read through the endpoint, while the endpoint has not been started
+// again and its profile has not recovered since.
+export function checkedAddress(item: EndpointStatus): string | undefined {
+  const check = state.items.find(
+    (op) => op.kind === operationKind.checkConnection && op.endpoint_id === item.endpoint_id
+  );
+  if (check?.status !== operationStatus.succeeded || !check.egress_ip || !check.completed_at)
+    return undefined;
+  if (!item.started_at) return undefined;
+
+  const checked = Date.parse(check.completed_at);
+  if (checked < Date.parse(item.started_at)) return undefined;
+
+  const recovered = state.items.some(
+    (op) =>
+      op.kind === operationKind.recoverProfile &&
+      op.profile_id === item.profile_id &&
+      (isActive(op) || (op.completed_at !== undefined && Date.parse(op.completed_at) > checked))
+  );
+  return recovered ? undefined : check.egress_ip;
+}
+
 // The stage a connect used, or one an import staged since.
 export function latestStageFor(profileId: string): string | undefined {
   return state.items.find(
     (op) =>
       op.profile_id === profileId &&
       op.stage_id !== undefined &&
-      (op.kind === 'connect_profile' ||
-        (op.kind === 'import_wireguard' && op.status === 'succeeded'))
+      (op.kind === operationKind.connectProfile ||
+        (op.kind === operationKind.importWireguard && op.status === operationStatus.succeeded))
   )?.stage_id;
 }
 
@@ -96,7 +137,10 @@ export async function refreshOperations(quiet = false): Promise<void> {
     refreshes.finish();
   }
 
-  for (const op of state.items) if (watched.has(op.id) && !isActive(op)) finished(op);
+  for (const op of state.items) {
+    if (isActive(op)) watched.add(op.id);
+    else if (watched.has(op.id)) finished(op);
+  }
 
   const active = activeOperation();
   if (active) void follow(active.id);
@@ -113,7 +157,7 @@ async function launch<T extends Operation | null>(send: () => Promise<T>): Promi
     }
     return op;
   } catch (error) {
-    if (toApiError(error).code === 'OPERATION_ACTIVE') void refreshOperations();
+    if (toApiError(error).code === controllerErrorCodes.operationActive) void refreshOperations();
     throw error;
   } finally {
     state.submitting = false;
@@ -156,7 +200,8 @@ async function follow(id: string): Promise<void> {
         state.error = failure;
         wait *= 2;
         // The operations poll follows it again once a read succeeds.
-        if (failure.code === 'OPERATION_NOT_FOUND' || isUnreachable(failure)) return;
+        if (failure.code === controllerErrorCodes.operationNotFound || isUnreachable(failure))
+          return;
         if (wait > apiConfig.refreshIntervalMs) return;
         continue;
       }

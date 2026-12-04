@@ -13,7 +13,7 @@ func DesktopRuntimeHandler(dataDir string, base http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/v1/runtime-config", func(w http.ResponseWriter, r *http.Request) {
 		state, err := LoadRuntimeState(dataDir)
 		if err != nil {
-			fail(w, http.StatusServiceUnavailable, "RUNTIME_STATE_UNAVAILABLE", "Could not read runtime configuration")
+			fail(w, http.StatusServiceUnavailable, CodeRuntimeStateUnavailable, "Could not read runtime configuration")
 			return
 		}
 

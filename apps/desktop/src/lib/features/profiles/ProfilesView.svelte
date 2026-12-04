@@ -6,7 +6,9 @@
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Checkbox from '$lib/components/inputs/Checkbox.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
+  import Fieldset from '$lib/components/inputs/Fieldset.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import TextInput from '$lib/components/inputs/TextInput.svelte';
   import Modal from '$lib/components/overlays/Modal.svelte';
@@ -30,6 +32,8 @@
     latestFor,
     latestStageFor,
     mutationsLocked,
+    profileRecovering,
+    recoveryFor,
     submit
   } from '$lib/state/operations.svelte';
   import {
@@ -41,12 +45,23 @@
     routeStateOf,
     type ProfileRoute
   } from '$lib/state/profiles.svelte';
-  import { servedFor } from '$lib/state/proxy-endpoints.svelte';
+  import {
+    endpointsFor,
+    endpointsState,
+    isServed,
+    servedFor
+  } from '$lib/state/proxy-endpoints.svelte';
+  import { policiesState, policyFor, savePolicy } from '$lib/state/recovery-policies.svelte';
   import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
-  import type { RoutingProfile } from '$lib/types/profile';
+  import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
+  import { nameLengthRange, type RoutingProfile } from '$lib/types/profile';
+  import { defaultRecoveryPolicy, recoveryAttemptRange } from '$lib/types/recovery-policies';
+  import { routeState } from '$lib/types/routes';
 
   const profiles = profilesState();
   const runtimes = runtimeState();
+  const policies = policiesState();
+  const endpoints = endpointsState();
 
   let editing = $state<RoutingProfile | null>(null);
   let creating = $state(false);
@@ -57,6 +72,11 @@
   let disconnecting = $state<RoutingProfile | null>(null);
   let unbinding = $state<RoutingProfile | null>(null);
   let importing = $state<RoutingProfile | null>(null);
+  let deleting = $state<RoutingProfile | null>(null);
+  let recoveryEditing = $state<RoutingProfile | null>(null);
+  let recoveryDraft = $state({ enabled: false, sameIp: true, attempts: '' });
+  let recoveryError = $state<ApiError | null>(null);
+  let recoverySaving = $state(false);
   let actionError = $state<{ profileId: string; error: ApiError } | null>(null);
   let chosenRuntime = $state<Record<string, string>>({});
 
@@ -67,6 +87,24 @@
 
   function bindingOf(profileId: string) {
     return runtimes.config?.bindings.find((b) => b.profile_id === profileId);
+  }
+
+  // Delete is offered once the bindings and every endpoint are read, and while no lab or hold is
+  // seen. An unread route (no reservation authority, say) is left to the controller's checks.
+  function deletable(profileId: string): boolean {
+    const read =
+      runtimes.config !== null &&
+      !runtimes.configError &&
+      endpoints.view !== null &&
+      !endpoints.view.error_code &&
+      !endpoints.error;
+    return (
+      read &&
+      bindingOf(profileId) === undefined &&
+      endpointsFor(profileId).length === 0 &&
+      routeStateOf(profileId) !== routeState.ready &&
+      routeStateOf(profileId) !== routeState.attention
+    );
   }
 
   function trusted(id: string | undefined): string | undefined {
@@ -124,7 +162,7 @@
     const runtimeId = runtimeFor(profile.id);
     if (!runtimeId) return;
     void act(profile.id, () =>
-      submit({ kind: 'connect_profile', profile_id: profile.id, runtime_id: runtimeId })
+      submit({ kind: operationKind.connectProfile, profile_id: profile.id, runtime_id: runtimeId })
     );
   }
 
@@ -132,14 +170,18 @@
     const profile = disconnecting;
     disconnecting = null;
     if (!profile) return;
-    void act(profile.id, () => submit({ kind: 'disconnect_profile', profile_id: profile.id }));
+    void act(profile.id, () =>
+      submit({ kind: operationKind.disconnectProfile, profile_id: profile.id })
+    );
   }
 
   function confirmUnbind(): void {
     const profile = unbinding;
     unbinding = null;
     if (!profile) return;
-    void act(profile.id, () => submit({ kind: 'unbind_profile', profile_id: profile.id }));
+    void act(profile.id, () =>
+      submit({ kind: operationKind.unbindProfile, profile_id: profile.id })
+    );
   }
 
   function confirmImport(): void {
@@ -149,6 +191,80 @@
     const runtimeId = runtimeFor(profile.id);
     if (!runtimeId) return;
     void act(profile.id, () => importConfig(profile.id, runtimeId));
+  }
+
+  function confirmDelete(): void {
+    const profile = deleting;
+    deleting = null;
+    if (!profile) return;
+    void act(profile.id, () =>
+      submit({ kind: operationKind.deleteProfile, profile_id: profile.id })
+    );
+  }
+
+  function startEndpoints(profile: RoutingProfile): void {
+    void act(profile.id, () =>
+      submit({ kind: operationKind.startProfileEndpoints, profile_id: profile.id })
+    );
+  }
+
+  function stopEndpoints(profile: RoutingProfile): void {
+    void act(profile.id, () =>
+      submit({ kind: operationKind.stopProfileEndpoints, profile_id: profile.id })
+    );
+  }
+
+  function recoveryText(profileId: string): string {
+    const policy = policyFor(profileId);
+    if (!policy) return policies.error ? t('profiles.recovery.unavailable') : t('common.empty');
+    if (!policy.enabled) return t('profiles.recovery.off');
+    return t(policy.same_ip ? 'profiles.recovery.onSameIp' : 'profiles.recovery.on', {
+      count: policy.max_attempts
+    });
+  }
+
+  function openRecovery(profile: RoutingProfile): void {
+    const policy = policyFor(profile.id) ?? defaultRecoveryPolicy;
+    recoveryDraft = {
+      enabled: policy.enabled,
+      sameIp: policy.same_ip,
+      attempts: String(policy.max_attempts)
+    };
+    recoveryError = null;
+    recoveryEditing = profile;
+  }
+
+  const recoveryLocked = $derived(
+    recoveryEditing ? servedFor(recoveryEditing.id) !== undefined : false
+  );
+  const attempts = $derived(Number(recoveryDraft.attempts));
+  const attemptsValid = $derived(
+    Number.isInteger(attempts) &&
+      attempts >= recoveryAttemptRange.min &&
+      attempts <= recoveryAttemptRange.max
+  );
+  // A disabled policy keeps the attempts it had when the field reads none.
+  const recoveryValid = $derived(attemptsValid || !recoveryDraft.enabled);
+
+  async function saveRecovery(): Promise<void> {
+    const profile = recoveryEditing;
+    if (!profile) return;
+    recoverySaving = true;
+    recoveryError = null;
+    try {
+      await savePolicy(profile.id, {
+        enabled: recoveryDraft.enabled,
+        same_ip: recoveryDraft.sameIp,
+        max_attempts: attemptsValid
+          ? attempts
+          : (policyFor(profile.id) ?? defaultRecoveryPolicy).max_attempts
+      });
+      recoveryEditing = null;
+    } catch (error) {
+      recoveryError = toApiError(error);
+    } finally {
+      recoverySaving = false;
+    }
   }
 
   function refresh(): void {
@@ -230,16 +346,29 @@
     {#each profiles.profiles as profile (profile.id)}
       {@const route = profileRoute(profile.id)}
       {@const binding = bindingOf(profile.id)}
-      {@const routeState = routeStateOf(profile.id)}
+      {@const shownRoute = routeStateOf(profile.id)}
       {@const last = latestFor(profile.id)}
       {@const stage = latestStageFor(profile.id)}
       {@const proxy = servedFor(profile.id)}
+      {@const owned = endpointsFor(profile.id)}
+      {@const served = owned.filter(isServed).length}
+      {@const recovery = recoveryFor(profile.id)}
+      {@const recovering = profileRecovering(profile.id)}
       <Card title={profile.name}>
         {#snippet actions()}
-          <Badge tone={routeTone[routeState]}>{t(`routes.state.${routeState}`)}</Badge>
+          <Badge tone={routeTone[shownRoute]}>{t(`routes.state.${shownRoute}`)}</Badge>
           <Button size="sm" variant="ghost" icon="sliders" onclick={() => openRename(profile)}>
             {t('profiles.rename')}
           </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="trash"
+            label={t('profiles.delete')}
+            disabled={mutationsLocked() || !deletable(profile.id)}
+            title={binding || owned.length > 0 ? t('profiles.deleteBlocked') : undefined}
+            onclick={() => (deleting = profile)}
+          />
         {/snippet}
 
         <div class="profile">
@@ -249,7 +378,7 @@
             })}
           </p>
 
-          <Guarantees items={guarantees(route, routeState !== 'unknown')} />
+          <Guarantees items={guarantees(route, shownRoute !== routeState.unknown)} />
 
           <KeyValueList
             items={[
@@ -264,6 +393,16 @@
                 mono: true
               },
               {
+                label: t('profiles.endpoints'),
+                value: owned.length
+                  ? t('profiles.endpointsCount', { served, total: owned.length })
+                  : t('common.empty')
+              },
+              {
+                label: t('profiles.recovery'),
+                value: recoveryText(profile.id)
+              },
+              {
                 label: t('profiles.lastOperation'),
                 value: last
                   ? `${t(`operations.kind.${last.kind}`)} · ${t(`operations.status.${last.status}`)}`
@@ -276,11 +415,23 @@
             <p class="note text-secondary">{codeText(route.tunnel.error_code)}</p>
           {/if}
 
-          {#if last && (last.status === 'uncertain' || last.status === 'interrupted')}
+          {#if recovering}
+            <Banner
+              tone="warning"
+              icon="loader"
+              title={t('profiles.recovering', {
+                step: recovery ? stepText(recovery.step) : t('profiles.recoveringDrain')
+              })}
+            >
+              {t('profiles.recoveringBody')}
+            </Banner>
+          {/if}
+
+          {#if last && isUnfinished(last)}
             <Banner tone={operationTone(last.status)} title={t(`operations.status.${last.status}`)}>
               {t('profiles.lastUnfinished', { step: stepText(last.step) })}
             </Banner>
-          {:else if last?.status === 'failed' && last.error_code}
+          {:else if last?.status === operationStatus.failed && last.error_code}
             <Banner tone="critical" title={t('profiles.lastFailed', { step: stepText(last.step) })}>
               {codeText(last.error_code)}
             </Banner>
@@ -291,7 +442,7 @@
           {/if}
 
           <div class="route-actions">
-            {#if routeState === 'disconnected'}
+            {#if shownRoute === routeState.disconnected}
               {#if !binding}
                 <div class="runtime-select">
                   <Select
@@ -310,7 +461,7 @@
               <Button
                 variant="primary"
                 icon="plug"
-                disabled={mutationsLocked() || !runtimeFor(profile.id)}
+                disabled={mutationsLocked() || !runtimeFor(profile.id) || proxy !== undefined}
                 onclick={() => connect(profile)}
               >
                 {t('profiles.connect')}
@@ -336,7 +487,7 @@
                   <p class="note text-secondary">{t('profiles.boundUntrusted')}</p>
                 {/if}
               {/if}
-            {:else if routeState === 'ready' || routeState === 'attention'}
+            {:else if shownRoute === routeState.ready || shownRoute === routeState.attention}
               <Button
                 variant="danger"
                 icon="unplug"
@@ -348,6 +499,29 @@
             {:else}
               <p class="note text-secondary">{t('profiles.stateUnknown')}</p>
             {/if}
+            {#if shownRoute === routeState.ready && served < owned.length}
+              <Button
+                variant="ghost"
+                icon="play"
+                disabled={mutationsLocked() || recovering}
+                onclick={() => startEndpoints(profile)}
+              >
+                {t('profiles.startEndpoints')}
+              </Button>
+            {/if}
+            {#if served > 0}
+              <Button
+                variant="ghost"
+                icon="stop"
+                disabled={mutationsLocked()}
+                onclick={() => stopEndpoints(profile)}
+              >
+                {t('profiles.stopEndpoints')}
+              </Button>
+            {/if}
+            <Button variant="ghost" icon="shield-check" onclick={() => openRecovery(profile)}>
+              {t('profiles.recovery.edit')}
+            </Button>
             {#if proxy}
               <p class="note text-secondary">
                 {t('profiles.endpointServed', { name: proxy.name })}
@@ -369,11 +543,16 @@
     id="profile-name-form"
     onsubmit={(event) => {
       event.preventDefault();
-      if (name.trim().length >= 2 && !saving) void saveName();
+      if (name.trim().length >= nameLengthRange.min && !saving) void saveName();
     }}
   >
     <Field label={t('profiles.name')} for="profile-name" hint={t('profiles.nameHint')}>
-      <TextInput id="profile-name" bind:value={name} maxlength={64} autocomplete="off" />
+      <TextInput
+        id="profile-name"
+        bind:value={name}
+        maxlength={nameLengthRange.max}
+        autocomplete="off"
+      />
     </Field>
     {#if nameError}
       <ErrorBanner error={nameError} />
@@ -386,7 +565,7 @@
       form="profile-name-form"
       variant="primary"
       busy={saving}
-      disabled={name.trim().length < 2 || saving}
+      disabled={name.trim().length < nameLengthRange.min || saving}
     >
       {editing ? t('common.save') : t('profiles.create')}
     </Button>
@@ -445,7 +624,106 @@
   {/snippet}
 </Modal>
 
+<Modal
+  open={deleting !== null}
+  tone="critical"
+  icon="trash"
+  title={t('profiles.deleteTitle', { name: deleting?.name ?? '' })}
+  description={t('profiles.deleteBody')}
+  onclose={() => (deleting = null)}
+>
+  {#snippet footer()}
+    <Button onclick={() => (deleting = null)}>{t('common.cancel')}</Button>
+    <Button variant="danger" disabled={mutationsLocked()} onclick={confirmDelete}
+      >{t('profiles.delete')}</Button
+    >
+  {/snippet}
+</Modal>
+
+<Modal
+  open={recoveryEditing !== null}
+  icon="shield-check"
+  title={t('profiles.recovery.title', { name: recoveryEditing?.name ?? '' })}
+  description={t('profiles.recovery.body')}
+  onclose={() => (recoveryEditing = null)}
+>
+  <form
+    id="recovery-form"
+    class="form"
+    onsubmit={(event) => {
+      event.preventDefault();
+      if (recoveryValid && !recoverySaving && !recoveryLocked) void saveRecovery();
+    }}
+  >
+    <Fieldset legend={t('profiles.recovery')} hideLegend>
+      <div class="options">
+        <Checkbox bind:checked={recoveryDraft.enabled} disabled={recoveryLocked}>
+          {t('profiles.recovery.enabled')}
+        </Checkbox>
+        <Checkbox
+          bind:checked={recoveryDraft.sameIp}
+          disabled={recoveryLocked || !recoveryDraft.enabled}
+          aria-describedby="recovery-same-ip-hint"
+        >
+          {t('profiles.recovery.sameIp')}
+        </Checkbox>
+        <p id="recovery-same-ip-hint" class="note text-secondary">
+          {t('profiles.recovery.sameIpHint')}
+        </p>
+      </div>
+    </Fieldset>
+    <Field
+      label={t('profiles.recovery.attempts')}
+      for="recovery-attempts"
+      hint={t('profiles.recovery.attemptsHint', {
+        min: recoveryAttemptRange.min,
+        max: recoveryAttemptRange.max
+      })}
+    >
+      <TextInput
+        id="recovery-attempts"
+        type="number"
+        inputmode="numeric"
+        min={recoveryAttemptRange.min}
+        max={recoveryAttemptRange.max}
+        disabled={recoveryLocked || !recoveryDraft.enabled}
+        bind:value={recoveryDraft.attempts}
+      />
+    </Field>
+    {#if recoveryLocked}
+      <p class="note text-secondary">{t('profiles.recovery.servedLocked')}</p>
+    {/if}
+    {#if recoveryError}
+      <ErrorBanner error={recoveryError} />
+    {/if}
+  </form>
+  {#snippet footer()}
+    <Button onclick={() => (recoveryEditing = null)}>{t('common.cancel')}</Button>
+    <Button
+      type="submit"
+      form="recovery-form"
+      variant="primary"
+      busy={recoverySaving}
+      disabled={!recoveryValid || recoverySaving || recoveryLocked}
+    >
+      {t('common.save')}
+    </Button>
+  {/snippet}
+</Modal>
+
 <style>
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+  }
+
   .loading {
     display: flex;
     flex-direction: column;

@@ -1,11 +1,13 @@
 import type { Tone } from '$lib/components/tone';
 import { hasMessage, t } from '$lib/i18n/index.svelte';
-import type { OperationStatus } from '$lib/types/operations';
-import type { ObservedStatus } from '$lib/types/runtime-status';
-import type { EndpointState } from '$lib/types/proxy-endpoints';
-import type { RouteState } from '$lib/types/routes';
+import { operationStatus, type OperationStatus } from '$lib/types/operations';
+import { observedStatus, type ObservedStatus } from '$lib/types/runtime-status';
+import { endpointState, type EndpointState } from '$lib/types/proxy-endpoints';
+import { routeState, type RouteState } from '$lib/types/routes';
 
-export function shortId(value: string, length = 16): string {
+export const idLength = { short: 16, generation: 22 } as const;
+
+export function shortId(value: string, length: number = idLength.short): string {
   return value.length > length ? `${value.slice(0, length)}…` : value;
 }
 
@@ -21,37 +23,54 @@ export function stepText(step: string): string {
 }
 
 export const routeTone: Record<RouteState, Tone> = {
-  ready: 'success',
-  attention: 'warning',
-  unknown: 'neutral',
-  disconnected: 'neutral'
+  [routeState.ready]: 'success',
+  [routeState.attention]: 'warning',
+  [routeState.unknown]: 'neutral',
+  [routeState.disconnected]: 'neutral'
 };
 
 export const endpointTone: Record<EndpointState, Tone> = {
-  ready: 'success',
-  listening: 'info',
-  starting: 'info',
-  degraded: 'warning',
-  faulted: 'critical',
-  stopped: 'neutral'
+  [endpointState.ready]: 'success',
+  [endpointState.listening]: 'info',
+  [endpointState.starting]: 'info',
+  [endpointState.degraded]: 'warning',
+  [endpointState.faulted]: 'critical',
+  [endpointState.stopped]: 'neutral',
+  [endpointState.recovering]: 'warning',
+  [endpointState.stopping]: 'info'
 };
 
+const byteUnits = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
+const bytesPerUnit = 1024;
+const wholeFrom = 100;
+
+export function bytesText(bytes: number, locale: string): string {
+  let value = bytes;
+  let unit = 0;
+  while (value >= bytesPerUnit && unit < byteUnits.length - 1) {
+    value /= bytesPerUnit;
+    unit += 1;
+  }
+  const digits = unit === 0 || value >= wholeFrom ? 0 : 1;
+  return `${value.toLocaleString(locale, { maximumFractionDigits: digits })} ${byteUnits[unit]}`;
+}
+
 export const observedTone: Record<ObservedStatus, Tone> = {
-  online: 'success',
-  incompatible: 'warning',
-  untrusted: 'critical',
-  unreachable: 'critical',
-  unknown: 'neutral'
+  [observedStatus.online]: 'success',
+  [observedStatus.incompatible]: 'warning',
+  [observedStatus.untrusted]: 'critical',
+  [observedStatus.unreachable]: 'critical',
+  [observedStatus.unknown]: 'neutral'
 };
 
 export function operationTone(status: OperationStatus): Tone {
   switch (status) {
-    case 'succeeded':
+    case operationStatus.succeeded:
       return 'success';
-    case 'failed':
+    case operationStatus.failed:
       return 'critical';
-    case 'uncertain':
-    case 'interrupted':
+    case operationStatus.uncertain:
+    case operationStatus.interrupted:
       return 'warning';
     default:
       return 'info';

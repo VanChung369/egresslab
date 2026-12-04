@@ -32,7 +32,7 @@ func MintConnectTunnel(
 	if !ValidProfileID(profile.ID) ||
 		!profile.UniqueIPRequired ||
 		!profile.KillSwitchRequired ||
-		profile.Status != "unconfigured" ||
+		profile.Status != ProfileUnconfigured ||
 		profile.TunnelID != "" {
 		return LabCapability{}, errors.New("profile does not satisfy tunnel lab policy")
 	}
