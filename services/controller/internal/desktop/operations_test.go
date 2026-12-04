@@ -351,6 +351,7 @@ func TestRefreshRoutesKeepsTheReconcile(t *testing.T) {
 		{ID: "runtime_b", Status: "unreachable"},
 		{ID: "runtime_c", Status: "untrusted"},
 		{ID: "runtime_d", Status: "unknown"},
+		{ID: "runtime_e", Status: "incompatible"},
 	}})
 
 	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "refresh"}) {
@@ -358,9 +359,32 @@ func TestRefreshRoutesKeepsTheReconcile(t *testing.T) {
 	}
 
 	want := map[string]string{"runtime_b": labruntime.CodeRuntimeUnavailable, "runtime_c": labruntime.CodeRuntimeUntrusted,
-		"runtime_d": labruntime.CodeRuntimeUnavailable}
+		"runtime_d": labruntime.CodeRuntimeUnavailable, "runtime_e": CodeHelperOutdated}
 	if !maps.Equal(engine.down, want) {
 		t.Fatalf("down %v", engine.down)
+	}
+}
+
+// The round a reconcile kicked does not read the helpers that reconcile has just read.
+func TestRefreshRoutesSkipsAFreshRead(t *testing.T) {
+	now := time.Now()
+	engine := &fakeEngine{snapshot: Snapshot{ObservedAt: &now}}
+	m := newTestManager(t, t.TempDir(), engine)
+	m.Wait()
+
+	m.RefreshRoutes(context.Background(), RuntimeSnapshot{})
+	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile"}) {
+		t.Fatalf("fresh: calls %v", calls)
+	}
+
+	earlier := now.Add(-freshRoutes)
+	m.mu.Lock()
+	m.snapshot.ObservedAt = &earlier
+	m.mu.Unlock()
+
+	m.RefreshRoutes(context.Background(), RuntimeSnapshot{})
+	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "refresh"}) {
+		t.Fatalf("stale: calls %v", calls)
 	}
 }
 

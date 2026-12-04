@@ -11,6 +11,10 @@ import (
 // OpHelperInfo reads the helper's current epoch, public-key fingerprint and runtime ID.
 const OpHelperInfo = "HelperInfo"
 
+// HelperInterface is the level of the operations a controller may call: raise it with each one a
+// controller starts to need. 1 adds LeaseInfo; a helper that reports none predates it.
+const HelperInterface = 1
+
 var runtimeIDPattern = regexp.MustCompile(`^runtime_[0-9a-f]{32}$`)
 
 func ValidRuntimeID(id string) bool { return runtimeIDPattern.MatchString(id) }
@@ -26,10 +30,11 @@ type HelperInfo struct {
 	HelperID                string `json:"helper_id,omitempty"`
 	PublicKeySHA256         string `json:"public_key_sha256,omitempty"`
 	RuntimeID               string `json:"runtime_id,omitempty"`
+	Interface               int    `json:"interface,omitempty"`
 }
 
 func (i *HelperInfo) valid() bool {
-	if i == nil || (i.RuntimeID != "" && !ValidRuntimeID(i.RuntimeID)) {
+	if i == nil || i.Interface < 0 || (i.RuntimeID != "" && !ValidRuntimeID(i.RuntimeID)) {
 		return false
 	}
 

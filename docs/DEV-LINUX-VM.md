@@ -2246,6 +2246,30 @@ Batch 2 of the desktop rebuild, from the user's pasted plan (sections 2 to 11), 
   - the runtime read `unreachable` with no helper epoch, both staged profiles read `unknown` with `RUNTIME_UNAVAILABLE` and offered no action, and no IP was reserved;
   - a trust from the app failed at reading the helper identity with `RUNTIME_UNAVAILABLE`.
   - Fixed: the VPN tunnels page marked an `unknown` route's first step failed. Only an `attention` route marks a step failed now; an unread one shows every unreached step pending.
+- **Real connects from the Tauri app on Windows and WSL** (2026-12-03 23:57 to 12-04 07:50), with the user's go-ahead; the Mac uses other WireGuard keys. The app's controller ran on the real data directory and the real reservation authority.
+  - Before: `wsl-root.sh precheck` clean, leftovers all zero, no clock step over 50 ms in 40 s. The helper was started from a copy of `scripts/soak/wsl-root.sh` under its own runner lock, with 2 tunnel slots. Its runtime ID and key matched the trusted runtime.
+  - **The first connect of CA-FREE-29 failed at `confirm_lease` with `INVALID_REQUEST`**, after `CreateLab`, `ConnectTunnel`, the egress check and the reserve had succeeded. The installed runtime (helper `acc76219`, from `fc90a9f`) predated `lease-info` (`898f6bb`): its `helperctl` answered with its usage, which the controller reads as `INVALID_REQUEST`. The lab and the hold stayed, and the app offered no disconnect: every read of the lease failed, so the route read `unknown`.
+  - Cleanup with the lab CLI (built from this tree): `release-egress` reported `released` with the generation retired, then `delete-lab` reported `deleted`. After: no hold, no lab, leftovers all zero.
+  - The helper was stopped and its lock released; the runtime built from this tree (helper `2745b33a`) was installed with `wsl-root.sh install`, the old set kept in `/root/egresslab-bin-backup-acc76219`; a new helper was started under a new lock.
+  - Then, from the app: a disconnect of CA-FREE-29 (nothing left to do, `succeeded`), a connect of CA-FREE-29 and a connect of JP-FREE-20, each `succeeded` at `route_ready` in 10 to 14 s. The lab CLI then listed 2 holds whose addresses differ (compared by hash, never printed) and 2 labs in `tunnel_configured`.
+  - On 12-04 at 07:44 both were disconnected from the app, each `succeeded` at `disconnected` in about 1 s. The lab CLI then listed no hold and no lab, and leftovers were all zero.
+  - Then the helper was stopped and its lock released. The runtime built from this tree with the interface level (`b05085b-dirty`, helper `aab5c96d`) was installed, with the previous set kept in `/root/egresslab-bin-backup-2745b33a`, and a new helper was started under a new lock. `helper-info` from the lab CLI built with it reads `interface` 1.
+  - At 07:59 the user restarted the app, whose sidecar was rebuilt from this tree. Captures of its window showed the runtime `online` with the new helper's epoch, checked at 08:01, and both profiles `disconnected` with Connect offered.
+  - With no tunnel up, `go vet` and `go test -race -count=1 ./...` passed in WSL for the network agent (including the helper's `HelperInfo` tests that check the level) and for the controller.
+  - **Fixed so it cannot recur:** `HelperInfo` now reports an interface level (`helperipc.HelperInterface`, 1 adds `LeaseInfo`). The app needs `control.LabHelperInterface`: below it the runtime reads `incompatible`, its routes are not called, and a connect refuses with `HELPER_INCOMPATIBLE` before anything is created. A helper that reports no level, as every helper built before this does, counts as 0. `helperctl` prints the helper's own `HelperInfo`, so the level reaches the controller as is. Tests run on Windows: `TestHelperStatus`, the `helper older than the app` case of `TestConnectRefusalsBeforeAnyChange`, the incompatible runtime in `TestRefreshRoutesKeepsTheReconcile`, the level in `TestCommandTransport`, and a negative level refused on both sides. The helper's `HelperInfo` tests that check the level are Linux-only; they ran in WSL after the disconnects. Five mutants of the gate each failed a test.
+- **Second review** (pasted by the user), checked against the code and fixed:
+  - Connect could send a runtime the profile's binding still named after it was untrusted, and stayed enabled with no trusted runtime. It now offers only trusted runtimes.
+  - One failed read of a running operation stopped the app from following it; if it then ended before the next poll, no toast, settle or refresh came. It is now read again until it ends or is not found, and any read that sees a watched operation end announces it.
+  - When the 15 s poll saw an operation end first, the buttons were enabled until the follow loop's next read. The poll now starts the settle itself.
+  - A failed read of the routes kept the settle waiting, with every button disabled, for 150 s. A failed read ends it.
+  - After a trust, the runtime status was read before the observer's round, and the new runtime read `unknown` for up to 15 s. The settle now waits for a runtime status observed after a trust ended.
+  - At startup the first reads came before the first reconcile and observer round, and stayed `unknown` for 15 s. The shell reads again every 1.5 s until both carry `observed_at`.
+  - The round a reconcile kicked read every helper again at once. It now skips that within 5 s of a read (`TestRefreshRoutesSkipsAFreshRead`; two mutants failed it).
+  - After a failed read of the routes, profiles kept their last state and actions. They now read `unknown`.
+  - A failed first read of the profiles showed the error and "No profile yet" together.
+  - A failed disconnect hid the stage of the profile's last connect.
+  - A wrapped error in the operations table touched its cell's borders.
+  - The `Not run` list below still said the Tauri window had not been opened on Windows.
 - **Review.** A separate general-purpose agent reviewed the change, since Codex was unavailable. It found no way to admit two operations, no read that waits on one, and no secret in the reads. Checked here and fixed:
   - The app saw an operation end before the controller's reconcile, and showed the old state. It now waits for tunnels observed after the operation ended.
   - A profile with no route item read as disconnected before the first reconcile. It now reads unknown until the tunnels are read cleanly.
@@ -2272,8 +2296,7 @@ Batch 2 of the desktop rebuild, from the user's pasted plan (sections 2 to 11), 
     - a hold's generation shown for a lab in another namespace, when the helper reports that hold's lease there (the test had used another hold's lease, so the namespace check was never reached).
   - **Desktop:** `yarn run check` (svelte-check 0 errors and 0 warnings; 223 i18n keys in both languages), `yarn build` and the format check.
 - **Not run:**
-  - a real connect or disconnect, which holds a real IP and needs the user's go-ahead;
-  - the Tauri window, on Windows or macOS, and the screens against the real controller;
+  - the Tauri app on macOS;
   - `cargo test` in `src-tauri` (no MSVC linker here); the Rust supervisor did not change.
 
 ### Review of the new code on Windows (2026-12-03, `40ec337..829df47`)

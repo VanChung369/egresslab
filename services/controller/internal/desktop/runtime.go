@@ -58,18 +58,25 @@ func InspectRuntime(
 		return out
 	}
 
-	if !info.Valid() ||
-		!info.AuthorizationConfigured ||
-		info.RuntimeID != rt.ID ||
-		info.PublicKeySHA256 != rt.PublicKeySHA256 {
-		out.Status = "untrusted"
-		return out
+	if out.Status = helperStatus(rt, info); out.Status != "untrusted" {
+		out.HelperEpoch = info.HelperID
 	}
 
-	out.HelperEpoch = info.HelperID
-	out.Status = "online"
-
 	return out
+}
+
+// helperStatus is "incompatible" for a trusted helper older than the app needs: a connect through it
+// would stop after the reserve.
+func helperStatus(rt control.TrustedRuntime, info control.LabHelperInfo) string {
+	switch {
+	case !info.Valid() || !info.AuthorizationConfigured || info.RuntimeID != rt.ID ||
+		info.PublicKeySHA256 != rt.PublicKeySHA256:
+		return "untrusted"
+	case info.Interface < control.LabHelperInterface:
+		return "incompatible"
+	default:
+		return "online"
+	}
 }
 
 type RuntimeSnapshot struct {

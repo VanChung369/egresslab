@@ -7,7 +7,7 @@ import { createRefreshGate } from '$lib/refresh';
 import { isActive, type Operation, type OperationRequest } from '$lib/types/operations';
 import { operationTone } from '$lib/features/presentation';
 import { profilesState, refreshProfiles } from './profiles.svelte';
-import { refreshRuntimes } from './runtime.svelte';
+import { refreshRuntimes, runtimeState } from './runtime.svelte';
 
 type OperationsState = {
   items: Operation[];
@@ -28,6 +28,8 @@ const state = $state<OperationsState>({
 const refreshes = createRefreshGate();
 
 let following: string | null = null;
+// Operations this app saw queued or running: whichever read first sees one end announces it.
+const watched = new Set<string>();
 const announced = new Set<string>();
 
 export function operationsState(): Readonly<OperationsState> {
@@ -47,6 +49,10 @@ export function latestFor(profileId: string): Operation | undefined {
   return state.items.find((op) => op.profile_id === profileId);
 }
 
+export function latestConnectFor(profileId: string): Operation | undefined {
+  return state.items.find((op) => op.profile_id === profileId && op.kind === 'connect_profile');
+}
+
 export async function refreshOperations(quiet = false): Promise<void> {
   const ticket = refreshes.start(quiet);
   if (ticket === undefined) return;
@@ -62,6 +68,8 @@ export async function refreshOperations(quiet = false): Promise<void> {
     if (refreshes.isLatest(ticket)) state.loaded = true;
     refreshes.finish();
   }
+
+  for (const op of state.items) if (watched.has(op.id) && !isActive(op)) finished(op);
 
   const active = activeOperation();
   if (active) void follow(active.id);
@@ -93,13 +101,23 @@ const delay = (ms: number) => new Promise((resolve) => window.setTimeout(resolve
 async function follow(id: string): Promise<void> {
   if (following === id) return;
   following = id;
+  watched.add(id);
 
   try {
     for (;;) {
       await delay(apiConfig.operationPollMs);
       if (following !== id) return;
 
-      const op = await getOperation(id);
+      let op: Operation;
+      try {
+        op = await getOperation(id);
+      } catch (error) {
+        const failure = toApiError(error);
+        state.error = failure;
+        if (failure.code === 'OPERATION_NOT_FOUND') return;
+        continue;
+      }
+
       upsert(op);
 
       if (!isActive(op)) {
@@ -107,8 +125,6 @@ async function follow(id: string): Promise<void> {
         return;
       }
     }
-  } catch (error) {
-    state.error = toApiError(error);
   } finally {
     if (following === id) following = null;
   }
@@ -124,23 +140,32 @@ function finished(op: Operation): void {
     body: t(`operations.status.${op.status}`)
   });
 
-  void refreshRuntimes(true);
   void refreshOperations(true);
   void settle(op);
 }
 
-// An operation is recorded as ended before the controller reconciles; the reads count once they
-// were observed after it ended.
+// An operation ends before the controller reconciles and reads its runtimes again: wait for reads
+// observed after it. A failed read ends the wait, and the pages show the routes unread.
 async function settle(op: Operation): Promise<void> {
   const ended = Date.parse(op.completed_at ?? new Date().toISOString());
   const deadline = Date.now() + apiConfig.settleTimeoutMs;
+  const fresh = (at: string | undefined) => at !== undefined && Date.parse(at) >= ended;
 
   state.settling = true;
   try {
     for (;;) {
-      await refreshProfiles();
-      const observed = profilesState().tunnels?.observed_at;
-      if ((observed && Date.parse(observed) >= ended) || Date.now() > deadline) return;
+      await Promise.all([refreshProfiles(), refreshRuntimes()]);
+
+      const routes = profilesState();
+      const runtimes = runtimeState();
+      if (routes.routesError || runtimes.statusError || Date.now() > deadline) return;
+
+      const settled =
+        op.kind === 'trust_runtime'
+          ? fresh(runtimes.status?.observed_at)
+          : fresh(routes.tunnels?.observed_at);
+      if (settled) return;
+
       await delay(apiConfig.operationPollMs);
     }
   } finally {

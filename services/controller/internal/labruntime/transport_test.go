@@ -83,7 +83,7 @@ func TestFakeHelperctl(t *testing.T) {
 	case "ping":
 		respond("Ping", "")
 	case "helper-info":
-		respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q}",
+		respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q, \"interface\": 1}",
 			testHelperID, testFingerprint))
 	case "list-labs":
 		if mode == "no-lifecycle" {
@@ -587,7 +587,7 @@ func TestCommandTransport(t *testing.T) {
 	tr := p.Transport()
 
 	info, err := tr.HelperInfo(ctx)
-	if err != nil || info.HelperID != testHelperID || info.PublicKeySHA256 != testFingerprint {
+	if err != nil || info.HelperID != testHelperID || info.PublicKeySHA256 != testFingerprint || info.Interface != 1 {
 		t.Fatalf("helper info: %+v %v", info, err)
 	}
 

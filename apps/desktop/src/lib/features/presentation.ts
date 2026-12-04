@@ -28,6 +28,7 @@ export const routeTone: Record<RouteState, Tone> = {
 
 export const observedTone: Record<ObservedStatus, Tone> = {
   online: 'success',
+  incompatible: 'warning',
   untrusted: 'critical',
   unreachable: 'critical',
   unknown: 'neutral'

@@ -66,6 +66,8 @@ export const en = {
   'errors.MONITOR_UNHEALTHY':
     'The lease is prepared, but its monitor did not report healthy in time.',
   'errors.PROFILE_NOT_FOUND': 'Profile not found.',
+  'errors.HELPER_INCOMPATIBLE':
+    'The helper on this runtime is older than this app. Update the runtime before connecting.',
   'errors.PROFILE_NOT_BOUND': 'The profile is not bound to a runtime.',
   'errors.INVALID_REQUEST': 'The request was refused as invalid.',
   'errors.RUNTIME_UNTRUSTED':
@@ -120,6 +122,7 @@ export const en = {
   'runtimes.trusted.connectivity': 'Connectivity',
   'runtimes.trusted.helperEpoch': 'Helper epoch',
   'runtimes.status.online': 'Online',
+  'runtimes.status.incompatible': 'Incompatible',
   'runtimes.status.untrusted': 'Untrusted',
   'runtimes.status.unreachable': 'Unreachable',
   'runtimes.status.unknown': 'Unknown',

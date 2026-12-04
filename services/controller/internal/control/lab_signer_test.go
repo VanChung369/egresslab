@@ -269,6 +269,9 @@ func TestLabHelperInfoValid(t *testing.T) {
 	upper := info
 	upper.PublicKeySHA256 = "AB" + info.PublicKeySHA256[2:]
 
+	negative := info
+	negative.Interface = -1
+
 	for name, tt := range map[string]struct {
 		info LabHelperInfo
 		want bool
@@ -278,6 +281,7 @@ func TestLabHelperInfoValid(t *testing.T) {
 		"uppercase fingerprint":      {upper, false},
 		"ID while unconfigured":      {LabHelperInfo{HelperID: info.HelperID}, false},
 		"configured without a print": {LabHelperInfo{AuthorizationConfigured: true, HelperID: info.HelperID}, false},
+		"negative interface":         {negative, false},
 	} {
 		if got := tt.info.Valid(); got != tt.want {
 			t.Errorf("%s: got %t", name, got)

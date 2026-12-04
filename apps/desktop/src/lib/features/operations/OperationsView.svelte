@@ -106,7 +106,12 @@
                 </Badge>
               </td>
               <td>{stepText(op.step)}</td>
-              <td title={op.error_code} style:white-space="normal" style:min-width="12rem">
+              <td
+                title={op.error_code}
+                style:white-space="normal"
+                style:min-width="12rem"
+                style:padding-block="6px"
+              >
                 {op.error_code ? codeText(op.error_code) : t('common.empty')}
               </td>
               <td><time datetime={op.created_at}>{formatDateTime(op.created_at)}</time></td>

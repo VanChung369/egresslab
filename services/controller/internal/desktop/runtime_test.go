@@ -59,3 +59,24 @@ func TestObserverInspectsTrustedRuntimesOutsideOperations(t *testing.T) {
 		t.Fatalf("inspected %v, snapshot %+v", inspected, snapshot)
 	}
 }
+
+func TestHelperStatus(t *testing.T) {
+	rt := control.TrustedRuntime{ID: testRuntime, PublicKeySHA256: testKey}
+	current := control.LabHelperInfo{AuthorizationConfigured: true, HelperID: testHelper, PublicKeySHA256: testKey,
+		RuntimeID: testRuntime, Interface: control.LabHelperInterface}
+
+	older, newer, other := current, current, current
+	older.Interface--
+	newer.Interface++
+	other.PublicKeySHA256 = "cd" + testKey[2:]
+
+	for want, info := range map[string]control.LabHelperInfo{"online": current, "incompatible": older, "untrusted": other} {
+		if got := helperStatus(rt, info); got != want {
+			t.Errorf("%s: %s", want, got)
+		}
+	}
+
+	if got := helperStatus(rt, newer); got != "online" {
+		t.Errorf("newer helper: %s", got)
+	}
+}

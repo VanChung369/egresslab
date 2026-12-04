@@ -112,7 +112,11 @@ const (
 	CodeMonitorUnhealthy = "MONITOR_UNHEALTHY"
 	CodeProfileNotFound  = "PROFILE_NOT_FOUND"
 	CodeProfileNotBound  = "PROFILE_NOT_BOUND"
+	CodeHelperOutdated   = "HELPER_INCOMPATIBLE"
 )
+
+// freshRoutes is how long after a helper read the observer's round does not read the helpers again.
+const freshRoutes = 5 * time.Second
 
 var (
 	errInvalidRequest  = labruntime.Errorf(CodeInvalidRequest, "invalid operation request")
@@ -371,6 +375,15 @@ func (m *Manager) run(op storedOperation) {
 // RefreshRoutes reads the helpers again for the last reconcile's routes, except on the runtimes the
 // observer just found down. The caller holds the gate.
 func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
+	m.mu.Lock()
+	last := m.snapshot
+	m.mu.Unlock()
+
+	// The startup or operation reconcile that kicked this round has just read every helper.
+	if last.ObservedAt != nil && m.now().Sub(*last.ObservedAt) < freshRoutes {
+		return
+	}
+
 	down := map[string]string{}
 
 	for _, rt := range runtimes.Runtimes {
@@ -378,14 +391,12 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 		case "online":
 		case "untrusted":
 			down[rt.ID] = labruntime.CodeRuntimeUntrusted
+		case "incompatible":
+			down[rt.ID] = CodeHelperOutdated
 		default:
 			down[rt.ID] = labruntime.CodeRuntimeUnavailable
 		}
 	}
-
-	m.mu.Lock()
-	last := m.snapshot
-	m.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, m.reconcileTimeout)
 	snapshot := m.engine.Refresh(ctx, last, down)

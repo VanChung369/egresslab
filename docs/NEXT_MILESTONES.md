@@ -66,7 +66,7 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
       - whether disconnect should stop listeners once the app manages them, and how to find an ad-hoc `serve-socks`;
       - whether disconnect should offer `recover-egress` after a helper restart, and whether to clear a stale binding record with `unbind-profile`;
       - the observer's interval (30 s), which keeps a WSL distribution awake while the app is open.
-  - [ ] **Batch 2, sections 7 to 11 (2026-12-03): implemented; acceptance open** (four items below need a real run). See "App screens" in `docs/ARCHITECTURE.md`.
+  - [ ] **Batch 2, sections 7 to 11 (2026-12-03): implemented; acceptance open** (the macOS run is open). See "App screens" in `docs/ARCHITECTURE.md`.
     - Delivered:
       - the reads `/managed-tunnels`, `/reservations` and `/lease-status`, views of one reconcile, with exact allowlist entries;
       - a reconcile at every start, and lease health read again with each observer round;
@@ -79,14 +79,14 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
       - [x] The operation manager does not block IPC (reads answer from memory while the engine is blocked; tested).
       - [x] An interrupted operation is never replayed (tested).
       - [x] Create and manage profiles from the app: create and rename. Deletion is not offered: the store does not check a profile's binding or hold.
-      - [ ] Connect two staged WireGuard profiles, with two different reserved IPs: not run, needs the user's go-ahead for real holds.
+      - [x] Connect two staged WireGuard profiles, with two different reserved IPs: from the Tauri app on Windows and WSL, 2026-12-04 (after the first try showed the installed helper predated `lease-info`; see `docs/DEV-LINUX-VM.md`).
       - [x] Lease health shown, refreshed with each observer round.
-      - [ ] Safe disconnect and cleanup on a real runtime: not run, same go-ahead.
+      - [x] Safe disconnect and cleanup on a real runtime: both profiles disconnected from the app on 2026-12-04, then no hold, no lab and no leftover in WSL. The first failed connect was cleaned up with the lab CLI.
       - [ ] A real run in Tauri on macOS: not possible from this Windows machine.
-      - [ ] A real run on Windows and WSL: the `-desktop` binary was driven over its IPC with a temporary data directory, and the screens were rendered in a browser against a stub API, and the user opened the Tauri app on Windows: with no helper running in WSL, the runtime read `unreachable` and both profiles `unknown`, as designed. Nothing real was connected.
+      - [x] A real run on Windows and WSL: two connects and two disconnects from the Tauri app, 2026-12-04.
     - **Not done:** WireGuard import from the app (section 10 leaves it for later, with a native file picker). Showing a stage before the first connect.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
-  - Not run: the Tauri window itself. The new view was checked in a browser against a stubbed `invoke`. The route was checked through the built controller's IPC and the supervisor's Rust tests.
+  - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
 - Handle app/window lifecycle and system tray
 - Add diagnostic workflow and runtime metrics
 - Implement accessibility and keyboard shortcuts

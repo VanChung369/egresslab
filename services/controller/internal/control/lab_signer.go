@@ -34,10 +34,15 @@ type LabHelperInfo struct {
 	HelperID                string `json:"helper_id,omitempty"`
 	PublicKeySHA256         string `json:"public_key_sha256,omitempty"`
 	RuntimeID               string `json:"runtime_id,omitempty"`
+	Interface               int    `json:"interface,omitempty"`
 }
 
+// LabHelperInterface is the helper interface level the desktop app needs before it changes anything
+// (the helper's HelperInterface): 1 adds LeaseInfo, which a connect reads after it reserves.
+const LabHelperInterface = 1
+
 func (i LabHelperInfo) Valid() bool {
-	if i.RuntimeID != "" && !ValidRuntimeID(i.RuntimeID) {
+	if i.Interface < 0 || (i.RuntimeID != "" && !ValidRuntimeID(i.RuntimeID)) {
 		return false
 	}
 

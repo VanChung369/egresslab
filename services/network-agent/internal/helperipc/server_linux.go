@@ -352,6 +352,7 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 			HelperID:                helperID,
 			PublicKeySHA256:         fingerprint,
 			RuntimeID:               opts.RuntimeID,
+			Interface:               HelperInterface,
 		}
 		resp.OK = true
 

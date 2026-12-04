@@ -68,6 +68,8 @@ export const vi: Record<MessageKey, string> = {
     'Một proxy endpoint của profile này đang lắng nghe. Hãy dừng nó trước khi ngắt kết nối.',
   'errors.MONITOR_UNHEALTHY': 'Lease đã được chuẩn bị nhưng monitor không báo khỏe kịp thời.',
   'errors.PROFILE_NOT_FOUND': 'Không tìm thấy profile.',
+  'errors.HELPER_INCOMPATIBLE':
+    'Helper của runtime cũ hơn ứng dụng. Hãy cập nhật runtime trước khi kết nối.',
   'errors.PROFILE_NOT_BOUND': 'Profile chưa gắn với runtime nào.',
   'errors.INVALID_REQUEST': 'Yêu cầu bị từ chối vì không hợp lệ.',
   'errors.RUNTIME_UNTRUSTED':
@@ -121,6 +123,7 @@ export const vi: Record<MessageKey, string> = {
   'runtimes.statusFailed': 'Không đọc được trạng thái runtime',
   'runtimes.trusted.connectivity': 'Kết nối',
   'runtimes.trusted.helperEpoch': 'Epoch của helper',
+  'runtimes.status.incompatible': 'Không tương thích',
   'runtimes.status.online': 'Trực tuyến',
   'runtimes.status.untrusted': 'Không tin cậy',
   'runtimes.status.unreachable': 'Không kết nối được',

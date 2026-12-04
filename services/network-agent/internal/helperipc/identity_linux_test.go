@@ -49,6 +49,7 @@ func TestHelperInfoAndEpochBinding(t *testing.T) {
 			!resp.Info.AuthorizationConfigured ||
 			resp.Info.HelperID != id ||
 			resp.Info.PublicKeySHA256 != wantFingerprint ||
+			resp.Info.Interface != HelperInterface ||
 			resp.NetworkReady {
 			t.Fatalf("invalid helper info: %+v %v", resp, err)
 		}
@@ -107,7 +108,8 @@ func TestHelperInfoWithoutAuthorization(t *testing.T) {
 		resp.Info == nil ||
 		resp.Info.AuthorizationConfigured ||
 		resp.Info.HelperID != "" ||
-		resp.Info.PublicKeySHA256 != "" {
+		resp.Info.PublicKeySHA256 != "" ||
+		resp.Info.Interface != HelperInterface {
 		t.Fatalf("unexpected helper info: %+v %v", resp, err)
 	}
 }
@@ -173,6 +175,9 @@ func TestClientValidatesHelperInfo(t *testing.T) {
 		{"ID while unconfigured", OpHelperInfo, true, &HelperInfo{HelperID: id}, "invalid helper identity metadata"},
 		{"fingerprint while unconfigured", OpHelperInfo, true,
 			&HelperInfo{PublicKeySHA256: fingerprint}, "invalid helper identity metadata"},
+		{"negative interface", OpHelperInfo, true,
+			&HelperInfo{AuthorizationConfigured: true, HelperID: id, PublicKeySHA256: fingerprint, Interface: -1},
+			"invalid helper identity metadata"},
 	}
 
 	for _, tt := range tests {

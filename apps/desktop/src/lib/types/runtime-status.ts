@@ -1,6 +1,12 @@
 import type { RuntimeProvider } from './runtime';
 
-export const observedStatuses = ['online', 'untrusted', 'unreachable', 'unknown'] as const;
+export const observedStatuses = [
+  'online',
+  'incompatible',
+  'untrusted',
+  'unreachable',
+  'unknown'
+] as const;
 
 export type ObservedStatus = (typeof observedStatuses)[number];
 

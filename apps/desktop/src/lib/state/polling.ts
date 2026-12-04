@@ -10,3 +10,25 @@ export function startPolling(
   }, intervalMs);
   return () => window.clearInterval(timer);
 }
+
+export function refreshUntil(
+  ready: () => boolean,
+  refresh: () => Promise<unknown>,
+  intervalMs: number = apiConfig.operationPollMs,
+  maxMs = 30_000
+): () => void {
+  const deadline = Date.now() + maxMs;
+  let stopped = false;
+
+  void (async () => {
+    while (!stopped && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, intervalMs));
+      if (stopped || ready()) return;
+      await refresh();
+    }
+  })();
+
+  return () => {
+    stopped = true;
+  };
+}

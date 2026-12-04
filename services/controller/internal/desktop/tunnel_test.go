@@ -54,6 +54,8 @@ type fakeOps struct {
 	leases  []control.LabLeaseInfo // one answer per LeaseInfo; the last repeats
 	release labops.ReleaseResult
 
+	helperBehind int // levels the helper's interface is below the app's
+
 	errs map[string][]error // per call, in order; nil once spent
 }
 
@@ -78,7 +80,8 @@ func (f *fakeOps) TrustRuntime() (control.TrustedRuntime, error) {
 
 func (f *fakeOps) CurrentRuntime(*control.RuntimeState) (control.TrustedRuntime, control.LabHelperInfo, error) {
 	rt := control.TrustedRuntime{ID: testRuntime, PublicKeySHA256: testKey}
-	info := control.LabHelperInfo{RuntimeID: testRuntime, HelperID: testHelper, PublicKeySHA256: testKey, AuthorizationConfigured: true}
+	info := control.LabHelperInfo{RuntimeID: testRuntime, HelperID: testHelper, PublicKeySHA256: testKey, AuthorizationConfigured: true,
+		Interface: control.LabHelperInterface - f.helperBehind}
 	return rt, info, f.call("CurrentRuntime")
 }
 
@@ -302,6 +305,10 @@ func TestConnectRefusalsBeforeAnyChange(t *testing.T) {
 		"helper not trusted": func(f *engineFixture) string {
 			f.ops.errs["CurrentRuntime"] = []error{labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "x")}
 			return labruntime.CodeRuntimeUntrusted
+		},
+		"helper older than the app": func(f *engineFixture) string {
+			f.ops.helperBehind = 1
+			return CodeHelperOutdated
 		},
 	}
 

@@ -13,9 +13,9 @@
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import { t, type MessageKey } from '$lib/i18n/index.svelte';
   import { activeOperation, refreshOperations } from '$lib/state/operations.svelte';
-  import { startPolling } from '$lib/state/polling';
-  import { refreshProfiles } from '$lib/state/profiles.svelte';
-  import { refreshRuntimes } from '$lib/state/runtime.svelte';
+  import { refreshUntil, startPolling } from '$lib/state/polling';
+  import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
+  import { refreshRuntimes, runtimeState } from '$lib/state/runtime.svelte';
   import type { IconName } from '$lib/components/icons';
 
   let { children }: { children: Snippet } = $props();
@@ -36,7 +36,18 @@
       startHealthMonitor(),
       startPolling(refreshRuntimes),
       startPolling(refreshProfiles),
-      startPolling(refreshOperations)
+      startPolling(refreshOperations),
+      refreshUntil(
+        () => {
+          const routes = profilesState();
+          const runtimes = runtimeState();
+          return (
+            Boolean(routes.tunnels?.observed_at || routes.routesError) &&
+            Boolean(runtimes.status?.observed_at || runtimes.statusError)
+          );
+        },
+        () => Promise.all([refreshProfiles(), refreshRuntimes()])
+      )
     ];
     return () => stops.forEach((stop) => stop());
   });

@@ -57,8 +57,11 @@ design.
   refuses every capability; it resumes once the clock catches up (until 2026-11-27 a rollback
   disabled authorization until the helper restarted).
 - Public-key SHA-256 fingerprints.
-- `HelperInfo`, a read-only IPC operation that returns the helper ID, the key fingerprint and the
-  runtime ID.
+- `HelperInfo`, a read-only IPC operation that returns the helper ID, the key fingerprint, the
+  runtime ID and `interface`: the level of the operations a controller may call
+  (`HelperInterface`, raised with each one a controller starts to need; 1 adds `LeaseInfo`). A
+  helper older than the field reports none. The desktop app reads a helper below the level it
+  needs as `incompatible` and connects nothing through it.
 - `AuthorizeCheck`, a dry-run IPC operation.
 - Optional root-owned public-key loading in the helper (`-auth-public-key-file`).
 - Operator-managed, offline public-key replacement (see "Key replacement").

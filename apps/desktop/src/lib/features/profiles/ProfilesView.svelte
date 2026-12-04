@@ -25,6 +25,7 @@
   import { t } from '$lib/i18n/index.svelte';
   import {
     activeOperation,
+    latestConnectFor,
     latestFor,
     mutationsLocked,
     submit
@@ -57,15 +58,24 @@
   );
   const running = $derived(activeOperation());
   const routesRead = $derived(
-    Boolean(profiles.tunnels?.observed_at) && !profiles.tunnels?.error_code
+    Boolean(profiles.tunnels?.observed_at) && !profiles.tunnels?.error_code && !profiles.routesError
   );
 
   function bindingOf(profileId: string) {
     return runtimes.config?.bindings.find((b) => b.profile_id === profileId);
   }
 
+  function trusted(id: string | undefined): string | undefined {
+    return runtimeOptions.some((option) => option.value === id) ? id : undefined;
+  }
+
+  // A binding can name a runtime no longer trusted.
   function runtimeFor(profileId: string): string | undefined {
-    return chosenRuntime[profileId] ?? bindingOf(profileId)?.runtime_id ?? runtimeOptions[0]?.value;
+    return (
+      trusted(chosenRuntime[profileId]) ??
+      trusted(bindingOf(profileId)?.runtime_id) ??
+      runtimeOptions[0]?.value
+    );
   }
 
   function openCreate(): void {
@@ -183,17 +193,21 @@
     </div>
   </Card>
 {:else if profiles.profiles.length === 0}
-  <Card>
-    <EmptyState icon="route" title={t('profiles.empty')} />
-  </Card>
+  {#if !profiles.profilesError}
+    <Card>
+      <EmptyState icon="route" title={t('profiles.empty')} />
+    </Card>
+  {/if}
 {:else}
   <div class="grid">
     {#each profiles.profiles as profile (profile.id)}
       {@const route = profileRoute(profile.id)}
       {@const binding = bindingOf(profile.id)}
-      {@const routeState = route.tunnel?.state ?? (routesRead ? 'disconnected' : 'unknown')}
+      {@const routeState = profiles.routesError
+        ? 'unknown'
+        : (route.tunnel?.state ?? (routesRead ? 'disconnected' : 'unknown'))}
       {@const last = latestFor(profile.id)}
-      {@const stage = last?.kind === 'connect_profile' ? last.stage_id : undefined}
+      {@const stage = latestConnectFor(profile.id)?.stage_id}
       <Card title={profile.name}>
         {#snippet actions()}
           <Badge tone={routeTone[routeState]}>{t(`routes.state.${routeState}`)}</Badge>
