@@ -232,6 +232,14 @@ export function refreshHistory(range: MetricsRange, quiet = false): Promise<void
   return readHistory(quiet);
 }
 
+// A read still running when the range is cleared is dropped when it lands.
+export function clearHistory(): void {
+  history.range = null;
+  history.view = null;
+  history.error = null;
+  history.loaded = false;
+}
+
 export const telemetryIntervals = {
   live: apiConfig.trafficLiveMs,
   slow: apiConfig.trafficSlowMs,

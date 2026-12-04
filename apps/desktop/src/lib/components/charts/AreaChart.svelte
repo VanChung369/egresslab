@@ -38,7 +38,7 @@
   const bytesStep = 1024;
 
   let width = $state(0);
-  let hover = $state<number | null>(null);
+  let hoverAt = $state<number | null>(null);
 
   const plotWidth = $derived(Math.max(0, width - margin.left - margin.right));
   const plotHeight = $derived(height - margin.top - margin.bottom);
@@ -106,13 +106,14 @@
     if (shown.length === 0) return;
     const bounds = (event.currentTarget as SVGElement).getBoundingClientRect();
     const at = from + ((event.clientX - bounds.left - margin.left) / plotWidth) * (to - from);
-    let nearest = 0;
-    for (let n = 1; n < shown.length; n += 1)
-      if (Math.abs(shown[n].at - at) < Math.abs(shown[nearest].at - at)) nearest = n;
-    hover = nearest;
+    let nearest = shown[0];
+    for (const point of shown)
+      if (Math.abs(point.at - at) < Math.abs(nearest.at - at)) nearest = point;
+    hoverAt = nearest.at;
   }
 
-  const hovered = $derived(hover === null ? undefined : shown[hover]);
+  // By time: the points shift on every poll, an index would drift to another one.
+  const hovered = $derived(shown.find((point) => point.at === hoverAt));
   const tipLeft = $derived(hovered ? x(hovered.at) : 0);
 </script>
 
@@ -127,7 +128,7 @@
       role="img"
       aria-label={label}
       {onpointermove}
-      onpointerleave={() => (hover = null)}
+      onpointerleave={() => (hoverAt = null)}
     >
       {#each yAxis as tick (tick.value)}
         <line class="grid" x1={margin.left} x2={width - margin.right} y1={tick.y} y2={tick.y} />
@@ -148,8 +149,17 @@
       {/each}
       {#each series as item, index (item.label)}
         {#each segments as segment, n (n)}
-          <path class="area" d={area(segment, index)} style:fill={seriesColor[item.series]} />
-          <path class="line" d={line(segment, index)} style:stroke={seriesColor[item.series]} />
+          {#if segment.length === 1}
+            <circle
+              cx={x(segment[0].at)}
+              cy={y(segment[0].values[index])}
+              r="2"
+              style:fill={seriesColor[item.series]}
+            />
+          {:else}
+            <path class="area" d={area(segment, index)} style:fill={seriesColor[item.series]} />
+            <path class="line" d={line(segment, index)} style:stroke={seriesColor[item.series]} />
+          {/if}
         {/each}
       {/each}
       {#if hovered}

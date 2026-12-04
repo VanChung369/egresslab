@@ -123,6 +123,8 @@
       <Skeleton />
     </div>
   </Card>
+{:else if !read.view}
+  <!-- Not read: the error banner says so, and nothing is claimed empty. -->
 {:else if !selected}
   <Card>
     <EmptyState icon="globe" title={t('ip.empty')} description={t('ip.emptyBody')} />

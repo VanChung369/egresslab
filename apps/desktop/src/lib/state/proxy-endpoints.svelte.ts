@@ -82,6 +82,10 @@ export function endpointsFor(profileId: string): EndpointStatus[] {
   return state.view?.items.filter((item) => item.profile_id === profileId) ?? [];
 }
 
+export function endpointErrorCode(id: string): string | undefined {
+  return state.view?.items.find((item) => item.endpoint_id === id)?.error_code;
+}
+
 export function endpointName(id: string): string {
   return state.view?.items.find((item) => item.endpoint_id === id)?.name || id;
 }

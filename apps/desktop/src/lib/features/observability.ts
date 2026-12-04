@@ -90,6 +90,14 @@ export function timeWithMilliseconds(value: string): string {
   });
 }
 
+export function sameDay(value: string, now: number): boolean {
+  return new Date(value).toDateString() === new Date(now).toDateString();
+}
+
+export function shortDate(value: string): string {
+  return new Date(value).toLocaleDateString(locale(), { day: '2-digit', month: '2-digit' });
+}
+
 export function clockTime(value: string | number, seconds = true): string {
   return new Date(value).toLocaleTimeString(locale(), {
     hour: '2-digit',

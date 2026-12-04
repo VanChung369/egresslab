@@ -611,7 +611,7 @@ export const vi: Record<MessageKey, string> = {
   'overview.tile.endpoints': 'Proxy endpoint hoạt động',
   'overview.tile.tunnels': 'Tunnel đã kết nối',
   'overview.tile.exitIps': 'IP thoát riêng biệt',
-  'overview.tile.throughput': 'Tổng thông lượng',
+  'overview.tile.throughput': 'Thông lượng proxy endpoint',
   'overview.tile.incidents': 'Sự cố đang mở',
   'overview.tile.runtimes': 'Runtime trực tuyến',
   'overview.ofTotal': '/ {total}',
@@ -786,5 +786,10 @@ export const vi: Record<MessageKey, string> = {
   'ip.history.kind.check_mismatch': 'Kiểm tra kết nối trả về địa chỉ khác',
   'ip.history.kind.check_failed': 'Kiểm tra kết nối thất bại',
   'ip.history.otherHold': 'Lần giữ trước {id}',
-  'traffic.caveatTitle': 'Bộ đếm này đếm những gì'
+  'traffic.caveatTitle': 'Bộ đếm này đếm những gì',
+  'observe.notReadSince': 'Chưa đọc lại được từ {time}',
+  'observe.unread': 'Không hiển thị: lần đọc gần nhất bị lỗi.',
+  'activity.notLive': 'Không cập nhật',
+  'overview.routes.link': 'Liên kết: {health}',
+  'overview.attention.noRoutes': 'Chưa có route nào được kết nối'
 };

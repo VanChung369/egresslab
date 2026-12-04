@@ -21,6 +21,8 @@
     eventComponents,
     eventText,
     levelTone,
+    sameDay,
+    shortDate,
     subjectText,
     timeWithMilliseconds
   } from '$lib/features/observability';
@@ -60,7 +62,9 @@
   let component = $state<Component>('all');
   let range = $state<Range>('day');
   let paused = $state<{ boot: string | null; last: number } | null>(null);
-  let open = $state<string[]>([]);
+  // Event IDs restart with the controller: what was expanded belongs to its boot.
+  let open = $state<{ boot: string | null; ids: string[] }>({ boot: null, ids: [] });
+  const openIds = $derived(open.boot === events.bootId ? open.ids : []);
 
   onMount(() => startPolling(refreshEvents, apiConfig.eventsPollMs));
 
@@ -149,16 +153,26 @@
   }
 
   function toggle(id: string): void {
-    open = open.includes(id) ? open.filter((item) => item !== id) : [...open, id];
+    const ids = openIds.includes(id) ? openIds.filter((item) => item !== id) : [...openIds, id];
+    open = { boot: events.bootId, ids };
   }
+
+  const dated = $derived(shown.some((event) => !sameDay(event.timestamp, currentTime())));
 </script>
 
 <PageHeader title={t('activity.title')} description={t('activity.description')}>
   {#snippet actions()}
     {#if tab === 'events'}
       <span class="live" role="status">
-        <StatusDot tone={paused ? 'neutral' : 'success'} pulse={!paused} />
-        {paused ? t('activity.pausedState') : t('activity.live')}
+        <StatusDot
+          tone={paused ? 'neutral' : events.error ? 'warning' : 'success'}
+          pulse={!paused && !events.error}
+        />
+        {paused
+          ? t('activity.pausedState')
+          : events.error
+            ? t('activity.notLive')
+            : t('activity.live')}
       </span>
       <Button icon={paused ? 'play' : 'pause'} data-test="pause" onclick={togglePause}>
         {paused ? t('activity.resume') : t('activity.pause')}
@@ -236,11 +250,13 @@
         <Skeleton />
       </div>
     {:else if listed.length === 0}
-      <EmptyState icon="file" title={t('activity.noEvents')} />
+      {#if !events.error}
+        <EmptyState icon="file" title={t('activity.noEvents')} />
+      {/if}
     {:else if shown.length === 0}
       <EmptyState icon="search" title={t('activity.empty')} />
     {:else}
-      <div class="log" role="list" aria-label={t('activity.title')}>
+      <div class="log" class:dated role="list" aria-label={t('activity.title')}>
         <div class="log-head text-label" aria-hidden="true">
           <span>{t('activity.time')}</span>
           <span>{t('activity.level')}</span>
@@ -248,7 +264,7 @@
           <span>{t('activity.message')}</span>
         </div>
         {#each shown as event (event.id)}
-          {@const expanded = open.includes(event.id)}
+          {@const expanded = openIds.includes(event.id)}
           {@const found = eventComponent(event.code)}
           {@const subject = subjectText(event)}
           <div role="listitem">
@@ -260,7 +276,9 @@
               onclick={() => toggle(event.id)}
             >
               <time class="text-code-small" datetime={event.timestamp}>
-                {timeWithMilliseconds(event.timestamp)}
+                {sameDay(event.timestamp, currentTime())
+                  ? timeWithMilliseconds(event.timestamp)
+                  : `${shortDate(event.timestamp)} ${timeWithMilliseconds(event.timestamp)}`}
               </time>
               <span>
                 <Badge tone={levelTone[event.level]}>{t(`observe.level.${event.level}`)}</Badge>
@@ -362,6 +380,11 @@
     gap: var(--space-md);
     align-items: center;
     padding: 0 var(--space-lg);
+  }
+
+  .dated .log-head,
+  .dated .log-row {
+    grid-template-columns: 148px 96px 112px minmax(0, 1fr) 24px;
   }
 
   .log-head {

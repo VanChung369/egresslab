@@ -58,15 +58,22 @@ export function trafficPoints(
 
 export type Transferred = { download: number; upload: number };
 
-// The bytes each endpoint moved within the samples given, never across a listener restart.
+// The bytes each endpoint moved in the range, never across a listener restart. A listener started
+// in the range also moved its first sample's counts: its counters started at zero with it.
 export function transferredByEndpoint(
   series: readonly MetricsSeries[],
+  rangeStart: number,
   include: SeriesFilter = () => true
 ): Map<string, Transferred> {
   const out = new Map<string, Transferred>();
   for (const item of series) {
     if (!include(item)) continue;
     const sum = out.get(item.endpoint_id) ?? { download: 0, upload: 0 };
+    const first = item.samples[0];
+    if (first && Date.parse(item.started_at) >= rangeStart) {
+      sum.download += first.bytes_received;
+      sum.upload += first.bytes_sent;
+    }
     for (let index = 1; index < item.samples.length; index += 1) {
       const moved = calculateTransfer(
         traffic(item, item.samples[index - 1]),

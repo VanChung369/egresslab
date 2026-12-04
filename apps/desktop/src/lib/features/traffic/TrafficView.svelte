@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import AreaChart from '$lib/components/charts/AreaChart.svelte';
   import ChartLegend from '$lib/components/charts/ChartLegend.svelte';
   import ShareBar from '$lib/components/charts/ShareBar.svelte';
@@ -25,6 +25,7 @@
   import { endpointName, endpointsState, shownState } from '$lib/state/proxy-endpoints.svelte';
   import { runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import {
+    clearHistory,
     liveTelemetry,
     refreshHistory,
     startLiveTelemetry,
@@ -37,7 +38,7 @@
 
   const all = 'all';
   const millisecondsPerSecond = 1000;
-  // Two points further apart than this many slots were not measured in between.
+  // Live samples may be a slow poll apart (read while another range was shown), not one slot.
   const gapSlots = 2.5;
   const sparkPoints = 40;
 
@@ -61,13 +62,20 @@
   });
 
   // The tiles and the table read the live counters in every range; only Live needs them each second.
+  // untrack: the first read runs inside the effect and writes the history state it reads.
   $effect(() => {
     const picked = range;
     subscription?.retime(
       picked === metricsRange.live ? telemetryIntervals.live : telemetryIntervals.slow
     );
     if (picked === metricsRange.live) return;
-    return startPolling((quiet) => refreshHistory(picked, quiet), apiConfig.historyPollMs);
+    const stop = untrack(() =>
+      startPolling((quiet) => refreshHistory(picked, quiet), apiConfig.historyPollMs)
+    );
+    return () => {
+      stop();
+      clearHistory();
+    };
   });
 
   const filtered = $derived(
@@ -137,15 +145,28 @@
     filtered || !totals ? sum((item) => item.bytes_received) : totals.bytes_received
   );
 
+  // After a failed read the counters shown are the last ones read, not the current ones.
+  const nowText = $derived(
+    !live.error
+      ? t('traffic.now')
+      : live.current?.sampled_at
+        ? t('observe.notReadSince', { time: clockTime(live.current.sampled_at) })
+        : t('observe.unread')
+  );
+  const unread = $derived(Boolean(live.error) && !live.current);
+
   const rateParts = (value: number) => {
+    if (unread) return { value: t('common.empty') };
     const parts = bytesParts(value, locale());
     return { value: parts.value, unit: t('observe.perSecond', { value: parts.unit }) };
   };
   const number = (value: number, digits = 0) =>
     value.toLocaleString(locale(), { maximumFractionDigits: digits });
+  const counted = (value: number, digits = 0) =>
+    unread ? t('common.empty') : number(value, digits);
 
   const rows = $derived.by(() => {
-    const moved = transferredByEndpoint(source.series, include);
+    const moved = transferredByEndpoint(source.series, from, include);
     const ids = new Set([...moved.keys(), ...current.map((item) => item.endpoint_id)]);
     const total = [...moved.values()].reduce((s, m) => s + m.download + m.upload, 0);
     return [...ids]
@@ -203,6 +224,9 @@
     ...proxyProtocols.map((value) => ({ value, label: t(`endpoints.protocol.${value}`) }))
   ]);
 
+  const endpointsRead = $derived(endpoints.loaded && !endpoints.error && endpoints.view !== null);
+  const breakdownError = $derived(isLive ? live.error : history.error || live.error);
+
   const chartError = $derived(isLive ? live.error : history.error);
   const chartLoaded = $derived(isLive ? live.loaded : history.loaded);
   const formatTime = $derived((at: number) => clockTime(at, isLive));
@@ -259,7 +283,7 @@
 
 <MetricTiles min={150}>
   <MetricTile label={t('traffic.tile.download')} {...rateParts(download)}>
-    {#snippet context()}{t('traffic.now')}{/snippet}
+    {#snippet context()}{nowText}{/snippet}
     <Sparkline
       label={t('chart.download')}
       series="download"
@@ -267,33 +291,40 @@
     />
   </MetricTile>
   <MetricTile label={t('traffic.tile.upload')} {...rateParts(upload)}>
-    {#snippet context()}{t('traffic.now')}{/snippet}
+    {#snippet context()}{nowText}{/snippet}
     <Sparkline
       label={t('chart.upload')}
       series="upload"
       values={points.slice(-sparkPoints).map((point) => point.values[1])}
     />
   </MetricTile>
-  <MetricTile label={t('traffic.tile.active')} value={number(active)}>
-    {#snippet context()}{t('traffic.now')}{/snippet}
+  <MetricTile label={t('traffic.tile.active')} value={counted(active)}>
+    {#snippet context()}{nowText}{/snippet}
   </MetricTile>
-  <MetricTile label={t('traffic.tile.accepts')} value={number(accepts, 1)}>
-    {#snippet context()}{t('traffic.now')}{/snippet}
+  <MetricTile label={t('traffic.tile.accepts')} value={counted(accepts, 1)}>
+    {#snippet context()}{nowText}{/snippet}
   </MetricTile>
-  <MetricTile label={t('traffic.tile.failures')} value={number(failures)}>
-    {#snippet context()}{t('traffic.failuresNow', { rate: number(failuresRate, 1) })}{/snippet}
-  </MetricTile>
-  <MetricTile label={t('traffic.tile.total')} {...bytesParts(sent + received, locale())}>
+  <MetricTile label={t('traffic.tile.failures')} value={counted(failures)}>
     {#snippet context()}
-      <span>
-        {t('traffic.split', {
-          download: bytesText(received, locale()),
-          upload: bytesText(sent, locale())
-        })}
-      </span>
+      {live.error ? nowText : t('traffic.failuresNow', { rate: number(failuresRate, 1) })}
+    {/snippet}
+  </MetricTile>
+  <MetricTile
+    label={t('traffic.tile.total')}
+    {...unread ? { value: t('common.empty') } : bytesParts(sent + received, locale())}
+  >
+    {#snippet context()}
+      {#if !unread}
+        <span>
+          {t('traffic.split', {
+            download: bytesText(received, locale()),
+            upload: bytesText(sent, locale())
+          })}
+        </span>
+      {/if}
     {/snippet}
     <span class="text-caption">
-      {filtered ? t('traffic.servedSinceStart') : t('traffic.sinceStart')}
+      {live.error ? nowText : filtered ? t('traffic.servedSinceStart') : t('traffic.sinceStart')}
     </span>
   </MetricTile>
 </MetricTiles>
@@ -317,7 +348,7 @@
     />
   {/snippet}
   {#if chartError && points.length === 0}
-    <EmptyState icon="activity" title={t('chart.empty')} />
+    <EmptyState icon="activity" title={t('observe.unread')} />
   {:else if !chartLoaded}
     <div class="placeholder" aria-busy="true"></div>
   {:else}
@@ -326,7 +357,8 @@
       {series}
       {from}
       {to}
-      gapMs={source.resolutionS * millisecondsPerSecond * gapSlots}
+      gapMs={Math.max(source.resolutionS * millisecondsPerSecond, telemetryIntervals.slow) *
+        gapSlots}
       label={t('chart.label')}
       emptyLabel={t('chart.empty')}
       tableLabel={t('chart.table')}
@@ -343,7 +375,10 @@
     <span class="text-caption">{t('traffic.breakdown.caption')}</span>
   {/snippet}
   {#if rows.length === 0}
-    <EmptyState icon="activity" title={t('traffic.breakdown.empty')} />
+    <EmptyState
+      icon="activity"
+      title={breakdownError ? t('observe.unread') : t('traffic.breakdown.empty')}
+    />
   {:else}
     <Table label={t('traffic.breakdown.title')}>
       <thead>
@@ -368,19 +403,23 @@
                   title={row.status.name || row.id}
                   subtitle={`${row.status.listen_host}:${row.status.port} · ${isProxyProtocol(row.status.protocol) ? t(`endpoints.protocol.${row.status.protocol}`) : row.status.protocol}`}
                 />
-              {:else}
+              {:else if endpointsRead}
                 <CellTitle title={row.id} subtitle={t('traffic.breakdown.deleted')} />
+              {:else}
+                <CellTitle title={row.id} />
               {/if}
             </td>
             <td>
               {#if row.status}
                 {@const state = shownState(row.status)}
                 <Badge tone={endpointTone[state]}>{t(`endpoints.state.${state}`)}</Badge>
-              {:else}
+              {:else if endpointsRead}
                 <Badge>{t('traffic.breakdown.deleted')}</Badge>
+              {:else}
+                <span class="text-secondary">{t('common.empty')}</span>
               {/if}
             </td>
-            <td class="numeric">{number(row.connections)}</td>
+            <td class="numeric">{counted(row.connections)}</td>
             <td class="numeric">{bytesText(row.download, locale())}</td>
             <td class="numeric">{bytesText(row.upload, locale())}</td>
             <td>

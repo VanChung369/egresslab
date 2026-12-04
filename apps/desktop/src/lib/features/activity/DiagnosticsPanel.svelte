@@ -54,6 +54,7 @@
             ? [{ label: t('diagnostics.errorCode'), value: code(view.runtimes.error_code) }]
             : []),
           ...view.runtimes.runtimes.map((runtime) => ({
+            key: `runtime:${runtime.id}`,
             label: runtimeLabel(runtime.id),
             value: labelled('runtimes.status', runtime.status)
           }))
@@ -67,6 +68,7 @@
           { label: t('diagnostics.journalErrorCode'), value: code(routes.journal_error_code) },
           { label: t('diagnostics.holds'), value: String(routes.holds) },
           ...routes.routes.map((route) => ({
+            key: `profile:${route.profile_id}`,
             label: profileName(route.profile_id),
             value:
               labelled('routes.state', route.state) +

@@ -29,13 +29,14 @@
   import { routesReadFresh } from '$lib/state/freshness';
   import { dashboard, topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
+  import { endpointErrorCode } from '$lib/state/proxy-endpoints.svelte';
   import {
     liveTelemetry,
     startLiveTelemetry,
     telemetryIntervals
   } from '$lib/state/telemetry.svelte';
   import { trafficPoints } from '$lib/telemetry/traffic';
-  import { incidentLevel } from '$lib/types/dashboard';
+  import { incidentLevel, type Incident } from '$lib/types/dashboard';
   import { buildGraph } from '$lib/features/topology/graph';
   import EgressLanes from './EgressLanes.svelte';
 
@@ -58,7 +59,9 @@
 
   const view = $derived(read.view);
   const fresh = $derived(routesReadFresh(view));
-  const graph = $derived(map.view ? buildGraph(map.view, routesReadFresh(map.view)) : null);
+  const graph = $derived(
+    map.view ? buildGraph(map.view, routesReadFresh(map.view), endpointErrorCode) : null
+  );
 
   const points = $derived(
     trafficPoints(live.series, live.resolutionS).map((point) => ({
@@ -83,10 +86,12 @@
   });
 
   // With routes old or unread, what was judged from them is not shown: a route's state, and an
-  // endpoint degraded on its route.
-  const routeJudged = (code: string) => code.startsWith('route.') || code === 'endpoint.degraded';
+  // endpoint degraded on its route rather than by its own error code.
+  const routeJudged = (incident: Incident) =>
+    incident.code.startsWith('route.') ||
+    (incident.code === 'endpoint.degraded' && !incident.error_code);
   const incidents = $derived(
-    view?.incidents.filter((incident) => fresh || !routeJudged(incident.code)) ?? []
+    view?.incidents.filter((incident) => fresh || !routeJudged(incident)) ?? []
   );
   const errors = $derived(
     incidents.filter((incident) => incident.level === incidentLevel.error).length
@@ -195,10 +200,16 @@
 
   <Card title={t('overview.attention.title')} count={incidents.length} flush>
     {#if incidents.length === 0}
-      {#if fresh}
+      {#if fresh && view.profiles.healthy > 0}
         <EmptyState
           icon="shield-check"
           title={t('overview.attention.emptyTitle')}
+          description={t('overview.attention.emptyBody')}
+        />
+      {:else if fresh}
+        <EmptyState
+          icon="route"
+          title={t('overview.attention.noRoutes')}
           description={t('overview.attention.emptyBody')}
         />
       {:else}
@@ -264,15 +275,24 @@
           ]}
         />
       {/snippet}
-      {#if live.error && points.length === 0}
-        <ErrorBanner error={live.error} title={t('traffic.loadFailed')} />
-      {:else}
+      {#if live.error}
+        <div class="chart-notice">
+          <ErrorBanner
+            error={live.error}
+            title={live.current?.sampled_at
+              ? t('observe.notReadSince', { time: clockTime(live.current.sampled_at) })
+              : t('traffic.loadFailed')}
+          />
+        </div>
+      {/if}
+      {#if !live.error || points.length > 0}
         <AreaChart
           {points}
           {series}
           from={to - live.windowS * millisecondsPerSecond}
           {to}
-          gapMs={live.resolutionS * millisecondsPerSecond * gapSlots}
+          gapMs={Math.max(live.resolutionS * millisecondsPerSecond, telemetryIntervals.slow) *
+            gapSlots}
           label={t('chart.label')}
           emptyLabel={t('chart.empty')}
           tableLabel={t('chart.table')}
@@ -304,6 +324,7 @@
               >
               <StatusDot tone={levelTone[event.level]} />
               <span class="recent-text">
+                <span class="visually-hidden">{t(`observe.level.${event.level}`)}</span>
                 <span class="text-truncate">{eventText(event.code)}</span>
                 {#if subject}
                   <span class="text-caption text-truncate">{subject}</span>
@@ -363,6 +384,10 @@
     max-width: 420px;
     font-size: 12px;
     text-align: right;
+  }
+
+  .chart-notice {
+    margin-bottom: var(--space-md);
   }
 
   .row {

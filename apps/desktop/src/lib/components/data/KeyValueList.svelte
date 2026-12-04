@@ -1,11 +1,12 @@
 <script lang="ts">
-  type Item = { label: string; value: string; mono?: boolean };
+  // Key: when labels may repeat, such as names shown beside fixed labels.
+  type Item = { key?: string; label: string; value: string; mono?: boolean };
 
   let { items }: { items: readonly Item[] } = $props();
 </script>
 
 <dl class="key-values">
-  {#each items as item (item.label)}
+  {#each items as item, index (item.key ?? index)}
     <dt>{item.label}</dt>
     <dd class:text-code={item.mono}>{item.value}</dd>
   {/each}

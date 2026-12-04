@@ -100,7 +100,11 @@
 {/snippet}
 
 {#snippet link(value: Health)}
-  <span class="link {value}" aria-hidden="true"></span>
+  <span
+    class="link {value}"
+    role="img"
+    aria-label={t('overview.routes.link', { health: t(`observe.health.${value}`) })}
+  ></span>
 {/snippet}
 
 {#if lanes.length === 0}

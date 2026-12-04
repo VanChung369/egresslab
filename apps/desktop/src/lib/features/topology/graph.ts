@@ -27,19 +27,28 @@ const columnOf: Record<NodeKind, number> = Object.fromEntries(
 
 export const columnKinds = nodeKinds;
 
+export type EndpointFault = (endpointId: string) => string | undefined;
+
 // With routes old or unread, only what does not come from them keeps its health: a runtime's (read
-// from the runtimes) and an endpoint's own state that is not ready or degraded.
-function trustNode(node: TopologyNode, fresh: boolean): TopologyNode {
+// from the runtimes) and an endpoint's own state that is not ready or degraded, or that carries its
+// own error code (deleted while served).
+function trustNode(node: TopologyNode, fresh: boolean, fault: EndpointFault): TopologyNode {
   if (fresh || node.kind === nodeKind.runtime) return node;
   if (node.kind === nodeKind.endpoint) {
-    const judged = node.state === endpointState.ready || node.state === endpointState.degraded;
+    const judged =
+      (node.state === endpointState.ready || node.state === endpointState.degraded) &&
+      !(node.endpoint_id && fault(node.endpoint_id));
     return judged ? { ...node, state: endpointState.listening, health: health.idle } : node;
   }
   return { ...node, state: routeState.unknown, health: health.idle };
 }
 
-export function buildGraph(view: TopologyView, fresh: boolean): Graph {
-  const nodes = view.nodes.map((node) => trustNode(node, fresh));
+export function buildGraph(
+  view: TopologyView,
+  fresh: boolean,
+  fault: EndpointFault = () => undefined
+): Graph {
+  const nodes = view.nodes.map((node) => trustNode(node, fresh, fault));
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const edges = view.edges
     .filter((edge) => byId.has(edge.from) && byId.has(edge.to))

@@ -609,7 +609,7 @@ export const en = {
   'overview.tile.endpoints': 'Active proxy endpoints',
   'overview.tile.tunnels': 'Connected tunnels',
   'overview.tile.exitIps': 'Unique exit IPs',
-  'overview.tile.throughput': 'Total throughput',
+  'overview.tile.throughput': 'Proxy endpoint throughput',
   'overview.tile.incidents': 'Open incidents',
   'overview.tile.runtimes': 'Runtimes online',
   'overview.ofTotal': '/ {total}',
@@ -784,7 +784,12 @@ export const en = {
   'ip.history.kind.check_mismatch': 'Connection check answered another address',
   'ip.history.kind.check_failed': 'Connection check failed',
   'ip.history.otherHold': 'Earlier hold {id}',
-  'traffic.caveatTitle': 'What these counters count'
+  'traffic.caveatTitle': 'What these counters count',
+  'observe.notReadSince': 'Not read since {time}',
+  'observe.unread': 'Not shown: the last read failed.',
+  'activity.notLive': 'Not updating',
+  'overview.routes.link': 'Link: {health}',
+  'overview.attention.noRoutes': 'No connected route yet'
 };
 
 export type MessageKey = keyof typeof en;

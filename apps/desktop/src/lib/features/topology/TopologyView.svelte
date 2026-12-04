@@ -20,6 +20,7 @@
   import { routesReadFresh } from '$lib/state/freshness';
   import { topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
+  import { endpointErrorCode } from '$lib/state/proxy-endpoints.svelte';
   import { healths, nodeKind, type NodeKind, type TopologyNode } from '$lib/types/topology';
   import {
     buildGraph,
@@ -50,7 +51,7 @@
   onMount(() => startPolling(topology.refresh, apiConfig.snapshotPollMs));
 
   const fresh = $derived(routesReadFresh(read.view));
-  const graph = $derived(read.view ? buildGraph(read.view, fresh) : null);
+  const graph = $derived(read.view ? buildGraph(read.view, fresh, endpointErrorCode) : null);
   const issues = $derived(graph ? issueNodes(graph) : new Set<string>());
   const shownGraph = $derived(graph && filter === 'issues' ? subgraph(graph, issues) : graph);
   const selected = $derived(
@@ -144,7 +145,9 @@
       <Skeleton />
     </div>
   </Card>
-{:else if !graph || graph.nodes.length === 0}
+{:else if !graph}
+  <!-- Not read: the error banner says so, and nothing is claimed empty. -->
+{:else if graph.nodes.length === 0}
   <Card>
     <EmptyState icon="network" title={t('topology.empty')} description={t('topology.emptyBody')} />
   </Card>
