@@ -1,5 +1,5 @@
 import { apiConfig } from '$lib/api/config';
-import { toApiError, type ApiError } from '$lib/api/errors';
+import { isUnreachable, toApiError, type ApiError } from '$lib/api/errors';
 import { getOperation, getOperations, submitOperation } from '$lib/api/services/operations';
 import { showToast } from '$lib/components/feedback/toasts.svelte';
 import { t } from '$lib/i18n/index.svelte';
@@ -28,6 +28,8 @@ const state = $state<OperationsState>({
 const refreshes = createRefreshGate();
 
 let following: string | null = null;
+// Counts operations a submit added, so that a list read that started before one is not applied over it.
+let submitted = 0;
 // Operations this app saw queued or running: whichever read first sees one end announces it.
 const watched = new Set<string>();
 const announced = new Set<string>();
@@ -56,14 +58,16 @@ export function latestConnectFor(profileId: string): Operation | undefined {
 export async function refreshOperations(quiet = false): Promise<void> {
   const ticket = refreshes.start(quiet);
   if (ticket === undefined) return;
+  const before = submitted;
 
   try {
     const items = await getOperations();
     if (!refreshes.isLatest(ticket)) return;
-    state.items = items;
+    if (before === submitted) state.items = items;
     state.error = null;
   } catch (error) {
     if (refreshes.isLatest(ticket)) state.error = toApiError(error);
+    return;
   } finally {
     if (refreshes.isLatest(ticket)) state.loaded = true;
     refreshes.finish();
@@ -79,6 +83,7 @@ export async function submit(request: OperationRequest): Promise<Operation> {
   state.submitting = true;
   try {
     const op = await submitOperation(request);
+    submitted += 1;
     upsert(op);
     void follow(op.id);
     return op;
@@ -103,9 +108,10 @@ async function follow(id: string): Promise<void> {
   following = id;
   watched.add(id);
 
+  let wait = apiConfig.operationPollMs;
   try {
     for (;;) {
-      await delay(apiConfig.operationPollMs);
+      await delay(wait);
       if (following !== id) return;
 
       let op: Operation;
@@ -114,10 +120,15 @@ async function follow(id: string): Promise<void> {
       } catch (error) {
         const failure = toApiError(error);
         state.error = failure;
-        if (failure.code === 'OPERATION_NOT_FOUND') return;
+        wait *= 2;
+        // The operations poll follows it again once a read succeeds.
+        if (failure.code === 'OPERATION_NOT_FOUND' || isUnreachable(failure)) return;
+        if (wait > apiConfig.refreshIntervalMs) return;
         continue;
       }
 
+      state.error = null;
+      wait = apiConfig.operationPollMs;
       upsert(op);
 
       if (!isActive(op)) {
@@ -158,12 +169,13 @@ async function settle(op: Operation): Promise<void> {
 
       const routes = profilesState();
       const runtimes = runtimeState();
-      if (routes.routesError || runtimes.statusError || Date.now() > deadline) return;
+      const trust = op.kind === 'trust_runtime';
+      const failed = trust ? runtimes.statusError : routes.routesError;
+      if (failed || Date.now() > deadline) return;
 
-      const settled =
-        op.kind === 'trust_runtime'
-          ? fresh(runtimes.status?.observed_at)
-          : fresh(routes.tunnels?.observed_at);
+      const settled = trust
+        ? fresh(runtimes.status?.observed_at)
+        : fresh(routes.tunnels?.observed_at);
       if (settled) return;
 
       await delay(apiConfig.operationPollMs);

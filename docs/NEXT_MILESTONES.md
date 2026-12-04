@@ -85,6 +85,9 @@ Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LIN
       - [ ] A real run in Tauri on macOS: not possible from this Windows machine.
       - [x] A real run on Windows and WSL: two connects and two disconnects from the Tauri app, 2026-12-04.
     - **Not done:** WireGuard import from the app (section 10 leaves it for later, with a native file picker). Showing a stage before the first connect.
+    - **Review of `6283cdc` (2026-12-04):** nine findings fixed (see `docs/DEV-LINUX-VM.md`). Left for the user:
+      - The runtime installed in WSL (`b05085b-dirty`, helper `aab5c96d`) prints `interface` in `helper-info`, so an alpha.5 controller or lab CLI cannot read it. Reinstalling the runtime from this tree restores the old shape. A controller from this tree reads it either way.
+      - Both Lima instances run a runtime from this tree (`6283cdc-fix`, helper `799aad78`). An alpha.5 lab CLI read them, and a connect and its teardown from the app with these fixes left no hold or lab.
   - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
   - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
 - Handle app/window lifecycle and system tray

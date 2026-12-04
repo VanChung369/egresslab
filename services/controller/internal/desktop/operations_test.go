@@ -359,7 +359,7 @@ func TestRefreshRoutesKeepsTheReconcile(t *testing.T) {
 	}
 
 	want := map[string]string{"runtime_b": labruntime.CodeRuntimeUnavailable, "runtime_c": labruntime.CodeRuntimeUntrusted,
-		"runtime_d": labruntime.CodeRuntimeUnavailable, "runtime_e": CodeHelperOutdated}
+		"runtime_d": labruntime.CodeRuntimeUnavailable, "runtime_e": CodeHelperIncompatible}
 	if !maps.Equal(engine.down, want) {
 		t.Fatalf("down %v", engine.down)
 	}
@@ -385,6 +385,38 @@ func TestRefreshRoutesSkipsAFreshRead(t *testing.T) {
 	m.RefreshRoutes(context.Background(), RuntimeSnapshot{})
 	if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "refresh"}) {
 		t.Fatalf("stale: calls %v", calls)
+	}
+}
+
+// A fresh read is skipped only when it read everything and the round found every runtime online.
+func TestRefreshRoutesReadsAgainAfterAProblem(t *testing.T) {
+	now := time.Now()
+	later := now.Add(10 * time.Minute)
+	online := RuntimeSnapshot{Runtimes: []RuntimeObservation{{ID: "runtime_a", Status: "online"}}}
+
+	cases := map[string]struct {
+		last     Snapshot
+		runtimes RuntimeSnapshot
+	}{
+		"journal unread":     {Snapshot{ObservedAt: &now, JournalErrorCode: "RESERVATION_JOURNAL_BUSY"}, online},
+		"state unread":       {Snapshot{ObservedAt: &now, ErrorCode: "RUNTIME_STATE_UNAVAILABLE"}, online},
+		"helper unread":      {Snapshot{ObservedAt: &now, Routes: []ProfileRoute{{ErrorCode: CodeHelperIncompatible}}}, online},
+		"runtime found down": {Snapshot{ObservedAt: &now}, RuntimeSnapshot{Runtimes: []RuntimeObservation{{ID: "runtime_a", Status: "untrusted"}}}},
+		"runtimes unread":    {Snapshot{ObservedAt: &now}, RuntimeSnapshot{ErrorCode: "RUNTIME_STATE_UNAVAILABLE"}},
+		"clock stepped back": {Snapshot{ObservedAt: &later}, online},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			engine := &fakeEngine{snapshot: c.last}
+			m := newTestManager(t, t.TempDir(), engine)
+			m.Wait()
+
+			m.RefreshRoutes(context.Background(), c.runtimes)
+			if calls := engine.Calls(); !slices.Equal(calls, []string{"reconcile", "refresh"}) {
+				t.Fatalf("calls %v", calls)
+			}
+		})
 	}
 }
 

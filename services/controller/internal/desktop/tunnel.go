@@ -262,8 +262,8 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 			return err
 		}
 
-		if info.Interface < control.LabHelperInterface {
-			return labruntime.Errorf(CodeHelperOutdated, "the runtime's helper is older than this app; update the runtime")
+		if err := requireHelperInterface(info); err != nil {
+			return err
 		}
 
 		holds, err := s.ListReservations()
@@ -615,4 +615,12 @@ func (e *labEngine) profileHold(ctx context.Context, provider labruntime.Runtime
 	})
 
 	return hold, err
+}
+
+func requireHelperInterface(info control.LabHelperInfo) error {
+	if info.Interface < control.LabHelperInterface {
+		return labruntime.Errorf(CodeHelperIncompatible, "the runtime's helper is older than this app; update the runtime")
+	}
+
+	return nil
 }

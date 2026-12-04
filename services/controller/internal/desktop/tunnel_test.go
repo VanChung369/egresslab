@@ -308,7 +308,7 @@ func TestConnectRefusalsBeforeAnyChange(t *testing.T) {
 		},
 		"helper older than the app": func(f *engineFixture) string {
 			f.ops.helperBehind = 1
-			return CodeHelperOutdated
+			return CodeHelperIncompatible
 		},
 	}
 
@@ -667,6 +667,29 @@ func TestReconcileReadsResources(t *testing.T) {
 	f.ops.labs, f.ops.holds = nil, [][]control.EgressReservation{nil}
 	if snapshot := f.engine.Reconcile(context.Background()); snapshot.Routes[0].State != RouteDisconnected {
 		t.Fatalf("nothing left: %+v", snapshot)
+	}
+}
+
+// A helper older than the app is not asked for its labs or leases, by a reconcile or a refresh.
+func TestReconcileStopsAtAnOldHelper(t *testing.T) {
+	f := newEngineFixture(t, testNamespace)
+	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}, {f.hold(testNamespace)}}
+	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
+	f.ops.leases = []control.LabLeaseInfo{f.lease(true), f.lease(true)}
+	f.ops.helperBehind = 1
+
+	last := f.engine.Reconcile(context.Background())
+	refreshed := f.engine.Refresh(context.Background(), last, nil)
+
+	if f.ops.count("ListLabs") != 0 || f.ops.count("LeaseInfo") != 0 {
+		t.Fatalf("calls %v", f.ops.calls)
+	}
+
+	for _, snapshot := range []Snapshot{last, refreshed} {
+		if len(snapshot.Routes) != 1 || snapshot.Routes[0].ErrorCode != CodeHelperIncompatible ||
+			snapshot.Routes[0].State != RouteUnknown {
+			t.Fatalf("routes %+v", snapshot.Routes)
+		}
 	}
 }
 

@@ -27,6 +27,7 @@ var socketPath = helperipc.SocketPath
 var readOnlyOperations = map[string]string{
 	"ping":               helperipc.OpPing,
 	"helper-info":        helperipc.OpHelperInfo,
+	"helper-interface":   helperipc.OpHelperInfo,
 	"recover-scan":       helperipc.OpRecoverScan,
 	"list-labs":          helperipc.OpListLabs,
 	"multi-probe-policy": helperipc.OpMultiProbePolicy,
@@ -95,7 +96,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	var err error
 
 	switch args[0] {
-	case "ping", "helper-info", "recover-scan", "list-labs", "multi-probe-policy":
+	case "ping", "helper-info", "helper-interface", "recover-scan", "list-labs", "multi-probe-policy":
 		if len(args) != 1 {
 			return usageError()
 		}
@@ -242,7 +243,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 
-	return encoder.Encode(result)
+	return encoder.Encode(shaped(args[0], result))
+}
+
+// shaped keeps helper-info in the shape controllers before the interface level decode strictly:
+// only helper-interface prints the level.
+func shaped(command string, result helperipc.Response) helperipc.Response {
+	if command == "helper-info" && result.Info != nil {
+		info := *result.Info
+		info.Interface = 0
+		result.Info = &info
+	}
+
+	return result
 }
 
 func readCapability(r io.Reader) (helperauth.SignedCapability, error) {
@@ -269,7 +282,7 @@ func readCapability(r io.Reader) (helperauth.SignedCapability, error) {
 }
 
 func usageError() error {
-	return invalid("usage: egresslab-helperctl ping|helper-info|recover-scan|list-labs|multi-probe-policy\n" +
+	return invalid("usage: egresslab-helperctl ping|helper-info|helper-interface|recover-scan|list-labs|multi-probe-policy\n" +
 		"       egresslab-helperctl create-lab PROFILE_ID < capability.json\n" +
 		"       egresslab-helperctl stage-info PROFILE_ID\n" +
 		"       egresslab-helperctl verify-lab PROFILE_ID NAMESPACE\n" +

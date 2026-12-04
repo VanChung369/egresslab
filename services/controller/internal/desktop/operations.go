@@ -104,15 +104,15 @@ type Engine interface {
 
 // Desktop codes, next to the engine's own.
 const (
-	CodeInvalidRequest   = labruntime.CodeInvalidRequest
-	CodeOperationActive  = "OPERATION_ACTIVE"
-	CodeOperationStore   = "OPERATION_STORE_UNAVAILABLE"
-	CodeOperationUnknown = "OPERATION_NOT_FOUND"
-	CodeEndpointActive   = "ENDPOINT_ACTIVE"
-	CodeMonitorUnhealthy = "MONITOR_UNHEALTHY"
-	CodeProfileNotFound  = "PROFILE_NOT_FOUND"
-	CodeProfileNotBound  = "PROFILE_NOT_BOUND"
-	CodeHelperOutdated   = "HELPER_INCOMPATIBLE"
+	CodeInvalidRequest     = labruntime.CodeInvalidRequest
+	CodeOperationActive    = "OPERATION_ACTIVE"
+	CodeOperationStore     = "OPERATION_STORE_UNAVAILABLE"
+	CodeOperationUnknown   = "OPERATION_NOT_FOUND"
+	CodeEndpointActive     = "ENDPOINT_ACTIVE"
+	CodeMonitorUnhealthy   = "MONITOR_UNHEALTHY"
+	CodeProfileNotFound    = "PROFILE_NOT_FOUND"
+	CodeProfileNotBound    = "PROFILE_NOT_BOUND"
+	CodeHelperIncompatible = "HELPER_INCOMPATIBLE"
 )
 
 // freshRoutes is how long after a helper read the observer's round does not read the helpers again.
@@ -140,7 +140,7 @@ var definite = map[string]bool{
 	labops.CodeReservationOwnerRetired: true, labops.CodeReservationReleaseInvalid: true,
 
 	CodeOperationStore: true, CodeEndpointActive: true, CodeMonitorUnhealthy: true, CodeProfileNotFound: true,
-	CodeProfileNotBound: true,
+	CodeProfileNotBound: true, CodeHelperIncompatible: true,
 }
 
 func classify(err error, mutating bool) (OperationStatus, string) {
@@ -379,9 +379,12 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 	last := m.snapshot
 	m.mu.Unlock()
 
-	// The startup or operation reconcile that kicked this round has just read every helper.
-	if last.ObservedAt != nil && m.now().Sub(*last.ObservedAt) < freshRoutes {
-		return
+	// The startup or operation reconcile that kicked this round has just read every helper, and this
+	// round found nothing it would change.
+	if last.ObservedAt != nil && last.clean() && runtimes.allOnline() {
+		if age := m.now().Sub(*last.ObservedAt); age >= 0 && age < freshRoutes {
+			return
+		}
 	}
 
 	down := map[string]string{}
@@ -392,7 +395,7 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 		case "untrusted":
 			down[rt.ID] = labruntime.CodeRuntimeUntrusted
 		case "incompatible":
-			down[rt.ID] = CodeHelperOutdated
+			down[rt.ID] = CodeHelperIncompatible
 		default:
 			down[rt.ID] = labruntime.CodeRuntimeUnavailable
 		}

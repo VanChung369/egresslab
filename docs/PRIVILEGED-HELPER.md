@@ -62,6 +62,11 @@ design.
   (`HelperInterface`, raised with each one a controller starts to need; 1 adds `LeaseInfo`). A
   helper older than the field reports none. The desktop app reads a helper below the level it
   needs as `incompatible` and connects nothing through it.
+  - `egresslab-helperctl helper-info` prints the reply without `interface`, the shape that
+    controllers built before the level decode strictly (an unknown key fails their whole reply).
+    `egresslab-helperctl helper-interface` prints it with the level. A controller asks
+    `helper-interface` first and reads `helper-info` only when `helperctl` answers that with its
+    usage (`INVALID_REQUEST`).
 - `AuthorizeCheck`, a dry-run IPC operation.
 - Optional root-owned public-key loading in the helper (`-auth-public-key-file`).
 - Operator-managed, offline public-key replacement (see "Key replacement").

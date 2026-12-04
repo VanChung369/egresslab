@@ -6,6 +6,12 @@ export const clientErrorCodes = {
   unknown: 'UNKNOWN_ERROR'
 } as const;
 
+const unreachableCodes: ReadonlySet<string> = new Set([
+  clientErrorCodes.desktopUnavailable,
+  clientErrorCodes.desktopRequired,
+  clientErrorCodes.unreachable
+]);
+
 export class ApiError extends Error {
   constructor(
     public readonly code: string,
@@ -42,4 +48,8 @@ export function toApiError(error: unknown): ApiError {
     error instanceof Error ? error.message : String(error),
     0
   );
+}
+
+export function isUnreachable(error: ApiError): boolean {
+  return unreachableCodes.has(error.code);
 }

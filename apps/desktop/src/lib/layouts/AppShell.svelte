@@ -12,7 +12,11 @@
   import TopBar from '$lib/components/navigation/TopBar.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import { t, type MessageKey } from '$lib/i18n/index.svelte';
-  import { activeOperation, refreshOperations } from '$lib/state/operations.svelte';
+  import {
+    activeOperation,
+    operationsState,
+    refreshOperations
+  } from '$lib/state/operations.svelte';
   import { refreshUntil, startPolling } from '$lib/state/polling';
   import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
   import { refreshRuntimes, runtimeState } from '$lib/state/runtime.svelte';
@@ -41,12 +45,19 @@
         () => {
           const routes = profilesState();
           const runtimes = runtimeState();
-          return (
-            Boolean(routes.tunnels?.observed_at || routes.routesError) &&
-            Boolean(runtimes.status?.observed_at || runtimes.statusError)
+          const operations = operationsState();
+          return Boolean(
+            routes.tunnels?.observed_at &&
+            runtimes.status?.observed_at &&
+            operations.loaded &&
+            !operations.error
           );
         },
-        () => Promise.all([refreshProfiles(), refreshRuntimes()])
+        () => {
+          const reads = [refreshProfiles(), refreshRuntimes()];
+          if (operationsState().error) reads.push(refreshOperations(true));
+          return Promise.all(reads);
+        }
       )
     ];
     return () => stops.forEach((stop) => stop());

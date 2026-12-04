@@ -85,6 +85,20 @@ type RuntimeSnapshot struct {
 	ErrorCode  string               `json:"error_code,omitempty"`
 }
 
+func (s RuntimeSnapshot) allOnline() bool {
+	if s.ErrorCode != "" {
+		return false
+	}
+
+	for _, rt := range s.Runtimes {
+		if rt.Status != "online" {
+			return false
+		}
+	}
+
+	return true
+}
+
 // runtimeObserver inspects the trusted runtimes in the background; IPC reads only its last
 // snapshot. On WSL each round starts wsl.exe, which keeps the distribution running.
 type runtimeObserver struct {

@@ -83,6 +83,22 @@ func TestFakeHelperctl(t *testing.T) {
 	case "ping":
 		respond("Ping", "")
 	case "helper-info":
+		switch mode {
+		case "no-legacy-info":
+			failWith(CodeInternal, "helper-info was not expected")
+		case "interim-helper":
+			respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q, \"interface\": 1}",
+				testHelperID, testFingerprint))
+		}
+		respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q}",
+			testHelperID, testFingerprint))
+	case "helper-interface":
+		switch mode {
+		case "old-helper", "interim-helper":
+			fail("usage: egresslab-helperctl ping|helper-info|recover-scan|list-labs|multi-probe-policy")
+		case "interface-unavailable":
+			failWith(CodeRuntimeUnavailable, "helper socket unavailable")
+		}
 		respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q, \"interface\": 1}",
 			testHelperID, testFingerprint))
 	case "list-labs":
@@ -1644,5 +1660,33 @@ func TestCommandTransportNoisyStderr(t *testing.T) {
 	_, err = newCommandProvider(&fakeLauncher{mode: "noisy-crash"}).Transport().HelperInfo(ctx)
 	if ErrorCode(err) != CodeRuntimeUnavailable || !strings.HasSuffix(err.Error(), ": wsl: first line of the runtime's noise") {
 		t.Fatalf("noisy failure: %v", err)
+	}
+}
+
+func TestHelperInfoReadsTheInterfaceLevel(t *testing.T) {
+	ctx := context.Background()
+
+	info, err := newCommandProvider(&fakeLauncher{mode: "no-legacy-info"}).Transport().HelperInfo(ctx)
+	if err != nil || info.Interface != 1 || info.HelperID != testHelperID {
+		t.Fatalf("a current helper takes one call: %+v %v", info, err)
+	}
+
+	info, err = newCommandProvider(&fakeLauncher{mode: "old-helper"}).Transport().HelperInfo(ctx)
+	if err != nil || info.Interface != 0 || info.HelperID != testHelperID || info.PublicKeySHA256 != testFingerprint {
+		t.Fatalf("an old helperctl reads as level 0: %+v %v", info, err)
+	}
+
+	info, err = newCommandProvider(&fakeLauncher{mode: "interim-helper"}).Transport().HelperInfo(ctx)
+	if err != nil || info.Interface != 1 {
+		t.Fatalf("a helperctl that printed the level in helper-info keeps it: %+v %v", info, err)
+	}
+
+	_, err = newCommandProvider(&fakeLauncher{mode: "interface-unavailable"}).Transport().HelperInfo(ctx)
+	if ErrorCode(err) != CodeRuntimeUnavailable {
+		t.Fatalf("only a usage refusal falls back: %v", err)
+	}
+
+	if !safeArg.MatchString("helper-interface") {
+		t.Fatal("helper-interface does not pass safeArg")
 	}
 }

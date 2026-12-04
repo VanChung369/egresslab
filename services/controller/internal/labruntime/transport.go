@@ -338,7 +338,11 @@ func (t *commandTransport) ping(ctx context.Context) error {
 }
 
 func (t *commandTransport) HelperInfo(ctx context.Context) (control.LabHelperInfo, error) {
-	resp, err := t.run(ctx, "HelperInfo", nil, "helper-info")
+	resp, err := t.run(ctx, "HelperInfo", nil, "helper-interface")
+	if ErrorCode(err) == CodeInvalidRequest {
+		resp, err = t.run(ctx, "HelperInfo", nil, "helper-info")
+	}
+
 	if err != nil {
 		return control.LabHelperInfo{}, err
 	}

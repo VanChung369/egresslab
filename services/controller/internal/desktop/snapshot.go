@@ -47,6 +47,21 @@ type Snapshot struct {
 	JournalErrorCode string
 }
 
+// clean is a snapshot that read the runtime state, the journal and every helper without an error.
+func (s Snapshot) clean() bool {
+	if s.ErrorCode != "" || s.JournalErrorCode != "" {
+		return false
+	}
+
+	for _, r := range s.Routes {
+		if r.ErrorCode != "" {
+			return false
+		}
+	}
+
+	return true
+}
+
 // The IPC views: IDs, states and the reserved address, never a nonce, key or config.
 type (
 	ManagedTunnel struct {
@@ -255,7 +270,12 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 	}
 
 	_ = e.within(ctx, provider, e.readTimeout, func(s labOps) error {
-		if _, _, err := s.CurrentRuntime(state); err != nil {
+		_, info, err := s.CurrentRuntime(state)
+		if err == nil {
+			err = requireHelperInterface(info)
+		}
+
+		if err != nil {
 			fail(err)
 			return err
 		}

@@ -40,6 +40,7 @@ func TestRunRejectsBadArguments(t *testing.T) {
 	for _, args := range [][]string{
 		nil,
 		{"ping", "extra"},
+		{"helper-interface", "extra"},
 		{"create-lab"},
 		{"create-lab", "profile_0123"},
 		{"verify-lab", "profile_0123456789abcdef"},
@@ -401,5 +402,38 @@ func TestRevokeLeaseCommand(t *testing.T) {
 	var out bytes.Buffer
 	if err := run(args, strings.NewReader(encode(revocation)), &out); helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable {
 		t.Fatalf("command did not reach the test socket: %v", err)
+	}
+}
+
+func TestHelperInfoKeepsItsOldShape(t *testing.T) {
+	result := helperipc.Response{Version: helperipc.Version, Operation: helperipc.OpHelperInfo, OK: true,
+		Info: &helperipc.HelperInfo{AuthorizationConfigured: true, HelperID: "helper_0123456789abcdef0123456789abcdef",
+			Interface: helperipc.HelperInterface}}
+
+	legacy, err := json.Marshal(shaped("helper-info", result))
+	if err != nil || bytes.Contains(legacy, []byte(`"interface"`)) {
+		t.Fatalf("helper-info printed the interface level: %s %v", legacy, err)
+	}
+
+	full, err := json.Marshal(shaped("helper-interface", result))
+	if err != nil || !bytes.Contains(full, []byte(`"interface":1`)) {
+		t.Fatalf("helper-interface: %s %v", full, err)
+	}
+
+	if result.Info.Interface != helperipc.HelperInterface {
+		t.Fatal("shaping changed the helper's reply")
+	}
+}
+
+func TestHelperInterfaceCommandReachesHelper(t *testing.T) {
+	previous := socketPath
+	socketPath = filepath.Join(t.TempDir(), "missing.sock")
+	t.Cleanup(func() { socketPath = previous })
+
+	var out bytes.Buffer
+
+	err := run([]string{"helper-interface"}, strings.NewReader(""), &out)
+	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
+		t.Fatalf("helper-interface did not reach the helper socket: %v", err)
 	}
 }

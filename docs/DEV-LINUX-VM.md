@@ -2226,6 +2226,51 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Review of `6283cdc`: helper interface, route refresh and operation follow-up (2026-12-04)
+
+On `6283cdc`, with the fixes uncommitted. macOS only; no runtime, VM, hold or authority was touched.
+
+- **Request.** The user asked for a review and then for every finding to be fixed. Nine findings were checked against the code before fixing.
+- **Old controllers could not read a new helper.** Controllers before the interface level (alpha.5 included) decode `helperctl`'s output with `DisallowUnknownFields`, so the new `interface` key failed `helper-info` and the runtime read unreachable to them, cleanup with an old lab CLI included. Between `f0ce61f` (alpha.5) and `6283cdc`, `interface` is the only field added to an existing helper reply.
+  - `helperctl helper-info` prints the old shape again. The new `helperctl helper-interface` prints the same reply with the level. The helper's own IPC reply is unchanged.
+  - The controller asks `helper-interface`, and reads `helper-info` only when `helperctl` answers with its usage (`INVALID_REQUEST`). Such a helper reports no level (0). One built between `b05085b` and this change reports its level there, so the runtime now installed in WSL still reads level 1.
+  - Tests: `TestHelperInfoKeepsItsOldShape`, `TestHelperInterfaceCommandReachesHelper` and a `helper-interface` argument case in helperctl; `TestHelperInfoReadsTheInterfaceLevel` in `labruntime`, covering a current helper in one call, an old one (0), an interim one (1), a non-usage error that does not fall back, and `safeArg`.
+- **The reconcile ignored the level.** `readHelper` now stops at `HelperInfo` for a helper below `control.LabHelperInterface`: no `ListLabs` or `LeaseInfo`, and every route reads `unknown` with `HELPER_INCOMPATIBLE`. The connect's check and this one share `requireHelperInterface`. Test: `TestReconcileStopsAtAnOldHelper`.
+- **The fresh-read skip** (`RefreshRoutes`) skipped after a failed reconcile, skipped the runtimes the round found down, and treated a read ahead of the clock as fresh. It now skips only after a reconcile with no error code at all, when every runtime is online and the read's age is in `[0, 5 s)`. Test: `TestRefreshRoutesReadsAgainAfterAProblem`, with six cases.
+- **`CodeHelperOutdated`** is now `CodeHelperIncompatible`, and it is in `definite`.
+- Both new Go tests failed with `snapshot.go` from `6283cdc`.
+- **Frontend:**
+  - Settle ends early only on a failed read of the kind the operation waits on: the tunnels for a connect or disconnect, the runtime status for a trust.
+  - Follow backs off (1.5, 3, 6, 12 s), and hands over to the 15 s poll when the wait would pass 15 s, when the controller cannot be reached, or when the operation is not found. A successful read clears the error.
+  - Startup polling stops only when both reads carry `observed_at`, bounded by its 30 s.
+  - A list of operations whose read started before a submit is not applied. In the desktop app this race could not happen, since the supervisor answers one request at a time; it could under `yarn dev`.
+- **Checks:**
+  - `go vet` and `go test ./...` passed for the controller and the network agent on macOS, plus `GOOS=linux go vet` for the network agent. The helperctl change is not Linux-only; the helper's Linux-only tests were not run, since the helper did not change.
+  - Prettier, `yarn run check` (0 errors, 225 keys), `yarn build` and `git diff --check` passed.
+  - **In the browser** (Vite on 5199, `/profiles`), with a stub of the Tauri IPC and the operations module loaded from the dev server:
+    - Startup: with no `observed_at`, the tunnels were read 4 times in 6 s after the first reads had failed. Once `observed_at` was set, only once in 7 s.
+    - A list read started before a submit, answered after it without the new operation: the operation stayed in the list, and the buttons stayed locked.
+    - A connect ended while the runtime status failed twice and the tunnels were stale: it stayed settling and locked. Once the tunnels were fresh it unlocked.
+    - Follow: one `OPERATION_STORE_UNAVAILABLE` set the error, and the next read cleared it. With the controller down, the operation was read once in 9 s. After it came back, the 15 s poll announced the end once, and the buttons unlocked 5.5 s later.
+    - The console had no errors.
+- **Installed in both Lima instances** (09:11, at the user's request, so the Mac app runs the new helper and no longer the alpha.5 one):
+  - Before: no hold in the Mac's journal, and no helper, socket, runner lock, lab namespace or table in either instance.
+  - The runtime was built from this tree into `build/runtime/6283cdc-fix` (helper `799aad78`, helperctl `5ff384e0`) and installed with `wsl-root.sh install`. The alpha.5 set (helper `e99abec9`) is kept in `/root/egresslab-bin-backup-e99abec9` in each.
+  - A helper was started in each under the runner lock `app-6283cdc-fix-20261204`, with 2 tunnel slots, logging to `/root/egresslab-app-6283cdc-fix-20261204.log`. To stop it: `wsl-root.sh stop-helper` and then `unlock` with that run ID.
+  - `helperctl helper-interface` reads `interface` 1, and `helper-info` has no `interface`. The alpha.5 lab CLI read `helper-info` (the trusted runtime IDs), `runtime-status` and `list-labs` (no lab) from both with no error.
+  - The app the user had open runs a sidecar built at 08:55 from `6283cdc` itself, before these fixes. That sidecar reads the level from `helper-info`, so it reads both runtimes as incompatible until the app is started again (`yarn tauri:dev` rebuilds the sidecar).
+- **The user started the app again** at 09:14, and its sidecar was rebuilt from this tree. From the app, a connect on `egresslab` reached a healthy egress monitor at 09:14:57. The first two probes answered `EVIDENCE_UNAVAILABLE` (`cloudflare_trace`), as first probes after a connect often do. By 09:16 there was no hold in the Mac's journal and no lab or lab namespace in either instance. The operations page read 4 completed and none failed. Both helpers kept running.
+- **Review by Antigravity** (`agy` in plan mode, at the user's request), of the whole change. It found nothing in the Go part and three points in the frontend, each checked in the code and fixed:
+  - A failed operations poll still followed the operation it last listed, so the backoff's handover restarted a follow at 1.5 s on every failed poll. A failed poll now returns before following.
+  - The submit was counted before its request, so a list read that started while the request was in flight was applied over the new operation. It is now counted when its reply is applied, and a failed submit counts nothing.
+  - Startup polling did not read the operations again, so a failed first read stayed until the 15 s poll. It now reads them again while their last read failed, and waits for them too.
+  - **In the browser** (Vite on 5199, the IPC stub installed after the first reads had failed over HTTP), with each fix and then with the three undone:
+    - the operations error cleared 1.25 s after the controller came back, against 14.6 s without the fix; once everything was read, the shell made no request in 4 s;
+    - a list read started 100 ms into a submit, answered 600 ms after it without the new operation, left it listed and the buttons locked; without the fix it was dropped and the buttons unlocked;
+    - three failed polls while the controller was down made no read of the operation (one each without the fix), and the first successful poll followed it again.
+  - Prettier, `yarn run check` (0 errors, 225 keys) and `yarn build` passed, and the console had no errors.
+- **Not run:** the WSL runtime.
+
 ### Desktop Batch 2: shared engine, operations and the app screens (2026-12-03)
 
 Batch 2 of the desktop rebuild, from the user's pasted plan (sections 2 to 11), on `79a9aa4` with the uncommitted work. The design is in `docs/ARCHITECTURE.md`, under "Shared engine and desktop operations". Nothing here touched a real runtime, hold or the reservation authority.
