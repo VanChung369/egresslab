@@ -2228,12 +2228,12 @@ Tests:
 
 ### Batch 3 review fixes: stop, drain and recorded recovery (2026-12-04)
 
-On `7824895`, uncommitted. macOS only. No runtime, VM, hold, reservation authority or real profile was touched; the user's app was not running when the sidecar was rebuilt.
+On `7824895`; committed by the user as `d199fe2`. The work and checks below touched no runtime, VM, hold, reservation authority or real profile; the user's app was not running when the sidecar was rebuilt. The real run that followed, with the user's OK, is at the end of this entry.
 
 - **Request.** A review the user pasted: P1 Stop All, three P2 items, and P3 kept as logged.
 - **P1, Stop All.** `stop_profile_endpoints` stopped the profile's endpoints one by one and returned at the first that outlasted its wait, so the rest stayed served. The registry now asks every listener to stop at once (`signalStop`) and waits for them together under one deadline (`stopAll`). A late listener is `STATE_UNCERTAIN` naming it, which wins over a starting one. A profile ended by its recovery uses the same path. The operation's steps are now `check_profile`, `stop_listener`, `stopped`, once for all.
 - **P2, a stop waiting for a recovery's gate.** The operation's worker calls `SignalStop` before it waits for the gate: the endpoints read `stopping`, refuse new clients and end their clients at once. When the profile's last listener leaves, its supervisor is cancelled, so a recovery phase holding the gate ends and frees it. The rest of the stop runs under the gate as before. A stop that leaves other endpoints served does not cancel the recovery. The engine lock is unchanged.
-  - Not changed: a cancelled phase cancels its helper call in flight, which may have committed. Before, only a listener ending on its own mid-phase did this; now any stop of the profile's last endpoint during a phase does. Letting the call finish would change `labops.Recovery`, which the lab CLI shares; logged as the user's decision.
+  - Not changed: a cancelled phase cancels its helper call in flight, which may have committed. Before, only a listener ending on its own mid-phase did this; now any stop of the profile's last endpoint during a phase does. Letting the call finish would change `labops.Recovery`, which the lab CLI shares. The user chose to keep it (2026-12-04); the real run below shows what it leaves.
 - **P2, drain.** Each route now has `labops.RouteClients` instead of a bare counter. A client joins the route it read, and the join fails once the route is closed. A suspend closes every route of the profile under the registry lock, so the read and the count can no longer straddle it. The drain ends every joined client (its context is cancelled), then waits up to `drainWait`. Every route a recovery publishes comes from `EndpointLive`, with a new `RouteClients`.
 - **P2, unrecorded recovery.** `trackedOperation.step` returns an error. The release and each attempt run only once their step is written; a nil store is an error, not a skip. A refused phase ends the recovery as `failed` with `OPERATION_STORE_UNAVAILABLE`, and the profile's endpoints end with that code (it has an `en` and a `vi` message). Production always sets the tracker (`handler.go`); only tests run without one.
 - **Found while writing it:** after the shared deadline, `select` picks at random between an ended listener and the deadline, so a stopped endpoint could be named late. `stopAll` checks the listener first.
@@ -2243,6 +2243,31 @@ On `7824895`, uncommitted. macOS only. No runtime, VM, hold, reservation authori
   - Second agy pass, on that fix: it holds in every order, `stop_profile_endpoints` included, and the map has no race. It found that clearing the remembered profile in `claim` lost it after a failed start (`unclaim`), so a later stop would skip the supervisor again; `claim` no longer clears it. An endpoint's profile never changes after it is created, so the remembered one cannot be wrong. It also noted that the new test could pass without the fix if the listener was preempted between leaving its profile and leaving the registry; the test's recovery now frees the gate only once the listener has left.
   - `TestAStopWaitsForTheRecoveryItCancelled` (a recovery that still writes its outcome after freeing the gate) failed 20 of 20 runs with the fix undone in the scratch copy, and `TestAFailedStartKeepsTheProfileOfAnEndedListener` failed with `claim` clearing it; both pass 20 of 20 under `-race`.
 - **Checks:** `gofmt`, `go vet` (macOS, `GOOS=linux`, `GOOS=windows`), `go test -race ./...` after both agy fixes, the desktop and labops tests 3 times under `-race`, and `build:sidecar`.
+- **Real run on Lima (18:06 to 18:12, after the user agreed to keep the behaviour and to run it for real).**
+  - **Setup:**
+    - the sidecar built from this tree, driven over desktop IPC by a scratch script, on the real data folder (the reservation authority is there); the app was not running;
+    - runtime `egresslab`, helper `f2906eee`, not restarted;
+    - profile C (`profile_8ac0406712275d35`, CA-28) and its endpoint `proxy_ba8e8a7cdcaf0f93`;
+    - C's recovery policy on (same IP, 3 attempts) for each run, then back to off.
+  - **Each run:** connect, start, `check_connection`, then one `ip -n <ns> link set wg0 down` (no process in the lab), then a stop at a chosen recovery step. Labs, holds and namespaces were read four times over 45 s, then Disconnect, a read 30 s later and the `egresslab-lab-recover` report. The recovery started 16.4 s and 16.6 s after the fault.
+  - **A stop 2.07 s into `attempt`:**
+    - The stop was queued 2.0 s while the attempt ended, and finished 2.14 s after it was sent.
+    - The recovery reads `interrupted` at `attempt`. The controller log names the call: `probe-egress-multi`, killed (`STATE_UNCERTAIN: PermitMultiProbeV2 result uncertain`).
+    - Left: the attempt's new lab, `tunnel_configured`, with no hold; the route read `attention`. Nothing changed for 45 s.
+    - Disconnect deleted the lab in 0.63 s.
+  - **A stop at the start of `release`:**
+    - The stop finished in 0.11 s.
+    - The recovery reads `interrupted` at `release` (`release of the faulted hold: context canceled`; the log shows no killed helper call).
+    - Left: the faulted hold and its lab (`faulted`). Nothing changed for 45 s.
+    - Disconnect released the hold, with its generation retired, and deleted the lab in 0.82 s.
+  - **After each run:** no lab, hold or namespace, also 30 s later; nothing for `egresslab-lab-recover`; the policy back to off.
+  - **A first try stopped before the fault.** Right after `connect_profile` succeeds, the operation slot stays busy for about 0.25 s (`OPERATION_ACTIVE`), and the script did not wait. Its hold and lab were removed at once with Disconnect, and nothing was left. The script now waits for the slot.
+  - **Not seen:** a stop during the release call itself, or during the reserve. Those are the cases whose outcome is unknown.
+  - **Real data changed:**
+    - `profile-recovery.json` was created (C: off, same IP, 3, the default);
+    - the journal grew from 172711 to 177728 bytes (three holds, three releases);
+    - `desktop-operations.json` gained the runs' operations.
+  - The helper keeps running, with no hold.
 
 ### Proxy integration Batch 3 in the desktop app (2026-12-04)
 
