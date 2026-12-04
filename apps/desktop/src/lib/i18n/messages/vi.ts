@@ -177,9 +177,14 @@ export const vi: Record<MessageKey, string> = {
   'runtimes.trust.allTrusted': 'Mọi đích {provider} trên máy này đều đã được tin cậy.',
   'runtimes.trust.unsupported': 'Máy này không có runtime nào ứng dụng có thể tin cậy.',
   'runtimes.trust.running': 'đang chạy',
+  'runtimes.trust.noHelper': 'không có helper',
   'runtimes.trust.stopped': 'đã dừng',
   'runtimes.trust.startFirst':
     'Instance đang dừng. Hãy khởi động bằng limactl start {name} rồi làm mới.',
+  'runtimes.trust.stoppedWsl':
+    'Distribution đang dừng nên không có helper nào chạy trong đó. Hãy chạy helper ở đó rồi làm mới.',
+  'runtimes.trust.helperMissing':
+    'Không có helper nào trả lời trong {name}. Hãy cài và chạy helper ở đó rồi làm mới.',
   'runtimes.trust.target': 'Đích',
   'runtimes.trust.targetHint': 'Tên bản phân phối WSL hoặc instance Lima.',
   'runtimes.trust.targetInvalid':

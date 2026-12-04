@@ -41,6 +41,7 @@
   import { runtimeProvider } from '$lib/types/runtime';
   import { observedStatus } from '$lib/types/runtime-status';
   import type { TrustedRuntime } from '$lib/types/runtime-config';
+  import type { RuntimeTarget } from '$lib/types/runtime-targets';
 
   const runtimes = runtimeState();
   const profiles = profilesState();
@@ -64,26 +65,41 @@
         )
     ) ?? []
   );
+
+  const trustable = (item: RuntimeTarget) => item.running && item.helper;
   const picked = $derived(
     available.find((item) => item.name === chosenTarget) ??
+      available.find(trustable) ??
       available.find((item) => item.running) ??
       available[0]
   );
   const targetOptions = $derived(
     available.map((item) => ({
       value: item.name,
-      label: `${item.name} · ${t(item.running ? 'runtimes.trust.running' : 'runtimes.trust.stopped')}`
+      label: `${item.name} · ${t(
+        !item.running
+          ? 'runtimes.trust.stopped'
+          : item.helper
+            ? 'runtimes.trust.running'
+            : 'runtimes.trust.noHelper'
+      )}`,
+      disabled: !trustable(item)
     }))
   );
   const target = $derived(listed ? (picked?.name ?? '') : typedTarget.trim());
   const typedInvalid = $derived(!listed && target !== '' && !runtimeTargetPattern.test(target));
-  const stoppedLima = $derived(
-    listed && provider === runtimeProvider.lima && picked?.running === false
-  );
+  const unreachable = $derived(listed && picked !== undefined && !trustable(picked));
+  const unreachableHint = $derived.by(() => {
+    if (!unreachable || !picked) return undefined;
+    if (picked.running) return t('runtimes.trust.helperMissing', { name: picked.name });
+    return provider === runtimeProvider.lima
+      ? t('runtimes.trust.startFirst', { name: picked.name })
+      : t('runtimes.trust.stoppedWsl');
+  });
   const canTrust = $derived(
     provider !== undefined &&
       runtimeTargetPattern.test(target) &&
-      !stoppedLima &&
+      !unreachable &&
       !mutationsLocked()
   );
   const lastUntrust = $derived(
@@ -302,13 +318,7 @@
           <p class="text-secondary">{t('runtimes.trust.allTrusted', { provider })}</p>
         {:else}
           <div class="target">
-            <Field
-              label={t('runtimes.trust.target')}
-              for="trust-target"
-              hint={stoppedLima && picked
-                ? t('runtimes.trust.startFirst', { name: picked.name })
-                : undefined}
-            >
+            <Field label={t('runtimes.trust.target')} for="trust-target" hint={unreachableHint}>
               <Select
                 id="trust-target"
                 value={picked?.name}

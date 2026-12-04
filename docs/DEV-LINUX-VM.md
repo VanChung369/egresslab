@@ -2226,9 +2226,42 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Trust form: only targets whose helper answers (2026-12-04)
+
+On `a2cc39f`, uncommitted. Windows; the WSL helper of run `app-20261204-iface` kept running. No runtime was trusted, and no authority file was touched.
+
+- **Request.** A trust of `egresslab-kernel` failed at "Read the helper identity": that distribution is a test one with no helper. Then: "the thi disable no di".
+- **Controller:**
+  - `labruntime.Target` has `helper`, which the lister leaves `false`.
+  - After a list, `GET /runtime-targets` asks each running target's helper at once (`labruntime.New(...).Transport().HelperInfo`, the read a trust makes first), for at most 3 s. One that has not answered by then reads `false`, and the list still answers.
+  - A stopped target is not asked: asking would start it, and nothing starts the helper with it (no systemd unit yet; `docs/PRIVILEGED-HELPER.md` lists it as not done).
+- **Frontend:** targets that are stopped or have no helper are disabled in the choice and read `stopped` or `no helper`. The first trustable target is picked, else the first running one. A hint says what to do: `limactl start` for a stopped Lima instance, start the helper for a stopped WSL distribution, or install and start it where none answers. Trust stays disabled on such a target.
+- **Behaviour change:** a stopped WSL distribution could be chosen before, since `wsl.exe` starts it; the trust then failed at its first step unless something started the helper. It is now disabled.
+- **Tests:** `TestRuntimeTargetsRoute` (now with `helper`), and `TestRuntimeTargetsAskTheRunningHelpers`: running targets asked, a stopped one not, a slow one reads `false` within the wait and the list still answers.
+- **Real IPC** (the controller built to the scratchpad, a scratch data directory): `Ubuntu-22.04` read running with a helper; `egresslab-kernel` and `docker-desktop` read stopped, without a helper, in 1.1 s. With `egresslab-kernel` started (a `sleep` in it), it read running, without a helper, in 0.6 s.
+- **Cost:** a read of `/runtime-targets` can hold the controller's one request at a time for 8 s, where it was 5 s (5 s for the list, 3 s for the helpers). Here it took 0.6 to 1.1 s. A helper that answers after 3 s reads `no helper` and is disabled until a Refresh; an older helper costs two runs in a row (`helper-interface`, then `helper-info`).
+- **agy review:** no bug of high severity. Three low findings, all confirmed and fixed:
+  - with no trustable target, the form picked the first target, which could be a stopped one listed before a running one with no helper, and gave the stopped one's hint. It now picks a running target before a stopped one;
+  - `helperAnswers` would accept an empty name, and an empty WSL name runs in the default distribution, starting it. The lister never returns one; it now reads `false`;
+  - the test's 100 ms wait could pass before its helpers were scheduled. The wait is now 300 ms, and the test waits for the slow helper to return before it checks who was asked, so a late answer reaching the view would show in the race detector.
+- **Checks:**
+  - On Windows: `gofmt`, `go vet` (Windows, `GOOS=linux`, `GOOS=darwin`), `go test ./...` for the controller, and the target tests 5 times after the review fixes.
+  - In WSL: `go test -race` of `desktop` and `labruntime`, 3 runs each, then after the review fixes the target tests 10 times and `desktop` once more.
+  - `npm run check` (0 errors, 397 keys), `npm run build`, Prettier, `git diff --check`.
+  - The real IPC above ran before the review fixes, which change nothing for a named target.
+  - Run before the review fixes only: the full `go test ./...` and the `GOOS=linux` and `GOOS=darwin` vets.
+- **In the browser** (Vite on 5199 with Edge through Playwright, the IPC stubbed in the page and forwarded to the scratch controller, `/runtime-targets` replaced in four cases), after the review fixes:
+  - this machine: `Ubuntu-22.04 · running` picked, `egresslab-kernel` and `docker-desktop` stopped and disabled, Trust enabled;
+  - WSL, a stopped target listed before a running one with no helper: the running one picked, both disabled, the `helperMissing` hint, Trust disabled;
+  - WSL, only a stopped one: the stopped-distribution hint, Trust disabled;
+  - Lima, a stopped instance before a running one with a helper: the running one picked, Trust enabled;
+  - Lima, only a stopped one: `limactl start old-vm`, Trust disabled;
+  - no console error. A reply without `helper` (the earlier sidecar under a newer page, as with HMR) reads "Could not list the runtimes", `INVALID_RESPONSE`, `$.items[0].helper: expected boolean`.
+- **Not run:** the real app with the change. The running one is the earlier build; `tauri:dev` and a build rebuild the sidecar with the page.
+
 ### Review of Batch 3 on Windows (2026-12-04)
 
-On `e70f03f`, uncommitted. Windows, and WSL for unit tests only. No runtime, helper, hold, reservation authority or real profile was touched; the WSL helper of run `app-20261204-iface` kept running.
+On `e70f03f`; the fixes were committed by the user as `a2cc39f`. Windows, and WSL for unit tests only. No runtime, helper, hold, reservation authority or real profile was touched; the WSL helper of run `app-20261204-iface` kept running.
 
 - **Request.** "review di", once the user had committed Batch 3 and its fixes (`e991679`, `7824895`, `d199fe2`, `e70f03f`).
 - **Reviewers:**

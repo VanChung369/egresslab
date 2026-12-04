@@ -12,6 +12,7 @@ import (
 type Target struct {
 	Name    string `json:"name"`
 	Running bool   `json:"running"`
+	Helper  bool   `json:"helper"` // a helper answered on the running target; the lister leaves it false
 }
 
 func ListTargets(ctx context.Context, kind string) ([]Target, error) {

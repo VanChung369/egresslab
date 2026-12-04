@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestRuntimeTargetsRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := map[string]any{"provider": "lima", "items": []any{map[string]any{"name": "egresslab", "running": true}}}
+	want := map[string]any{"provider": "lima", "items": []any{map[string]any{"name": "egresslab", "running": true, "helper": false}}}
 	if !reflect.DeepEqual(view, want) {
 		t.Fatalf("%s", rec.Body)
 	}
@@ -90,5 +91,62 @@ func TestRuntimeTargetsView(t *testing.T) {
 				t.Fatalf("%+v after %v", got, time.Since(start))
 			}
 		})
+	}
+}
+
+// Only a running target's helper is asked, all at once; one that has not answered within the wait
+// reads as having none, and the list still answers.
+func TestRuntimeTargetsAskTheRunningHelpers(t *testing.T) {
+	var mu sync.Mutex
+	asked := []string{}
+	slowDone := make(chan struct{})
+
+	targets := runtimeTargets{
+		kind: func() (string, error) { return "wsl", nil },
+		list: func(context.Context, string) ([]labruntime.Target, error) {
+			return []labruntime.Target{{Name: "Ubuntu", Running: true}, {Name: "kernel-test", Running: true},
+				{Name: "slow", Running: true}, {Name: "stopped"}}, nil
+		},
+		wait: time.Second,
+		helper: func(ctx context.Context, kind, name string) bool {
+			mu.Lock()
+			asked = append(asked, kind+"/"+name)
+			mu.Unlock()
+
+			if name == "slow" {
+				<-ctx.Done()
+				time.Sleep(50 * time.Millisecond)
+				close(slowDone)
+
+				return true
+			}
+
+			return name == "Ubuntu"
+		},
+		helperWait: 300 * time.Millisecond,
+	}
+
+	start := time.Now()
+	got := targets.view(context.Background())
+
+	want := TargetsView{Provider: "wsl", Items: []labruntime.Target{{Name: "Ubuntu", Running: true, Helper: true},
+		{Name: "kernel-test", Running: true}, {Name: "slow", Running: true}, {Name: "stopped"}}}
+	if !reflect.DeepEqual(got, want) || time.Since(start) > time.Second {
+		t.Fatalf("%+v after %v", got, time.Since(start))
+	}
+
+	// Its late answer must not reach the view, which the race detector would see.
+	select {
+	case <-slowDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the slow helper never returned")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"wsl/Ubuntu", "wsl/kernel-test", "wsl/slow"}) {
+		t.Fatalf("asked %v", asked)
 	}
 }

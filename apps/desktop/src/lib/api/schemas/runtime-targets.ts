@@ -4,7 +4,8 @@ import { array, boolean, object, oneOf, optional, string } from '../decode';
 
 const decodeTarget = object<RuntimeTarget>({
   name: string,
-  running: boolean
+  running: boolean,
+  helper: boolean
 });
 
 export const decodeRuntimeTargets = object<RuntimeTargets>({

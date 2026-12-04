@@ -176,8 +176,13 @@ export const en = {
   'runtimes.trust.unsupported': 'This machine has no runtime the app can trust.',
   'runtimes.trust.running': 'running',
   'runtimes.trust.stopped': 'stopped',
+  'runtimes.trust.noHelper': 'no helper',
   'runtimes.trust.startFirst':
     'The instance is stopped. Start it first with limactl start {name}, then refresh.',
+  'runtimes.trust.stoppedWsl':
+    'The distribution is stopped, so no helper runs in it. Start the helper there, then refresh.',
+  'runtimes.trust.helperMissing':
+    'No helper answers in {name}. Install and start the helper there, then refresh.',
   'runtimes.trust.target': 'Target',
   'runtimes.trust.targetHint': 'The WSL distribution or Lima instance name.',
   'runtimes.trust.targetInvalid':
