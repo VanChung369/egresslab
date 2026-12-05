@@ -233,7 +233,8 @@ function finished(op: Operation): void {
     body: t(`operations.status.${op.status}`)
   });
 
-  void refreshOperations(true);
+  // Not quiet: a poll sent before the operation ended may still be in flight, and must not win.
+  void refreshOperations();
   void settle(op);
 }
 

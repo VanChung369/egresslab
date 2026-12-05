@@ -8,8 +8,8 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 )
 
-// observability calls no helper: the IPC serves one request at a time, and one that outlives the
-// supervisor's 15 s restarts the controller with its listeners.
+// observability calls no helper: a request that outlives the supervisor's 15 s restarts the
+// controller with its listeners.
 type observability struct {
 	events    *eventLog
 	ips       *ipHistory

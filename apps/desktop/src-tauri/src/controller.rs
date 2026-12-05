@@ -1,12 +1,13 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     ops::RangeInclusive,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -17,8 +18,11 @@ use tauri_plugin_shell::ShellExt;
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024 + 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const IPC_VERSION: u64 = 1;
+const IPC_VERSION: u64 = 2;
 const REPLY_STATUSES: RangeInclusive<u64> = 200..=599;
+
+// The controller's cap too (maxDesktopInFlight): past it a request waits here, its deadline running.
+const MAX_IN_FLIGHT: usize = 8;
 
 const SIDECAR: &str = "egresslab-controller";
 const DESKTOP_FLAG: &str = "-desktop";
@@ -33,11 +37,15 @@ const EXIT_STATUS_POLL: Duration = Duration::from_millis(20);
 
 pub(crate) const WINDOW_NOT_AUTHORIZED: &str = "Window is not authorized";
 const REQUEST_EXPIRED: &str = "Controller busy; the request expired before it was sent";
+const REQUEST_TIMED_OUT: &str = "Controller unavailable or request timed out";
+const CONTROLLER_STOPPED: &str = "Controller stopped";
+const CONTROLLER_EXITED: &str = "Controller exited";
+const CONTROLLER_READ_FAILED: &str = "Controller read failed";
 const SUPERVISOR_UNAVAILABLE: &str = "Controller supervisor unavailable";
 const SHUTTING_DOWN: &str = "Application is shutting down";
 
 type Reply = Result<Value, String>;
-type Job = (Vec<u8>, Instant, mpsc::Sender<Reply>);
+type Job = (u64, Vec<u8>, Instant);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,9 +69,10 @@ impl DesktopRequest {
         self.body
     }
 
-    fn encode(self) -> Result<Vec<u8>, String> {
+    fn encode(self, id: u64) -> Result<Vec<u8>, String> {
         let payload = json!({
             "version": IPC_VERSION,
+            "id": id,
             "method": self.method,
             "path": self.path,
             "body": self.body
@@ -81,9 +90,151 @@ impl DesktopRequest {
     }
 }
 
+// Expired leaves the controller running; Failed retires it.
+enum Outcome {
+    Reply(Value),
+    Expired,
+    Failed(String),
+}
+
+struct Waiter {
+    sent: bool,
+    reply: mpsc::Sender<Outcome>,
+}
+
+#[derive(Default)]
+struct Pending {
+    waiters: HashMap<u64, Waiter>,
+    // Set once, when the session ends; no request is taken after.
+    ended: Option<String>,
+    // The pipe broke (EOF, a failed read or write): the controller is exiting on its own.
+    lost: bool,
+}
+
+// What the requesters, the writer and the reader of one session share. Every outcome is sent with
+// the lock held, so a requester that finds its waiter gone finds its outcome already sent.
+#[derive(Default)]
+struct Shared {
+    pending: Mutex<Pending>,
+    freed: Condvar,
+}
+
+impl Shared {
+    // The writer's last check before it sends a request.
+    fn claim(&self, id: u64, deadline: Instant) -> bool {
+        let Ok(mut pending) = self.pending.lock() else {
+            return false;
+        };
+
+        if Instant::now() >= deadline {
+            if let Some(waiter) = pending.waiters.remove(&id) {
+                let _ = waiter.reply.send(Outcome::Expired);
+                self.freed.notify_all();
+            }
+
+            return false;
+        }
+
+        match pending.waiters.get_mut(&id) {
+            Some(waiter) => {
+                waiter.sent = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // False for a reply to no request sent.
+    fn answer(&self, id: u64, reply: Value) -> bool {
+        let Ok(mut pending) = self.pending.lock() else {
+            return false;
+        };
+
+        if !pending.waiters.get(&id).is_some_and(|waiter| waiter.sent) {
+            return false;
+        }
+
+        if let Some(waiter) = pending.waiters.remove(&id) {
+            let _ = waiter.reply.send(Outcome::Reply(reply));
+            self.freed.notify_all();
+        }
+
+        true
+    }
+
+    fn forget(&self, id: u64) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.waiters.remove(&id);
+            self.freed.notify_all();
+        }
+    }
+
+    fn end(&self, reason: &str, lost: bool) {
+        let Ok(mut pending) = self.pending.lock() else {
+            return;
+        };
+
+        if pending.ended.is_none() {
+            pending.lost = lost;
+        }
+
+        let reason = pending.ended.get_or_insert_with(|| reason.into()).clone();
+
+        for (_, waiter) in pending.waiters.drain() {
+            let _ = waiter.reply.send(Outcome::Failed(reason.clone()));
+        }
+
+        self.freed.notify_all();
+    }
+
+    fn lost(&self) -> bool {
+        self.pending.lock().is_ok_and(|pending| pending.lost)
+    }
+}
+
+fn read_reply(output: &mut impl BufRead) -> Result<(u64, Value), &'static str> {
+    let mut line = Vec::new();
+
+    let read = output
+        .take(MAX_RESPONSE as u64)
+        .read_until(b'\n', &mut line)
+        .map_err(|_| CONTROLLER_READ_FAILED)?;
+
+    if read == 0 {
+        return Err(CONTROLLER_EXITED);
+    }
+
+    if line.last() != Some(&b'\n') {
+        return Err("Incomplete or oversized response");
+    }
+
+    let value: Value = serde_json::from_slice(&line).map_err(|_| "Invalid controller response")?;
+
+    let Value::Object(mut fields) = value else {
+        return Err("Unsupported controller response");
+    };
+
+    let version = fields.get("version").and_then(Value::as_u64);
+    let id = fields.get("id").and_then(Value::as_u64);
+    let status = fields
+        .get("status")
+        .and_then(Value::as_u64)
+        .filter(|status| REPLY_STATUSES.contains(status));
+
+    match (version, id, status, fields.remove("body")) {
+        (Some(IPC_VERSION), Some(id), Some(status), Some(body)) => {
+            Ok((id, json!({ "status": status, "body": body })))
+        }
+        _ => Err("Unsupported controller response"),
+    }
+}
+
+// One controller process. Requests go out through one writer thread and replies come back through
+// one reader thread, in the order they finish; each requester waits for its own.
 struct ControllerSession {
-    child: Arc<Mutex<Child>>,
-    sender: mpsc::Sender<Job>,
+    child: Option<Arc<Mutex<Child>>>,
+    shared: Arc<Shared>,
+    jobs: Mutex<Option<mpsc::Sender<Job>>>,
 }
 
 impl ControllerSession {
@@ -106,131 +257,214 @@ impl ControllerSession {
             .spawn()
             .map_err(|_| "Could not start controller".to_string())?;
 
-        let Some(mut input) = child.stdin.take() else {
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Controller stdin unavailable".into());
+            return Err("Controller pipes unavailable".into());
         };
 
-        let Some(output) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Controller stdout unavailable".into());
+        Self::connect(input, output, Some(child))
+    }
+
+    fn connect(
+        mut input: impl Write + Send + 'static,
+        output: impl Read + Send + 'static,
+        child: Option<Child>,
+    ) -> Result<Self, String> {
+        let (jobs, queue) = mpsc::channel::<Job>();
+
+        // Dropped on an error below, it stops the child.
+        let session = Self {
+            child: child.map(|child| Arc::new(Mutex::new(child))),
+            shared: Arc::default(),
+            jobs: Mutex::new(Some(jobs)),
         };
 
-        let mut output = BufReader::new(output);
-        let (sender, receiver) = mpsc::channel::<Job>();
+        let writing = Arc::clone(&session.shared);
 
-        let worker = thread::Builder::new()
-            .name("controller-ipc".into())
+        thread::Builder::new()
+            .name("controller-ipc-write".into())
             .spawn(move || {
-                for (request, deadline, reply) in receiver {
-                    let result = (|| -> Reply {
-                        if Instant::now() >= deadline {
-                            return Err(REQUEST_EXPIRED.into());
-                        }
+                for (id, request, deadline) in queue {
+                    if !writing.claim(id, deadline) {
+                        continue;
+                    }
 
-                        input
-                            .write_all(&request)
-                            .map_err(|_| "Controller write failed")?;
-                        input.flush().map_err(|_| "Controller flush failed")?;
-
-                        let mut response = Vec::new();
-
-                        (&mut output)
-                            .take(MAX_RESPONSE as u64)
-                            .read_until(b'\n', &mut response)
-                            .map_err(|_| "Controller read failed")?;
-
-                        if response.last() != Some(&b'\n') {
-                            return Err("Incomplete or oversized response".into());
-                        }
-
-                        let value: Value = serde_json::from_slice(&response)
-                            .map_err(|_| "Invalid controller response")?;
-
-                        let status = value["status"].as_u64();
-
-                        if value["version"].as_u64() != Some(IPC_VERSION)
-                            || !status.is_some_and(|status| REPLY_STATUSES.contains(&status))
-                            || value.get("body").is_none()
-                        {
-                            return Err("Unsupported controller response".into());
-                        }
-
-                        Ok(value)
-                    })();
-
-                    let failed = result.is_err();
-                    let _ = reply.send(result);
-
-                    if failed {
+                    if input
+                        .write_all(&request)
+                        .and_then(|()| input.flush())
+                        .is_err()
+                    {
+                        writing.end("Controller write failed", true);
                         break;
                     }
                 }
-            });
+            })
+            .map_err(|_| "Could not start IPC worker".to_string())?;
 
-        if worker.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Could not start IPC worker".into());
-        }
+        let reading = Arc::clone(&session.shared);
 
-        Ok(Self {
-            child: Arc::new(Mutex::new(child)),
-            sender,
-        })
+        thread::Builder::new()
+            .name("controller-ipc-read".into())
+            .spawn(move || {
+                let mut output = BufReader::new(output);
+
+                loop {
+                    let (reason, lost) = match read_reply(&mut output) {
+                        Ok((id, reply)) => {
+                            if reading.answer(id, reply) {
+                                continue;
+                            }
+
+                            ("Unexpected controller reply", false)
+                        }
+                        Err(reason) => (
+                            reason,
+                            reason == CONTROLLER_EXITED || reason == CONTROLLER_READ_FAILED,
+                        ),
+                    };
+
+                    reading.end(reason, lost);
+                    break;
+                }
+            })
+            .map_err(|_| "Could not start IPC worker".to_string())?;
+
+        Ok(session)
     }
 
     #[cfg(test)]
-    fn request(&mut self, request: DesktopRequest, deadline: Instant) -> Reply {
-        self.send(request.encode()?, deadline)
+    fn request(&self, request: DesktopRequest, deadline: Instant) -> Reply {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+
+        match self.send(id, request.encode(id)?, deadline) {
+            Outcome::Reply(reply) => Ok(reply),
+            Outcome::Expired => Err(REQUEST_EXPIRED.into()),
+            Outcome::Failed(error) => Err(error),
+        }
     }
 
-    fn send(&mut self, bytes: Vec<u8>, deadline: Instant) -> Reply {
-        let (tx, rx) = mpsc::channel();
+    fn send(&self, id: u64, request: Vec<u8>, deadline: Instant) -> Outcome {
+        let (reply, outcome) = mpsc::channel();
 
-        self.sender
-            .send((bytes, deadline, tx))
-            .map_err(|_| "Controller is offline")?;
+        {
+            let Ok(mut pending) = self.shared.pending.lock() else {
+                return Outcome::Failed(SUPERVISOR_UNAVAILABLE.into());
+            };
 
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| "Controller unavailable or request timed out")?
+            loop {
+                if let Some(reason) = &pending.ended {
+                    return Outcome::Failed(reason.clone());
+                }
+
+                let left = deadline.saturating_duration_since(Instant::now());
+
+                if left.is_zero() {
+                    return Outcome::Expired;
+                }
+
+                if pending.waiters.len() < MAX_IN_FLIGHT {
+                    break;
+                }
+
+                pending = match self.shared.freed.wait_timeout(pending, left) {
+                    Ok((pending, _)) => pending,
+                    Err(_) => return Outcome::Failed(SUPERVISOR_UNAVAILABLE.into()),
+                };
+            }
+
+            pending.waiters.insert(id, Waiter { sent: false, reply });
+        }
+
+        let queued = self.jobs.lock().is_ok_and(|jobs| {
+            jobs.as_ref()
+                .is_some_and(|jobs| jobs.send((id, request, deadline)).is_ok())
+        });
+
+        if !queued {
+            self.shared.forget(id);
+            return Outcome::Failed("Controller is offline".into());
+        }
+
+        match outcome.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(outcome) => outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => self.overdue(id, &outcome),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Outcome::Failed(CONTROLLER_STOPPED.into()),
+        }
+    }
+
+    // Past its deadline, a request never sent expires; one sent and unanswered retires the controller,
+    // taken to be stuck.
+    fn overdue(&self, id: u64, outcome: &mpsc::Receiver<Outcome>) -> Outcome {
+        let Ok(mut pending) = self.shared.pending.lock() else {
+            return Outcome::Failed(SUPERVISOR_UNAVAILABLE.into());
+        };
+
+        match pending.waiters.get(&id).map(|waiter| waiter.sent) {
+            Some(false) => {
+                pending.waiters.remove(&id);
+                self.shared.freed.notify_all();
+                Outcome::Expired
+            }
+            Some(true) => Outcome::Failed(REQUEST_TIMED_OUT.into()),
+            None => outcome
+                .try_recv()
+                .unwrap_or_else(|_| Outcome::Failed(CONTROLLER_STOPPED.into())),
+        }
+    }
+
+    // Why a controller that failed a request stopped, when it says so through its exit status.
+    fn exit_reason(&self) -> Option<String> {
+        let child = self.child.as_ref()?;
+        let deadline = Instant::now() + EXIT_STATUS_WAIT;
+
+        loop {
+            if let Some(status) = child.lock().ok()?.try_wait().ok()? {
+                return (status.code() == Some(EXIT_CONTROLLER_RUNNING)).then(|| {
+                    "Another EgressLab controller is using this data directory. Stop it, then retry."
+                        .to_string()
+                });
+            }
+
+            if Instant::now() >= deadline {
+                return None;
+            }
+
+            thread::sleep(EXIT_STATUS_POLL);
+        }
+    }
+
+    // No request is taken or written after this, and requesters still waiting fail at once.
+    fn close(&self) {
+        if let Ok(mut jobs) = self.jobs.lock() {
+            jobs.take();
+        }
+
+        self.shared.end(CONTROLLER_STOPPED, false);
+    }
+
+    fn stop(&self) {
+        self.close();
+
+        if let Some(child) = &self.child {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 }
 
 impl Drop for ControllerSession {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-// Why a controller that failed a request stopped, when it says so through its exit status.
-fn exit_reason(child: &Arc<Mutex<Child>>) -> Option<String> {
-    let deadline = Instant::now() + EXIT_STATUS_WAIT;
-
-    loop {
-        if let Some(status) = child.lock().ok()?.try_wait().ok()? {
-            return (status.code() == Some(EXIT_CONTROLLER_RUNNING)).then(|| {
-                "Another EgressLab controller is using this data directory. Stop it, then retry."
-                    .to_string()
-            });
-        }
-
-        if Instant::now() >= deadline {
-            return None;
-        }
-
-        thread::sleep(EXIT_STATUS_POLL);
+        self.stop();
     }
 }
 
 pub struct ControllerSupervisor {
-    session: Mutex<Option<ControllerSession>>,
-    running: Mutex<Option<Arc<Mutex<Child>>>>,
+    session: Mutex<Option<Arc<ControllerSession>>>,
+    next_id: AtomicU64,
     closing: AtomicBool,
     timeout: Duration,
 }
@@ -239,7 +473,7 @@ impl Default for ControllerSupervisor {
     fn default() -> Self {
         Self {
             session: Mutex::default(),
-            running: Mutex::default(),
+            next_id: AtomicU64::default(),
             closing: AtomicBool::default(),
             timeout: REQUEST_TIMEOUT,
         }
@@ -256,10 +490,26 @@ impl ControllerSupervisor {
         start: impl FnOnce() -> Result<ControllerSession, String>,
         request: DesktopRequest,
     ) -> Reply {
-        let request = request.encode()?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let request = request.encode(id)?;
 
         let deadline = Instant::now() + self.timeout;
 
+        let session = self.running(start, deadline)?;
+
+        match session.send(id, request, deadline) {
+            Outcome::Reply(reply) => Ok(reply),
+            Outcome::Expired => Err(REQUEST_EXPIRED.into()),
+            Outcome::Failed(error) => Err(self.retire(&session).unwrap_or(error)),
+        }
+    }
+
+    // The running session, or a new one; the lock is held only while one starts.
+    fn running(
+        &self,
+        start: impl FnOnce() -> Result<ControllerSession, String>,
+        deadline: Instant,
+    ) -> Result<Arc<ControllerSession>, String> {
         let mut session = self.session.lock().map_err(|_| SUPERVISOR_UNAVAILABLE)?;
 
         if self.closing.load(Ordering::Acquire) {
@@ -270,55 +520,62 @@ impl ControllerSupervisor {
             return Err(REQUEST_EXPIRED.into());
         }
 
-        if session.is_none() {
-            let started = start()?;
+        if let Some(running) = session.as_ref() {
+            return Ok(Arc::clone(running));
+        }
 
-            let mut running = self.running.lock().map_err(|_| SUPERVISOR_UNAVAILABLE)?;
+        let started = Arc::new(start()?);
 
-            if self.closing.load(Ordering::Acquire) {
-                drop(running);
-                drop(started);
-                return Err(SHUTTING_DOWN.into());
+        if self.closing.load(Ordering::Acquire) {
+            started.stop();
+            return Err(SHUTTING_DOWN.into());
+        }
+
+        *session = Some(Arc::clone(&started));
+
+        Ok(started)
+    }
+
+    // Under the lock a start takes: a request meanwhile waits for the failed controller to stop,
+    // rather than start one that the data directory's lock refuses. Only the session that failed is
+    // taken out: a request on an older one must not stop the controller that replaced it.
+    fn retire(&self, session: &Arc<ControllerSession>) -> Option<String> {
+        let mut current = self.session.lock().ok();
+
+        session.close();
+
+        // Only a controller exiting on its own has a status worth waiting for.
+        let reason = if session.shared.lost() {
+            session.exit_reason()
+        } else {
+            None
+        };
+
+        session.stop();
+
+        if let Some(current) = current.as_mut() {
+            if current
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, session))
+            {
+                current.take();
             }
-
-            *running = Some(Arc::clone(&started.child));
-            drop(running);
-
-            *session = Some(started);
         }
 
-        if Instant::now() >= deadline {
-            return Err(REQUEST_EXPIRED.into());
-        }
-
-        let result = session
-            .as_mut()
-            .ok_or("Controller unavailable")?
-            .send(request, deadline);
-
-        if let Err(error) = result {
-            let reason = session.as_ref().and_then(|s| exit_reason(&s.child));
-            session.take();
-
-            return Err(reason.unwrap_or(error));
-        }
-
-        result
+        reason
     }
 
     pub fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
 
-        if let Ok(running) = self.running.lock() {
-            if let Some(child) = running.as_ref() {
-                if let Ok(mut child) = child.lock() {
-                    let _ = child.kill();
-                }
-            }
-        }
+        let running = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|mut session| session.take());
 
-        if let Ok(mut session) = self.session.lock() {
-            session.take();
+        if let Some(session) = running {
+            session.stop();
         }
     }
 }
@@ -346,6 +603,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
+        io::PipeWriter,
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -395,7 +653,7 @@ mod tests {
         command
     }
 
-    fn call(session: &mut ControllerSession, method: &str, path: &str, body: Value) -> Value {
+    fn call(session: &ControllerSession, method: &str, path: &str, body: Value) -> Value {
         session
             .request(
                 DesktopRequest {
@@ -408,10 +666,90 @@ mod tests {
             .unwrap()
     }
 
+    fn get(path: &str) -> DesktopRequest {
+        DesktopRequest::new("GET", path, Value::Null)
+    }
+
+    fn health() -> DesktopRequest {
+        get("/health")
+    }
+
+    // A controller over pipes that the test answers by hand.
+    struct Fake {
+        requests: mpsc::Receiver<Value>,
+        replies: PipeWriter,
+    }
+
+    impl Fake {
+        fn session() -> (ControllerSession, Fake) {
+            Self::with(None)
+        }
+
+        // child is only stopped with the session: the test answers over the pipes.
+        fn with(child: Option<Child>) -> (ControllerSession, Fake) {
+            let (fake_input, session_output) = std::io::pipe().unwrap();
+            let (session_input, fake_output) = std::io::pipe().unwrap();
+            let (sent, requests) = mpsc::channel();
+
+            thread::spawn(move || {
+                for line in BufReader::new(fake_input).lines() {
+                    let Ok(line) = line else { break };
+
+                    if sent.send(serde_json::from_str(&line).unwrap()).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let session = ControllerSession::connect(session_output, session_input, child).unwrap();
+
+            (
+                session,
+                Fake {
+                    requests,
+                    replies: fake_output,
+                },
+            )
+        }
+
+        fn next(&self) -> Value {
+            self.requests
+                .recv_timeout(Duration::from_secs(5))
+                .expect("no request")
+        }
+
+        fn idle(&self, wait: Duration) -> bool {
+            self.requests.recv_timeout(wait).is_err()
+        }
+
+        fn write(&mut self, reply: Value) {
+            let mut line = serde_json::to_vec(&reply).unwrap();
+            line.push(b'\n');
+            self.replies.write_all(&line).unwrap();
+        }
+
+        fn answer(&mut self, request: &Value, body: Value) {
+            self.write(
+                json!({ "version": IPC_VERSION, "id": request["id"], "status": 200, "body": body }),
+            );
+        }
+    }
+
+    fn requested(
+        session: &Arc<ControllerSession>,
+        path: &str,
+        wait: Duration,
+    ) -> thread::JoinHandle<Reply> {
+        let session = Arc::clone(session);
+        let path = path.to_string();
+
+        thread::spawn(move || session.request(get(&path), Instant::now() + wait))
+    }
+
     #[test]
     fn carries_the_largest_import() {
         let data = ScratchDir::new("import");
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+        let session = ControllerSession::spawn(controller(&data)).unwrap();
 
         let config = "a".repeat(16 * 1024);
         let encoded = {
@@ -420,7 +758,7 @@ mod tests {
         };
 
         let reply = call(
-            &mut session,
+            &session,
             "POST",
             "/operations",
             json!({
@@ -438,10 +776,10 @@ mod tests {
     #[test]
     fn manages_profiles_and_refuses_activation() {
         let data = ScratchDir::new("profiles");
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+        let session = ControllerSession::spawn(controller(&data)).unwrap();
 
         let created = call(
-            &mut session,
+            &session,
             "POST",
             "/profiles",
             json!({ "name": "Desktop Test" }),
@@ -450,12 +788,12 @@ mod tests {
 
         let id = created["body"]["id"].as_str().unwrap().to_string();
 
-        let listed = call(&mut session, "GET", "/profiles", Value::Null);
+        let listed = call(&session, "GET", "/profiles", Value::Null);
         assert_eq!(listed["status"], 200);
         assert_eq!(listed["body"]["items"].as_array().unwrap().len(), 1);
 
         let start = call(
-            &mut session,
+            &session,
             "POST",
             "/endpoints/proxy_0123456789abcdef/start",
             Value::Null,
@@ -466,30 +804,309 @@ mod tests {
         drop(session);
 
         // A new controller reads what the previous one saved.
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+        let session = ControllerSession::spawn(controller(&data)).unwrap();
 
-        let listed = call(&mut session, "GET", "/profiles", Value::Null);
+        let listed = call(&session, "GET", "/profiles", Value::Null);
         assert_eq!(listed["body"]["items"][0]["id"], id.as_str());
 
-        let deleted = call(
-            &mut session,
-            "DELETE",
-            &format!("/profiles/{id}"),
-            Value::Null,
-        );
+        let deleted = call(&session, "DELETE", &format!("/profiles/{id}"), Value::Null);
         assert_eq!(deleted["status"], 403);
         assert_eq!(deleted["body"]["error"]["code"], "IPC_OPERATION_DENIED");
+    }
+
+    // Many at once through the real controller, more than either side's cap: each reply is its own
+    // request's, and the webview gets status and body only.
+    #[test]
+    fn answers_requests_side_by_side() {
+        let data = ScratchDir::new("side-by-side");
+        let supervisor = Arc::new(ControllerSupervisor::default());
+        let starts = Arc::new(AtomicU64::default());
+
+        let requests: Vec<_> = (0..24)
+            .map(|i| {
+                let supervisor = Arc::clone(&supervisor);
+                let starts = Arc::clone(&starts);
+                let command = controller(&data);
+
+                thread::spawn(move || {
+                    let request = match i % 3 {
+                        0 => health(),
+                        1 => get("/operations"),
+                        _ => DesktopRequest::new(
+                            "POST",
+                            "/profiles",
+                            json!({ "name": format!("Side {i}") }),
+                        ),
+                    };
+
+                    let reply = supervisor
+                        .request_with(
+                            || {
+                                starts.fetch_add(1, Ordering::Relaxed);
+                                ControllerSession::spawn(command)
+                            },
+                            request,
+                        )
+                        .unwrap();
+
+                    (i, reply)
+                })
+            })
+            .collect();
+
+        for request in requests {
+            let (i, reply) = request.join().unwrap();
+            let mut keys: Vec<_> = reply.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["body", "status"]);
+
+            match i % 3 {
+                0 => assert_eq!(reply["status"], 200),
+                1 => assert!(reply["body"]["items"].is_array(), "{reply}"),
+                _ => {
+                    assert_eq!(reply["status"], 201);
+                    assert_eq!(reply["body"]["name"], format!("Side {i}"));
+                }
+            }
+        }
+
+        assert_eq!(starts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn replies_find_their_requests() {
+        let (session, mut fake) = Fake::session();
+        let session = Arc::new(session);
+
+        let slow = requested(&session, "/runtime-targets", REQUEST_TIMEOUT);
+        let first = fake.next();
+        let quick = requested(&session, "/health", REQUEST_TIMEOUT);
+        let second = fake.next();
+
+        assert_eq!(first["version"], IPC_VERSION);
+        assert_eq!(first["path"], "/runtime-targets");
+        assert_ne!(first["id"], second["id"]);
+
+        fake.answer(&second, json!({ "path": "/health" }));
+        assert_eq!(
+            quick.join().unwrap().unwrap(),
+            json!({ "status": 200, "body": { "path": "/health" } })
+        );
+        assert!(!slow.is_finished());
+
+        fake.answer(&first, json!({ "path": "/runtime-targets" }));
+        assert_eq!(
+            slow.join().unwrap().unwrap()["body"]["path"],
+            "/runtime-targets"
+        );
+    }
+
+    #[test]
+    fn waits_for_a_slot_and_expires_unsent() {
+        let (session, mut fake) = Fake::session();
+        let session = Arc::new(session);
+
+        let held: Vec<_> = (0..MAX_IN_FLIGHT)
+            .map(|_| requested(&session, "/runtime-targets", REQUEST_TIMEOUT))
+            .collect();
+        let sent: Vec<_> = (0..MAX_IN_FLIGHT).map(|_| fake.next()).collect();
+
+        let started = Instant::now();
+        let expired = session.request(health(), Instant::now() + Duration::from_millis(300));
+        assert_eq!(expired.unwrap_err(), REQUEST_EXPIRED);
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(fake.idle(Duration::from_millis(100)), "sent past the cap");
+
+        let waiting = requested(&session, "/health", REQUEST_TIMEOUT);
+        assert!(fake.idle(Duration::from_millis(200)), "sent past the cap");
+
+        fake.answer(&sent[0], Value::Null);
+        let next = fake.next();
+        assert_eq!(next["path"], "/health");
+        fake.answer(&next, Value::Null);
+        assert!(waiting.join().unwrap().is_ok());
+
+        for request in &sent[1..] {
+            fake.answer(request, Value::Null);
+        }
+
+        for request in held {
+            assert!(request.join().unwrap().is_ok());
+        }
+    }
+
+    #[test]
+    fn the_writer_does_not_send_an_expired_request() {
+        let shared = Shared::default();
+        let (reply, outcome) = mpsc::channel();
+
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .waiters
+            .insert(1, Waiter { sent: false, reply });
+
+        assert!(!shared.claim(1, Instant::now()));
+        assert!(matches!(outcome.try_recv(), Ok(Outcome::Expired)));
+        assert!(shared.pending.lock().unwrap().waiters.is_empty());
+        assert!(!shared.claim(1, Instant::now() + REQUEST_TIMEOUT));
+    }
+
+    #[test]
+    fn an_unexpected_reply_ends_the_session() {
+        let (session, mut fake) = Fake::session();
+        let session = Arc::new(session);
+
+        let waiting = requested(&session, "/health", REQUEST_TIMEOUT);
+        let request = fake.next();
+        fake.write(json!({ "version": IPC_VERSION, "id": request["id"].as_u64().unwrap() + 1000, "status": 200, "body": null }));
+
+        assert_eq!(
+            waiting.join().unwrap().unwrap_err(),
+            "Unexpected controller reply"
+        );
+        assert_eq!(
+            session
+                .request(health(), Instant::now() + REQUEST_TIMEOUT)
+                .unwrap_err(),
+            "Unexpected controller reply"
+        );
+    }
+
+    #[test]
+    fn a_reply_without_its_id_ends_the_session() {
+        let (session, mut fake) = Fake::session();
+        let session = Arc::new(session);
+
+        let waiting = requested(&session, "/health", REQUEST_TIMEOUT);
+        fake.next();
+        fake.write(json!({ "version": IPC_VERSION, "status": 200, "body": null }));
+
+        assert_eq!(
+            waiting.join().unwrap().unwrap_err(),
+            "Unsupported controller response"
+        );
+    }
+
+    // Two requests time out on one stuck controller: both fail, and the next request starts one new
+    // controller, not two.
+    #[test]
+    fn a_stuck_controller_is_replaced_once() {
+        let supervisor = Arc::new(ControllerSupervisor {
+            timeout: Duration::from_millis(300),
+            ..ControllerSupervisor::default()
+        });
+        let fakes = Arc::new(Mutex::new(Vec::new()));
+
+        let start = {
+            let fakes = Arc::clone(&fakes);
+            move || {
+                let (session, fake) = Fake::session();
+                fakes.lock().unwrap().push(fake);
+                Ok(session)
+            }
+        };
+
+        let stuck: Vec<_> = (0..2)
+            .map(|_| {
+                let supervisor = Arc::clone(&supervisor);
+                let start = start.clone();
+                thread::spawn(move || supervisor.request_with(start, health()))
+            })
+            .collect();
+
+        for request in stuck {
+            assert!(request.join().unwrap().is_err());
+        }
+
+        assert_eq!(fakes.lock().unwrap().len(), 1);
+        assert!(supervisor.session.lock().unwrap().is_none());
+
+        let replaced = {
+            let supervisor = Arc::clone(&supervisor);
+            let start = start.clone();
+            thread::spawn(move || supervisor.request_with(start, health()))
+        };
+
+        let request = loop {
+            if let Some(fake) = fakes.lock().unwrap().get(1) {
+                break fake.next();
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        fakes.lock().unwrap()[1].answer(&request, Value::Null);
+
+        assert!(replaced.join().unwrap().is_ok());
+        assert_eq!(fakes.lock().unwrap().len(), 2);
+        assert!(supervisor.session.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn retiring_an_old_session_keeps_the_new_one() {
+        let supervisor = ControllerSupervisor::default();
+        let (old, _old_fake) = Fake::session();
+        let (new, mut new_fake) = Fake::session();
+        let (old, new) = (Arc::new(old), Arc::new(new));
+
+        *supervisor.session.lock().unwrap() = Some(Arc::clone(&new));
+        assert_eq!(supervisor.retire(&old), None);
+
+        let current = supervisor.session.lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&current, &new));
+
+        let waiting = requested(&new, "/health", REQUEST_TIMEOUT);
+        let request = new_fake.next();
+        new_fake.answer(&request, Value::Null);
+        assert!(waiting.join().unwrap().is_ok());
+
+        assert_eq!(
+            old.request(health(), Instant::now() + REQUEST_TIMEOUT)
+                .unwrap_err(),
+            CONTROLLER_STOPPED
+        );
+    }
+
+    // While a failed controller is retired, no request finds the slot free with that controller still
+    // holding the data directory, which would refuse the next one (status 3).
+    #[test]
+    fn a_failed_controller_stops_before_its_slot_frees() {
+        let data = ScratchDir::new("retired");
+        let supervisor = Arc::new(ControllerSupervisor::default());
+
+        let first =
+            supervisor.request_with(|| ControllerSession::spawn(controller(&data)), health());
+        assert_eq!(first.unwrap()["status"], 200);
+
+        let session = supervisor.session.lock().unwrap().clone().unwrap();
+        let child = Arc::clone(session.child.as_ref().unwrap());
+
+        let retiring = {
+            let supervisor = Arc::clone(&supervisor);
+            thread::spawn(move || supervisor.retire(&session))
+        };
+
+        loop {
+            let slot = supervisor.session.lock().unwrap();
+            if slot.is_none() {
+                assert!(exited(&child), "the slot freed with the controller alive");
+                break;
+            }
+        }
+
+        assert_eq!(retiring.join().unwrap(), None);
+
+        let next =
+            supervisor.request_with(|| ControllerSession::spawn(controller(&data)), health());
+        assert_eq!(next.unwrap()["status"], 200);
     }
 
     #[test]
     fn refuses_a_second_writer() {
         let data = ScratchDir::new("writer");
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+        let session = ControllerSession::spawn(controller(&data)).unwrap();
 
-        assert_eq!(
-            call(&mut session, "GET", "/health", Value::Null)["status"],
-            200
-        );
+        assert_eq!(call(&session, "GET", "/health", Value::Null)["status"], 200);
 
         let mut second = controller(&data)
             .arg(DESKTOP_FLAG)
@@ -519,7 +1136,7 @@ mod tests {
     #[test]
     fn refuses_oversized_requests() {
         let data = ScratchDir::new("oversized");
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+        let session = ControllerSession::spawn(controller(&data)).unwrap();
 
         let result = session.request(
             DesktopRequest {
@@ -533,47 +1150,65 @@ mod tests {
         assert_eq!(result.unwrap_err(), "Request too large");
     }
 
-    #[cfg(unix)]
+    fn exited(child: &Arc<Mutex<Child>>) -> bool {
+        child.lock().unwrap().try_wait().unwrap().is_some()
+    }
+
     #[test]
     fn leaves_no_controller_behind() {
         let data = ScratchDir::new("exit");
         let session = ControllerSession::spawn(controller(&data)).unwrap();
-        let pid = session.child.lock().unwrap().id().to_string();
+        let child = Arc::clone(session.child.as_ref().unwrap());
 
         drop(session);
 
-        let alive = Command::new("kill")
-            .args(["-0", &pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-
-        assert!(!alive, "the controller outlived its session");
+        assert!(exited(&child), "the controller outlived its session");
     }
 
-    #[cfg(unix)]
     #[test]
     fn shutdown_does_not_wait_for_a_request() {
+        let data = ScratchDir::new("shutdown-busy");
         let supervisor = Arc::new(ControllerSupervisor::default());
         let busy = Arc::clone(&supervisor);
+        let fakes = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::clone(&fakes);
+
+        // A real process that is never answered: the request goes to the fake's pipes.
+        let mut idle = controller(&data);
+        idle.arg(DESKTOP_FLAG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
 
         let request = thread::spawn(move || {
             busy.request_with(
                 || {
-                    let mut command = Command::new("sh");
-                    command.args(["-c", "exec sleep 30", "sh"]);
-                    ControllerSession::spawn(command)
+                    let (session, fake) = Fake::with(Some(idle.spawn().unwrap()));
+                    started.lock().unwrap().push(fake);
+                    Ok(session)
                 },
-                DesktopRequest {
-                    method: "GET".into(),
-                    path: "/health".into(),
-                    body: Value::Null,
-                },
+                health(),
             )
         });
 
-        thread::sleep(Duration::from_millis(300));
+        loop {
+            if let Some(fake) = fakes.lock().unwrap().first() {
+                fake.next();
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let child = Arc::clone(
+            supervisor
+                .session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .child
+                .as_ref()
+                .unwrap(),
+        );
 
         let started = Instant::now();
         supervisor.shutdown();
@@ -582,57 +1217,40 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "shutdown waited for the request"
         );
-        assert!(request.join().unwrap().is_err());
+        assert!(exited(&child));
+        assert_eq!(request.join().unwrap().unwrap_err(), CONTROLLER_STOPPED);
         assert!(supervisor.session.lock().unwrap().is_none());
+        assert_eq!(
+            supervisor.request_with(|| Err("started".into()), health()),
+            Err(SHUTTING_DOWN.into())
+        );
     }
 
-    #[cfg(unix)]
-    fn never_answering() -> Command {
-        let mut command = Command::new("sh");
-        command.args(["-c", "exec sleep 30", "sh"]);
-        command
-    }
-
-    fn health() -> DesktopRequest {
-        DesktopRequest {
-            method: "GET".into(),
-            path: "/health".into(),
-            body: Value::Null,
-        }
-    }
-
-    #[cfg(unix)]
-    fn alive(pid: u32) -> bool {
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    }
-
-    #[cfg(unix)]
     #[test]
     fn shutdown_during_start_sends_nothing() {
+        let data = ScratchDir::new("shutdown-start");
         let supervisor = ControllerSupervisor::default();
-        let pid = Mutex::new(None);
+        let child = Mutex::new(None);
 
-        let started = Instant::now();
         let result = supervisor.request_with(
             || {
-                let session = ControllerSession::spawn(never_answering())?;
-                *pid.lock().unwrap() = Some(session.child.lock().unwrap().id());
+                let session = ControllerSession::spawn(controller(&data))?;
+                *child.lock().unwrap() = session.child.clone();
                 supervisor.closing.store(true, Ordering::Release);
                 Ok(session)
             },
-            health(),
+            DesktopRequest::new("POST", "/profiles", json!({ "name": "Closing" })),
         );
 
-        assert_eq!(result.unwrap_err(), "Application is shutting down");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(result.unwrap_err(), SHUTTING_DOWN);
         assert!(supervisor.session.lock().unwrap().is_none());
-        assert!(supervisor.running.lock().unwrap().is_none());
-        assert!(!alive(pid.lock().unwrap().unwrap()));
+        assert!(exited(child.lock().unwrap().as_ref().unwrap()));
+        assert!(
+            !data.0.join("state.json").exists()
+                || !fs::read_to_string(data.0.join("state.json"))
+                    .unwrap()
+                    .contains("Closing")
+        );
     }
 
     #[test]
@@ -698,11 +1316,8 @@ mod tests {
     #[test]
     fn reports_a_controller_already_running() {
         let data = ScratchDir::new("held");
-        let mut first = ControllerSession::spawn(controller(&data)).unwrap();
-        assert_eq!(
-            call(&mut first, "GET", "/health", Value::Null)["status"],
-            200
-        );
+        let first = ControllerSession::spawn(controller(&data)).unwrap();
+        assert_eq!(call(&first, "GET", "/health", Value::Null)["status"], 200);
 
         let supervisor = ControllerSupervisor::default();
         let result =
@@ -737,10 +1352,11 @@ mod tests {
         assert_eq!(again.unwrap()["status"], 200);
     }
 
+    // An expired request keeps the controller, which never saw it.
     #[test]
-    fn worker_does_not_send_an_expired_request() {
-        let data = ScratchDir::new("worker-expired");
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
+    fn expired_requests_keep_the_controller() {
+        let data = ScratchDir::new("expired-kept");
+        let session = ControllerSession::spawn(controller(&data)).unwrap();
 
         let result = session.request(
             DesktopRequest {
@@ -750,17 +1366,12 @@ mod tests {
             },
             Instant::now(),
         );
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err(), REQUEST_EXPIRED);
 
-        let waited = Instant::now() + Duration::from_secs(5);
-        while session.child.lock().unwrap().try_wait().unwrap().is_none() {
-            assert!(Instant::now() < waited, "the expired request was sent");
-            thread::sleep(Duration::from_millis(20));
-        }
-        drop(session);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!exited(session.child.as_ref().unwrap()));
 
-        let mut session = ControllerSession::spawn(controller(&data)).unwrap();
-        let profiles = call(&mut session, "GET", "/profiles", Value::Null);
+        let profiles = call(&session, "GET", "/profiles", Value::Null);
         assert_eq!(profiles["body"]["items"], json!([]));
     }
 }

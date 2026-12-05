@@ -12,12 +12,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const (
-	desktopIPCVersion = 1
+	desktopIPCVersion = 2
 	maxDesktopRequest = 32 * 1024
 	maxDesktopReply   = 1024 * 1024
+
+	// maxDesktopInFlight is the supervisor's cap too: past it the reader waits instead of reading on.
+	maxDesktopInFlight = 8
 )
 
 var ErrControllerRunning = errors.New("another EgressLab controller is using this data directory")
@@ -35,8 +39,10 @@ var desktopOperationIDPattern = regexp.MustCompile(`^op_[0-9a-f]{32}$`)
 
 func ValidDesktopOperationID(id string) bool { return desktopOperationIDPattern.MatchString(id) }
 
+// ID pairs a reply with its request: replies come back in the order they finish.
 type DesktopRequest struct {
 	Version int             `json:"version"`
+	ID      uint64          `json:"id"`
 	Method  string          `json:"method"`
 	Path    string          `json:"path"`
 	Body    json.RawMessage `json:"body"`
@@ -44,6 +50,7 @@ type DesktopRequest struct {
 
 type DesktopResponse struct {
 	Version int             `json:"version"`
+	ID      uint64          `json:"id"`
 	Status  int             `json:"status"`
 	Body    json.RawMessage `json:"body"`
 }
@@ -157,51 +164,152 @@ func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopRespo
 	return DesktopResponse{Version: desktopIPCVersion, Status: recorder.Code, Body: json.RawMessage(body)}, nil
 }
 
-// ServeDesktopIPC answers one request per line, one at a time, with one line each. EOF means the
-// desktop parent closed its pipe. A malformed request ends the session without a reply.
+// ServeDesktopIPC answers one request per line with one line each. Reads run side by side; changes run
+// one at a time, in no set order, as all requests did before IDs. EOF means the desktop parent closed
+// its pipe. A malformed request, or a reply that cannot be sent, ends the session once the requests
+// still running are answered; the malformed request gets no reply.
 func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) error {
+	session := &desktopSession{handler: handler, encoder: json.NewEncoder(output),
+		slots: make(chan struct{}, maxDesktopInFlight), failed: make(chan error, 1)}
+
+	read := make(chan error, 1)
+	go func() { read <- session.read(input) }()
+
+	var err error
+	select {
+	case err = <-read:
+	case err = <-session.failed:
+	}
+
+	session.close()
+	session.running.Wait()
+
+	if err == nil {
+		select {
+		case err = <-session.failed:
+		default:
+		}
+	}
+
+	return err
+}
+
+type desktopSession struct {
+	handler  http.Handler
+	encoder  *json.Encoder
+	writing  sync.Mutex
+	changing sync.Mutex
+	slots    chan struct{}
+	failed   chan error
+
+	mu      sync.Mutex
+	closed  bool
+	running sync.WaitGroup
+}
+
+func (s *desktopSession) read(input io.Reader) error {
 	// Full size from the start: a growing buffer would leave copies of an imported config behind.
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, maxDesktopRequest), maxDesktopRequest)
 
-	encoder := json.NewEncoder(output)
-
 	for scanner.Scan() {
-		response, err := serveDesktopLine(handler, scanner.Bytes())
+		request, err := decodeDesktopLine(scanner.Bytes())
 		if err != nil {
 			return err
 		}
 
-		if err := encoder.Encode(response); err != nil {
-			return err
+		s.slots <- struct{}{}
+
+		if !s.start() {
+			<-s.slots
+			clear(request.Body)
+			return nil
 		}
+
+		go s.serve(request)
 	}
 
 	return scanner.Err()
 }
 
-func serveDesktopLine(handler http.Handler, line []byte) (DesktopResponse, error) {
+// start is false once the session is closing; ServeDesktopIPC then waits for what already started.
+func (s *desktopSession) start() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return false
+	}
+
+	s.running.Add(1)
+
+	return true
+}
+
+func (s *desktopSession) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+}
+
+func (s *desktopSession) serve(request DesktopRequest) {
+	defer s.running.Done()
+	defer func() { <-s.slots }()
+	defer clear(request.Body)
+
+	if desktopChanges(request.Method, request.Path) {
+		s.changing.Lock()
+		defer s.changing.Unlock()
+	}
+
+	response, err := desktopDispatch(s.handler, request)
+	if err == nil {
+		response.ID = request.ID
+
+		s.writing.Lock()
+		err = s.encoder.Encode(response)
+		s.writing.Unlock()
+	}
+
+	if err != nil {
+		select {
+		case s.failed <- err:
+		default:
+		}
+	}
+}
+
+// desktopChanges: every method but GET, and a credentials read, which writes the endpoint's nonce on
+// first use and must not overlap a deletion.
+func desktopChanges(method, path string) bool {
+	return method != http.MethodGet || strings.HasSuffix(path, "/credentials")
+}
+
+// decodeDesktopLine clears line, whatever it holds; the caller clears the request's Body.
+func decodeDesktopLine(line []byte) (DesktopRequest, error) {
 	defer clear(line)
 
 	var request DesktopRequest
-	defer func() { clear(request.Body) }()
 
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&request); err != nil {
-		return DesktopResponse{}, errors.New("malformed desktop request")
+		clear(request.Body)
+		return DesktopRequest{}, errors.New("malformed desktop request")
 	}
 
 	var extra json.RawMessage
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		clear(extra)
-		return DesktopResponse{}, errors.New("trailing desktop request data")
+		clear(request.Body)
+		return DesktopRequest{}, errors.New("trailing desktop request data")
 	}
 
-	if request.Version != desktopIPCVersion {
-		return DesktopResponse{}, errors.New("unsupported desktop IPC version")
+	if request.Version != desktopIPCVersion || request.ID == 0 {
+		clear(request.Body)
+		return DesktopRequest{}, errors.New("unsupported desktop IPC version or no request ID")
 	}
 
-	return desktopDispatch(handler, request)
+	return request, nil
 }

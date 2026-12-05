@@ -15,18 +15,13 @@ import (
 func desktopRuntimeCall(t *testing.T, handler http.Handler, paths ...string) []DesktopResponse {
 	t.Helper()
 
-	var input strings.Builder
+	lines := make([]string, 0, len(paths))
 	for _, path := range paths {
-		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: "GET", Path: path, Body: json.RawMessage("null")})
-		input.Write(append(line, '\n'))
+		line, _ := json.Marshal(DesktopRequest{Method: "GET", Path: path, Body: json.RawMessage("null")})
+		lines = append(lines, string(line))
 	}
 
-	var output bytes.Buffer
-	if err := ServeDesktopIPC(strings.NewReader(input.String()), &output, handler); err != nil {
-		t.Fatal(err)
-	}
-
-	return desktopReplies(t, output.Bytes(), len(paths))
+	return desktopExchange(t, handler, lines...)
 }
 
 func TestDesktopRuntimeConfig(t *testing.T) {

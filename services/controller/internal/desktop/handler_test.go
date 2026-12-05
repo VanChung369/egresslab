@@ -2,8 +2,11 @@ package desktop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +15,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 )
 
 func serve(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -131,32 +136,65 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), nil, http.NotFoundHandler())
 
 	lines := []string{
-		`{"version":1,"method":"POST","path":"/operations","body":{"kind":"disconnect_profile","profile_id":"` + testProfile + `"}}`,
-		`{"version":1,"method":"GET","path":"/operations","body":null}`,
-		`{"version":1,"method":"GET","path":"/runtime-status","body":null}`,
-		`{"version":1,"method":"GET","path":"/operations/op_x","body":null}`,
-		`{"version":1,"method":"DELETE","path":"/operations/op_00000000000000000000000000000000","body":null}`,
-		`{"version":1,"method":"PUT","path":"/operations","body":null}`,
-	}
-
-	var out bytes.Buffer
-	if err := control.ServeDesktopIPC(strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, h); err != nil {
-		t.Fatal(err)
+		`{"method":"POST","path":"/operations","body":{"kind":"disconnect_profile","profile_id":"` + testProfile + `"}}`,
+		`{"method":"GET","path":"/operations","body":null}`,
+		`{"method":"GET","path":"/runtime-status","body":null}`,
+		`{"method":"GET","path":"/operations/op_x","body":null}`,
+		`{"method":"DELETE","path":"/operations/op_00000000000000000000000000000000","body":null}`,
+		`{"method":"PUT","path":"/operations","body":null}`,
 	}
 
 	want := []int{http.StatusAccepted, http.StatusOK, http.StatusOK, http.StatusForbidden, http.StatusForbidden, http.StatusForbidden}
 
-	decoder := json.NewDecoder(&out)
-	for i, status := range want {
-		var reply control.DesktopResponse
-		if err := decoder.Decode(&reply); err != nil {
-			t.Fatal(err)
-		}
-
-		if reply.Status != status {
+	for i, reply := range ipcExchange(t, h, lines...) {
+		if reply.Status != want[i] {
 			t.Errorf("%s: %d", lines[i], reply.Status)
 		}
 	}
+}
+
+// ipcExchange sends each line once the one before it is answered, as the app's awaited calls do.
+// A line is a request without version or ID.
+func ipcExchange(t *testing.T, h http.Handler, lines ...string) []control.DesktopResponse {
+	t.Helper()
+
+	input, send := io.Pipe()
+	answers, output := io.Pipe()
+	served := make(chan error, 1)
+
+	go func() {
+		served <- control.ServeDesktopIPC(input, output, h)
+		output.Close()
+	}()
+
+	decoder := json.NewDecoder(answers)
+	replies := make([]control.DesktopResponse, len(lines))
+
+	for i, line := range lines {
+		var request control.DesktopRequest
+		if err := json.Unmarshal([]byte(line), &request); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+
+		request.Version, request.ID = 2, uint64(i+1)
+		framed, _ := json.Marshal(request)
+
+		if _, err := send.Write(append(framed, '\n')); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := decoder.Decode(&replies[i]); err != nil || replies[i].ID != request.ID {
+			t.Fatalf("%s: %+v %v", line, replies[i], err)
+		}
+	}
+
+	send.Close()
+
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+
+	return replies
 }
 
 // Through the desktop IPC, each part of the snapshot is what its own route answers there, a failing
@@ -192,7 +230,7 @@ func TestShellSnapshotThroughDesktopIPC(t *testing.T) {
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, base)
 
 	request := func(method, path string) string {
-		return `{"version":1,"method":"` + method + `","path":"` + path + `","body":null}`
+		return `{"method":"` + method + `","path":"` + path + `","body":null}`
 	}
 
 	lines := []string{request(http.MethodGet, "/shell-snapshot")}
@@ -202,19 +240,7 @@ func TestShellSnapshotThroughDesktopIPC(t *testing.T) {
 
 	lines = append(lines, request(http.MethodPost, "/shell-snapshot"), request(http.MethodGet, "/shell-snapshot?limit=1&offset=0"))
 
-	var out bytes.Buffer
-	if err := control.ServeDesktopIPC(strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, h); err != nil {
-		t.Fatal(err)
-	}
-
-	replies := make([]control.DesktopResponse, len(lines))
-	decoder := json.NewDecoder(&out)
-
-	for i := range replies {
-		if err := decoder.Decode(&replies[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
+	replies := ipcExchange(t, h, lines...)
 
 	var snapshot struct {
 		Parts map[string]shellPart `json:"parts"`
@@ -290,6 +316,141 @@ func TestShellPartOf(t *testing.T) {
 		if kept != c.kept || (kept && (part.Status != c.status || string(part.Body) != c.want)) {
 			t.Errorf("%q: %+v %v", c.body, part, kept)
 		}
+	}
+}
+
+// Requests sent together, as the app's polls and a page's actions are: each is answered once, as it
+// would be alone. Run with -race.
+func TestDesktopIPCRequestsTogether(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	access := testEndpointAccess(t)
+	access.policies = newRecoveryPolicies(access.dataDir)
+
+	store, err := control.NewStore(filepath.Join(access.dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	access.profiles = store
+
+	profile, err := store.CreateProfile("Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gone, err := store.CreateEndpoint("Gone", "socks5", profile.ID, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	obs := &observability{events: newEventLog(time.Now), ips: &ipHistory{}, startedAt: time.Now().UTC(), interval: time.Second}
+
+	// Sampling throughout, as in the app, so the telemetry reads overlap its writes.
+	var round atomic.Int64
+	obs.collector = telemetry.NewCollector(func() (time.Time, []telemetry.Reading) {
+		n := round.Add(1)
+		return time.Now(), []telemetry.Reading{{ListenerID: "lst_1", EndpointID: gone.ID, ProfileID: profile.ID,
+			Protocol: "socks5", Counters: telemetry.Counters{BytesSent: n * 10, BytesReceived: n * 100}}}
+	}, time.Millisecond)
+
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	go obs.collector.Run(ctx)
+
+	base := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(access.dataDir, (&control.API{Store: store}).Handler()))
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), obs, base)
+
+	type call struct {
+		method, path, body string
+		status             int
+	}
+
+	changes := []call{
+		{http.MethodPost, "/endpoints", `{"name":"New","protocol":"socks5","profile_id":"` + profile.ID + `","port":1081}`, http.StatusCreated},
+		{http.MethodDelete, "/endpoints/" + gone.ID, "", http.StatusNoContent},
+		{http.MethodPost, "/operations", `{"kind":"disconnect_profile","profile_id":"` + profile.ID + `"}`, http.StatusAccepted},
+		{http.MethodPatch, "/profiles/" + profile.ID, `{"name":"Renamed"}`, http.StatusOK},
+		{http.MethodPut, "/profiles/" + profile.ID + "/recovery", `{"enabled":true,"same_ip":false,"max_attempts":3}`, http.StatusOK},
+	}
+
+	var calls []call
+	for round := range 3 {
+		for _, path := range []string{"/shell-snapshot", "/endpoint-status", "/operations", "/routes", "/runtime-status",
+			"/runtime-config", "/profiles?limit=200&offset=0", "/runtime-targets", "/events?after=0", "/metrics",
+			"/metrics/history?range=live", "/dashboard", "/topology", "/ip-status", "/diagnostics", "/recovery-policies"} {
+			calls = append(calls, call{http.MethodGet, path, "", http.StatusOK})
+		}
+
+		if round == 1 {
+			for i, change := range changes {
+				calls = slices.Insert(calls, len(calls)-3*i-1, change)
+			}
+		}
+	}
+
+	input, send := io.Pipe()
+	answers, output := io.Pipe()
+	served := make(chan error, 1)
+
+	go func() {
+		served <- control.ServeDesktopIPC(input, output, h)
+		output.Close()
+	}()
+
+	// Unanswered: the reader stops reading at its cap until a request ends.
+	go func() {
+		defer send.Close()
+
+		for i, c := range calls {
+			body := cmp.Or(c.body, "null")
+			line, _ := json.Marshal(control.DesktopRequest{Version: 2, ID: uint64(i + 1), Method: c.method, Path: c.path,
+				Body: json.RawMessage(body)})
+
+			if _, err := send.Write(append(line, '\n')); err != nil {
+				return
+			}
+		}
+	}()
+
+	decoder := json.NewDecoder(answers)
+	answered := map[uint64]bool{}
+
+	for range calls {
+		var reply control.DesktopResponse
+		if err := decoder.Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+
+		if reply.ID == 0 || reply.ID > uint64(len(calls)) || answered[reply.ID] {
+			t.Fatalf("reply %d: %d %s", reply.ID, reply.Status, reply.Body)
+		}
+
+		answered[reply.ID] = true
+
+		if c := calls[reply.ID-1]; reply.Status != c.status {
+			t.Errorf("%s %s: %d %s", c.method, c.path, reply.Status, reply.Body)
+		}
+	}
+
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+
+	var extra control.DesktopResponse
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the last reply: %+v %v", extra, err)
+	}
+
+	names := []string{}
+	for _, endpoint := range store.Endpoints() {
+		names = append(names, endpoint.Name)
+	}
+
+	if !slices.Equal(names, []string{"New"}) || store.Profiles()[0].Name != "Renamed" {
+		t.Fatalf("endpoints %v, profiles %+v", names, store.Profiles())
 	}
 }
 

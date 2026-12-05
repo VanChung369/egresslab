@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,24 +26,132 @@ func desktopTestAPI(t *testing.T) *API {
 	return &API{Store: store, Started: time.Now()}
 }
 
-func desktopReplies(t *testing.T, output []byte, want int) []DesktopResponse {
+// desktopPipe is a desktop IPC session over pipes, as the supervisor holds it.
+type desktopPipe struct {
+	t       *testing.T
+	input   *io.PipeWriter
+	replies chan DesktopResponse
+	served  chan error
+}
+
+func openDesktopPipe(t *testing.T, handler http.Handler) *desktopPipe {
 	t.Helper()
 
-	// The desktop reader is line-framed: exactly one line per reply.
-	lines := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
-	if len(lines) != want {
-		t.Fatalf("got %d reply lines, want %d", len(lines), want)
+	input, send := io.Pipe()
+	answers, output := io.Pipe()
+	p := &desktopPipe{t: t, input: send, replies: make(chan DesktopResponse, 64), served: make(chan error, 1)}
+
+	go func() {
+		p.served <- ServeDesktopIPC(input, output, handler)
+		output.Close()
+	}()
+
+	go func() {
+		defer close(p.replies)
+
+		decoder := json.NewDecoder(answers)
+		for {
+			var reply DesktopResponse
+			if decoder.Decode(&reply) != nil {
+				return
+			}
+
+			p.replies <- reply
+		}
+	}()
+
+	t.Cleanup(func() { send.Close() })
+
+	return p
+}
+
+func (p *desktopPipe) send(request DesktopRequest) {
+	p.t.Helper()
+
+	request.Version = desktopIPCVersion
+	if request.Body == nil {
+		request.Body = json.RawMessage("null")
 	}
 
-	replies := make([]DesktopResponse, 0, want)
+	line, _ := json.Marshal(request)
+	if _, err := p.input.Write(append(line, '\n')); err != nil {
+		p.t.Fatal(err)
+	}
+}
 
-	for _, line := range lines {
-		var reply DesktopResponse
-		if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Version != desktopIPCVersion {
-			t.Fatalf("invalid reply %q: %v", line, err)
+func (p *desktopPipe) reply() DesktopResponse {
+	p.t.Helper()
+
+	select {
+	case reply, ok := <-p.replies:
+		if !ok {
+			p.t.Fatal("the session ended")
 		}
 
-		replies = append(replies, reply)
+		if reply.Version != desktopIPCVersion {
+			p.t.Fatalf("reply version %d", reply.Version)
+		}
+
+		return reply
+	case <-time.After(5 * time.Second):
+		p.t.Fatal("no reply")
+	}
+
+	return DesktopResponse{}
+}
+
+func (p *desktopPipe) noReplyWithin(wait time.Duration) {
+	p.t.Helper()
+
+	select {
+	case reply := <-p.replies:
+		p.t.Fatalf("unexpected reply %+v", reply)
+	case <-time.After(wait):
+	}
+}
+
+// end closes the input and returns what ServeDesktopIPC did.
+func (p *desktopPipe) end() error {
+	p.t.Helper()
+	p.input.Close()
+
+	select {
+	case err := <-p.served:
+		return err
+	case <-time.After(5 * time.Second):
+		p.t.Fatal("the session did not end")
+	}
+
+	return nil
+}
+
+// desktopExchange sends each request once the one before it is answered, as the app's awaited calls
+// do: replies come back as they finish, so only this keeps a write visible to the read after it.
+// Each line is a request without version or ID.
+func desktopExchange(t *testing.T, handler http.Handler, lines ...string) []DesktopResponse {
+	t.Helper()
+
+	p := openDesktopPipe(t, handler)
+	replies := make([]DesktopResponse, 0, len(lines))
+
+	for i, line := range lines {
+		var request DesktopRequest
+		if err := json.Unmarshal([]byte(line), &request); err != nil {
+			t.Fatalf("request %q: %v", line, err)
+		}
+
+		request.ID = uint64(i + 1)
+		p.send(request)
+
+		if reply := p.reply(); reply.ID != request.ID {
+			t.Fatalf("reply to %q: %+v", line, reply)
+		} else {
+			replies = append(replies, reply)
+		}
+	}
+
+	if err := p.end(); err != nil {
+		t.Fatal(err)
 	}
 
 	return replies
@@ -50,20 +160,14 @@ func desktopReplies(t *testing.T, output []byte, want int) []DesktopResponse {
 func TestDesktopIPC(t *testing.T) {
 	api := desktopTestAPI(t)
 
-	input := strings.NewReader(
-		`{"version":1,"method":"POST","path":"/profiles","body":{"name":"Desktop Test"}}` + "\n" +
-			`{"version":1,"method":"GET","path":"/profiles","body":null}` + "\n" +
-			`{"version":1,"method":"POST","path":"/endpoints/example/start","body":null}` + "\n",
+	replies := desktopExchange(t, api.Handler(),
+		`{"method":"POST","path":"/profiles","body":{"name":"Desktop Test"}}`,
+		`{"method":"GET","path":"/profiles","body":null}`,
+		`{"method":"POST","path":"/endpoints/example/start","body":null}`,
 	)
 
-	var output bytes.Buffer
-
-	if err := ServeDesktopIPC(input, &output, api.Handler()); err != nil {
-		t.Fatal(err)
-	}
-
 	for i, want := range []int{201, 200, 403} {
-		if reply := desktopReplies(t, output.Bytes(), 3)[i]; reply.Status != want {
+		if reply := replies[i]; reply.Status != want {
 			t.Fatalf("reply %d: got status %d, want %d", i, reply.Status, want)
 		}
 	}
@@ -81,15 +185,7 @@ func TestDesktopIPCRefusesProfileDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	input := strings.NewReader(`{"version":1,"method":"DELETE","path":"/profiles/` + profile.ID + `","body":null}` + "\n")
-
-	var output bytes.Buffer
-
-	if err := ServeDesktopIPC(input, &output, api.Handler()); err != nil {
-		t.Fatal(err)
-	}
-
-	reply := desktopReplies(t, output.Bytes(), 1)[0]
+	reply := desktopExchange(t, api.Handler(), `{"method":"DELETE","path":"/profiles/`+profile.ID+`","body":null}`)[0]
 	if reply.Status != http.StatusForbidden || !strings.Contains(string(reply.Body), "IPC_OPERATION_DENIED") ||
 		len(api.Store.Profiles()) != 1 {
 		t.Fatalf("delete through IPC: %d %s", reply.Status, reply.Body)
@@ -109,20 +205,15 @@ func TestDesktopIPCRename(t *testing.T) {
 	}
 
 	path := `"path":"/profiles/` + profile.ID + `"`
-	input := strings.NewReader(
-		`{"version":1,"method":"PATCH",` + path + `,"body":{"name":"Renamed"}}` + "\n" +
-			`{"version":1,"method":"PATCH",` + path + `,"body":{"name":"taken"}}` + "\n" +
-			`{"version":1,"method":"PATCH",` + path + `,"body":{"name":"Again","id":"profile_0123456789abcdef"}}` + "\n" +
-			`{"version":1,"method":"PATCH","path":"/profiles/profile_0123456789abcdef","body":{"name":"Missing"}}` + "\n",
+	replies := desktopExchange(t, DesktopProfileHandler(api.Store, api.Handler()),
+		`{"method":"PATCH",`+path+`,"body":{"name":"Renamed"}}`,
+		`{"method":"PATCH",`+path+`,"body":{"name":"taken"}}`,
+		`{"method":"PATCH",`+path+`,"body":{"name":"Again","id":"profile_0123456789abcdef"}}`,
+		`{"method":"PATCH","path":"/profiles/profile_0123456789abcdef","body":{"name":"Missing"}}`,
 	)
 
-	var output bytes.Buffer
-	if err := ServeDesktopIPC(input, &output, DesktopProfileHandler(api.Store, api.Handler())); err != nil {
-		t.Fatal(err)
-	}
-
 	for i, want := range []int{200, 409, 400, 404} {
-		if reply := desktopReplies(t, output.Bytes(), 4)[i]; reply.Status != want {
+		if reply := replies[i]; reply.Status != want {
 			t.Fatalf("reply %d: %d %s", i, reply.Status, reply.Body)
 		}
 	}
@@ -246,15 +337,8 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"GET", "/diagnostics/"},
 		{"GET", "/topology/nodes"},
 	} {
-		line, _ := json.Marshal(DesktopRequest{Version: 1, Method: route[0], Path: route[1], Body: json.RawMessage("null")})
-
-		var output bytes.Buffer
-
-		if err := ServeDesktopIPC(bytes.NewReader(append(line, '\n')), &output, api.Handler()); err != nil {
-			t.Fatalf("%q %q: %v", route[0], route[1], err)
-		}
-
-		reply := desktopReplies(t, output.Bytes(), 1)[0]
+		line, _ := json.Marshal(DesktopRequest{Method: route[0], Path: route[1], Body: json.RawMessage("null")})
+		reply := desktopExchange(t, api.Handler(), string(line))[0]
 
 		var body struct {
 			Error apiError `json:"error"`
@@ -275,12 +359,16 @@ func TestDesktopIPCEndsOnMalformedRequest(t *testing.T) {
 
 	for name, line := range map[string]string{
 		"not JSON":      `GET /profiles`,
-		"unknown field": `{"version":1,"method":"GET","path":"/profiles","body":null,"admin":true}`,
-		"trailing data": `{"version":1,"method":"GET","path":"/profiles","body":null} {}`,
-		"wrong version": `{"version":2,"method":"GET","path":"/profiles","body":null}`,
-		"oversized":     `{"version":1,"method":"POST","path":"/profiles","body":{"name":"` + strings.Repeat("x", maxDesktopRequest) + `"}}`,
+		"unknown field": `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null,"admin":true}`,
+		"trailing data": `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null} {}`,
+		"version 1":     `{"version":1,"method":"GET","path":"/profiles","body":null}`,
+		"version 1, ID": `{"version":1,"id":1,"method":"GET","path":"/profiles","body":null}`,
+		"no ID":         `{"version":2,"method":"GET","path":"/profiles","body":null}`,
+		"ID 0":          `{"version":2,"id":0,"method":"GET","path":"/profiles","body":null}`,
+		"negative ID":   `{"version":2,"id":-1,"method":"GET","path":"/profiles","body":null}`,
+		"oversized":     `{"version":2,"id":1,"method":"POST","path":"/profiles","body":{"name":"` + strings.Repeat("x", maxDesktopRequest) + `"}}`,
 	} {
-		input := strings.NewReader(line + "\n" + `{"version":1,"method":"GET","path":"/profiles","body":null}` + "\n")
+		input := strings.NewReader(line + "\n" + `{"version":2,"id":2,"method":"GET","path":"/profiles","body":null}` + "\n")
 
 		var output bytes.Buffer
 
@@ -295,20 +383,192 @@ func TestDesktopIPCEndsOnMalformedRequest(t *testing.T) {
 }
 
 func TestDesktopIPCClearsEachLine(t *testing.T) {
-	api := desktopTestAPI(t)
-
 	for name, text := range map[string]string{
-		"answered":  `{"version":1,"method":"GET","path":"/profiles","body":null}`,
-		"malformed": `{"version":1,"method":"GET","path":"/profiles","body":null,"admin":true}`,
-		"trailing":  `{"version":1,"method":"GET","path":"/profiles","body":null} {"config":"secret"}`,
+		"answered":  `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null}`,
+		"malformed": `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null,"admin":true}`,
+		"trailing":  `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null} {"config":"secret"}`,
+		"version 1": `{"version":1,"method":"POST","path":"/profiles","body":{"config":"secret"}}`,
 	} {
 		line := []byte(text)
 
-		_, _ = serveDesktopLine(api.Handler(), line)
+		request, _ := decodeDesktopLine(line)
+		clear(request.Body)
 
 		if !bytes.Equal(line, make([]byte, len(line))) {
 			t.Fatalf("%s: line kept", name)
 		}
+	}
+}
+
+func TestDesktopIPCSlowGetHoldsNoOther(t *testing.T) {
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/runtime-targets" {
+			<-release
+		}
+
+		respond(w, http.StatusOK, map[string]string{"path": r.URL.Path})
+	})
+
+	p := openDesktopPipe(t, handler)
+	p.send(DesktopRequest{ID: 7, Method: http.MethodGet, Path: "/runtime-targets"})
+	p.send(DesktopRequest{ID: 8, Method: http.MethodGet, Path: "/health"})
+
+	if reply := p.reply(); reply.ID != 8 || !strings.Contains(string(reply.Body), "/api/v1/health") {
+		t.Fatalf("first reply: %+v", reply)
+	}
+
+	close(release)
+
+	if reply := p.reply(); reply.ID != 7 || !strings.Contains(string(reply.Body), "/api/v1/runtime-targets") {
+		t.Fatalf("second reply: %+v", reply)
+	}
+
+	if err := p.end(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Changes, a credentials read included, run one at a time, as every request did before IDs; other
+// GETs pass meanwhile.
+func TestDesktopIPCChangesOneAtATime(t *testing.T) {
+	var changing, most atomic.Int32
+
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, "/credentials") {
+			now := changing.Add(1)
+			for {
+				seen := most.Load()
+				if now <= seen || most.CompareAndSwap(seen, now) {
+					break
+				}
+			}
+
+			<-release
+			changing.Add(-1)
+		}
+
+		respond(w, http.StatusOK, nil)
+	})
+
+	p := openDesktopPipe(t, handler)
+	p.send(DesktopRequest{ID: 1, Method: http.MethodPost, Path: "/profiles"})
+	p.send(DesktopRequest{ID: 2, Method: http.MethodGet, Path: "/endpoints/proxy_0123456789abcdef/credentials"})
+	p.send(DesktopRequest{ID: 3, Method: http.MethodDelete, Path: "/endpoints/proxy_0123456789abcdef"})
+	p.send(DesktopRequest{ID: 4, Method: http.MethodGet, Path: "/health"})
+
+	if reply := p.reply(); reply.ID != 4 {
+		t.Fatalf("the GET waited: %+v", reply)
+	}
+
+	p.noReplyWithin(100 * time.Millisecond)
+	close(release)
+
+	got := map[uint64]bool{p.reply().ID: true, p.reply().ID: true, p.reply().ID: true}
+	if !got[1] || !got[2] || !got[3] || most.Load() != 1 {
+		t.Fatalf("replies %v, at most %d changes at once", got, most.Load())
+	}
+
+	if err := p.end(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDesktopIPCWaitsPastItsCap(t *testing.T) {
+	var started atomic.Int32
+
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started.Add(1)
+		<-release
+		respond(w, http.StatusOK, nil)
+	})
+
+	p := openDesktopPipe(t, handler)
+	for id := range maxDesktopInFlight + 1 {
+		p.send(DesktopRequest{ID: uint64(id + 1), Method: http.MethodGet, Path: "/health"})
+	}
+
+	waitFor := func(want int32) {
+		t.Helper()
+
+		for deadline := time.Now().Add(5 * time.Second); started.Load() != want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d started, want %d", started.Load(), want)
+			}
+		}
+	}
+
+	waitFor(maxDesktopInFlight)
+	time.Sleep(100 * time.Millisecond)
+
+	if started.Load() != maxDesktopInFlight {
+		t.Fatalf("%d running past the cap", started.Load())
+	}
+
+	release <- struct{}{}
+	p.reply()
+	waitFor(maxDesktopInFlight + 1)
+	close(release)
+
+	for range maxDesktopInFlight {
+		p.reply()
+	}
+
+	if err := p.end(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDesktopIPCAnswersWhatRunsAtEOF(t *testing.T) {
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		respond(w, http.StatusOK, nil)
+	})
+
+	p := openDesktopPipe(t, handler)
+	p.send(DesktopRequest{ID: 1, Method: http.MethodPost, Path: "/profiles"})
+	p.input.Close()
+
+	select {
+	case err := <-p.served:
+		t.Fatalf("ended with a request running: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+
+	if reply := p.reply(); reply.ID != 1 {
+		t.Fatalf("reply: %+v", reply)
+	}
+
+	if err := p.end(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A reply that is not JSON ends the session while the desktop still holds its pipe open.
+func TestDesktopIPCEndsOnAReplyItCannotSend(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("not JSON"))
+	})
+
+	p := openDesktopPipe(t, handler)
+	p.send(DesktopRequest{ID: 1, Method: http.MethodGet, Path: "/health"})
+
+	select {
+	case err := <-p.served:
+		if err == nil {
+			t.Fatal("ended without an error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session went on")
+	}
+
+	if reply, ok := <-p.replies; ok {
+		t.Fatalf("replied: %+v", reply)
 	}
 }
 
@@ -352,16 +612,8 @@ func TestDesktopIPCOversizedReply(t *testing.T) {
 		respond(w, 200, map[string]any{"status": "ready"})
 	})
 
-	input := strings.NewReader(`{"version":1,"method":"GET","path":"/profiles","body":null}` + "\n" +
-		`{"version":1,"method":"GET","path":"/health","body":null}` + "\n")
-
-	var output bytes.Buffer
-
-	if err := ServeDesktopIPC(input, &output, handler); err != nil {
-		t.Fatal(err)
-	}
-
-	replies := desktopReplies(t, output.Bytes(), 2)
+	replies := desktopExchange(t, handler, `{"method":"GET","path":"/profiles","body":null}`,
+		`{"method":"GET","path":"/health","body":null}`)
 
 	var body struct {
 		Error apiError `json:"error"`
@@ -382,7 +634,7 @@ func TestDesktopIPCListPages(t *testing.T) {
 		}
 	}
 
-	var input strings.Builder
+	var lines []string
 	for _, path := range []string{
 		"/profiles?limit=2&offset=0",
 		"/profiles?limit=2&offset=4",
@@ -390,16 +642,10 @@ func TestDesktopIPCListPages(t *testing.T) {
 		"/profiles",
 		"/discovery",
 	} {
-		fmt.Fprintf(&input, `{"version":1,"method":"GET","path":%q,"body":null}`+"\n", path)
+		lines = append(lines, fmt.Sprintf(`{"method":"GET","path":%q,"body":null}`, path))
 	}
 
-	var output bytes.Buffer
-
-	if err := ServeDesktopIPC(strings.NewReader(input.String()), &output, api.Handler()); err != nil {
-		t.Fatal(err)
-	}
-
-	replies := desktopReplies(t, output.Bytes(), 5)
+	replies := desktopExchange(t, api.Handler(), lines...)
 
 	for i, want := range []struct {
 		items int

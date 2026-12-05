@@ -65,8 +65,8 @@ export async function refreshRuntimes(quiet = false, read = readRuntimes): Promi
   }
 }
 
-// Not polled, and never two at once: each read runs limactl or wsl.exe and holds the controller's
-// one request at a time for up to 8 s: 5 s for the list, 3 s for the helpers.
+// Not polled, and never two at once: each read runs limactl or wsl.exe for up to 8 s: 5 s for the
+// list, 3 s for the helpers.
 export async function refreshRuntimeTargets(): Promise<void> {
   const ticket = targetReads.start(true);
   if (ticket === undefined) return;

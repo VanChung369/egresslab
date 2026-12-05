@@ -316,8 +316,8 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 	})
 
 	// Each part is what its own route answers, read through this same handler. None asks a helper or
-	// takes the operation gate; they wait only on short locks and state-file reads and writes, the
-	// same 15 s supervisor budget the six reads shared when sent together.
+	// takes the operation gate; they wait only on short locks and state-file reads and writes, so the
+	// six in turn fit the supervisor's 15 s for one request.
 	mux.HandleFunc("GET /api/v1/shell-snapshot", func(w http.ResponseWriter, r *http.Request) {
 		parts := make(map[string]shellPart, len(shellParts))
 

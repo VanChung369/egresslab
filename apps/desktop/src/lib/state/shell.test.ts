@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiConfig } from '$lib/api/config';
 import { clientErrorCodes } from '$lib/api/errors';
 import { replies } from '$lib/api/schemas/replies.fixture';
 import type { ApiRequest, ApiResponse } from '$lib/api/transport/types';
@@ -198,6 +199,42 @@ describe('shell snapshot', () => {
     answer(snapshotOf());
     await poll;
     expect(endpoints.endpointsState().view).toEqual(view);
+  });
+
+  // Requests run side by side, so an operation can end while a poll sent before it is in flight.
+  it('an operation that ends during a poll is not shown running again', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', globalThis);
+    try {
+      const [done] = replies.operations.items;
+      const running = {
+        ...done,
+        status: 'running',
+        error_code: undefined,
+        completed_at: undefined
+      };
+      transport.answers.set('/operations', ok({ items: [running] }));
+      const { refreshShell, operations } = await stores();
+      await operations.refreshOperations();
+
+      let answer: (reply: ApiResponse) => void = () => {};
+      transport.answers.set(
+        '/shell-snapshot',
+        new Promise<ApiResponse>((resolve) => (answer = resolve))
+      );
+      const poll = refreshShell(true);
+
+      transport.answers.set(`/operations/${done.id}`, ok(done));
+      transport.answers.set('/operations', ok({ items: [done] }));
+      await vi.advanceTimersByTimeAsync(apiConfig.operationPollMs);
+
+      answer(snapshotOf({ operations: ok({ items: [running] }) }));
+      await poll;
+      expect(operations.operationsState().items.map((op) => op.status)).toEqual(['succeeded']);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('more than one page of profiles: the whole list is read', async () => {
