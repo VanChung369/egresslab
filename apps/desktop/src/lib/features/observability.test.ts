@@ -11,6 +11,7 @@ import {
   timeWithMilliseconds,
   worstHealth
 } from './observability';
+import { bytesText } from './presentation';
 
 // The tests run in UTC (vite.config.ts) and the app's locale is en without a window.
 describe('observability helpers', () => {
@@ -27,6 +28,23 @@ describe('observability helpers', () => {
 
   it.each(worst)('worstHealth(%o, %s) is %s', (values, fallback, expected) => {
     expect(worstHealth(values, fallback)).toBe(expected);
+  });
+
+  const sizes: [number, string][] = [
+    [999, '999 B'],
+    [1000, '1 kB'],
+    [1536, '1.5 kB'],
+    [999_499, '999 kB'],
+    [999_500, '1 MB'],
+    [999_999, '1 MB'],
+    [999.6, '1 kB'],
+    [99_960, '100 kB'],
+    [2_500_000, '2.5 MB'],
+    [3e12, '3 TB']
+  ];
+
+  it.each(sizes)('bytesText(%d) is %s', (bytes, expected) => {
+    expect(bytesText(bytes, 'en')).toBe(expected);
   });
 
   // [helper, input, text]

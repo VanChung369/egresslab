@@ -847,14 +847,19 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   - Startup shows a loading state, not "routes could not be read", until the first read or 30 s; a shared `Loading` component replaces the screens' skeleton blocks. After an operation a profile shows "Reading the route…" until the routes are read again, not its old state.
   - A profile first seen disconnected logs no route event; the incidents tile scrolls to the Needs attention list.
 - **Left open:**
-  - The routes read's `LAB_BUSY` during traffic is the helper's `LeaseInfo`: it waits 3 s for the profile's guard, which a traffic window holds longer. A controller retry cannot cover a window; the fix belongs in the helper.
   - Polls while minimised need a Tauri-side visibility signal.
   - Deleting an endpoint is still neither an operation nor an event.
 - **Second pass the same day (both real profiles):**
   - Worked: Unbind, then a connect that binds again; New events while paused and Show them; IP, Tunnels, Topology and Traffic with two routes; a 900 px window (endpoint actions stay in view); keyboard (focus ring, Tab kept inside a dialog, Escape closes it and gives focus back, Enter opens); closing the app with both routes up and opening it again (routes read ready on their labs, the served endpoint reads faulted, Start serves it again). Teardown clean.
   - Fixed: a short last row of Overview tiles left a grey block; Tunnels listed the profiles in ID order, not the profiles' order.
-  - Seen again: the routes read's `LAB_BUSY` during a 90 MB download (left open above).
-  - Kept as is: the pause of Activity ends when the screen is left, as its filters do; byte sizes count 1024 per step.
+  - Seen again: the routes read's `LAB_BUSY` during a 90 MB download: the helper's `LeaseInfo` waits 3 s for the profile's guard, and a traffic window holds it up to about 10 s (6 s hold, then a dial admitted at its end).
+- **Fixed after the second pass (uncommitted):**
+  - The routes read retries `LeaseInfo` on `LAB_BUSY` within one 10 s budget shared by all routes, so the installed helper's 3 s tries span a window.
+  - Helper, in the tree but not installed: `LeaseInfo` waits up to 12 s (`leaseInfoWait`) and its answer is no longer cut at the 5 s request deadline.
+  - Every sidebar click reloaded the whole app (a black frame, then "Connecting to the controller…"): the scroll-to-top `afterNavigate` read `from.url.pathname` on the first navigation, whose `from.url` is null, and the throw left SvelteKit's router unstarted. Navigation now stays in the page; module state such as Activity's pause survives it.
+  - Activity's pause is kept when the screen is left, until Resume.
+  - The main area keeps its scrollbar gutter, so short and long pages have the same width; Operations keeps its column widths across its filters.
+  - Byte sizes use decimal units (1000 per step: kB, MB, GB), the Traffic chart's ticks too.
 
 ### Observability and diagnostics, Batch 4, on Windows (2026-12-04 and 05)
 

@@ -103,6 +103,10 @@ func operationResponseTimeout(operation string) time.Duration {
 		return lifecycleResponseTimeout
 	}
 
+	if operation == OpLeaseInfo {
+		return leaseInfoWait + 3*time.Second
+	}
+
 	return 0
 }
 

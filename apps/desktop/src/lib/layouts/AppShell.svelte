@@ -60,8 +60,11 @@
 
   // The pages share one scrolling area: a new page starts at its top.
   let content: HTMLElement | undefined;
-  afterNavigate(({ from, to }) => {
-    if (from?.url.pathname !== to?.url.pathname) content?.scrollTo({ top: 0, left: 0 });
+
+  afterNavigate(({ type, from, to }) => {
+    if (type !== 'enter' && from?.url?.pathname !== to?.url?.pathname) {
+      content?.scrollTo({ top: 0, left: 0 });
+    }
   });
 
   onMount(() => {
@@ -172,6 +175,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
+    scrollbar-gutter: stable;
   }
 
   .page {

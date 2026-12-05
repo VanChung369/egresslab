@@ -40,18 +40,26 @@ export const endpointTone: Record<EndpointState, Tone> = {
   [endpointState.stopping]: 'info'
 };
 
-const byteUnits = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
-const bytesPerUnit = 1024;
+// Decimal units, as network speeds are given.
+const byteUnits = ['B', 'kB', 'MB', 'GB', 'TB'] as const;
+const bytesPerUnit = 1000;
 const wholeFrom = 100;
+
+const byteDigits = (value: number, unit: number) => (unit === 0 || value >= wholeFrom ? 0 : 1);
 
 export function bytesParts(bytes: number, locale: string): { value: string; unit: string } {
   let value = bytes;
   let unit = 0;
-  while (value >= bytesPerUnit && unit < byteUnits.length - 1) {
+  // The unit follows the value as shown: 999,999 B reads 1 MB, not 1,000 kB.
+  const shown = () => {
+    const scale = 10 ** byteDigits(value, unit);
+    return Math.round(value * scale) / scale;
+  };
+  while (shown() >= bytesPerUnit && unit < byteUnits.length - 1) {
     value /= bytesPerUnit;
     unit += 1;
   }
-  const digits = unit === 0 || value >= wholeFrom ? 0 : 1;
+  const digits = byteDigits(value, unit);
   return {
     value: formatNumber(value, locale, { maximumFractionDigits: digits }),
     unit: byteUnits[unit]

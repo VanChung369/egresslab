@@ -35,7 +35,7 @@
   const margin = { top: 12, right: 16, bottom: 26, left: 72 };
   const yTicks = 4;
   const xTicks = 5;
-  const bytesStep = 1024;
+  const bytesStep = 1000; // bytesText's decimal units
 
   let width = $state(0);
   let hoverAt = $state<number | null>(null);
@@ -44,7 +44,7 @@
   const plotHeight = $derived(height - margin.top - margin.bottom);
   const shown = $derived(points.filter((point) => point.at >= from && point.at <= to));
 
-  // A round ceiling in the value's own binary unit, so that the ticks read as whole numbers.
+  // A round ceiling in the value's own unit, so that the ticks read as whole numbers.
   const top = $derived.by(() => {
     const max = Math.max(0, ...shown.flatMap((point) => point.values));
     if (max <= 0) return yTicks;
@@ -53,7 +53,7 @@
     const scaled = max / unit;
     const magnitude = 10 ** Math.floor(Math.log10(scaled));
     const step = [1, 2, 2.5, 5, 10].find((candidate) => candidate * magnitude >= scaled) ?? 10;
-    // Below a kibibyte a tick cannot be a fraction of a byte.
+    // Below a kilobyte a tick cannot be a fraction of a byte.
     if (unit === 1) return Math.ceil((step * magnitude) / yTicks) * yTicks;
     return step * magnitude * unit;
   });

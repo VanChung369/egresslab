@@ -332,7 +332,7 @@ export const sample = {
     sparkline: 'Download, last 60 s',
     legend: [
       { label: 'Download', series: 'download', value: '3.4 MB/s' },
-      { label: 'Upload', series: 'upload', value: '410 KB/s' }
+      { label: 'Upload', series: 'upload', value: '410 kB/s' }
     ]
   }
 } as const;

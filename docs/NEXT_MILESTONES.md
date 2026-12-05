@@ -88,7 +88,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 
 - A journal busy at the moment of a round leaves that round's routes `unknown` for 30 s (nothing retries). A long operation lets the view go stale until the reconcile after it.
 - The observer skips a round whose gate is held, a recovery phase's included, so a refresh asked for after a tracked operation waits for the next round, up to 30 s.
-- During traffic the routes read can answer `LAB_BUSY` (the route reads `unknown`, Activity logs a warning): the helper's `LeaseInfo` waits 3 s for the profile's guard, and a traffic window holds it longer. A controller retry cannot outlast a window; the fix belongs in the helper (seen 2026-12-05).
+- During traffic the routes read could answer `LAB_BUSY` (seen 2026-12-05): the installed helper's `LeaseInfo` waits 3 s for the profile's guard, a traffic window holds it up to about 10 s. The read now retries within a shared 10 s budget; a helper from this tree waits 12 s itself but is not installed on WSL yet. A profile's own monitor check plus a window can still outlast both.
 - Connect and disconnect retry `LAB_BUSY` for 45 s, so a connect with every tunnel slot taken is refused only after 45 s; the helper's answer does not say which cause it is.
 
 **Profiles, runtimes and import:**

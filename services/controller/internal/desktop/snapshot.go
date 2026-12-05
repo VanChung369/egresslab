@@ -286,6 +286,10 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 			return err
 		}
 
+		// A traffic window holds its profile for up to about 10 s, longer than an earlier helper waits
+		// for it. One budget for every route keeps the read inside readTimeout.
+		busyUntil := time.Now().Add(e.leaseReadWait)
+
 		for _, r := range routes {
 			r.helperEpoch = info.HelperID
 
@@ -300,7 +304,7 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 					break
 				}
 
-				lease, err := s.LeaseInfo(r.ProfileID, lab.Namespace)
+				lease, err := e.readLease(ctx, s, busyUntil, r.ProfileID, lab.Namespace)
 				if err != nil {
 					r.ErrorCode = labruntime.ErrorCode(err)
 					break
@@ -322,6 +326,24 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 
 		return nil
 	})
+}
+
+// readLease asks again while the helper refuses with LAB_BUSY before busyUntil. The helper waits for
+// the profile itself, so only a quick refusal waits for labBusyGap.
+func (e *labEngine) readLease(ctx context.Context, s labOps, busyUntil time.Time, profileID,
+	namespace string) (control.LabLeaseInfo, error) {
+	for {
+		started := time.Now()
+
+		lease, err := s.LeaseInfo(profileID, namespace)
+		if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || !time.Now().Before(busyUntil) {
+			return lease, err
+		}
+
+		if pause(ctx, e.labBusyGap-time.Since(started)) != nil {
+			return lease, err
+		}
+	}
 }
 
 func routeState(r *ProfileRoute, journalRead bool) string {

@@ -1024,6 +1024,43 @@ func TestReadyNeedsOneOwner(t *testing.T) {
 	}
 }
 
+// A traffic window holds the profile longer than an earlier helper waits for it.
+func TestSnapshotReadsALeaseAgainWhileTheHelperIsBusy(t *testing.T) {
+	busy := labruntime.Errorf(labruntime.CodeLabBusy, "x")
+
+	for name, tc := range map[string]struct {
+		wait  time.Duration
+		busy  int
+		state string
+		code  string
+	}{
+		"clears":          {time.Minute, 3, RouteReady, ""},
+		"budget spent":    {20 * time.Millisecond, 10_000, RouteUnknown, labruntime.CodeLabBusy},
+		"another refusal": {time.Minute, 0, RouteUnknown, labruntime.CodeLabFaulted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEngineFixture(t, testNamespace)
+			f.engine.leaseReadWait = tc.wait
+			f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}}
+			f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
+			f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
+			f.ops.errs["LeaseInfo"] = slices.Repeat([]error{busy}, tc.busy)
+			if tc.code == labruntime.CodeLabFaulted {
+				f.ops.errs["LeaseInfo"] = []error{labruntime.Errorf(labruntime.CodeLabFaulted, "x"), busy}
+			}
+
+			snapshot := f.engine.Reconcile(context.Background())
+			if r := snapshot.Routes[0]; r.State != tc.state || r.ErrorCode != tc.code {
+				t.Fatalf("route %+v", r)
+			}
+
+			if name != "budget spent" && f.ops.count("LeaseInfo") != tc.busy+1 {
+				t.Fatalf("calls %v", f.ops.calls)
+			}
+		})
+	}
+}
+
 func TestRefreshRetriesAnUnreadableJournal(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
 	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}}

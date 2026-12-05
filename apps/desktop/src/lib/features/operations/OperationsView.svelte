@@ -102,8 +102,10 @@
           </tr>
         </thead>
         <tbody>
-          {#each shown as op (op.id)}
-            <tr>
+          <!-- Every operation is rendered and the others collapsed, so the columns keep their widths
+               across filters. -->
+          {#each operations.items as op (op.id)}
+            <tr class:collapsed={!matches[filter](op)}>
               <td title={op.id}>{t(`operations.kind.${op.kind}`)}</td>
               <td title={op.endpoint_id ?? op.profile_id ?? op.runtime_id}>{subject(op)}</td>
               <td>
@@ -139,6 +141,10 @@
 {/if}
 
 <style>
+  .collapsed {
+    visibility: collapse;
+  }
+
   .error {
     min-width: 12rem;
   }

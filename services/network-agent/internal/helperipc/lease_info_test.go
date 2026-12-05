@@ -332,8 +332,8 @@ func TestLeaseInfoResponseValidation(t *testing.T) {
 		t.Fatalf("lease fields: %v", keys)
 	}
 
-	if operationResponseTimeout(OpLeaseInfo) != 0 {
-		t.Fatal("a lease read waits like a lifecycle operation")
+	if d := operationResponseTimeout(OpLeaseInfo); d <= leaseInfoWait || d >= lifecycleResponseTimeout {
+		t.Fatalf("a lease read answers within %v", d)
 	}
 }
 

@@ -1,3 +1,8 @@
+<script module lang="ts">
+  // Module state: a pause outlives leaving the page.
+  let paused = $state<{ boot: string | null; last: number } | null>(null);
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import Button from '$lib/components/buttons/Button.svelte';
@@ -61,7 +66,6 @@
   let severity = $state<Severity>('all');
   let component = $state<Component>('all');
   let range = $state<Range>('day');
-  let paused = $state<{ boot: string | null; last: number } | null>(null);
   // Event IDs restart with the controller: what was expanded belongs to its boot.
   let open = $state<{ boot: string | null; ids: string[] }>({ boot: null, ids: [] });
   const openIds = $derived(open.boot === events.bootId ? open.ids : []);

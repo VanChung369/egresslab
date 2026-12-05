@@ -49,6 +49,7 @@ type labEngine struct {
 	busyGap       time.Duration
 	labBusyWait   time.Duration // LAB_BUSY
 	labBusyGap    time.Duration
+	leaseReadWait time.Duration // a snapshot's LAB_BUSY lease reads, all routes together
 
 	healthWait time.Duration
 	healthGap  time.Duration
@@ -69,6 +70,7 @@ func newLabEngine(dataDir string, deps labops.Deps, profiles profileStore) *labE
 		busyGap:       time.Second,
 		labBusyWait:   labops.DefaultLeaseBusyWait, // as recovery: a foreign monitor check runs up to 30 s
 		labBusyGap:    time.Second,
+		leaseReadWait: 10 * time.Second,
 		healthWait:    30 * time.Second, // the helper monitor's renewal budget
 		healthGap:     2 * time.Second,
 		endpoints:     newEndpointRegistry(),
