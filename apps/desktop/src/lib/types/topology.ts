@@ -32,6 +32,8 @@ export type TopologyNode = {
   runtime_id?: string;
   endpoint_id?: string;
   reservation_id?: string;
+  // The route's or the endpoint's own error code, as the controller read it.
+  error_code?: string;
 };
 
 export type TopologyEdge = {

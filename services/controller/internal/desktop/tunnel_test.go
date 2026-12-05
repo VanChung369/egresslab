@@ -65,6 +65,8 @@ type fakeOps struct {
 	untrusted string
 
 	errs map[string][]error // per call, in order; nil once spent
+
+	leaseFor func(profileID string) (control.LabLeaseInfo, error) // when set, answers LeaseInfo
 }
 
 func (f *fakeOps) call(name string) error {
@@ -140,7 +142,12 @@ func (f *fakeOps) ReserveEgress(profileID, namespace string) (labops.ReserveResu
 	return labops.ReserveResult{AuthorityID: testAuthority, Reservation: control.EgressReservation{ID: testHold}}, f.call("ReserveEgress")
 }
 
-func (f *fakeOps) LeaseInfo(string, string) (control.LabLeaseInfo, error) {
+func (f *fakeOps) LeaseInfo(profileID, _ string) (control.LabLeaseInfo, error) {
+	if f.leaseFor != nil {
+		f.calls = append(f.calls, "LeaseInfo")
+		return f.leaseFor(profileID)
+	}
+
 	var lease control.LabLeaseInfo
 	if len(f.leases) > 0 {
 		lease = f.leases[0]
@@ -1029,35 +1036,92 @@ func TestSnapshotReadsALeaseAgainWhileTheHelperIsBusy(t *testing.T) {
 	busy := labruntime.Errorf(labruntime.CodeLabBusy, "x")
 
 	for name, tc := range map[string]struct {
-		wait  time.Duration
-		busy  int
-		state string
-		code  string
+		wait, read time.Duration
+		errs       []error
+		state      string
+		code       string
+		calls      int // 0: not counted
 	}{
-		"clears":          {time.Minute, 3, RouteReady, ""},
-		"budget spent":    {20 * time.Millisecond, 10_000, RouteUnknown, labruntime.CodeLabBusy},
-		"another refusal": {time.Minute, 0, RouteUnknown, labruntime.CodeLabFaulted},
+		"clears":          {time.Minute, time.Minute, []error{busy, busy, busy}, RouteReady, "", 4},
+		"budget spent":    {20 * time.Millisecond, time.Minute, slices.Repeat([]error{busy}, 10_000), RouteUnknown, labruntime.CodeLabBusy, 0},
+		"another refusal": {time.Minute, time.Minute, []error{labruntime.Errorf(labruntime.CodeLabFaulted, "x"), busy}, RouteUnknown, labruntime.CodeLabFaulted, 1},
+		"read ending":     {time.Minute, leaseReadTail, []error{busy, busy}, RouteUnknown, labruntime.CodeLabBusy, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newEngineFixture(t, testNamespace)
-			f.engine.leaseReadWait = tc.wait
+			f.engine.leaseReadWait, f.engine.readTimeout = tc.wait, tc.read
 			f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace)}}
 			f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
 			f.ops.leases = []control.LabLeaseInfo{f.lease(true)}
-			f.ops.errs["LeaseInfo"] = slices.Repeat([]error{busy}, tc.busy)
-			if tc.code == labruntime.CodeLabFaulted {
-				f.ops.errs["LeaseInfo"] = []error{labruntime.Errorf(labruntime.CodeLabFaulted, "x"), busy}
-			}
+			f.ops.errs["LeaseInfo"] = tc.errs
 
 			snapshot := f.engine.Reconcile(context.Background())
 			if r := snapshot.Routes[0]; r.State != tc.state || r.ErrorCode != tc.code {
 				t.Fatalf("route %+v", r)
 			}
 
-			if name != "budget spent" && f.ops.count("LeaseInfo") != tc.busy+1 {
+			if tc.calls != 0 && f.ops.count("LeaseInfo") != tc.calls {
 				t.Fatalf("calls %v", f.ops.calls)
 			}
 		})
+	}
+}
+
+// Two profiles each busy for longer than half a route's budget: one budget for the read would leave
+// the second unknown.
+func TestSnapshotGivesEachRouteItsLeaseBudget(t *testing.T) {
+	const otherNamespace = "egresslab-lab-0000000000000002"
+	const busyFor = 200 * time.Millisecond // from a profile's first lease read
+
+	f := newEngineFixture(t, testNamespace)
+	f.engine.leaseReadWait = 300 * time.Millisecond
+
+	other, err := f.store.CreateProfile("Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := control.UpdateRuntimeState(f.dataDir, func(s *control.RuntimeState) error {
+		return s.SetBinding(control.RuntimeBinding{ProfileID: other.ID, RuntimeID: testRuntime, Namespace: otherNamespace,
+			HelperEpoch: testHelper, UpdatedAt: time.Unix(1, 0)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	otherHold := f.hold(otherNamespace)
+	otherHold.ID, otherHold.Owner.ProfileID, otherHold.IPv4 = "reservation_other", other.ID, netip.MustParseAddr("192.0.2.11")
+
+	f.ops.holds = [][]control.EgressReservation{{f.hold(testNamespace), otherHold}}
+	f.ops.labs = []control.LabInfo{
+		{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured},
+		{ProfileID: other.ID, Namespace: otherNamespace, State: control.LabTunnelConfigured},
+	}
+
+	leases := map[string]control.LabLeaseInfo{f.profileID: f.lease(true), other.ID: {ProfileID: other.ID,
+		Namespace: otherNamespace, Prepared: true, AuthorityID: testAuthority, ReservationID: otherHold.ID, Healthy: true}}
+	first := map[string]time.Time{}
+
+	f.ops.leaseFor = func(profileID string) (control.LabLeaseInfo, error) {
+		if first[profileID].IsZero() {
+			first[profileID] = time.Now()
+		}
+
+		if time.Since(first[profileID]) < busyFor {
+			return control.LabLeaseInfo{}, labruntime.Errorf(labruntime.CodeLabBusy, "x")
+		}
+
+		return leases[profileID], nil
+	}
+
+	snapshot := f.engine.Reconcile(context.Background())
+	if len(snapshot.Routes) != 2 {
+		t.Fatalf("routes %+v", snapshot.Routes)
+	}
+
+	for _, r := range snapshot.Routes {
+		if r.State != RouteReady || r.ErrorCode != "" {
+			t.Fatalf("route %+v", r)
+		}
 	}
 }
 

@@ -311,7 +311,12 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 			return current != nil && control.ValidLabProxyDestination(netip.AddrPortFrom(ip, 443), current.IdentIPv4)
 		}
 
-		resolve := socks5.NewCachingResolver(dial, accept, cache)
+		var resolve socks5.ResolveFunc
+		if s.DoHRoots != nil {
+			resolve = socks5.NewCachingResolverWithRoots(dial, s.DoHRoots, accept, cache)
+		} else {
+			resolve = socks5.NewCachingResolver(dial, accept, cache)
+		}
 
 		// The helper answers a destination it could not reach with RUNTIME_UNAVAILABLE. A runtime that
 		// failed before the helper answered, LAB_BUSY and refusals say nothing about the address.

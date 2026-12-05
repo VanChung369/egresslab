@@ -140,7 +140,7 @@ func TestProxyStreamTransport(t *testing.T) {
 	launcher := &fakeProxyLauncher{mode: "ok"}
 	transport := &commandTransport{l: launcher}
 
-	stream, err := transport.OpenProxyStream(context.Background(), proxyCapability())
+	stream, err := transport.openProxyStream(context.Background(), proxyCapability())
 	if err != nil {
 		t.Fatal(err)
 	}

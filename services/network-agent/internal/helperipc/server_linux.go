@@ -413,7 +413,7 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 			return refuse(CodeOperationDisabled, "operation not enabled")
 		}
 
-		leaseCtx, cancel := context.WithTimeout(ctx, leaseInfoWait)
+		leaseCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 		lease, err := labs.readLeaseInfo(leaseCtx, req.Intent)
 		cancel()
 

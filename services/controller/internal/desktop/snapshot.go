@@ -265,6 +265,8 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 		return
 	}
 
+	readEnd := time.Now().Add(e.readTimeout)
+
 	_ = e.within(ctx, provider, e.readTimeout, func(s labOps) error {
 		_, info, err := s.CurrentRuntime(state)
 		if err == nil {
@@ -286,10 +288,6 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 			return err
 		}
 
-		// A traffic window holds its profile for up to about 10 s, longer than an earlier helper waits
-		// for it. One budget for every route keeps the read inside readTimeout.
-		busyUntil := time.Now().Add(e.leaseReadWait)
-
 		for _, r := range routes {
 			r.helperEpoch = info.HelperID
 
@@ -304,7 +302,7 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 					break
 				}
 
-				lease, err := e.readLease(ctx, s, busyUntil, r.ProfileID, lab.Namespace)
+				lease, err := e.readLease(ctx, s, e.leaseUntil(readEnd), r.ProfileID, lab.Namespace)
 				if err != nil {
 					r.ErrorCode = labruntime.ErrorCode(err)
 					break
@@ -326,6 +324,21 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 
 		return nil
 	})
+}
+
+// leaseReadTail is what a lease read may still take once started: a helper's own wait (3 s; 12 s with
+// docs/patches/helper-leaseinfo-wait.patch) and margin.
+const leaseReadTail = 20 * time.Second
+
+// leaseUntil gives each route leaseReadWait: a traffic window holds its profile for up to about 10 s,
+// longer than the helper waits for it. No retry starts once it could outlast the read.
+func (e *labEngine) leaseUntil(readEnd time.Time) time.Time {
+	until := time.Now().Add(e.leaseReadWait)
+	if last := readEnd.Add(-leaseReadTail); last.Before(until) {
+		return last
+	}
+
+	return until
 }
 
 // readLease asks again while the helper refuses with LAB_BUSY before busyUntil. The helper waits for

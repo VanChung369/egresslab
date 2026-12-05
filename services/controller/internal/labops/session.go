@@ -3,6 +3,7 @@ package labops
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,9 @@ type Deps struct {
 
 	// ReservationRoot names the per-user reservation authority; nil means it is unavailable.
 	ReservationRoot func() (string, error)
+
+	// DoHRoots, set only by tests, replaces the DNS resolver's built-in roots for dns.google.
+	DoHRoots *x509.CertPool
 }
 
 const (

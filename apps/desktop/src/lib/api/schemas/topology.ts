@@ -17,7 +17,8 @@ const decodeNode = object<TopologyNode>({
   profile_id: optional(string),
   runtime_id: optional(string),
   endpoint_id: optional(string),
-  reservation_id: optional(string)
+  reservation_id: optional(string),
+  error_code: optional(string)
 });
 
 const decodeEdge = object<TopologyEdge>({ from: string, to: string, health: oneOf(healths) });

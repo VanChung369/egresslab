@@ -68,6 +68,8 @@ export const vi: Record<MessageKey, string> = {
   'errors.ENDPOINT_ACTIVE':
     'Một proxy endpoint của profile này đang bắt đầu hoặc đang lắng nghe. Hãy dừng nó trước.',
   'errors.ENDPOINT_NOT_FOUND': 'Không tìm thấy proxy endpoint.',
+  'errors.ENDPOINT_SERVED_ELSEWHERE':
+    'Một tiến trình khác, ngoài ứng dụng này, đang phục vụ endpoint. Hãy dừng nó ở đó rồi mới xoá.',
   'errors.ENDPOINT_FAILED': 'Endpoint đã tự ngừng lắng nghe. Hãy bắt đầu lại.',
   'errors.STATE_UNAVAILABLE': 'Không đọc được profile và endpoint đã lưu.',
   'errors.KEYS_UNAVAILABLE': 'Không dùng được khóa của controller để dẫn xuất thông tin đăng nhập.',
@@ -688,6 +690,7 @@ export const vi: Record<MessageKey, string> = {
   'topology.kind': 'Loại',
   'topology.name': 'Tên',
   'topology.detail': 'Chi tiết',
+  'topology.error': 'Lỗi',
   'topology.state': 'Trạng thái',
   'topology.health': 'Tình trạng',
   'topology.profileId': 'ID profile',

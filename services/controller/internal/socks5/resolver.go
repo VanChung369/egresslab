@@ -159,6 +159,12 @@ func NewCachingResolver(dial DialFunc, accept func(netip.Addr) bool, cache *DNSC
 	return newCachingResolver(dial, roots, accept, cache)
 }
 
+// NewCachingResolverWithRoots verifies dns.google against roots instead of the built-in ones; only
+// tests pass any. A nil pool refuses every name.
+func NewCachingResolverWithRoots(dial DialFunc, roots *x509.CertPool, accept func(netip.Addr) bool, cache *DNSCache) ResolveFunc {
+	return newCachingResolver(dial, roots, accept, cache)
+}
+
 func newIsolatedResolver(dial DialFunc, roots *x509.CertPool, accept func(netip.Addr) bool) ResolveFunc {
 	return newCachingResolver(dial, roots, accept, nil)
 }

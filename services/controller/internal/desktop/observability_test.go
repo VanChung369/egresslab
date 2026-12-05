@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop/telemetry"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
 var observedAt = time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
@@ -402,6 +404,34 @@ func TestTopologySharesTheRuntimeNotTheHold(t *testing.T) {
 
 	if !slices.Equal(edges, want) {
 		t.Fatalf("%v", edges)
+	}
+}
+
+// A node carries the error code of the read its state comes from: the route's or the endpoint's.
+func TestTopologyNodesCarryTheirErrorCodes(t *testing.T) {
+	profiles, endpoints, snapshot, runtimes := twoProfiles()
+	snapshot.Routes[1].State, snapshot.Routes[1].ErrorCode = RouteUnknown, labruntime.CodeLabBusy
+
+	codes := map[string]string{}
+	for _, n := range topologyView(profiles, endpoints, snapshot, runtimes).Nodes {
+		codes[n.ID] = n.ErrorCode
+	}
+
+	want := map[string]string{
+		"endpoint:" + endpointA:  "",
+		"endpoint:" + endpointB:  "",
+		"endpoint:" + endpointC:  CodeListenerLost,
+		"profile:" + profileA:    "",
+		"profile:" + profileB:    labruntime.CodeLabBusy,
+		"runtime:" + testRuntime: "",
+		"tunnel:" + profileA:     "",
+		"tunnel:" + profileB:     labruntime.CodeLabBusy,
+		"exit_ip:" + holdA:       "",
+		"exit_ip:" + holdB:       labruntime.CodeLabBusy,
+	}
+
+	if !maps.Equal(codes, want) {
+		t.Fatalf("%v", codes)
 	}
 }
 

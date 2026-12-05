@@ -9,10 +9,6 @@ import (
 
 const OpLeaseInfo = "LeaseInfo"
 
-// leaseInfoWait outlasts a traffic window: its 6 s hold, a dial admitted at the end of it (4 s) and
-// the window's close. A variable for tests.
-var leaseInfoWait = 12 * time.Second
-
 // LeaseInfo carries no nonces or absolute times: the guest's clock is not the controller's. Healthy
 // is the monitor's health by the helper's clock when read.
 type LeaseInfo struct {

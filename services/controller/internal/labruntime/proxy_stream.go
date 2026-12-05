@@ -31,7 +31,18 @@ const (
 )
 
 type ProxyStreamTransport interface {
-	OpenProxyStream(ctx context.Context, capability control.LabCapability) (*ProxyStream, error)
+	OpenProxyStream(ctx context.Context, capability control.LabCapability) (Stream, error)
+}
+
+// Stream is an open proxy stream: its bytes, and how the runtime ended it. ProxyStream is the one a
+// helperctl process carries; tests of the listener use others.
+type Stream interface {
+	io.ReadWriteCloser
+	CloseWrite() error
+	BoundAddr() netip.AddrPort
+	Done() <-chan struct{}
+	ReadEndedByFin() bool
+	Exited() <-chan struct{}
 }
 
 var _ ProxyStreamTransport = (*commandTransport)(nil)
@@ -66,7 +77,16 @@ type ProxyStream struct {
 }
 
 // OpenProxyStream never retries and never dials anything itself.
-func (t *commandTransport) OpenProxyStream(ctx context.Context, capability control.LabCapability) (*ProxyStream, error) {
+func (t *commandTransport) OpenProxyStream(ctx context.Context, capability control.LabCapability) (Stream, error) {
+	stream, err := t.openProxyStream(ctx, capability)
+	if err != nil {
+		return nil, err
+	}
+
+	return stream, nil
+}
+
+func (t *commandTransport) openProxyStream(ctx context.Context, capability control.LabCapability) (*ProxyStream, error) {
 	intent := capability.Claims.Intent
 	if intent.Operation != control.LabOpenProxyStreamOp || intent.DestinationIPv4 == "" || intent.DestinationPort == 0 {
 		return nil, Errorf(CodeInvalidRequest, "invalid proxy stream capability")

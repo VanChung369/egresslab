@@ -1,4 +1,4 @@
-import { toApiError, type ApiError } from '$lib/api/errors';
+import { ApiError, toApiError } from '$lib/api/errors';
 import {
   createProxyEndpoint,
   deleteProxyEndpoint,
@@ -82,10 +82,6 @@ export function endpointsFor(profileId: string): EndpointStatus[] {
   return state.view?.items.filter((item) => item.profile_id === profileId) ?? [];
 }
 
-export function endpointErrorCode(id: string): string | undefined {
-  return state.view?.items.find((item) => item.endpoint_id === id)?.error_code;
-}
-
 export function endpointName(id: string): string {
   return state.view?.items.find((item) => item.endpoint_id === id)?.name || id;
 }
@@ -95,7 +91,16 @@ export async function addProxyEndpoint(input: NewProxyEndpoint): Promise<void> {
   await refreshEndpoints();
 }
 
+export const endpointServedElsewhere = 'ENDPOINT_SERVED_ELSEWHERE';
+
 export async function removeProxyEndpoint(id: string): Promise<void> {
-  await deleteProxyEndpoint(id);
+  try {
+    await deleteProxyEndpoint(id);
+  } catch (error) {
+    const refusal = toApiError(error);
+    // A delete answers CONFLICT only while another process holds the endpoint's serving lock.
+    if (refusal.code !== 'CONFLICT') throw refusal;
+    throw new ApiError(endpointServedElsewhere, refusal.message, refusal.status);
+  }
   await refreshEndpoints();
 }

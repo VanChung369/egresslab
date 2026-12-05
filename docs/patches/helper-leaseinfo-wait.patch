@@ -1,0 +1,121 @@
+diff --git a/services/network-agent/internal/helperipc/lease_info.go b/services/network-agent/internal/helperipc/lease_info.go
+index 47fb931..190ac6a 100644
+--- a/services/network-agent/internal/helperipc/lease_info.go
++++ b/services/network-agent/internal/helperipc/lease_info.go
+@@ -9,6 +9,10 @@ import (
+ 
+ const OpLeaseInfo = "LeaseInfo"
+ 
++// leaseInfoWait outlasts a traffic window: its 6 s hold, a dial admitted at the end of it (4 s) and
++// the window's close. A variable for tests.
++var leaseInfoWait = 12 * time.Second
++
+ // LeaseInfo carries no nonces or absolute times: the guest's clock is not the controller's. Healthy
+ // is the monitor's health by the helper's clock when read.
+ type LeaseInfo struct {
+diff --git a/services/network-agent/internal/helperipc/lease_info_linux_test.go b/services/network-agent/internal/helperipc/lease_info_linux_test.go
+index baa36ea..8562009 100644
+--- a/services/network-agent/internal/helperipc/lease_info_linux_test.go
++++ b/services/network-agent/internal/helperipc/lease_info_linux_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"net"
+ 	"os"
+ 	"testing"
++	"time"
+ )
+ 
+ // A real Unix socket, framing and dispatcher; the kernel backend is the fake one.
+@@ -67,6 +68,50 @@ func TestLeaseInfoIPC(t *testing.T) {
+ 	}
+ }
+ 
++// A traffic window holds the profile past the connection's first deadline: the read waits for it,
++// up to leaseInfoWait.
++func TestLeaseInfoIPCWaitsForTheProfile(t *testing.T) {
++	for name, tc := range map[string]struct {
++		wait, held time.Duration
++		code       string
++	}{
++		"past the request deadline": {requestTimeout + 2*time.Second, requestTimeout + time.Second, ""},
++		"past the wait":             {200 * time.Millisecond, time.Hour, CodeLabBusy},
++	} {
++		t.Run(name, func(t *testing.T) {
++			wait := leaseInfoWait
++			t.Cleanup(func() { leaseInfoWait = wait })
++			leaseInfoWait = tc.wait
++
++			f, _, _ := newPreparedLeaseFixture(t)
++			socket := serveCandidateTest(t, f)
++
++			release, ok := f.labs.tryLockProfileOperation(f.lab.ProfileID)
++			if !ok {
++				t.Fatal("profile guard taken")
++			}
++
++			timer := time.AfterFunc(tc.held, release)
++			t.Cleanup(func() {
++				if timer.Stop() {
++					release()
++				}
++			})
++
++			started := time.Now()
++
++			resp, err := ReadLeaseInfo(context.Background(), socket, f.lab.ProfileID, f.lab.Namespace)
++			if (tc.code == "" && (err != nil || resp.Lease == nil)) || (tc.code != "" && ErrorCode(err) != tc.code) {
++				t.Fatalf("lease read: %+v %v", resp, err)
++			}
++
++			if waited := time.Since(started); waited < min(tc.wait, tc.held) {
++				t.Fatalf("answered after %v", waited)
++			}
++		})
++	}
++}
++
+ func TestLeaseInfoIPCDisabledWithoutLifecycle(t *testing.T) {
+ 	requireUnprivileged(t)
+ 
+diff --git a/services/network-agent/internal/helperipc/lease_info_test.go b/services/network-agent/internal/helperipc/lease_info_test.go
+index 5b44041..4a0f488 100644
+--- a/services/network-agent/internal/helperipc/lease_info_test.go
++++ b/services/network-agent/internal/helperipc/lease_info_test.go
+@@ -332,8 +332,8 @@ func TestLeaseInfoResponseValidation(t *testing.T) {
+ 		t.Fatalf("lease fields: %v", keys)
+ 	}
+ 
+-	if operationResponseTimeout(OpLeaseInfo) != 0 {
+-		t.Fatal("a lease read waits like a lifecycle operation")
++	if d := operationResponseTimeout(OpLeaseInfo); d <= leaseInfoWait || d >= lifecycleResponseTimeout {
++		t.Fatalf("a lease read answers within %v", d)
+ 	}
+ }
+ 
+diff --git a/services/network-agent/internal/helperipc/probe_lifecycle.go b/services/network-agent/internal/helperipc/probe_lifecycle.go
+index eb8b1e5..5c4314c 100644
+--- a/services/network-agent/internal/helperipc/probe_lifecycle.go
++++ b/services/network-agent/internal/helperipc/probe_lifecycle.go
+@@ -103,6 +103,10 @@ func operationResponseTimeout(operation string) time.Duration {
+ 		return lifecycleResponseTimeout
+ 	}
+ 
++	if operation == OpLeaseInfo {
++		return leaseInfoWait + 3*time.Second
++	}
++
+ 	return 0
+ }
+ 
+diff --git a/services/network-agent/internal/helperipc/server_linux.go b/services/network-agent/internal/helperipc/server_linux.go
+index b7cd464..41d1e98 100644
+--- a/services/network-agent/internal/helperipc/server_linux.go
++++ b/services/network-agent/internal/helperipc/server_linux.go
+@@ -413,7 +413,7 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
+ 			return refuse(CodeOperationDisabled, "operation not enabled")
+ 		}
+ 
+-		leaseCtx, cancel := context.WithTimeout(ctx, scanTimeout)
++		leaseCtx, cancel := context.WithTimeout(ctx, leaseInfoWait)
+ 		lease, err := labs.readLeaseInfo(leaseCtx, req.Intent)
+ 		cancel()
+ 

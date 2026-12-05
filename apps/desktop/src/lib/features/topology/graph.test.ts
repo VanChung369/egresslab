@@ -1,15 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TopologyEdge, TopologyNode, TopologyView } from '$lib/types/topology';
-import {
-  buildGraph,
-  issueNodes,
-  layout,
-  pathOf,
-  pathSummary,
-  stateText,
-  subgraph,
-  type EndpointFault
-} from './graph';
+import { buildGraph, issueNodes, layout, pathOf, pathSummary, stateText, subgraph } from './graph';
 
 const node = (
   id: string,
@@ -33,14 +24,14 @@ const edge = (from: string, to: string, health: TopologyEdge['health']): Topolog
 });
 
 // Two profiles on one runtime: p1 serves e1 (ready) and e2 (degraded, deleted while served), p2
-// serves e3 (faulted) and its route needs attention.
+// serves e3 (faulted) and its route needs attention, its lease unread.
 const view: TopologyView = {
   nodes: [
     node('endpoint:e1', 'ready', 'ok', 'p1'),
-    node('endpoint:e2', 'degraded', 'warn', 'p1'),
+    { ...node('endpoint:e2', 'degraded', 'warn', 'p1'), error_code: 'ENDPOINT_NOT_FOUND' },
     node('endpoint:e3', 'faulted', 'crit', 'p2'),
     node('profile:p1', 'ready', 'ok', 'p1'),
-    node('profile:p2', 'attention', 'warn', 'p2'),
+    { ...node('profile:p2', 'attention', 'warn', 'p2'), error_code: 'LAB_BUSY' },
     node('runtime:rt', 'online', 'ok'),
     node('tunnel:t1', 'tunnel_configured', 'ok', 'p1'),
     node('tunnel:t2', 'tunnel_configured', 'warn', 'p2'),
@@ -61,23 +52,27 @@ const view: TopologyView = {
   ]
 };
 
-const faults = new Map([['e2', 'ENDPOINT_NOT_FOUND']]);
-const fault: EndpointFault = (id) => faults.get(id);
+const noErrors: TopologyView = {
+  ...view,
+  nodes: view.nodes.map((n) => ({ ...n, error_code: undefined }))
+};
 
 const states = (graph: { nodes: readonly { id: string; state: string; health: string }[] }) =>
   Object.fromEntries(graph.nodes.map((n) => [n.id, `${n.state}/${n.health}`]));
+const errorCodes = (graph: ReturnType<typeof buildGraph>) =>
+  Object.fromEntries(graph.nodes.filter((n) => n.error_code).map((n) => [n.id, n.error_code]));
 const edgeHealths = (graph: ReturnType<typeof buildGraph>) =>
   graph.edges.map((e) => `${e.from}>${e.to}:${e.health}`);
 
 describe('buildGraph', () => {
   const asRead = states(view);
 
-  // [case, routes fresh, endpoint error lookup, nodes that change, edges after the drop]
-  const cases: [string, boolean, EndpointFault | undefined, Record<string, string>, string[]][] = [
+  // [case, routes fresh, the view, nodes that change, edges after the drop]
+  const cases: [string, boolean, TopologyView, Record<string, string>, string[]][] = [
     [
       'fresh routes: every node and edge as read',
       true,
-      fault,
+      view,
       {},
       [
         'endpoint:e1>profile:p1:ok',
@@ -94,7 +89,7 @@ describe('buildGraph', () => {
     [
       'stale routes: only the runtime, a faulted endpoint and one with its own error keep theirs',
       false,
-      fault,
+      view,
       {
         'endpoint:e1': 'listening/idle',
         'profile:p1': 'unknown/idle',
@@ -119,7 +114,7 @@ describe('buildGraph', () => {
     [
       'stale routes and no endpoint errors read: a degraded endpoint shows listening',
       false,
-      undefined,
+      noErrors,
       {
         'endpoint:e1': 'listening/idle',
         'endpoint:e2': 'listening/idle',
@@ -144,19 +139,27 @@ describe('buildGraph', () => {
     ]
   ];
 
-  it.each(cases)('%s', (_, fresh, lookup, changes, edges) => {
-    const graph = buildGraph(view, fresh, lookup);
+  it.each(cases)('%s', (_, fresh, read, changes, edges) => {
+    const graph = buildGraph(read, fresh);
     expect(states(graph)).toEqual({ ...asRead, ...changes });
     expect(edgeHealths(graph)).toEqual(edges);
     expect(graph.down.get('runtime:rt')).toEqual(['tunnel:t1', 'tunnel:t2']);
     expect(graph.up.get('profile:p1')).toEqual(['endpoint:e1', 'endpoint:e2']);
     expect(graph.down.has('profile:gone')).toBe(false);
   });
+
+  it('keeps a route error code only with fresh routes, an endpoint one always', () => {
+    expect(errorCodes(buildGraph(view, true))).toEqual({
+      'endpoint:e2': 'ENDPOINT_NOT_FOUND',
+      'profile:p2': 'LAB_BUSY'
+    });
+    expect(errorCodes(buildGraph(view, false))).toEqual({ 'endpoint:e2': 'ENDPOINT_NOT_FOUND' });
+  });
 });
 
 describe('graph paths and layout', () => {
-  const fresh = buildGraph(view, true, fault);
-  const stale = buildGraph(view, false, fault);
+  const fresh = buildGraph(view, true);
+  const stale = buildGraph(view, false);
   const sorted = (ids: Iterable<string>) => [...ids].sort();
 
   // A path keeps to the profile it starts in; only the shared runtime reaches every profile.

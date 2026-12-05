@@ -232,7 +232,8 @@ export const replies = {
         profile_id: 'p1',
         runtime_id: 'rt1',
         endpoint_id: 'e1',
-        reservation_id: 'res1'
+        reservation_id: 'res1',
+        error_code: 'ENDPOINT_NOT_FOUND'
       }
     ],
     edges: [{ from: 'endpoint:e1', to: 'profile:p1', health: 'warn' }]

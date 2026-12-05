@@ -15,12 +15,11 @@
   import PageHeader from '$lib/features/PageHeader.svelte';
   import RoutesFreshness from '$lib/features/RoutesFreshness.svelte';
   import { healthTone } from '$lib/features/observability';
-  import { shortId } from '$lib/features/presentation';
+  import { codeText, shortId } from '$lib/features/presentation';
   import { t } from '$lib/i18n/index.svelte';
   import { routesReadFresh } from '$lib/state/freshness';
   import { topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
-  import { endpointErrorCode } from '$lib/state/proxy-endpoints.svelte';
   import { healths, nodeKind, type NodeKind, type TopologyNode } from '$lib/types/topology';
   import {
     buildGraph,
@@ -51,7 +50,7 @@
   onMount(() => startPolling(topology.refresh, apiConfig.snapshotPollMs));
 
   const fresh = $derived(routesReadFresh(read.view));
-  const graph = $derived(read.view ? buildGraph(read.view, fresh, endpointErrorCode) : null);
+  const graph = $derived(read.view ? buildGraph(read.view, fresh) : null);
   const issues = $derived(graph ? issueNodes(graph) : new Set<string>());
   const shownGraph = $derived(graph && filter === 'issues' ? subgraph(graph, issues) : graph);
   const selected = $derived(
@@ -107,6 +106,9 @@
         ? [{ label: t('topology.detail'), value: selected.detail, mono: true }]
         : []),
       { label: t('topology.state'), value: stateText(selected) },
+      ...(selected.error_code
+        ? [{ label: t('topology.error'), value: codeText(selected.error_code) }]
+        : []),
       ...ids.flatMap(([value, label]) => (value ? [{ label, value, mono: true }] : []))
     ];
   });

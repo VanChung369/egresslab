@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"testing"
-	"time"
 )
 
 // A real Unix socket, framing and dispatcher; the kernel backend is the fake one.
@@ -65,50 +64,6 @@ func TestLeaseInfoIPC(t *testing.T) {
 
 	if _, err := ReadLeaseInfo(ctx, socket, f.lab.ProfileID, f.lab.Namespace); ErrorCode(err) != CodeLabNotFound {
 		t.Fatalf("deleted lab: %v", err)
-	}
-}
-
-// A traffic window holds the profile past the connection's first deadline: the read waits for it,
-// up to leaseInfoWait.
-func TestLeaseInfoIPCWaitsForTheProfile(t *testing.T) {
-	for name, tc := range map[string]struct {
-		wait, held time.Duration
-		code       string
-	}{
-		"past the request deadline": {requestTimeout + 2*time.Second, requestTimeout + time.Second, ""},
-		"past the wait":             {200 * time.Millisecond, time.Hour, CodeLabBusy},
-	} {
-		t.Run(name, func(t *testing.T) {
-			wait := leaseInfoWait
-			t.Cleanup(func() { leaseInfoWait = wait })
-			leaseInfoWait = tc.wait
-
-			f, _, _ := newPreparedLeaseFixture(t)
-			socket := serveCandidateTest(t, f)
-
-			release, ok := f.labs.tryLockProfileOperation(f.lab.ProfileID)
-			if !ok {
-				t.Fatal("profile guard taken")
-			}
-
-			timer := time.AfterFunc(tc.held, release)
-			t.Cleanup(func() {
-				if timer.Stop() {
-					release()
-				}
-			})
-
-			started := time.Now()
-
-			resp, err := ReadLeaseInfo(context.Background(), socket, f.lab.ProfileID, f.lab.Namespace)
-			if (tc.code == "" && (err != nil || resp.Lease == nil)) || (tc.code != "" && ErrorCode(err) != tc.code) {
-				t.Fatalf("lease read: %+v %v", resp, err)
-			}
-
-			if waited := time.Since(started); waited < min(tc.wait, tc.held) {
-				t.Fatalf("answered after %v", waited)
-			}
-		})
 	}
 }
 

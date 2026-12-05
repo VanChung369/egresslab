@@ -129,6 +129,7 @@ describe('route decoders', () => {
     ['dashboard', '$.incidents[0].level', 'info', any(incidentLevels)],
     ['dashboard', '$.recent[0].timestamp', '', 'timestamp'],
     ['topology', '$.nodes[0].kind', 'router', any(nodeKinds)],
+    ['topology', '$.nodes[0].error_code', 7, 'string'],
     ['topology', '$.edges[0].health', 'bad', any(healths)],
     ['metrics', '$.items[0].rate', missing, 'object'],
     ['metrics', '$.items[0].rate.upload', Number.POSITIVE_INFINITY, 'number'],
@@ -142,6 +143,7 @@ describe('route decoders', () => {
     ['events', '$.last_id', '7', 'integer'],
     ['events', '$.truncated', missing, 'boolean'],
     ['events', '$.items[0].level', 'debug', any(eventLevels)],
+    ['events', '$.items[0].error_code', 7, 'string'],
     ['diagnostics', '$.controller.pid', '4242', 'integer'],
     ['diagnostics', '$.runtimes.runtimes[0].provider', 'docker', any(runtimeProviders)],
     ['diagnostics', '$.events.capacity', missing, 'integer']

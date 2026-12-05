@@ -29,7 +29,6 @@
   import { routesPending, routesReadFresh } from '$lib/state/freshness';
   import { dashboard, topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
-  import { endpointErrorCode } from '$lib/state/proxy-endpoints.svelte';
   import {
     liveTelemetry,
     startLiveTelemetry,
@@ -70,9 +69,7 @@
       main.scrollTop + attentionCard.getBoundingClientRect().top - main.getBoundingClientRect().top;
     main.scrollTo({ top, behavior: 'smooth' });
   }
-  const graph = $derived(
-    map.view ? buildGraph(map.view, routesReadFresh(map.view), endpointErrorCode) : null
-  );
+  const graph = $derived(map.view ? buildGraph(map.view, routesReadFresh(map.view)) : null);
 
   const points = $derived(
     trafficPoints(live.series, live.resolutionS).map((point) => ({

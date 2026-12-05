@@ -8,8 +8,25 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - Next: consolidate the controller's tests without losing coverage (85.1% merged on Windows); then the package split and lint, with the wire, journal, state and IPC formats frozen.
   - Suggested, not done: one shell snapshot in the controller instead of 6 reads; concurrent requests in the Rust supervisor, so a slow `/runtime-targets` does not hold every poll.
   - Waiting on the owner: the options in `docs/CONNECT-LATENCY.md` (reuse `HelperInfo` between CONNECTs; one helperctl for many streams; shorter traffic-window waits, after measuring their parts).
-- **Batch 4, Observability & Diagnostics: acceptance open.** Steps 1 to 4 are done. Step 5, the plan's section 9 (two real profiles, three endpoints, recovery, Stop All, restart), runs only after the owner's explicit OK; fault injection only on a test runtime.
-- **Batch 3, Proxy Integration: acceptance open.** The plan's section 9 (ten runs) is not run; each needs a real runtime and profile, and the owner's go-ahead.
+- **Batch 4, Observability & Diagnostics: section 9 run done (2026-12-05); closing is the owner's call.** Steps 1 to 4 and the contract and test closure are done. The run used `215885a` plus the tree (sidecar `eb2f808c`, helper `aab5c96d`). It ran without faults on `Ubuntu-22.04` with the two real profiles, and with faults on the separate `egresslab-test` runtime with test profiles. Details: "Batch 4 section 9 run on Windows" in `docs/DEV-LINUX-VM.md`.
+  - Not run on a real listener: Stop All with a listener that overruns its stop wait (covered by `TestStopAllStopsPastASlowEndpoint` only).
+  - Done: `TopologyNode.error_code` (the app no longer looks endpoint codes up for it); the delete conflict named in the app.
+  - Kept: the event's `error_code` (not in the plan).
+  - Done: `TestListenProxyCountsStreams` runs `ListenProxy` itself (SOCKS5 and HTTP CONNECT, three concurrent streams, FIN on both sides) with an in-memory echo stream in place of helperctl; its counters must match every byte once. `labruntime.ProxyStreamTransport` now returns a `Stream` interface for that. Three counting mutants are caught.
+  - Done: `TestListenEndpointServesItsHold` and `TestListenEndpointRefusals` run the engine's own `listenEndpoint` against a fake runtime, with a hold made by `labops.ReserveEgress` in a temporary authority. They cover SOCKS5 traffic with the stored credentials, a refused wrong password, metrics, the stop (port and serving lock freed, hold kept), a restart's new listener ID, and seven refusals that leave nothing claimed, bound or released. A ready state there comes from a hand-built snapshot.
+  - Done: `recovery_runtime_test.go` runs recovery through the real `listenEndpoint`, policy store, supervisor and `labops.Recovery`, on two endpoints sharing one hold, against a fake runtime that keeps lab state: suspend (new clients refused, the check refused), drain, release before the new lab, a new hold with the same IP, publication on both endpoints; exhaustion after a failed attempt; a fault with no attempt left (no runtime call); the profile's stop during an attempt that holds the gate.
+  - Done: names through the real listener (`listen_hostname_test.go`). A test-only seam, `labops.Deps.DoHRoots` (passed to `socks5.NewCachingResolverWithRoots`), lets a fake `dns.google` present a test CA's certificate; production keeps the built-in roots, and nothing skips verification. Covered:
+    - CONNECT and the connection check by name, both streams signed for the hold;
+    - refusals: an untrusted certificate (refused in the handshake), private, reserved and probe addresses, a failed DNS stream, a refused query; no other stream, and a stand-in host resolver is never used;
+    - a client with its DNS answer when the lab faults, reaching its CONNECT after the recovery: nothing signed for the new hold; the cache starts empty on the new route;
+    - a route the endpoint may no longer use (hold released, its helper restarted, the endpoint's binding changed): no stream for a cached or a new name;
+    - metrics equal to the bytes carried, DNS included.
+    Mutation-checked: a dial that re-reads the route, a missing invalid-hold arm or route guard, `InsecureSkipVerify`, a host-resolver fallback.
+    In the section 9 run, names went through the real listener on both runtimes (traffic by name only; the cases above were not run live).
+  - The plan's sections 1 and 2 were not recovered (their paste began at section 3); the owner stopped the search. The acceptance baseline in their place: the Batch 4 sections of `docs/ARCHITECTURE.md`, this file, `docs/DEV-LINUX-VM.md` and the owner's decisions of 2026-12-05. Sections 1 and 2 are not marked passed.
+  - Integration tests that need a reservation may skip on WSL, only when the failure is the reservation's own clock-step refusal (`skipIfClockStepped`). Runs report passed, failed and skipped apart; a skipped test is rerun before acceptance. The 1 s threshold stays. The step refusal itself has no test with a controlled clock: the time API cannot build a wall clock apart from the monotonic one, and making `stableReservationClock` testable would touch the reservation authority (needs its own review).
+  - Review of the closure (independent agent): six findings, all fixed. A stale route kept its `error_code` in Topology's details. Tests were added for a per-route lease budget (two busy routes), refusals with recovery on (recovery lock released), and counts that tell the directions apart. The clock-step skip now needs a reservation refusal in the failure. The stop note was narrowed to what the fake shows. The mutants each finding named are caught now.
+- **Batch 3, Proxy Integration: acceptance open.** The plan's section 9 lists ten runs; the list is not in the repo, so none is marked passed. The Batch 4 section 9 run exercised the main paths: SOCKS5 and HTTP CONNECT by name, a refused wrong password, recovery and stops during recovery (on the test runtime), Stop All (no slow listener), restart. No rotation ran. Closing Batch 3 is the owner's call.
 - **Batch 2, sections 7 to 11: acceptance open.** Everything passed except a real run of the Tauri app on macOS, which this Windows machine cannot do.
 - **Network Engine release checklist** (proposed in Step 48; 9 of 12 done). Open:
   - final performance validation: 24:8 and the 16:16 churn are not strict passes (see "Connection churn" below);
@@ -37,8 +54,6 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - **Legacy HTTP routes.** `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery` are called by no UI but still served, also through the desktop allowlist: keep or remove. That API still refuses activation (`POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`), and its `/tunnels` lists only discovered interfaces.
 - **Sidecar watch.** A dead controller restarts only when the UI sends a request. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar and report its exit as an event. Needs the go-ahead, since it changes the Rust supervisor.
 - **Config copies left in memory** (freed, not cleared, until reused): the base64 request the Rust supervisor writes to the sidecar (a change to `controller.rs`); the copies made by Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader; and, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer.
-- **`TopologyNode` has no `error_code`**, so the app looks it up in `/endpoint-status`. Adding it changes the decoded JSON.
-- **To confirm:** deleting an endpoint that another process serves is now refused (`409 CONFLICT`), where it used to be deleted.
 - **Disconnect:** whether it should stop the app's listeners (it now refuses with `ENDPOINT_ACTIVE`) and how to detect an ad-hoc `serve-socks`; whether it should offer `recover-egress` after a helper restart (an Unbind operation now clears a stale binding).
 - **The observer's 30 s interval** keeps a WSL distribution awake while the app is open.
 - **UI scope:** which whole-screen parts to build, and when (topology canvas, lanes map, crosshair chart, the incident, recovery and connection-test flows, command palette, wizard, log rows, settings rows); the tones for `RuntimeStatus`, `TunnelStatus` and `EndpointStatus`; whether the component gallery (`src/routes/dev/`) is eventually deleted (it stays for UI work for now).
@@ -46,9 +61,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 
 **Go-aheads for real runs:**
 
-- the Batch 3 and Batch 4 acceptance runs (above);
-- unbinding a real profile from the app (it changes `runtimes.json`); `unbind_profile` has not run against a real runtime;
-- starting a real endpoint from the app (needs a ready profile); the endpoint manager has run only against a stand-in listener.
+- closing Batch 3 (above);
+- unbinding a real profile from the app (it changes `runtimes.json`); `unbind_profile` has not run against a real runtime.
 
 **Runtimes and infrastructure:**
 
@@ -71,6 +85,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - A listener dies with the controller (the app's exit, or a request the supervisor gives up on); after a restart it reads `LISTENER_LOST` and nothing restarts it. With no recovery policy (off by default), a served endpoint never recovers its route; a reconnect needs a stop and a start.
 - Bytes are counted on the tunnel side, on every stream the listener opened, DNS included, with no WireGuard overhead: not the client's TCP bytes, so the screens never call them the interface's or the VPN's total.
 - No ASN, geolocation or reputation lookup, which would send the exit address to third parties.
+- A stop during a recovery attempt leaves the attempt's lab and binding, with no hold (the faulted hold was released first): `Recovery.Run` skips the cleanup once its context ends. Kept by decision (also `e70f03f`, on Lima): Stop never disconnects. `TestStopProfileEndsARecoveryMidAttempt` covers both outcomes of the cut-off call (lab sealed; tunnel finished without a lease). After the stop nothing else is called; a real reconcile reads `attention`; Connect is refused (`LAB_EXISTS`); Disconnect deletes only the lab (no hold to release), then the route reads `disconnected` and Connect works. Seen on WSL (2026-12-05, `egresslab-test`): a stop 3.5 s into the attempt cut off its probe and left the lab `tunnel_configured`; the route read `unknown LAB_BUSY` for about 2 s, then `attention`; Connect was refused with `LAB_EXISTS`; Disconnect, then Connect, worked. A stop that cut off the attempt's first helper call left no lab.
+- A client's error is logged as `endpoint <id> client: <code>` from `labruntime.ErrorCode`, so a wrong password, a client refused while its route recovers and other errors without a code read `INTERNAL` (`endpoints.go:194`, seen in the section 9 run). The client gets the right reply; only the log line is wrong.
 - A connection check holds the controller's one operation slot for up to 30 s (recovery phases still run). It asks a third party (`api4.ipify.org`, in `apiConfig`) through the VPN exit only; ident.me cannot be used, because the proxy refuses the probe sources.
 - A rotation, like every operation with an endpoint ID, is kept in memory only (an older controller refuses `endpoint_id` in `desktop-operations.json`), so a controller killed during one leaves no `interrupted` record.
 
@@ -82,13 +98,15 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - The stop signal comes before the worker writes the operation as running; if that write fails, the operation reads `failed` (`OPERATION_STORE_UNAVAILABLE`) although its listeners stopped, and nothing waited for the supervisor.
 - The recovery is cancelled only once the profile's last listener has left, so a listener slow to end its clients delays it.
 - A profile being ended (route lost, say) reads `recovering` until its stop gets the operation gate.
+- With two labs on one helper, a recovery took about 46 s, against 18 s with one (±2 s; 2026-12-05, `egresslab-test`). The helper's monitor checks the labs in turn, and detection took 10 s. DeleteLab was refused once with `LAB_BUSY` (the other profile's monitor check first) and retried. The attempt took about 21 to 25 s, against 9 s alone; the helper log does not say why. The other profile's traffic was not affected.
+- Right after a recovery published (seen once, 2026-12-05), its endpoints read `degraded` for about 2 s, until the next routes read; likely because the routes still named the old hold.
 - A `Preflight` refusal inside a recovery attempt is recorded as `uncertain` (`INTERNAL`), because the attempt's step is already mutating; the release before it did change the runtime.
 
 **Observer and routes:**
 
 - A journal busy at the moment of a round leaves that round's routes `unknown` for 30 s (nothing retries). A long operation lets the view go stale until the reconcile after it.
 - The observer skips a round whose gate is held, a recovery phase's included, so a refresh asked for after a tracked operation waits for the next round, up to 30 s.
-- During traffic the routes read could answer `LAB_BUSY` (seen 2026-12-05): the installed helper's `LeaseInfo` waits 3 s for the profile's guard, a traffic window holds it up to about 10 s. The read now retries within a shared 10 s budget; a helper from this tree waits 12 s itself but is not installed on WSL yet. A profile's own monitor check plus a window can still outlast both.
+- During traffic the routes read could answer `LAB_BUSY` (seen 2026-12-05): the installed helper's `LeaseInfo` waits 3 s for the profile's guard, a traffic window holds it up to about 10 s. The read now retries for up to 10 s per route (on exhaustion the route still reads `unknown`); a helper that waits 12 s itself is kept out of the tree for step 5 (`docs/patches/helper-leaseinfo-wait.patch`, from `215885a`), never installed. Window length is derived from the code, not measured: step 5's trace work measures it. A profile's own monitor check plus a window can still outlast both.
 - Connect and disconnect retry `LAB_BUSY` for 45 s, so a connect with every tunnel slot taken is refused only after 45 s; the helper's answer does not say which cause it is.
 
 **Profiles, runtimes and import:**
@@ -200,9 +218,7 @@ Each needs a decision before any change. Details are in `docs/DEV-LINUX-VM.md` u
 
 ## Test gaps
 
-- **No desktop test runs `listenEndpoint` itself**: the tests replace it with a stand-in. Its steps are the CLI's, tested there; a test needs a fake runtime with a hold on disk, as the CLI's fixtures have.
-- No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a recovery policy enabled. The desktop tests use a fake supervision; the moved recovery runs through the CLI's recovery tests.
-- No test runs `countStream` inside `ListenProxy`: its stream is the concrete `labruntime.ProxyStream`, backed by a `helperctl` process that only `labruntime`'s tests can fake. `TestCountStreamDirections` covers the directions.
+- The desktop recovery tests read a ready state from a hand-built snapshot, not a reconcile; their fake runtime always confirms a release, so the release-again path runs only in the CLI's recovery tests.
 - Three mutants of the CLI's serve path survive its tests (they predate the move to `labops`): the hold's helper epoch compared with the binding's in `ReadEndpointPlan`, the refusal of empty credentials in `ListenProxy`, and the runtime trust re-read on each CONNECT.
 - No test opens the native WireGuard file picker.
 - `needsTrafficWindow` without `p.ctx.Err() == nil` survives: no test covers a cancelled plane without `closing` (`plane.cancel()` in the revocation path and the parent's cancel do not set it).

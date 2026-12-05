@@ -31,6 +31,7 @@ type TopologyNode struct {
 	RuntimeID     string `json:"runtime_id,omitempty"`
 	EndpointID    string `json:"endpoint_id,omitempty"`
 	ReservationID string `json:"reservation_id,omitempty"`
+	ErrorCode     string `json:"error_code,omitempty"` // the route's or the endpoint's own, as their reads give it
 }
 
 type TopologyEdge struct {
@@ -123,7 +124,7 @@ func topologyView(profiles []profileName, endpoints EndpointView, snapshot Snaps
 
 		profileNode := "profile:" + profile.id
 		node(TopologyNode{ID: profileNode, Kind: NodeProfile, Label: profile.name, State: state, Health: routeHealth(state),
-			ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID})
+			ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID, ErrorCode: route.ErrorCode})
 
 		if !ok || route.RuntimeID == "" {
 			continue
@@ -148,7 +149,8 @@ func topologyView(profiles []profileName, endpoints EndpointView, snapshot Snaps
 		if route.LabState != "" {
 			tunnelNode := "tunnel:" + profile.id
 			node(TopologyNode{ID: tunnelNode, Kind: NodeTunnel, Label: route.Namespace, Detail: route.Generation, State: route.LabState,
-				Health: routeHealth(state), ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID})
+				Health: routeHealth(state), ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID,
+				ErrorCode: route.ErrorCode})
 			edge(runtimeNode, tunnelNode, routeHealth(state))
 
 			next = tunnelNode
@@ -157,7 +159,7 @@ func topologyView(profiles []profileName, endpoints EndpointView, snapshot Snaps
 		if route.ReservationID != "" {
 			ipNode := "exit_ip:" + route.ReservationID
 			node(TopologyNode{ID: ipNode, Kind: NodeExitIP, Label: route.EgressIPv4, State: state, Health: routeHealth(state),
-				ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID})
+				ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID, ErrorCode: route.ErrorCode})
 			edge(next, ipNode, routeHealth(state))
 		}
 	}
@@ -166,7 +168,8 @@ func topologyView(profiles []profileName, endpoints EndpointView, snapshot Snaps
 		endpointNode := "endpoint:" + item.EndpointID
 		node(TopologyNode{ID: endpointNode, Kind: NodeEndpoint, Label: item.Name,
 			Detail: item.Protocol + " " + item.ListenHost + ":" + strconv.Itoa(item.Port), State: item.State,
-			Health: endpointHealth(item.State), ProfileID: item.ProfileID, EndpointID: item.EndpointID, ReservationID: item.ReservationID})
+			Health: endpointHealth(item.State), ProfileID: item.ProfileID, EndpointID: item.EndpointID, ReservationID: item.ReservationID,
+			ErrorCode: item.ErrorCode})
 
 		if nodes["profile:"+item.ProfileID] {
 			edge(endpointNode, "profile:"+item.ProfileID, endpointHealth(item.State))

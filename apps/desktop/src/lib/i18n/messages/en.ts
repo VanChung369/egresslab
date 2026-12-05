@@ -65,6 +65,8 @@ export const en = {
   'errors.ENDPOINT_ACTIVE':
     'A proxy endpoint of this profile is starting or listening. Stop it first.',
   'errors.ENDPOINT_NOT_FOUND': 'Proxy endpoint not found.',
+  'errors.ENDPOINT_SERVED_ELSEWHERE':
+    'Another process serves this endpoint, outside this app. Stop it there, then delete it.',
   'errors.ENDPOINT_FAILED': 'The endpoint stopped listening on its own. Start it again.',
   'errors.STATE_UNAVAILABLE': 'The saved profiles and endpoints could not be read.',
   'errors.KEYS_UNAVAILABLE': 'The controller key could not be used to derive the credentials.',
@@ -686,6 +688,7 @@ export const en = {
   'topology.kind': 'Kind',
   'topology.name': 'Name',
   'topology.detail': 'Detail',
+  'topology.error': 'Error',
   'topology.state': 'State',
   'topology.health': 'Health',
   'topology.profileId': 'Profile ID',

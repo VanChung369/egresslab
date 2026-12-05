@@ -329,7 +329,7 @@ The desktop app serves stored endpoints itself, through the code `serve-endpoint
     - An unreadable store gives `200` with `STATE_UNAVAILABLE` and only the starting or served endpoints, so they can still be seen and stopped.
   - `GET /api/v1/endpoints/{id}/credentials`: username and password derived from the controller key (`control.LoadEndpointCredentials`), `Cache-Control: no-store`.
     - `404 ENDPOINT_NOT_FOUND`; `503 KEYS_UNAVAILABLE` if the key cannot be opened or used, or does not answer within 5 s (a request past the supervisor's 15 s would restart the controller and drop every listener).
-  - `DELETE /api/v1/endpoints/{id}`: `409 ENDPOINT_ACTIVE` while starting or served; `409 CONFLICT` while another process serves it (its serving lock). Check and delete run under the registry lock, so no start claims it in between; a start that read it before fails when it re-reads it.
+  - `DELETE /api/v1/endpoints/{id}`: `409 ENDPOINT_ACTIVE` while starting or served; `409 CONFLICT` while another process serves it (its serving lock; kept, decided 2026-12-05), which the app names as another process serving it (`ENDPOINT_SERVED_ELSEWHERE`, a client-side code). Check and delete run under the registry lock, so no start claims it in between; a start that read it before fails when it re-reads it.
 - **States:** `stopped`; `starting`; `listening` (served; routes unread, unknown or with an error code); `ready` (served; route ready on its hold); `degraded` (served; route not ready on its hold); `faulted` (`ENDPOINT_FAILED`: the listener ended on its own); `recovering`, `stopping` (Batch 3).
   - An endpoint deleted from outside the app after a start claimed it stays listed as it was claimed, `starting` or `degraded` with `ENDPOINT_NOT_FOUND`, until stopped: its CONNECTs are refused and its port stays bound.
 - **Disconnect and unbind** refuse with `ENDPOINT_ACTIVE` while the app starts or serves an endpoint of the profile (at admission and under the recovery lock).
@@ -474,11 +474,12 @@ Overview, topology, traffic, exit address, log and diagnostics screens. No new r
   - A ring of 1000 in memory, which stays under 1 MiB at its largest. IDs are a sequence within one controller (`boot_id`); `truncated` says events after `after` were dropped. Its lock is a leaf, taken under the registry's and the manager's.
 - **Exit addresses** (`/ip-status`): each hold with route state, lease, monitor, endpoints and last check. The history (500 entries, in memory) records holds appearing and going and each check's outcome; a mismatching address is not kept. The first snapshot that reads the journal adds the holds it finds; a release is timed when first seen.
 - **Topology:** endpoint -> profile -> runtime -> tunnel -> exit address. Profiles may share a runtime node, never an exit address node. A profile bound to an unlisted runtime gets its own runtime node (untrusted, or unknown until read). No node stands for an application: nothing says which one uses an endpoint.
+  - A node's optional `error_code` is that of the read its state comes from: the route's for profile, tunnel and exit address nodes, the endpoint's own for an endpoint node; none for a runtime node.
 - **Overview** (`/dashboard`): counts of runtimes, profiles, tunnels, endpoints and exit addresses, healthy or needing attention; traffic totals; incidents; the last 7 events.
 - **Diagnostics:** controller and Go versions, OS, PID, start time; runtimes; route states and codes; operation record and gate state; registry counts; collector and event log state.
 - **Screens** (Overview, Network Topology, Traffic Monitor, IP Intelligence, Activity & Logs, diagnostics panel):
   - A screen claims nothing it did not read. "No items" only after a successful empty read; after a failed read it shows when it last read, `—` where it never read, and never labels old counters as current.
-  - With routes old or unread, nothing derived from them shows. An endpoint with its own error code keeps its state (looked up in `endpoint-status`, since `TopologyNode` has no `error_code`).
+  - With routes old or unread, nothing derived from them shows, a route node's `error_code` included. An endpoint node with its own `error_code` keeps its state. The details panel shows a node's error.
   - Bytes in a range: the deltas between consecutive samples of each listener, plus the first sample of a listener started inside the range. A deleted endpoint is named so only when the endpoint list was read.
   - Charts do not join samples further apart than 2.5 times the larger of the slot and the 5 s slow poll. Overview and Traffic share one live read, so switching does not re-read the seed (`/metrics/history?range=live`, about 350 KB).
   - Activity: expansion is keyed by the controller's boot ID, so a restart collapses it.
@@ -663,7 +664,7 @@ A loopback SOCKS5 endpoint on the controller host carries IPv4 TCP streams throu
 - An unprivileged worker opens the socket inside the lab namespace and hands it to the helper (`SCM_RIGHTS`). The socket keeps the namespace's routes, firewall and the proxy user's UID; no process stays in the namespace.
 - The helper renews kernel-timed windows for its streams through the monitor's check interval. While the monitor probes, an overlay of the gate keeps the established connections it marked and admits no new one. Faults, releases and new tunnels close the streams first.
 - The SOCKS parser never dials. The runtime transport is framed in both directions, since the launcher carries no close signal of its own.
-- Destinations: IPv4 addresses and domain names. Names resolve by DNS over HTTPS through the reservation's own signed streams to Google Public DNS, with built-in roots; no host resolver, cache or fallback. An IPv4 address sent as a SOCKS5 name is dialed as an address, as in HTTP CONNECT.
+- Destinations: IPv4 addresses and domain names. Names resolve by DNS over HTTPS through the reservation's own signed streams to Google Public DNS, with built-in roots, and a cache that lives and ends with its route; no host resolver or fallback. Only tests replace the roots (`labops.Deps.DoHRoots`). An IPv4 address sent as a SOCKS5 name is dialed as an address, as in HTTP CONNECT.
 
 ### Endpoint-to-runtime integration (Step 35)
 

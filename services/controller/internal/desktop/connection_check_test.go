@@ -3,6 +3,7 @@ package desktop
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"io"
 	"net"
@@ -300,5 +301,105 @@ func TestConnectionCheckRefusals(t *testing.T) {
 
 	if _, err := f.engine.Admit(OperationRequest{Kind: OpCheckConnection, EndpointID: f.endpointID}); code(err) != CodeEndpointNotServed {
 		t.Fatalf("admitted a stopped endpoint: %v", err)
+	}
+}
+
+// dialedStream is a proxy stream the fake runtime carries to a local server.
+type dialedStream struct {
+	*net.TCPConn
+	fin  atomic.Bool
+	done chan struct{}
+	once sync.Once
+}
+
+func (s *dialedStream) Read(p []byte) (int, error) {
+	n, err := s.TCPConn.Read(p)
+	if err == io.EOF {
+		s.fin.Store(true)
+	}
+
+	return n, err
+}
+
+func (s *dialedStream) Close() error {
+	s.once.Do(func() { close(s.done) })
+
+	return s.TCPConn.Close()
+}
+
+func (s *dialedStream) BoundAddr() netip.AddrPort { return netip.MustParseAddrPort("10.0.0.2:40000") }
+func (s *dialedStream) Done() <-chan struct{}     { return s.done }
+func (s *dialedStream) ReadEndedByFin() bool      { return s.fin.Load() }
+func (s *dialedStream) Exited() <-chan struct{}   { return s.done }
+
+// The check through a listener listenEndpoint serves: its CONNECT is a stream signed for the hold,
+// carried to a local HTTPS server at the destination's address; a name is first resolved by
+// dns.google over another.
+func TestConnectionCheckThroughTheServedListener(t *testing.T) {
+	n := newInternet(t)
+	destination := netip.MustParseAddrPort("93.184.216.34:443")
+
+	var answer atomic.Value
+	answer.Store("8.8.4.4\n")
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, answer.Load().(string))
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{n.ca.issue(t, "example.com", destination.Addr())}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	// After the servers bind: its port stays free only until the listener binds it.
+	f := newListenFixture(t)
+
+	n.site(destination, server.Listener.Addr().String())
+	n.answer("example.com", destination.Addr().String())
+	n.serve(t, f)
+
+	f.engine.checkRoots = n.ca.pool
+	f.engine.checkTimeout = 10 * time.Second
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(url string) (string, error) {
+		return f.engine.CheckConnection(context.Background(), f.endpointID, url, f.step)
+	}
+
+	byAddress := "https://" + destination.Addr().String() + "/ip"
+
+	if ip, err := check(byAddress); err != nil || ip != "8.8.4.4" {
+		t.Fatalf("%q %v", ip, err)
+	}
+
+	answer.Store("8.8.8.8")
+
+	if _, err := check(byAddress); code(err) != CodeEgressMismatch {
+		t.Fatalf("another address: %v", err)
+	}
+
+	held := signedStream(destination, f.holdID)
+
+	if _, streams := f.rt.recorded(0); !slices.Equal(signedStreams(streams), []string{held, held}) {
+		t.Fatalf("CONNECT streams %v", signedStreams(streams))
+	}
+
+	answer.Store("8.8.4.4")
+
+	if ip, err := check("https://example.com/ip"); err != nil || ip != "8.8.4.4" {
+		t.Fatalf("a name: %q %v", ip, err)
+	}
+
+	answer.Store("8.8.8.8")
+
+	if _, err := check("https://example.com/ip"); code(err) != CodeEgressMismatch {
+		t.Fatalf("a name, another address: %v", err)
+	}
+
+	// The second lookup is the route's cached answer.
+	want := []string{held, held, signedStream(dohDestination, f.holdID), held, held}
+	if _, streams := f.rt.recorded(0); !slices.Equal(signedStreams(streams), want) {
+		t.Fatalf("streams %v, want %v", signedStreams(streams), want)
 	}
 }

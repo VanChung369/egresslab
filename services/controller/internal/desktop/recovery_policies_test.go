@@ -126,7 +126,7 @@ func TestRecoveryPolicyRoutes(t *testing.T) {
 	}
 }
 
-// No test runs listenEndpoint itself (docs/NEXT_MILESTONES.md, test gaps).
+// listenEndpoint's refusal is in TestListenEndpointRefusals.
 func TestUnreadablePoliciesAreUnavailable(t *testing.T) {
 	f := newEngineFixture(t, "")
 	h := policyHandler(t, f)

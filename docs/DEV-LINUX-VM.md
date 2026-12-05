@@ -852,14 +852,36 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
 - **Second pass the same day (both real profiles):**
   - Worked: Unbind, then a connect that binds again; New events while paused and Show them; IP, Tunnels, Topology and Traffic with two routes; a 900 px window (endpoint actions stay in view); keyboard (focus ring, Tab kept inside a dialog, Escape closes it and gives focus back, Enter opens); closing the app with both routes up and opening it again (routes read ready on their labs, the served endpoint reads faulted, Start serves it again). Teardown clean.
   - Fixed: a short last row of Overview tiles left a grey block; Tunnels listed the profiles in ID order, not the profiles' order.
-  - Seen again: the routes read's `LAB_BUSY` during a 90 MB download: the helper's `LeaseInfo` waits 3 s for the profile's guard, and a traffic window holds it up to about 10 s (6 s hold, then a dial admitted at its end).
+  - Seen again: the routes read's `LAB_BUSY` during a 90 MB download: the helper's `LeaseInfo` waits 3 s for the profile's guard, and a traffic window holds it longer (about 10 s by the code's bounds, not measured).
 - **Fixed after the second pass (uncommitted):**
-  - The routes read retries `LeaseInfo` on `LAB_BUSY` within one 10 s budget shared by all routes, so the installed helper's 3 s tries span a window.
-  - Helper, in the tree but not installed: `LeaseInfo` waits up to 12 s (`leaseInfoWait`) and its answer is no longer cut at the 5 s request deadline.
+  - The routes read retries `LeaseInfo` on `LAB_BUSY` for up to 10 s per route, so the installed helper's 3 s tries span a window; no try starts in the read's last 20 s (`leaseReadTail`), so two busy routes stay inside its 45 s. On exhaustion the route still reads `unknown`. Re-run: 5 minutes of traffic through `xxx` on CA (8 downloads of 40 MB, 80 small requests), no route event; the helper does not log lease reads, so the retries were not counted.
+  - Helper change (`LeaseInfo` waits up to 12 s, its answer no longer cut at the 5 s request deadline): committed in `215885a`, then taken out of the tree by decision; kept as `docs/patches/helper-leaseinfo-wait.patch` for step 5, never installed.
   - Every sidebar click reloaded the whole app (a black frame, then "Connecting to the controller…"): the scroll-to-top `afterNavigate` read `from.url.pathname` on the first navigation, whose `from.url` is null, and the throw left SvelteKit's router unstarted. Navigation now stays in the page; module state such as Activity's pause survives it.
   - Activity's pause is kept when the screen is left, until Resume.
   - The main area keeps its scrollbar gutter, so short and long pages have the same width; Operations keeps its column widths across its filters.
   - Byte sizes use decimal units (1000 per step: kB, MB, GB), the Traffic chart's ticks too.
+- **Batch 4 test closure (uncommitted):** `listen_endpoint_test.go`, `recovery_runtime_test.go`, `listen_hostname_test.go` and `TestConnectionCheckThroughTheServedListener` (listed in `docs/NEXT_MILESTONES.md`). The helper's `LeaseInfo` change from `215885a` is out of the tree (`docs/patches/helper-leaseinfo-wait.patch`). Second review (seam and hostname tests): no production defect; the test gaps it found are closed and mutation-checked (`docs/NEXT_MILESTONES.md`).
+  - Checks (2026-12-05, `215885a` plus the tree): Windows, both modules' tests and vet for 3 OSes; frontend 276 tests, svelte-check (727 keys), prettier, build.
+  - WSL `-race`, run once: controller 1099 pass, 1 fail, 0 skip; network-agent 1887 pass, 0 fail, 1 skip (the real-kernel test). The fail was the clock refusal in a lab CLI test, which has no skip; rerun 20x and the package once, all pass. The changed `desktop` tests 10x: 370 pass, no skip.
+  - WSL steps its wall clock by about 1.7 s every 30 to 60 s (measured), and the reservation workflow refuses a step over 1 s. One WSL run failed in a way consistent with that (its log was filtered; another run's log shows a 2 s wall-clock jump inside a 0.24 s test). A test whose reservation then fails skips (`skipIfClockStepped`); on Windows they always run.
+
+### Batch 4 section 9 run on Windows (2026-12-05)
+
+- Build: `215885a` plus the uncommitted tree; sidecar sha256 `eb2f808c068af5df`, the same after the app restart; helper `aab5c96d` (`b05085b-dirty`). Driven through the app's IPC over CDP. Evidence records exits as hashes only.
+- **Without faults, `Ubuntu-22.04`, the real profiles:** CA-FREE-29 served `xxx` (SOCKS5) and `acc-http-ca` (HTTP CONNECT) on one hold; JP-FREE-20 served `acc-socks-jp` (SOCKS5).
+  - Two distinct exits, each different from the direct address. SOCKS5 (`socks5h`) and HTTP CONNECT by name, with 5 MB downloads. A wrong password was refused, and `check_connection` passed on all three.
+  - Stop All left both routes ready with their holds. An app restart read `LISTENER_LOST`, cleared the served record and restarted the counters at zero.
+  - Every screen matched the controller's reads. The Operations last-row border and the stale-route `error_code` fix were seen in the app. The helper log had no errors, and the journal matched the routes.
+- **With faults, on `egresslab-test`:** its own machine-id, runtime `runtime_9d31457f…` and vault. The test profiles were staged with the same WireGuard configs while the real profiles were disconnected and `Ubuntu-22.04`'s helper was stopped, since the distros share the root netns.
+  - Each fault was `ip -n <lab> link set wg0 down`, after a target check: `Ubuntu-22.04` idle, the lab named by `/routes`, and the distro's labs exactly the expected ones. Durations compare the fault time on the WSL clock with events on the Windows clock (about ±2 s).
+  - **Under a download:** the helper detected the fault in 3 to 4 s (traffic window: configuration drifted) and ended the download's stream. A client whose stream opened around the fault got no reply and ended at detection; clients after it were refused. The route was replaced in about 18 s on a new hold with the same exit. On the new hold, SOCKS5 clients by name passed, and HTTP CONNECT passed by name, with a wrong password refused and a 2 MB download. The journal had one hold. One client by name had timed out (curl 28) about 9 s before the fault; cause not known.
+  - **Stop 3.5 s into the attempt:** the stop cut off the attempt's probe. The endpoints stopped and the recovery read `interrupted`. The attempt's lab stayed (`tunnel_configured`, no hold); the route read `unknown LAB_BUSY` for about 2 s, then `attention`, and the lab was still there after 20 s. Connect was refused twice with `LAB_EXISTS`. Disconnect deleted only that lab, and Connect then worked. A stop that cut off the attempt's first helper call, before CreateLab, left no lab or hold.
+  - **App restart:** both endpoints read `LISTENER_LOST`, the record was cleared, and the route stayed.
+  - **Recovery of A while B (JP config) served on the same helper:** B's 30 MB download across the fault finished in full, and 42 of 42 clients by name passed. B's hold, lab and generation were unchanged, and its monitor stayed healthy throughout. A recovered in about 46 s (finding in `docs/NEXT_MILESTONES.md`).
+  - No reservation clock refusal in any run.
+- **After:** 0 holds, and no lab, table or link in either distro. The test helpers are stopped, helper A runs again (`app-20261205-final`), and the test endpoints are deleted. Still there: the two test profiles, their runtime, bindings and A's recovery policy, the vault stages in `egresslab-test`, and the distro.
+- **Not run on a real listener:** Stop All with a listener that overruns its stop wait.
+- **Checks after the run** (same tree, code-only hash unchanged): Windows tests, controller 1096 pass, 0 fail, 1 skip, and network-agent 1579 pass, 0 fail, 2 skip (symlinks, Windows path and permission semantics); vet for 3 OSes. WSL `-race`: controller 1100 pass, 0 fail, 0 skip; the changed `desktop` tests 10x, 370 pass; network-agent 1887 pass, 0 fail, 1 skip (the real-kernel test); no race. Frontend: 276 tests, svelte-check (727 keys), Prettier, build.
 
 ### Observability and diagnostics, Batch 4, on Windows (2026-12-04 and 05)
 
@@ -867,7 +889,7 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
 - **Tests:** `telemetry` (rates, collector spacing, range slots, the largest range fits the IPC reply, a short listener keeps its bytes in a day); `desktop` (seven routes and refusals, event ring bound and `truncated`, the largest event read fits the IPC reply, events against the last readable snapshot, no `null` in any reply, Batch 3 items such as `TestConnectKeepsTheRecoveryLock`).
 - **Reviews:** agy on the controller (3 medium, 4 low), an independent agent on the screens (13), all fixed, listed in `docs/NEXT_MILESTONES.md`.
 - **Checks:** Go gofmt, vet (3 OSes), test; WSL `-race` of `desktop`, `telemetry`; `npm run check` (0 errors, 717 keys), build; Edge with a stubbed IPC, en/vi, light/dark, stale, empty and failing reads, controller restart.
-- **Not run:** the real app with these screens; plan section 9 (real profiles, recovery, Stop All, restart), which requires the owner's explicit OK, with fault injection only on a test runtime.
+- **Real run:** see "Batch 4 section 9 run on Windows" above.
 
 ### Comments thinned across the project (2026-12-04 and 05)
 

@@ -123,7 +123,8 @@ type fakeRuntime struct {
 	helperInfoCalls int
 	onHelperInfo    func(call int) // runs inside HelperInfo
 	streamCalls     []control.LabCapability
-	onStream        func() // runs inside OpenProxyStream
+	onStream        func()                   // runs inside OpenProxyStream
+	stream          func() labruntime.Stream // nil: a stream fails to open
 }
 
 func (f *fakeRuntime) HelperInfo(context.Context) (control.LabHelperInfo, error) {
@@ -142,18 +143,22 @@ func (f *fakeRuntime) HelperInfo(context.Context) (control.LabHelperInfo, error)
 
 var errFakeStream = errors.New("fake proxy stream")
 
-// OpenProxyStream records the capability and opens nothing.
-func (f *fakeRuntime) OpenProxyStream(_ context.Context, c control.LabCapability) (*labruntime.ProxyStream, error) {
+// OpenProxyStream records the capability and opens f.stream's stream, or none.
+func (f *fakeRuntime) OpenProxyStream(_ context.Context, c control.LabCapability) (labruntime.Stream, error) {
 	f.mu.Lock()
 	f.streamCalls = append(f.streamCalls, c)
-	hook := f.onStream
+	hook, open := f.onStream, f.stream
 	f.mu.Unlock()
 
 	if hook != nil {
 		hook()
 	}
 
-	return nil, errFakeStream
+	if open == nil {
+		return nil, errFakeStream
+	}
+
+	return open(), nil
 }
 
 // record notes a call; a recovering endpoint makes calls while its listener serves.

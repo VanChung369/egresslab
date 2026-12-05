@@ -49,7 +49,7 @@ type labEngine struct {
 	busyGap       time.Duration
 	labBusyWait   time.Duration // LAB_BUSY
 	labBusyGap    time.Duration
-	leaseReadWait time.Duration // a snapshot's LAB_BUSY lease reads, all routes together
+	leaseReadWait time.Duration // a snapshot's LAB_BUSY lease reads, per route
 
 	healthWait time.Duration
 	healthGap  time.Duration

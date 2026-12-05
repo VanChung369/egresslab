@@ -105,7 +105,7 @@
           <!-- Every operation is rendered and the others collapsed, so the columns keep their widths
                across filters. -->
           {#each operations.items as op (op.id)}
-            <tr class:collapsed={!matches[filter](op)}>
+            <tr class:collapsed={!matches[filter](op)} class:last-shown={op === shown.at(-1)}>
               <td title={op.id}>{t(`operations.kind.${op.kind}`)}</td>
               <td title={op.endpoint_id ?? op.profile_id ?? op.runtime_id}>{subject(op)}</td>
               <td>
@@ -143,6 +143,12 @@
 <style>
   .collapsed {
     visibility: collapse;
+  }
+
+  /* Table drops the last row's border, which may be collapsed: the last shown row sits on the footer.
+     tr outranks Table's .table td, whatever the stylesheet order. */
+  tr.last-shown td {
+    border-bottom: 0;
   }
 
   .error {
