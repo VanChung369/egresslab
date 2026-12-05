@@ -54,7 +54,14 @@ const operation = {
 const runtimeStatus = {
   observed_at: at,
   runtimes: [
-    { id: 'rt1', provider: 'wsl', target: 'Ubuntu', status: 'online', helper_epoch: 'h1' }
+    {
+      id: 'rt1',
+      provider: 'wsl',
+      target: 'Ubuntu',
+      status: 'online',
+      helper_epoch: 'h1',
+      config_import: true
+    }
   ],
   error_code: 'RUNTIME_PROBE_FAILED'
 };

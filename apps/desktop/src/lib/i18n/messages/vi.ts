@@ -12,6 +12,7 @@ export const vi: Record<MessageKey, string> = {
   'common.close': 'Đóng',
   'common.copy': 'Sao chép',
   'common.copied': 'Đã sao chép',
+  'common.copyWhat': 'Sao chép: {what}',
   'common.dismiss': 'Đóng thông báo',
   'common.notifications': 'Thông báo',
   'common.loading': 'Đang tải…',
@@ -101,7 +102,7 @@ export const vi: Record<MessageKey, string> = {
   'errors.KERNEL_INCOMPATIBLE': 'Kernel của runtime thiếu tính năng mà tunnel được quản lý cần.',
   'errors.STATE_UNCERTAIN': 'Không rõ kết quả: hãy kiểm tra tài nguyên trước khi thao tác lại.',
   'errors.STAGE_NOT_FOUND':
-    'Runtime đó chưa có cấu hình WireGuard được stage cho profile này. Hãy stage bằng vault-stage trước.',
+    'Runtime đó chưa có cấu hình WireGuard được stage cho profile này. Hãy dùng Nhập cấu hình trước (helper cũ cần egresslab-helper vault-stage).',
   'errors.UNDERLAY_UNAVAILABLE': 'Mạng underlay của runtime không khả dụng.',
   'errors.EVIDENCE_UNAVAILABLE': 'Bước kiểm tra egress không thu được bằng chứng.',
   'errors.INTERNAL': 'Lỗi không mong đợi trong controller.',
@@ -219,6 +220,7 @@ export const vi: Record<MessageKey, string> = {
   'profiles.renameTitle': 'Đổi tên profile',
   'profiles.name': 'Tên',
   'profiles.nameHint': 'Từ 2 đến 64 ký tự, không trùng.',
+  'profiles.nameTaken': 'Đã có profile khác dùng tên này.',
   'profiles.wireguardOn': 'WireGuard · {runtime}',
   'profiles.unbound': 'chưa gắn runtime',
   'profiles.egress': 'Egress',
@@ -246,6 +248,8 @@ export const vi: Record<MessageKey, string> = {
   'profiles.unbindBody':
     'Profile được gỡ khỏi {runtime}, để lần kết nối sau có thể chọn runtime. Không tạo hay xoá gì; bị từ chối khi profile còn giữ IP hoặc còn lab ở đó.',
   'profiles.boundUntrusted': 'Runtime của profile không còn được tin cậy.',
+  'profiles.importNeedsUpdate':
+    'Helper của runtime này quá cũ để nhập cấu hình; hãy cập nhật helper trước.',
   'profiles.disconnectTitle': 'Ngắt kết nối {name}?',
   'profiles.disconnectBody':
     'Nhả IP đang giữ, xác nhận thế hệ tunnel đã kết thúc rồi xóa lab. Thao tác dừng ở bước đầu tiên không được xác nhận và không dọn gì sau bước đó.',
@@ -255,6 +259,7 @@ export const vi: Record<MessageKey, string> = {
   'profiles.lastFailed': 'Thao tác gần nhất thất bại ở bước {step}',
   'profiles.actionFailed': 'Thao tác chưa được bắt đầu',
   'profiles.stateUnknown': 'Không đọc được route; chưa cho phép thay đổi cho tới khi đọc được.',
+  'profiles.routeReading': 'Đang đọc route…',
   'profiles.delete': 'Xóa',
   'profiles.deleteTitle': 'Xóa {name}?',
   'profiles.deleteBody':
@@ -282,6 +287,7 @@ export const vi: Record<MessageKey, string> = {
   'profiles.recovery.sameIpHint': 'Nếu tắt, tunnel có thể quay lại với một IP mới.',
   'profiles.recovery.attempts': 'Số lần thử',
   'profiles.recovery.attemptsHint': 'Từ {min} đến {max}, trong suốt thời gian các endpoint chạy.',
+  'profiles.recovery.attemptsInvalid': 'Nhập một số nguyên từ {min} đến {max}.',
   'profiles.recovery.servedLocked': 'Hãy dừng các endpoint của profile này để thay đổi.',
 
   'endpoints.title': 'Proxy endpoint',
@@ -302,6 +308,8 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.protocol.http-connect': 'HTTP CONNECT',
   'endpoints.port': 'Cổng cục bộ',
   'endpoints.portHint': 'Cổng từ {min} đến {max} trên 127.0.0.1, chưa có endpoint khác dùng.',
+  'endpoints.portTaken': 'Đã có endpoint khác dùng cổng này.',
+  'endpoints.nameTaken': 'Đã có endpoint khác dùng tên này.',
   'endpoints.state': 'Trạng thái',
   'endpoints.state.stopped': 'Đã dừng',
   'endpoints.state.starting': 'Đang bắt đầu',
@@ -459,6 +467,7 @@ export const vi: Record<MessageKey, string> = {
   'operations.step.publish_routes': 'Phục vụ route mới',
   'nav.resources': 'Tài nguyên',
   'nav.observe': 'Quan sát',
+  'observe.routesReading': 'Đang đọc route từ các helper…',
   'observe.routesStaleBody':
     'Đọc lần cuối {time}. Tình trạng route không được hiển thị cho tới khi đọc lại được route.',
   'observe.health.ok': 'Ổn định',
@@ -503,7 +512,7 @@ export const vi: Record<MessageKey, string> = {
   'activity.tabs': 'Chế độ xem hoạt động',
   'activity.tab.events': 'Sự kiện',
   'activity.tab.diagnostics': 'Chẩn đoán',
-  'activity.search': 'Tìm theo mã, ID hoặc lỗi',
+  'activity.search': 'Tìm theo mã, ID, tên hoặc lỗi',
   'activity.severity': 'Mức độ',
   'activity.severity.all': 'Tất cả',
   'activity.severity.error': 'Lỗi',

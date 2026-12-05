@@ -10,6 +10,7 @@ export const en = {
   'common.close': 'Close',
   'common.copy': 'Copy',
   'common.copied': 'Copied',
+  'common.copyWhat': 'Copy: {what}',
   'common.dismiss': 'Dismiss',
   'common.notifications': 'Notifications',
   'common.loading': 'Loading…',
@@ -99,7 +100,7 @@ export const en = {
   'errors.KERNEL_INCOMPATIBLE': 'The runtime kernel lacks what the managed tunnel needs.',
   'errors.STATE_UNCERTAIN': 'The result is unknown: check the resources before acting again.',
   'errors.STAGE_NOT_FOUND':
-    'No WireGuard config is staged for this profile on that runtime. Stage one with vault-stage first.',
+    'No WireGuard config is staged for this profile on that runtime. Use Import config first (an older helper needs egresslab-helper vault-stage).',
   'errors.UNDERLAY_UNAVAILABLE': 'The runtime underlay network is not available.',
   'errors.EVIDENCE_UNAVAILABLE': 'The egress check could not collect evidence.',
   'errors.INTERNAL': 'Unexpected controller error.',
@@ -217,6 +218,7 @@ export const en = {
   'profiles.renameTitle': 'Rename profile',
   'profiles.name': 'Name',
   'profiles.nameHint': '2 to 64 characters, unique.',
+  'profiles.nameTaken': 'Another profile already has this name.',
   'profiles.wireguardOn': 'WireGuard · {runtime}',
   'profiles.unbound': 'not bound',
   'profiles.egress': 'Egress',
@@ -244,6 +246,8 @@ export const en = {
   'profiles.unbindBody':
     'The profile is released from {runtime}, so that its next connect can choose a runtime. Nothing is created or deleted; it is refused while the profile holds an IP or a lab there.',
   'profiles.boundUntrusted': 'Its runtime is no longer trusted.',
+  'profiles.importNeedsUpdate':
+    'The helper on this runtime is too old to import a config; update the helper first.',
   'profiles.disconnectTitle': 'Disconnect {name}?',
   'profiles.disconnectBody':
     'Releases the reserved IP, confirms its tunnel generation retired, then deletes the lab. It stops at the first step that is not confirmed and cleans up nothing past it.',
@@ -253,6 +257,7 @@ export const en = {
   'profiles.lastFailed': 'The last operation failed at {step}',
   'profiles.actionFailed': 'The operation was not started',
   'profiles.stateUnknown': 'The route could not be read; no change is offered until it can.',
+  'profiles.routeReading': 'Reading the route…',
   'profiles.delete': 'Delete',
   'profiles.deleteTitle': 'Delete {name}?',
   'profiles.deleteBody':
@@ -280,6 +285,7 @@ export const en = {
   'profiles.recovery.sameIpHint': 'Otherwise the tunnel may come back on a new IP.',
   'profiles.recovery.attempts': 'Attempts',
   'profiles.recovery.attemptsHint': 'From {min} to {max}, for as long as the endpoints are served.',
+  'profiles.recovery.attemptsInvalid': 'Enter a whole number from {min} to {max}.',
   'profiles.recovery.servedLocked': 'Stop the endpoints of this profile to change it.',
 
   'endpoints.title': 'Proxy endpoints',
@@ -300,6 +306,8 @@ export const en = {
   'endpoints.protocol.http-connect': 'HTTP CONNECT',
   'endpoints.port': 'Local port',
   'endpoints.portHint': 'A port from {min} to {max} on 127.0.0.1, not used by another endpoint.',
+  'endpoints.portTaken': 'Another endpoint already uses this port.',
+  'endpoints.nameTaken': 'Another endpoint already has this name.',
   'endpoints.state': 'State',
   'endpoints.state.stopped': 'Stopped',
   'endpoints.state.starting': 'Starting',
@@ -457,6 +465,7 @@ export const en = {
   'operations.step.publish_routes': 'Serve the new route',
   'nav.resources': 'Resources',
   'nav.observe': 'Observe',
+  'observe.routesReading': 'Reading the routes from the helpers…',
   'observe.routesStaleBody':
     'Last read {time}. Route health is not shown until the routes are read again.',
   'observe.health.ok': 'Healthy',
@@ -501,7 +510,7 @@ export const en = {
   'activity.tabs': 'Activity views',
   'activity.tab.events': 'Events',
   'activity.tab.diagnostics': 'Diagnostics',
-  'activity.search': 'Search code, ID or error',
+  'activity.search': 'Search code, ID, name or error',
   'activity.severity': 'Severity',
   'activity.severity.all': 'All',
   'activity.severity.error': 'Errors',
@@ -668,7 +677,7 @@ export const en = {
   'topology.filter.all': 'All paths',
   'topology.filter.issues': 'Issues only',
   'topology.summary':
-    '{total} paths · {ok} healthy · {warn} degraded · {crit} blocked · {idle} idle',
+    'Paths: {total} · {ok} healthy · {warn} degraded · {crit} blocked · {idle} idle',
   'topology.legend': 'Legend',
   'topology.noIssues': 'No path has an issue.',
   'topology.details': 'Details',

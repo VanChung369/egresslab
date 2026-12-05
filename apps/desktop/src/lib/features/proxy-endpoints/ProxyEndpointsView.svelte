@@ -5,7 +5,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
@@ -82,8 +82,15 @@
   let rotating = $state<EndpointStatus | null>(null);
 
   const port = $derived(Number(draft.port));
+  // As the controller compares them: names trimmed, case ignored.
+  const nameTaken = $derived(
+    items.some((e) => e.name.toLowerCase() === draft.name.trim().toLowerCase())
+  );
+  const portTaken = $derived(draft.port !== '' && items.some((e) => e.port === port));
   const draftValid = $derived(
     draft.name.trim().length >= nameLengthRange.min &&
+      !nameTaken &&
+      !portTaken &&
       draft.profileId !== '' &&
       Number.isInteger(port) &&
       port >= proxyPortRange.min &&
@@ -247,16 +254,13 @@
   flush
 >
   {#if !endpoints.loaded}
-    <div class="loading" role="status" aria-label={t('endpoints.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <div class="loading"><Loading label={t('endpoints.loading')} /></div>
   {:else if !endpoints.view || (endpoints.view.error_code && items.length === 0)}
     <EmptyState icon="shuffle" title={t('endpoints.unreadEmpty')} />
   {:else if items.length === 0}
     <EmptyState icon="shuffle" title={t('endpoints.empty')} />
   {:else}
-    <Table label={t('endpoints.title')}>
+    <Table label={t('endpoints.title')} stickyEnd>
       <thead>
         <tr>
           <th>{t('endpoints.name')}</th>
@@ -284,7 +288,7 @@
             <td>
               {protocolText(item.protocol)}
             </td>
-            <td>
+            <td class="wrap state">
               <Badge tone={endpointTone[state]}>{t(`endpoints.state.${state}`)}</Badge>
               {#if item.error_code}
                 <span class="note text-secondary">{codeText(item.error_code)}</span>
@@ -415,10 +419,16 @@
       if (draftValid && !saving) void create();
     }}
   >
-    <Field label={t('endpoints.name')} for="endpoint-name" hint={t('profiles.nameHint')}>
+    <Field
+      label={t('endpoints.name')}
+      for="endpoint-name"
+      hint={t('profiles.nameHint')}
+      error={nameTaken ? t('endpoints.nameTaken') : undefined}
+    >
       <TextInput
         id="endpoint-name"
         bind:value={draft.name}
+        invalid={nameTaken}
         maxlength={nameLengthRange.max}
         autocomplete="off"
       />
@@ -435,9 +445,11 @@
       label={t('endpoints.port')}
       for="endpoint-port"
       hint={t('endpoints.portHint', { min: proxyPortRange.min, max: proxyPortRange.max })}
+      error={portTaken ? t('endpoints.portTaken') : undefined}
     >
       <TextInput
         id="endpoint-port"
+        invalid={portTaken}
         type="number"
         inputmode="numeric"
         min={proxyPortRange.min}
@@ -491,7 +503,7 @@
   {#if credentialsError}
     <ErrorBanner error={credentialsError} />
   {:else if !credentials || !revealing}
-    <div role="status" aria-label={t('common.loading')}><Skeleton /></div>
+    <Loading label={t('common.loading')} lines={1} />
   {:else}
     <dl class="credentials">
       <dt>{t('endpoints.protocol')}</dt>
@@ -500,12 +512,16 @@
       </dd>
       <dt>{t('endpoints.listen')}</dt>
       <dd>
-        <span class="text-code">{listen(revealing)}</span><CopyButton value={listen(revealing)} />
+        <span class="text-code">{listen(revealing)}</span><CopyButton
+          value={listen(revealing)}
+          label={t('endpoints.listen')}
+        />
       </dd>
       <dt>{t('endpoints.username')}</dt>
       <dd>
         <span class="text-code">{credentials.username}</span><CopyButton
           value={credentials.username}
+          label={t('endpoints.username')}
         />
       </dd>
       <dt>{t('endpoints.password')}</dt>
@@ -513,7 +529,7 @@
         <span class="text-code"
           >{passwordShown ? credentials.password : t('endpoints.passwordHidden')}</span
         >
-        <CopyButton value={credentials.password} />
+        <CopyButton value={credentials.password} label={t('endpoints.password')} />
         <Button
           size="xs"
           variant="ghost"
@@ -543,6 +559,7 @@
               credentials.username,
               encodeURIComponent(credentials.password)
             )}
+            label={t('endpoints.proxyUrl')}
           />
         </dd>
       {/if}
@@ -582,9 +599,6 @@
 
 <style>
   .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
     padding: var(--space-lg);
   }
 
@@ -596,8 +610,13 @@
   }
 
   .note {
-    margin-left: var(--space-sm);
+    display: block;
+    margin-top: 2px;
     font-size: 12px;
+  }
+
+  .state {
+    min-width: 12rem;
   }
 
   .traffic {

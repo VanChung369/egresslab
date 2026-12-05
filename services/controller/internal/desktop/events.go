@@ -221,7 +221,8 @@ func (l *eventLog) routes(previous, current Snapshot) {
 	for _, r := range current.Routes {
 		old, known := before[r.ProfileID]
 
-		if !known || old.State != r.State {
+		// A profile first seen disconnected (at start, or just created) has changed nothing.
+		if (!known && r.State != RouteDisconnected) || (known && old.State != r.State) {
 			l.emit(routeEventLevel(r.State), "route."+r.State, Event{ProfileID: r.ProfileID, RuntimeID: r.RuntimeID,
 				ReservationID: r.ReservationID, ErrorCode: r.ErrorCode})
 		}

@@ -50,6 +50,12 @@
     padding: 14px 16px 16px;
     background: var(--color-surface);
     color: var(--color-text);
+    /* Each tile draws its left and top divider and sits 1px over the cell before it, so the grid clips
+       the outer ones and the cells a short last row leaves empty stay plain. */
+    margin: -1px 0 0 -1px;
+    box-shadow:
+      inset 1px 0 0 var(--color-border),
+      inset 0 1px 0 var(--color-border);
   }
 
   dd {

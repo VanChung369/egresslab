@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { apiConfig } from '$lib/api/config';
-import { routesReadFresh } from './freshness';
+import { routesPending, routesReadFresh } from './freshness';
 
 const now = Date.parse('2026-12-05T10:00:00Z');
 vi.mock('./clock.svelte', () => ({ currentTime: () => now }));
@@ -22,5 +22,26 @@ describe('routesReadFresh', () => {
 
   it.each(cases)('%s', (_, view, fresh) => {
     expect(routesReadFresh(view)).toBe(fresh);
+  });
+});
+
+describe('routesPending', () => {
+  const started = (ms: number) => now - ms;
+  const cases: [string, Parameters<typeof routesPending>[0], number, boolean][] = [
+    ['never read, app just opened', {}, started(0), true],
+    [
+      'never read, just inside the startup window',
+      {},
+      started(apiConfig.startupRefreshMs - 1),
+      true
+    ],
+    ['never read, startup window over', {}, started(apiConfig.startupRefreshMs), false],
+    ['read once', { observed_at: ago(0) }, started(0), false],
+    ['read failed', { error_code: 'RUNTIME_UNAVAILABLE' }, started(0), false],
+    ['no view', null, started(0), false]
+  ];
+
+  it.each(cases)('%s', (_, view, startedAt, pending) => {
+    expect(routesPending(view, startedAt)).toBe(pending);
   });
 });

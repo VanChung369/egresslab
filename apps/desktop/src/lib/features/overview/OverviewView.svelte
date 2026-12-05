@@ -10,7 +10,7 @@
   import MetricTiles from '$lib/components/data/MetricTiles.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import { apiConfig } from '$lib/api/config';
@@ -26,7 +26,7 @@
   } from '$lib/features/observability';
   import { bytesParts, codeText } from '$lib/features/presentation';
   import { formatDateTime, locale, t } from '$lib/i18n/index.svelte';
-  import { routesReadFresh } from '$lib/state/freshness';
+  import { routesPending, routesReadFresh } from '$lib/state/freshness';
   import { dashboard, topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
   import { endpointErrorCode } from '$lib/state/proxy-endpoints.svelte';
@@ -59,6 +59,17 @@
 
   const view = $derived(read.view);
   const fresh = $derived(routesReadFresh(view));
+  const pending = $derived(routesPending(view));
+  let attentionCard = $state<HTMLElement>();
+
+  // Only the content area scrolls: scrollIntoView would move the whole shell as well.
+  function showAttention(): void {
+    const main = attentionCard?.closest('main');
+    if (!attentionCard || !main) return;
+    const top =
+      main.scrollTop + attentionCard.getBoundingClientRect().top - main.getBoundingClientRect().top;
+    main.scrollTo({ top, behavior: 'smooth' });
+  }
   const graph = $derived(
     map.view ? buildGraph(map.view, routesReadFresh(map.view), endpointErrorCode) : null
   );
@@ -115,16 +126,13 @@
 
 {#if read.error}
   <ErrorBanner error={read.error} title={t('overview.loadFailed')} />
-{:else}
+{:else if !pending}
   <RoutesFreshness {view} />
 {/if}
 
-{#if !read.loaded}
+{#if !read.loaded || pending}
   <Card>
-    <div class="loading" role="status" aria-label={t('overview.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={pending ? t('observe.routesReading') : t('overview.loading')} />
   </Card>
 {:else if view}
   <MetricTiles min={150}>
@@ -178,7 +186,7 @@
     <MetricTile
       label={t('overview.tile.incidents')}
       value={incidents.length}
-      onclick={() => goto('/activity')}
+      onclick={showAttention}
     >
       {#snippet context()}
         {t('overview.incidentSplit', { errors, warnings })}
@@ -198,47 +206,49 @@
     </MetricTile>
   </MetricTiles>
 
-  <Card title={t('overview.attention.title')} count={incidents.length} flush>
-    {#if incidents.length === 0}
-      {#if fresh && view.profiles.healthy > 0}
-        <EmptyState
-          icon="shield-check"
-          title={t('overview.attention.emptyTitle')}
-          description={t('overview.attention.emptyBody')}
-        />
-      {:else if fresh}
-        <EmptyState
-          icon="route"
-          title={t('overview.attention.noRoutes')}
-          description={t('overview.attention.emptyBody')}
-        />
+  <div bind:this={attentionCard}>
+    <Card title={t('overview.attention.title')} count={incidents.length} flush>
+      {#if incidents.length === 0}
+        {#if fresh && view.profiles.healthy > 0}
+          <EmptyState
+            icon="shield-check"
+            title={t('overview.attention.emptyTitle')}
+            description={t('overview.attention.emptyBody')}
+          />
+        {:else if fresh}
+          <EmptyState
+            icon="route"
+            title={t('overview.attention.noRoutes')}
+            description={t('overview.attention.emptyBody')}
+          />
+        {:else}
+          <EmptyState icon="shield-alert" title={t('overview.healthUnknown')} />
+        {/if}
       {:else}
-        <EmptyState icon="shield-alert" title={t('overview.healthUnknown')} />
-      {/if}
-    {:else}
-      <ul class="incidents">
-        {#each incidents as incident, index (index)}
-          {@const subject = subjectText(incident)}
-          <li>
-            <Badge tone={incident.level === incidentLevel.error ? 'critical' : 'warning'}>
-              {t(`observe.level.${incident.level}`)}
-            </Badge>
-            <span class="incident-text">
-              <strong>{incidentText(incident.code)}</strong>
-              {#if subject}
-                <span class="text-secondary">{subject}</span>
-              {/if}
-            </span>
-            {#if incident.error_code}
-              <span class="text-secondary reason" title={incident.error_code}>
-                {codeText(incident.error_code)}
+        <ul class="incidents">
+          {#each incidents as incident, index (index)}
+            {@const subject = subjectText(incident)}
+            <li>
+              <Badge tone={incident.level === incidentLevel.error ? 'critical' : 'warning'}>
+                {t(`observe.level.${incident.level}`)}
+              </Badge>
+              <span class="incident-text">
+                <strong>{incidentText(incident.code)}</strong>
+                {#if subject}
+                  <span class="text-secondary">{subject}</span>
+                {/if}
               </span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </Card>
+              {#if incident.error_code}
+                <span class="text-secondary reason" title={incident.error_code}>
+                  {codeText(incident.error_code)}
+                </span>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </Card>
+  </div>
 
   <Card title={t('overview.routes.title')}>
     {#snippet actions()}
@@ -250,7 +260,7 @@
     {#if map.error}
       <ErrorBanner error={map.error} title={t('topology.loadFailed')} />
     {:else if !graph}
-      <Skeleton />
+      <Loading label={t('topology.loading')} lines={1} />
     {:else}
       <EgressLanes {graph} />
     {/if}
@@ -339,12 +349,6 @@
 {/if}
 
 <style>
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-
   .incidents,
   .recent {
     margin: 0;

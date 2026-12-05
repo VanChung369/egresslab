@@ -6,7 +6,7 @@
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import type { IconName } from '$lib/components/icons';
   import Icon from '$lib/components/icons/Icon.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
@@ -140,10 +140,7 @@
 
 {#if !read.loaded}
   <Card>
-    <div class="loading" role="status" aria-label={t('topology.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={t('topology.loading')} />
   </Card>
 {:else if !graph}
   <!-- Not read: the error banner says so, and nothing is claimed empty. -->
@@ -235,12 +232,6 @@
 {/if}
 
 <style>
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-
   .wrap {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

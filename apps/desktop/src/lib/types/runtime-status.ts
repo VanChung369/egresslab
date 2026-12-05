@@ -18,6 +18,7 @@ export type RuntimeObservation = {
   target: string;
   status: ObservedStatus;
   helper_epoch?: string;
+  config_import?: boolean;
 };
 
 export type RuntimeStatusSnapshot = {

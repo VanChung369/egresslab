@@ -1,7 +1,7 @@
 <script lang="ts">
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import CopyButton from '$lib/components/status/CopyButton.svelte';
   import { codeText } from '$lib/features/presentation';
   import { formatDateTime, hasMessage, t } from '$lib/i18n/index.svelte';
@@ -138,10 +138,7 @@
   {#if read.error}
     <ErrorBanner error={read.error} title={t('diagnostics.loadFailed')} />
   {:else if !read.view}
-    <div class="loading" role="status" aria-label={t('diagnostics.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={t('diagnostics.loading')} />
   {:else}
     <div class="copy">
       <span class="text-label">{t('diagnostics.copy')}</span>
@@ -164,12 +161,6 @@
     flex-direction: column;
     gap: var(--space-lg);
     padding: var(--space-lg);
-  }
-
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
   }
 
   .copy {

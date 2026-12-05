@@ -6,7 +6,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import PageHeader from '$lib/features/PageHeader.svelte';
   import { codeText, operationTone, stepText } from '$lib/features/presentation';
@@ -79,10 +79,7 @@
 
 {#if !operations.loaded}
   <Card>
-    <div class="loading" role="status" aria-label={t('operations.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={t('operations.loading')} />
   </Card>
 {:else}
   <Card flush>
@@ -114,17 +111,14 @@
                   {t(`operations.status.${op.status}`)}
                 </Badge>
               </td>
-              <td>{stepText(op.step)}</td>
-              <td
-                title={op.error_code}
-                style:white-space="normal"
-                style:min-width="12rem"
-                style:padding-block="6px"
-              >
+              <td class="wrap">{stepText(op.step)}</td>
+              <td class="wrap error" title={op.error_code}>
                 {op.error_code ? codeText(op.error_code) : t('common.empty')}
               </td>
-              <td><time datetime={op.created_at}>{formatDateTime(op.created_at)}</time></td>
-              <td>
+              <td class="wrap"
+                ><time datetime={op.created_at}>{formatDateTime(op.created_at)}</time></td
+              >
+              <td class="wrap">
                 {#if op.completed_at}
                   <time datetime={op.completed_at}>{formatDateTime(op.completed_at)}</time>
                 {:else}
@@ -145,10 +139,8 @@
 {/if}
 
 <style>
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
+  .error {
+    min-width: 12rem;
   }
 
   .footnote {

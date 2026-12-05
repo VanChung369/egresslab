@@ -261,6 +261,7 @@ func newEngineFixture(t *testing.T, namespace string) *engineFixture {
 	}
 	f.engine.listening = func(port int) bool { return f.listening[port] }
 	f.engine.probeGap, f.engine.busyGap, f.engine.healthGap = time.Millisecond, time.Millisecond, time.Millisecond
+	f.engine.labBusyGap = time.Millisecond
 	f.engine.healthWait = 50 * time.Millisecond
 
 	return f
@@ -303,6 +304,8 @@ func TestConnectBuildsTheRouteInOrder(t *testing.T) {
 	f.ops.leases = []control.LabLeaseInfo{f.lease(false), f.lease(true)}
 	f.ops.errs["ProbeEgressMulti"] = []error{labruntime.Errorf(labruntime.CodeEvidenceUnavailable, "x")}
 	f.ops.errs["ReserveEgress"] = []error{labruntime.Errorf(labops.CodeReservationBusy, "x")}
+	f.ops.errs["CreateLab"] = []error{labruntime.Errorf(labruntime.CodeLabBusy, "x")}
+	f.ops.errs["ConnectTunnel"] = []error{labruntime.Errorf(labruntime.CodeLabBusy, "x")}
 
 	stage, err := f.connect(testStage)
 	if err != nil || stage != testStage {
@@ -315,7 +318,8 @@ func TestConnectBuildsTheRouteInOrder(t *testing.T) {
 		t.Fatalf("steps %v", f.steps)
 	}
 
-	if f.ops.count("ProbeEgressMulti") != 2 || f.ops.count("ReserveEgress") != 2 || f.ops.count("LeaseInfo") != 2 {
+	if f.ops.count("CreateLab") != 2 || f.ops.count("ConnectTunnel") != 2 || f.ops.count("ProbeEgressMulti") != 2 ||
+		f.ops.count("ReserveEgress") != 2 || f.ops.count("LeaseInfo") != 2 {
 		t.Fatalf("calls %v", f.ops.calls)
 	}
 }
@@ -381,6 +385,11 @@ func TestConnectFailureCleansNothing(t *testing.T) {
 			f.ops.errs["ConnectTunnel"] = []error{refusal}
 			return labruntime.CodeLabFaulted
 		},
+		"lab busy past the wait": func(f *engineFixture) string {
+			f.engine.labBusyWait = 20 * time.Millisecond
+			f.ops.errs["CreateLab"] = slices.Repeat([]error{labruntime.Errorf(labruntime.CodeLabBusy, "x")}, 10_000)
+			return labruntime.CodeLabBusy
+		},
 		"probe": func(f *engineFixture) string {
 			f.ops.errs["ProbeEgressMulti"] = []error{refusal}
 			return labruntime.CodeLabFaulted
@@ -437,12 +446,14 @@ func TestDisconnectReleasesThenDeletes(t *testing.T) {
 	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabTunnelConfigured}}
 	f.ops.release.RevokedLease.GenerationRetired = true
 	f.ops.errs["ReleaseEgress"] = []error{labruntime.Errorf(labops.CodeReservationBusy, "x")}
+	f.ops.errs["DeleteLab"] = []error{labruntime.Errorf(labruntime.CodeLabBusy, "x")}
 
 	if err := f.disconnect(); err != nil {
 		t.Fatal(err)
 	}
 
-	want := []string{"ListReservations", "ReleaseEgress", "ReleaseEgress", "ListReservations", "CurrentRuntime", "ListLabs", "DeleteLab"}
+	want := []string{"ListReservations", "ReleaseEgress", "ReleaseEgress", "ListReservations", "CurrentRuntime", "ListLabs",
+		"DeleteLab", "ListReservations", "DeleteLab"}
 	if !slices.Equal(f.ops.calls, want) {
 		t.Fatalf("calls %v", f.ops.calls)
 	}
@@ -451,6 +462,21 @@ func TestDisconnectReleasesThenDeletes(t *testing.T) {
 		"recheck_reservation", "delete_lab!", "disconnected"}
 	if !slices.Equal(f.steps, steps) {
 		t.Fatalf("steps %v", f.steps)
+	}
+}
+
+func TestDisconnectLeavesALabWhoseHoldAppearsBetweenDeletes(t *testing.T) {
+	f := newEngineFixture(t, testNamespace)
+	f.ops.holds = [][]control.EgressReservation{nil, nil, {f.hold(testNamespace)}}
+	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabSealed}}
+	f.ops.errs["DeleteLab"] = []error{labruntime.Errorf(labruntime.CodeLabBusy, "x")}
+
+	if err := f.disconnect(); code(err) != labops.CodeReservationHeld {
+		t.Fatalf("disconnect: %v", err)
+	}
+
+	if f.ops.count("DeleteLab") != 1 {
+		t.Fatalf("calls %v", f.ops.calls)
 	}
 }
 

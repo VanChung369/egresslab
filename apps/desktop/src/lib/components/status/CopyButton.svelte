@@ -3,11 +3,15 @@
   import Icon from '$lib/components/icons/Icon.svelte';
   import { t } from '$lib/i18n/index.svelte';
 
-  let { value }: { value: string } = $props();
+  // label: what is copied, for the button's name when several share a view.
+  let { value, label }: { value: string; label?: string } = $props();
 
   const copiedMs = 1500;
 
   let copied = $state(false);
+  const name = $derived(
+    copied ? t('common.copied') : label ? t('common.copyWhat', { what: label }) : t('common.copy')
+  );
   let timer: number | undefined;
 
   async function copy(): Promise<void> {
@@ -24,14 +28,7 @@
   onDestroy(() => window.clearTimeout(timer));
 </script>
 
-<button
-  type="button"
-  class="copy"
-  class:copied
-  aria-label={copied ? t('common.copied') : t('common.copy')}
-  title={copied ? t('common.copied') : t('common.copy')}
-  onclick={copy}
->
+<button type="button" class="copy" class:copied aria-label={name} title={name} onclick={copy}>
   <Icon name={copied ? 'check' : 'copy'} size={14} />
 </button>
 

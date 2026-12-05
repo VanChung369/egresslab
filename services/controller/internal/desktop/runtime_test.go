@@ -80,3 +80,30 @@ func TestHelperStatus(t *testing.T) {
 		t.Errorf("newer helper: %s", got)
 	}
 }
+
+func TestObservationConfigImport(t *testing.T) {
+	rt := control.TrustedRuntime{ID: testRuntime, PublicKeySHA256: testKey}
+	info := control.LabHelperInfo{AuthorizationConfigured: true, HelperID: testHelper, PublicKeySHA256: testKey,
+		RuntimeID: testRuntime, Interface: control.LabHelperInterface}
+
+	staging := info
+	staging.Interface = control.LabStageConfigInterface
+	foreign := staging
+	foreign.PublicKeySHA256 = "cd" + testKey[2:]
+
+	for name, c := range map[string]struct {
+		info   control.LabHelperInfo
+		status string
+		epoch  string
+		staged bool
+	}{
+		"oldest helper":    {info, RuntimeOnline, testHelper, false},
+		"staging helper":   {staging, RuntimeOnline, testHelper, true},
+		"untrusted helper": {foreign, RuntimeUntrusted, "", false},
+	} {
+		got := RuntimeObservation{ID: testRuntime}.withHelper(rt, c.info)
+		if got.Status != c.status || got.HelperEpoch != c.epoch || got.ConfigImport != c.staged {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}

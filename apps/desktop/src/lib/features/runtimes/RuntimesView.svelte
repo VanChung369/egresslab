@@ -5,7 +5,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import TextInput from '$lib/components/inputs/TextInput.svelte';
@@ -161,11 +161,7 @@
 
 {#if !runtimes.loaded}
   <Card>
-    <div class="loading" role="status" aria-label={t('runtimes.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-      <Skeleton width="70%" />
-    </div>
+    <Loading label={t('runtimes.loading')} lines={3} />
   </Card>
 {:else if runtimes.config}
   <Card title={t('runtimes.trusted.title')} count={runtimes.config.runtimes.length} flush>
@@ -403,12 +399,6 @@
 </Modal>
 
 <style>
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-
   .card-note {
     display: flex;
     flex-direction: column;

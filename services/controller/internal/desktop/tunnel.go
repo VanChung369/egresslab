@@ -47,6 +47,8 @@ type labEngine struct {
 	probeGap      time.Duration
 	busyAttempts  int // RESERVATION_BUSY
 	busyGap       time.Duration
+	labBusyWait   time.Duration // LAB_BUSY
+	labBusyGap    time.Duration
 
 	healthWait time.Duration
 	healthGap  time.Duration
@@ -65,6 +67,8 @@ func newLabEngine(dataDir string, deps labops.Deps, profiles profileStore) *labE
 		probeGap:      5 * time.Second,
 		busyAttempts:  6,
 		busyGap:       time.Second,
+		labBusyWait:   labops.DefaultLeaseBusyWait, // as recovery: a foreign monitor check runs up to 30 s
+		labBusyGap:    time.Second,
 		healthWait:    30 * time.Second, // the helper monitor's renewal budget
 		healthGap:     2 * time.Second,
 		endpoints:     newEndpointRegistry(),
@@ -470,6 +474,26 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// whileLabBusy repeats a create, connect or delete while the helper refuses it with LAB_BUSY, which
+// changes nothing. Another profile's due monitor check, after a clock step say, clears within
+// labBusyWait; every tunnel slot taken does not, and is refused once labBusyWait ends.
+func (e *labEngine) whileLabBusy(ctx context.Context, op func() error) error {
+	deadline := time.Now().Add(e.labBusyWait)
+
+	for {
+		err := op()
+
+		remaining := time.Until(deadline)
+		if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || remaining <= 0 {
+			return err
+		}
+
+		if err := pause(ctx, min(e.labBusyGap, remaining)); err != nil {
+			return err
+		}
+	}
+}
+
 // Connect does what create-lab, connect-tunnel, probe-egress-multi and reserve-egress do. A failure
 // leaves whatever exists for the snapshot and for disconnect.
 func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID string, step Step) (string, error) {
@@ -568,9 +592,11 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 
 	var lab control.LabInfo
 
-	if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) (err error) {
-		lab, err = s.CreateLab(profileID)
-		return err
+	if err := e.whileLabBusy(ctx, func() error {
+		return e.within(ctx, provider, e.stepTimeout, func(s labOps) (err error) {
+			lab, err = s.CreateLab(profileID)
+			return err
+		})
 	}); err != nil {
 		return stageID, err
 	}
@@ -581,9 +607,11 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 		return stageID, err
 	}
 
-	if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
-		_, err := s.ConnectTunnel(profileID, namespace, stageID)
-		return err
+	if err := e.whileLabBusy(ctx, func() error {
+		return e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
+			_, err := s.ConnectTunnel(profileID, namespace, stageID)
+			return err
+		})
 	}); err != nil {
 		return stageID, err
 	}
@@ -803,9 +831,23 @@ func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step)
 			return err
 		}
 
-		if err := e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
-			_, err := s.DeleteLab(profileID, lab.Namespace)
-			return err
+		retry := false
+
+		if err := e.whileLabBusy(ctx, func() error {
+			// Before every retry, as recovery's: a hold may appear while the helper was busy.
+			if retry {
+				if hold, err := e.profileHold(ctx, provider, profileID); err != nil {
+					return err
+				} else if hold != nil {
+					return labruntime.Errorf(labops.CodeReservationHeld, "a hold for the profile appeared; its lab is left")
+				}
+			}
+			retry = true
+
+			return e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
+				_, err := s.DeleteLab(profileID, lab.Namespace)
+				return err
+			})
 		}); err != nil {
 			return err
 		}

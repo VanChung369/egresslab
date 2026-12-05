@@ -6,7 +6,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import CopyButton from '$lib/components/status/CopyButton.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
@@ -118,10 +118,7 @@
 
 {#if !read.loaded}
   <Card>
-    <div class="loading" role="status" aria-label={t('ip.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={t('ip.loading')} />
   </Card>
 {:else if !read.view}
   <!-- Not read: the error banner says so, and nothing is claimed empty. -->
@@ -258,12 +255,6 @@
 {/if}
 
 <style>
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-
   .layout {
     display: grid;
     grid-template-columns: 280px minmax(0, 1fr);

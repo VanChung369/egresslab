@@ -4,14 +4,15 @@ import {
   type RuntimeObservation,
   type RuntimeStatusSnapshot
 } from '$lib/types/runtime-status';
-import { array, object, oneOf, optional, string, timestamp } from '../decode';
+import { array, boolean, object, oneOf, optional, string, timestamp } from '../decode';
 
 const decodeObservation = object<RuntimeObservation>({
   id: string,
   provider: oneOf(runtimeProviders),
   target: string,
   status: oneOf(observedStatuses),
-  helper_epoch: optional(string)
+  helper_epoch: optional(string),
+  config_import: optional(boolean)
 });
 
 export const decodeRuntimeStatus = object<RuntimeStatusSnapshot>({

@@ -5,12 +5,26 @@
     label,
     interactive = false,
     compact = false,
+    stickyEnd = false,
     children
-  }: { label?: string; interactive?: boolean; compact?: boolean; children: Snippet } = $props();
+  }: {
+    label?: string;
+    interactive?: boolean;
+    compact?: boolean;
+    // The last column (a row's actions) stays in view when the table scrolls sideways.
+    stickyEnd?: boolean;
+    children: Snippet;
+  } = $props();
 </script>
 
 <div class="table-wrap">
-  <table class="table" class:interactive class:compact aria-label={label}>
+  <table
+    class="table"
+    class:interactive
+    class:compact
+    class:sticky-end={stickyEnd}
+    aria-label={label}
+  >
     {@render children()}
   </table>
 </div>
@@ -50,6 +64,11 @@
     white-space: nowrap;
   }
 
+  .table :global(td.wrap) {
+    padding-block: 6px;
+    white-space: normal;
+  }
+
   .compact :global(td) {
     height: var(--layout-table-row-height-compact);
   }
@@ -62,6 +81,18 @@
   .table :global(th:last-child),
   .table :global(td:last-child) {
     padding-right: 16px;
+  }
+
+  .sticky-end :global(th:last-child),
+  .sticky-end :global(td:last-child) {
+    position: sticky;
+    right: 0;
+    background: var(--color-surface);
+    box-shadow: inset 1px 0 0 var(--color-border);
+  }
+
+  .sticky-end :global(th:last-child) {
+    z-index: 2;
   }
 
   .table :global(tbody tr:last-child td) {

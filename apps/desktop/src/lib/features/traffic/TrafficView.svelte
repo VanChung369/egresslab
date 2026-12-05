@@ -127,6 +127,15 @@
     }))
   );
   const latest = $derived(points.at(-1));
+  // The tiles read now in every range, so their sparklines follow the live counters.
+  const livePoints = $derived(
+    isLive
+      ? points
+      : trafficPoints(live.series, live.resolutionS, include).map((point) => ({
+          at: point.at,
+          values: [point.download, point.upload]
+        }))
+  );
 
   const current = $derived((live.current?.items ?? []).filter(include));
   const sum = (pick: (item: (typeof current)[number]) => number) =>
@@ -289,7 +298,7 @@
     <Sparkline
       label={t('chart.download')}
       series="download"
-      values={points.slice(-sparkPoints).map((point) => point.values[0])}
+      values={livePoints.slice(-sparkPoints).map((point) => point.values[0])}
     />
   </MetricTile>
   <MetricTile label={t('traffic.tile.upload')} {...rateParts(upload)}>
@@ -297,7 +306,7 @@
     <Sparkline
       label={t('chart.upload')}
       series="upload"
-      values={points.slice(-sparkPoints).map((point) => point.values[1])}
+      values={livePoints.slice(-sparkPoints).map((point) => point.values[1])}
     />
   </MetricTile>
   <MetricTile label={t('traffic.tile.active')} value={counted(active)}>

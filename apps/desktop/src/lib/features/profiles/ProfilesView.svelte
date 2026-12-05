@@ -6,7 +6,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Checkbox from '$lib/components/inputs/Checkbox.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
   import Fieldset from '$lib/components/inputs/Fieldset.svelte';
@@ -34,6 +34,7 @@
     latestFor,
     latestStageFor,
     mutationsLocked,
+    operationsState,
     profileRecovering,
     recoveryFor,
     submit
@@ -60,11 +61,17 @@
     refreshPolicies,
     savePolicy
   } from '$lib/state/recovery-policies.svelte';
-  import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
+  import {
+    observation,
+    refreshRuntimes,
+    runtimeLabel,
+    runtimeState
+  } from '$lib/state/runtime.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
   import { nameLengthRange, type RoutingProfile } from '$lib/types/profile';
   import { defaultRecoveryPolicy, recoveryAttemptRange } from '$lib/types/recovery-policies';
   import { routeState } from '$lib/types/routes';
+  import { observedStatus } from '$lib/types/runtime-status';
 
   const profiles = profilesState();
   const runtimes = runtimeState();
@@ -129,6 +136,29 @@
     return trusted(chosenRuntime[profileId]) ?? runtimeOptions[0]?.value;
   }
 
+  // From the end of the profile's connect or disconnect until the routes are read again, the route
+  // held is the one from before it.
+  function routeSettling(profileId: string): boolean {
+    const last = latestFor(profileId);
+    const changesRoute =
+      last?.kind === operationKind.connectProfile || last?.kind === operationKind.disconnectProfile;
+    const ended = last?.completed_at;
+    const observed = profiles.routes?.observed_at;
+    return (
+      changesRoute &&
+      operationsState().settling &&
+      ended !== undefined &&
+      (!observed || Date.parse(observed) < Date.parse(ended))
+    );
+  }
+
+  // Only a helper seen online and without config staging rules the import out; unread is left to the controller.
+  function importUnsupported(profileId: string): boolean {
+    const id = runtimeFor(profileId);
+    const seen = id === undefined ? undefined : observation(id);
+    return seen?.status === observedStatus.online && !seen.config_import;
+  }
+
   function openCreate(): void {
     name = '';
     nameError = null;
@@ -145,6 +175,13 @@
     creating = false;
     editing = null;
   }
+
+  // As the controller compares names: trimmed, case ignored.
+  const nameTaken = $derived(
+    profiles.profiles.some(
+      (p) => p.id !== editing?.id && p.name.toLowerCase() === name.trim().toLowerCase()
+    )
+  );
 
   async function saveName(): Promise<void> {
     saving = true;
@@ -262,6 +299,14 @@
   );
   // A disabled policy keeps the attempts it had when the field reads none.
   const recoveryValid = $derived(attemptsValid || !recoveryDraft.enabled);
+  const attemptsError = $derived(
+    recoveryValid
+      ? undefined
+      : t('profiles.recovery.attemptsInvalid', {
+          min: recoveryAttemptRange.min,
+          max: recoveryAttemptRange.max
+        })
+  );
 
   async function saveRecovery(): Promise<void> {
     const profile = recoveryEditing;
@@ -349,10 +394,7 @@
 
 {#if !profiles.loaded}
   <Card>
-    <div class="loading" role="status" aria-label={t('profiles.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={t('profiles.loading')} />
   </Card>
 {:else if profiles.profiles.length === 0}
   {#if !profiles.profilesError}
@@ -365,7 +407,8 @@
     {#each profiles.profiles as profile (profile.id)}
       {@const route = profileRoute(profile.id)}
       {@const binding = bindingOf(profile.id)}
-      {@const shownRoute = routeStateOf(profile.id)}
+      {@const settling = routeSettling(profile.id)}
+      {@const shownRoute = settling ? routeState.unknown : routeStateOf(profile.id)}
       {@const last = latestFor(profile.id)}
       {@const stage = latestStageFor(profile.id)}
       {@const proxy = servedFor(profile.id)}
@@ -375,7 +418,11 @@
       {@const recovering = profileRecovering(profile.id)}
       <Card title={profile.name}>
         {#snippet actions()}
-          <Badge tone={routeTone[shownRoute]}>{t(`routes.state.${shownRoute}`)}</Badge>
+          {#if settling}
+            <Loading inline label={t('profiles.routeReading')} />
+          {:else}
+            <Badge tone={routeTone[shownRoute]}>{t(`routes.state.${shownRoute}`)}</Badge>
+          {/if}
           <Button size="sm" variant="ghost" icon="sliders" onclick={() => openRename(profile)}>
             {t('profiles.rename')}
           </Button>
@@ -488,11 +535,17 @@
               <Button
                 variant="ghost"
                 icon="upload"
-                disabled={mutationsLocked() || !runtimeFor(profile.id) || proxy !== undefined}
+                disabled={mutationsLocked() ||
+                  !runtimeFor(profile.id) ||
+                  proxy !== undefined ||
+                  importUnsupported(profile.id)}
                 onclick={() => (importing = profile)}
               >
                 {t('profiles.importConfig')}
               </Button>
+              {#if importUnsupported(profile.id)}
+                <p class="note text-secondary">{t('profiles.importNeedsUpdate')}</p>
+              {/if}
               {#if binding}
                 <Button
                   variant="ghost"
@@ -515,7 +568,7 @@
               >
                 {t('profiles.disconnect')}
               </Button>
-            {:else}
+            {:else if !settling}
               <p class="note text-secondary">{t('profiles.stateUnknown')}</p>
             {/if}
             {#if shownRoute === routeState.ready && served < owned.length}
@@ -568,13 +621,19 @@
     id="profile-name-form"
     onsubmit={(event) => {
       event.preventDefault();
-      if (name.trim().length >= nameLengthRange.min && !saving) void saveName();
+      if (name.trim().length >= nameLengthRange.min && !nameTaken && !saving) void saveName();
     }}
   >
-    <Field label={t('profiles.name')} for="profile-name" hint={t('profiles.nameHint')}>
+    <Field
+      label={t('profiles.name')}
+      for="profile-name"
+      hint={t('profiles.nameHint')}
+      error={nameTaken ? t('profiles.nameTaken') : undefined}
+    >
       <TextInput
         id="profile-name"
         bind:value={name}
+        invalid={nameTaken}
         maxlength={nameLengthRange.max}
         autocomplete="off"
       />
@@ -590,7 +649,7 @@
       form="profile-name-form"
       variant="primary"
       busy={saving}
-      disabled={name.trim().length < nameLengthRange.min || saving}
+      disabled={name.trim().length < nameLengthRange.min || nameTaken || saving}
     >
       {editing ? t('common.save') : t('profiles.create')}
     </Button>
@@ -704,9 +763,11 @@
         min: recoveryAttemptRange.min,
         max: recoveryAttemptRange.max
       })}
+      error={attemptsError}
     >
       <TextInput
         id="recovery-attempts"
+        invalid={Boolean(attemptsError)}
         type="number"
         inputmode="numeric"
         min={recoveryAttemptRange.min}
@@ -747,12 +808,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-sm);
-  }
-
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
   }
 
   .grid {

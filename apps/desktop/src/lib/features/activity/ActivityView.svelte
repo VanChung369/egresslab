@@ -6,7 +6,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Icon from '$lib/components/icons/Icon.svelte';
   import Chip from '$lib/components/inputs/Chip.svelte';
   import SearchInput from '$lib/components/inputs/SearchInput.svelte';
@@ -112,7 +112,9 @@
       event.operation_id,
       event.reservation_id,
       event.error_code,
-      eventText(event.code)
+      eventText(event.code),
+      // The names the rows show for the IDs.
+      subjectText(event)
     ];
     return haystack.some((value) => value?.toLowerCase().includes(needle));
   }
@@ -248,10 +250,7 @@
     {/if}
 
     {#if !events.loaded}
-      <div class="loading" role="status" aria-label={t('activity.loading')}>
-        <Skeleton width="40%" />
-        <Skeleton />
-      </div>
+      <div class="loading"><Loading label={t('activity.loading')} /></div>
     {:else if listed.length === 0}
       {#if !events.error}
         <EmptyState icon="file" title={t('activity.noEvents')} />
@@ -363,9 +362,6 @@
   }
 
   .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
     padding: var(--space-lg);
   }
 

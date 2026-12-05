@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import { controllerHealth, startHealthMonitor } from '$lib/health/index.svelte';
   import Toaster from '$lib/components/feedback/Toaster.svelte';
@@ -56,6 +57,12 @@
   const sections = groups.flatMap((group) => group.sections);
 
   const current = $derived(sections.find((section) => section.href === page.url.pathname));
+
+  // The pages share one scrolling area: a new page starts at its top.
+  let content: HTMLElement | undefined;
+  afterNavigate(({ from, to }) => {
+    if (from?.url.pathname !== to?.url.pathname) content?.scrollTo({ top: 0, left: 0 });
+  });
 
   onMount(() => {
     const stops = [
@@ -133,7 +140,7 @@
       {/snippet}
     </TopBar>
 
-    <main class="content">
+    <main class="content" bind:this={content}>
       <div class="page">
         {@render children()}
       </div>

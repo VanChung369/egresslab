@@ -1,532 +1,252 @@
 # Implementation milestones
 
-## 0.1 — Control plane vertical slice (this download)
+Open work first, then what is done. Run details and evidence are in `docs/DEV-LINUX-VM.md`, designs in `docs/ARCHITECTURE.md` and `docs/PRIVILEGED-HELPER.md`; quoted titles are their sections.
 
-- [x] SvelteKit desktop-first app shell
-- [x] Basic Tauri 2 wrapper source
-- [x] Go loopback control API
-- [x] JSON persistence for profiles and proxy endpoint definitions
-- [x] Validation, port collision detection, profile in-use protection
-- [x] Fail-closed status and blocked activation
-- [x] Go unit/integration tests
-- [x] Check the desktop frontend (CI: Prettier and svelte-check)
-- [ ] Build a native Tauri bundle. The Rust supervisor already builds and passes `cargo fmt`, clippy and its tests in CI.
+## Next
 
-## 0.2 — Linux agent foundation
-
-- Pair local controller with a Linux network agent (authenticated transport)
-- Discover supported VPN interfaces and routing capabilities
-- Manage lifecycle of network namespace and veth bridge
-- Provide agent health and diagnostics
-- Do not expose network listeners outside loopback by default
-
-## 0.3 — Verified route and proxy runtime
-
-- Add WireGuard profile import without exposing private keys to UI
-- Enforce kill-switch using Linux firewall rules
-- Verify public egress IP and check uniqueness across profiles
-- Implement SOCKS5 data plane that runs only inside verified isolated routes
-- Exercise tunnel loss, DNS/IPv6 leak and IP collision scenarios
-
-Delivered as v0.3.0-alpha.1, the Network Engine MVP (Step 36): see `docs/DEV-LINUX-VM.md`. Native Linux end-to-end validation and safe desktop activation remain open.
-
-## 0.4 — Desktop integration
-
-- [x] Package controller securely as sidecar or IPC service (Step 37: Rust supervisor, private stdin/stdout IPC, writer lock; see `docs/ARCHITECTURE.md`)
-- **New UI on the network engine (started 2026-12-03).** At the user's request the old screens were deleted, not edited: `src/routes/+page.svelte`, `+layout.svelte`, `src/app.css`, `src/lib/api.ts` and `src/lib/refresh.ts`. The Rust supervisor and its tests, the IPC, the Tauri configs, the scripts, the icons and the lockfiles were kept.
-  - [x] **Batch 1, from the user's pasted plan (2026-12-03).** See "Desktop app on the network engine" in `docs/ARCHITECTURE.md`.
-    - Delivered:
-      - `GET /runtime-config` over desktop IPC only;
-      - `ApiError` with the backend's code;
-      - the status types;
-      - a new frontend layout with a Runtimes view of the saved configuration.
-    - The plan asked to move the old screens; they had been deleted the same day, so nothing was moved.
-  - [x] **i18n (2026-12-03).** English and Vietnamese, chosen in the header, with no hardcoded text; `yarn run check` enforces it. See "Text and languages" in `docs/ARCHITECTURE.md`. A new screen adds its keys to `messages/en.ts` and `messages/vi.ts`.
-  - [x] **Style base from `design/DesignSystem.html` (2026-12-03).** It has tokens and base styles only, in `src/lib/styles/`, under descriptive names. The fonts are bundled: Inter for English and Be Vietnam Pro for Vietnamese. See "Styles" in `docs/ARCHITECTURE.md`. Committed by the user as `5dd18a8`. The theme is now chosen with a button in the top bar and saved (2026-12-03). Following the OS setting was not built.
-  - [x] **Components and icons from `design/DesignSystem.html` (2026-12-03).** 66 icons and 56 components in nine groups under `src/lib/components/`. The app shell and the Runtimes view now use them. See "Components" in `docs/ARCHITECTURE.md`. A gallery at `/dev/components` runs under `yarn dev` only. Next, for the user to decide:
-    - whether the gallery stays, or its folder `src/routes/dev/` is deleted;
-    - which of the whole-screen parts to build, and when: the topology canvas, the lanes map, the crosshair chart, the incident, recovery and connection-test flows, the command palette, the wizard, log rows and settings rows;
-    - the tones for `RuntimeStatus`, `TunnelStatus` and `EndpointStatus`, once the live status routes exist.
-  - [x] **Semantic HTML (2026-12-03).** The components use native elements (`dialog`, `progress`, `fieldset` and radios, `dl`, `aside` and lists, `time`). See "Elements" in `docs/ARCHITECTURE.md`. Checked in Chrome only; the Tauri window (WebKit) was not opened.
-  - [x] **Review fixes (2026-12-03).** The controller status in the top bar follows a shared health state that is asked every 10 s and follows every request's outcome. An open modal makes the rest of the page inert, except the toasts. Every reply is checked against a decoder before use (`INVALID_RESPONSE`). See "Frontend layout" and "Elements" in `docs/ARCHITECTURE.md`.
-  - **From the same review, left for later:**
-    - `Menu` places itself once, under its trigger, when it opens. It does not flip or shift when it would leave the window, and it does not follow a resize. To fix when real context menus are built.
-    - The gallery at `/dev/components` stays for UI work. Its route still ships in the production build and answers 404 there; it should be left out of the production bundle instead.
-    - Restarting a dead controller happens only when the UI sends a request; health probes stop while the window is hidden. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar itself and report its exit as an event (needs the user's go-ahead, since it changes the Rust supervisor).
-  - **Not done in Batch 1:** the shared engine, the operation manager and the read routes `/runtime-status`, `/managed-tunnels`, `/reservations` and `/lease-status`, all done in Batch 2 below. `/endpoint-status` waits for app-managed listeners.
-  - [x] **Batch 2, from the user's pasted plan, sections 2 to 6 (2026-12-03).** See "Shared engine and desktop operations" in `docs/ARCHITECTURE.md`.
-    - Delivered:
-      - `internal/labops`, the lab CLI's use cases moved unchanged, with the CLI as thin wrappers;
-      - `internal/desktop`: runtime observer, operation manager and store, the connect and disconnect workflows, the reconciled snapshot;
-      - the desktop routes `/runtime-status` and `/operations`, wired in `-desktop` only (`/snapshot` was replaced by the three reads of sections 7 to 11).
-    - The CLI's tests stay in the CLI, unchanged. They run the moved code through the wrappers, and mutants in `labops` showed they reach it. New tests were added for `labops`'s wait defaults, the desktop package and the IPC allowlist.
-    - `Operation` has exactly the plan's fields. A trust intent's provider and target live in the store only.
-    - **Not run:** a real connect or disconnect, with a real hold. That needs the user's explicit go-ahead. The Rust supervisor is unchanged.
-    - **Left for the user to decide:**
-      - whether disconnect should stop listeners once the app manages them, and how to find an ad-hoc `serve-socks`;
-      - whether disconnect should offer `recover-egress` after a helper restart, and whether to clear a stale binding record with `unbind-profile`;
-      - the observer's interval (30 s), which keeps a WSL distribution awake while the app is open.
-  - [ ] **Batch 2, sections 7 to 11 (2026-12-03): implemented; acceptance open** (the macOS run is open). See "App screens" in `docs/ARCHITECTURE.md`.
-    - Delivered:
-      - the reads `/managed-tunnels`, `/reservations` and `/lease-status`, views of one reconcile, with exact allowlist entries;
-      - a reconcile at every start, and lease health read again with each observer round;
-      - profile rename (`PATCH /profiles/{id}`), served by the desktop only;
-      - the screens Runtimes, Routing profiles, VPN tunnels and Operations, with state modules, decoders and English and Vietnamese text;
-      - the WireGuard fix of section 10: `vault-stage` checks compatibility before it encrypts or saves (16b below).
-    - Acceptance checklist (section 11):
-      - [x] CLI regression: the CLI's tests pass on Windows and in WSL with the race detector.
-      - [x] Runtime identity and trust shown, and a runtime can be trusted from the app.
-      - [x] The operation manager does not block IPC (reads answer from memory while the engine is blocked; tested).
-      - [x] An interrupted operation is never replayed (tested).
-      - [x] Create and manage profiles from the app: create and rename. Deletion was not offered then, since the store did not check a profile's binding or hold; Batch 3 added it as an operation.
-      - [x] Connect two staged WireGuard profiles, with two different reserved IPs: from the Tauri app on Windows and WSL, 2026-12-04 (after the first try showed the installed helper predated `lease-info`; see `docs/DEV-LINUX-VM.md`).
-      - [x] Lease health shown, refreshed with each observer round.
-      - [x] Safe disconnect and cleanup on a real runtime: both profiles disconnected from the app on 2026-12-04, then no hold, no lab and no leftover in WSL. The first failed connect was cleaned up with the lab CLI.
-      - [ ] A real run in Tauri on macOS: not possible from this Windows machine.
-      - [x] A real run on Windows and WSL: two connects and two disconnects from the Tauri app, 2026-12-04.
-    - **Not done:** WireGuard import from the app (section 10 leaves it for later, with a native file picker). Showing a stage before the first connect.
-    - **Review of `6283cdc` (2026-12-04):** nine findings fixed (see `docs/DEV-LINUX-VM.md`). Left for the user:
-      - The runtime installed in WSL (`b05085b-dirty`, helper `aab5c96d`) prints `interface` in `helper-info`, so an alpha.5 controller or lab CLI cannot read it. Reinstalling the runtime from this tree restores the old shape. A controller from this tree reads it either way.
-      - Both Lima instances run a runtime from this tree (`6283cdc-fix`, helper `799aad78`). An alpha.5 lab CLI read them, and a connect and its teardown from the app with these fixes left no hold or lab.
-    - **Review of `ab5f0cb`, pasted by the user (2026-12-04): fixed, committed by the user as `8be6dcc`.** See "Shared engine and desktop operations" and "App screens" in `docs/ARCHITECTURE.md`.
-      - Each observer round reconciles in full, the journal included, instead of keeping the holds of the last reconcile.
-      - Ready needs one owner: the trusted helper's key and runtime ID, the same helper epoch in the binding, the hold and the helper that answered, the same namespace, and a lease for the journal's authority ID.
-      - `GET /routes` replaced `/managed-tunnels`, `/reservations` and `/lease-status`: one reconcile, one reply. The app clears the view after a failed read and shows every route `unknown` while the view is failed, coded or older than 90 s.
-      - An `unbind_profile` operation, offered only for a bound profile that reads `disconnected`. It refuses a hold (`RESERVATION_HELD`), a lab (`LAB_EXISTS`), another runtime (`OWNERSHIP_MISMATCH`) and a listener (`ENDPOINT_ACTIVE`).
-      - Costs: a journal busy at the moment of a round leaves that round's routes `unknown` for 30 s (nothing retries); a long operation lets the view go stale until the reconcile after it.
-      - **Not run:** against a real runtime. Unbinding a real profile changes `runtimes.json` and needs the user's go-ahead.
-      - **Left for later by the same review (logged only):** WireGuard import (provisioning batch), a runtime installer (provisioning batch), controller key initialization (first-run setup), helper crash recovery (runtime lifecycle), profile deletion (after binding and hold control), detecting an ad-hoc `serve-socks` (Batch 3), `Menu` positioning (backlog) and the component gallery in production builds (packaging).
-    - **Proxy endpoint manager (2026-12-04): done, not committed.** From the user's progress table. See "Proxy endpoint manager" in `docs/ARCHITECTURE.md`.
-      - The serve path moved from the lab CLI into `labops`, unchanged; the desktop starts and stops stored endpoints as operations (`start_endpoint`, `stop_endpoint`), lists them with their state (`GET /endpoint-status`) and reads an endpoint's credentials on request.
-      - Disconnect, Unbind and Delete refuse while the app serves an endpoint of that profile, or that endpoint (`ENDPOINT_ACTIVE`).
-      - Endpoint operations are kept out of `desktop-operations.json`, so a controller from before them still reads the history.
-      - **Costs:** a listener dies with the controller (the app's exit, or a request the supervisor gives up on) and nothing starts it again; a served endpoint never recovers its route, so a reconnect needs a stop and a start.
-      - **Not run:** against a real runtime. The tests use a stand-in listener; starting a real endpoint needs a ready profile and the user's go-ahead.
-      - **agy review (2026-12-04):** seven findings, all confirmed and fixed; see `docs/DEV-LINUX-VM.md`.
-      - **Test gap:** no desktop test runs `listenEndpoint` itself (the tests replace it with a stand-in). Its steps are the CLI's, tested there; a test needs a fake runtime with a hold on disk, as the CLI's fixtures have.
-      - **Test gaps found while moving the serve path (logged only, they predate it):** three mutants of the CLI's serve path survive its tests: the hold's helper epoch compared with the binding's in `ReadEndpointPlan`, the refusal of empty credentials in `ListenProxy`, and the runtime trust re-read on each CONNECT.
-    - **WireGuard import (2026-12-04): done, not committed.** The other half of "lam 2 cai con lai"; the user chose a new signed helper operation and a native picker in Rust. See "WireGuard import" in `docs/ARCHITECTURE.md` and "Managed WireGuard vault" in `docs/PRIVILEGED-HELPER.md`.
-      - Helper interface 2: the signed `StageWireGuardConfigV1` (`helperctl stage-config`, config on stdin), refused while the profile owns a lab. This ends the "vault written offline only" rule.
-      - The desktop's `import_wireguard` operation, and **Import config** on a disconnected profile. The config stays in memory on the controller and never reaches the webview.
-      - **Runtime:** Lima `egresslab` was reinstalled with this build on 2026-12-04 (helper `f2906eee`, interface 2), and profile D's stage was revoked there so the user can import it from the app. `egresslab-b` (helper `799aad78`, interface 1) and WSL still refuse an import with `HELPER_INCOMPATIBLE` until reinstalled. Connects keep working on interface 1.
-      - **Run by the user** on 2026-12-04 from the Mac app on Lima `egresslab`: an import of profile D succeeded, then its Connect reached `route_ready` and its Disconnect succeeded. No test opens the picker.
-    - **Untrust (2026-12-04): done, not committed.** `untrust_runtime` and an Untrust action on the Runtimes page, refused while a profile is bound to the runtime or the journal holds anything it owns; it never calls the runtime. See "Untrust" in `docs/ARCHITECTURE.md`.
-      - Open: the CLI's `untrust-runtime` still drops the runtime's bindings, whatever they hold.
-      - Open (agy, narrow): untrust reads the journal before its write, and the lab CLI's `reserve-egress` reads the runtime state without the runtime state's lock. A `reserve-egress` whose profile is deleted and unbound from the CLI while it runs can commit a hold owned by a runtime untrusted in between. Closing it needs `ReserveEgress` to check the runtime under that lock.
-    - **Review list pasted 2026-12-04: fixed, not committed.** See "Review list of 2026-12-04" in `docs/DEV-LINUX-VM.md`: the helperipc test that failed as root, SOCKS5 IPv4 addresses sent as names, the README quickstart, the CI gaps, `release.yml`'s stale default and the Keychain's real protection.
-      - **Decision needed:** the release archives carry no desktop app, so a release user creates profiles and endpoints over the HTTP API (README quickstart, step 4). Shipping the app means Tauri bundles per platform and their signing.
-      - **Not run:** the new Windows Rust CI job (no Windows here); it runs on the next push.
-    - **Trust form (2026-12-04): done, committed by the user as `5cd3ed6`.** The form reads `GET /runtime-targets` and offers the detected provider's targets that are not trusted yet, instead of a provider choice and a typed name; this fixes the `INVALID_REQUEST` a Mac got from the `wsl` default. A typed name only when the list cannot be read. A trust of a target that does not exist can no longer be asked for from the list.
-      - **Only targets whose helper answers (2026-12-04, Windows): done, not committed.** `/runtime-targets` reports `helper` for each running target, and the form disables a stopped target or one with no helper, with a hint. See "Trust form: only targets whose helper answers" in `docs/DEV-LINUX-VM.md`.
-      - **Costs:** a refused config says only that it was refused (`CONFIG_INVALID`); `vault-stage` on the same file in the runtime prints why. An import interrupted by a controller restart is lost, and the file must be picked again.
-      - **Copies left in memory (decision needed):** the base64 request the Rust supervisor encodes and writes to the sidecar is not zeroed (a change to `controller.rs`, beyond the picker command), nor are the copies Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader make, nor, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer. They are freed, not cleared, and stay in memory until reused. Found by the agy review.
-    - [ ] **Batch 3, Proxy Integration (2026-12-04): implemented and committed by the user (`e991679`, then the Rust constants and test patch as `7824895`); the review fixes of 2026-12-04 committed by the user as `d199fe2`, and run on Lima the same day; acceptance open.** From the user's pasted plan ("Gộp toàn bộ phần còn lại của Proxy Integration vào một đợt"). See "Proxy integration, Batch 3" in `docs/ARCHITECTURE.md` and the entry in `docs/DEV-LINUX-VM.md`.
-      - Delivered:
-        - `delete_profile` replaces the IPC delete, and the HTTP delete runs the same checks;
-        - `rotate_credentials`, only while stopped, with a serving lock shared with the CLI;
-        - per-profile recovery policies, off by default, and one recovery supervisor per profile, with its logic moved into `labops`;
-        - `LISTENER_LOST` after a restart;
-        - `start_profile_endpoints` and `stop_profile_endpoints`;
-        - `check_connection`;
-        - listener metrics;
-        - the proxy URL in the credentials dialog;
-        - the `recovering` and `stopping` states;
-        - the `.pyc` cleanup.
-      - **Acceptance (the plan's section 9, ten runs): not run.** Each needs a real runtime and profile, and the user's go-ahead.
-      - **Open, logged only:**
-        - Deleting a profile leaves its WireGuard stage in the helper's vault on each runtime that has one. No helper operation deletes a stage; a later profile never reuses the ID.
-        - A connection check holds the controller's one operation slot for up to 30 s. Nothing else can be submitted meanwhile, though a recovery's phases still run.
-        - The check asks a third party (`api4.ipify.org`, in `apiConfig`), through the VPN exit only. ident.me cannot be used, because the proxy refuses the probe sources.
-        - With a policy enabled, a start accepts a faulted lab (as `serve-endpoint -recover` does), and the supervisor's first reading recovers it. With the policy off, a start still refuses one.
-        - Bytes are counted on the tunnel side, on every stream the listener opened, DNS included. They are not the client's TCP bytes.
-        - A rotation is kept in memory, like every operation with an endpoint ID, since an older controller refuses `endpoint_id` in the history. A controller killed during one leaves no `interrupted` record of it.
-        - `recover-<id>.lock` is kept until the supervisor's goroutine ends when a profile ends and one of its listeners outlasts its stop wait, and also when the profile's last listener ends on its own with no stop waiting for it. An operation in that moment is refused with `PROFILE_SUPERVISED`. A retry passes.
-        - The runtime observer skips a round whose gate is held, a recovery phase's included. A refresh asked for after a tracked operation then waits for the next round, up to 30 s.
-        - **Kept by the user's decision (2026-12-04):** a stop of a profile's last endpoint during a recovery phase now cancels the helper call in flight (release, lab creation or deletion, tunnel connection, probe or reserve). A killed `helperctl` may have committed, so the release or reserve outcome is unknown and a lab may be left, until the routes are read again and the user disconnects; the recovery reads `interrupted`. Before the fix only a listener ending on its own mid-phase did this. The alternative lets the call finish, stops before the next one and drops the attempt's lab, at the cost of the stop waiting for that call (up to 300 s); it changes `labops.Recovery`, which the lab CLI shares. Seen on Lima the same day: a stop 2 s into an attempt killed its `probe-egress-multi` and left the attempt's lab with no hold; a stop at the start of the release cancelled it and left the faulted hold and lab. Disconnect cleaned up both. A stop during the release call itself or the reserve was not hit (see `docs/DEV-LINUX-VM.md`).
-        - The stop signal comes before the worker writes the operation as running. If that write fails, the operation reads `failed` (`OPERATION_STORE_UNAVAILABLE`) although its listeners have stopped, and nothing waited for the supervisor.
-        - The recovery is cancelled only once the profile's last listener has left, so a listener slow to end its clients still delays it.
-        - Review of 2026-12-04 (pasted by the user): Stop All waiting past a slow listener, a stop waiting for a recovery's gate, the drain not ending the old clients, and recovery phases running unrecorded are fixed (see `docs/DEV-LINUX-VM.md`). Its P3 items stay here as logged: the stage left after a delete, the untrust and reserve race, endpoint operations kept in memory, and no SOCKS5 connection check test.
-        - A profile being ended (route lost, say) reads `recovering` until its stop gets the operation gate, since its clients are refused at once.
-        - A `Preflight` refusal inside a recovery attempt is recorded as `uncertain` (`INTERNAL`), because the attempt's step is already mutating; the release before it did change the runtime.
-      - **Review of Batch 3 on Windows (2026-12-04): fixed, committed by the user as `a2cc39f`.** Nine findings fixed; see `docs/DEV-LINUX-VM.md`.
-        - Controller: an endpoint another process served could be deleted; Connect and Import config were checked for a served endpoint only at admission; lost listeners were dropped when their record could not be cleared; the hold shown during a second recovery; the desktop's files replaced without a folder sync.
-        - App: Delete during "Start endpoints", credentials read during a rotation, overlapping settles, and the Recovery dialog showing defaults after a failed read.
-        - One `go test -race` run of the controller in WSL failed in `egresslab-controller-lab`, and the log kept too little to name the test. Every run since passed.
-        - **Open, logged only:** Connect and Import config do not take `recover-<id>.lock`, as Disconnect, Unbind and Delete do. A connect beside a lab CLI `serve-endpoint -recover` of the same profile is not refused. This predates Batch 3.
-        - **Behaviour change to confirm:** deleting an endpoint that another process serves is now refused (`409 CONFLICT`), where it was deleted.
-      - **Test gaps:**
-        - No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a policy enabled. The desktop tests use a fake supervision, and the moved recovery runs through the CLI's recovery tests.
-        - The connection check is tested through a fake HTTP CONNECT proxy only, not over SOCKS5.
-        - No test runs `countStream` inside `ListenProxy`: `TestProxyListenerCountsItsClients` wraps the stream itself.
-    - [ ] **Batch 4, Observability & Diagnostics (2026-12-04): controller and screens committed by the user (`f78c8a7`; the screens' review fixes in `df98d91`); section 9 waits for the user's OK; acceptance open.** From the user's pasted plan ("Tiếp tục — Batch 4: Observability & Diagnostics"), on Windows. Its sections 1 and 2 were not in the paste; the user chose the open items logged for Batch 3 as the findings to fold in first.
-      - Plan, in order:
-        1. Findings: Connect and Import config take `recover-<id>.lock` as Disconnect, Unbind and Delete do; tests for `countStream` inside `ListenProxy` (which counter is tunnel-to-client), the connection check over SOCKS5, and the recovery paths if they can be driven.
-        2. Telemetry: a `listener_id` per start, `internal/desktop/telemetry` (collector, sample, history, rates) sampling the registry's counters each second with no helper call and no disk read, its own `sampled_at`; a restarted listener starts a new series, so a counter reset makes no spike.
-        3. Events (a bounded ring, emitted on change only), topology, dashboard, IP status and diagnostics, each read from memory only.
-        4. Frontend: types and decoders for the seven routes, then Overview, Network Topology, Traffic Monitor, IP Intelligence, Activity & Logs.
-        5. Section 9 (two real profiles, three endpoints, recovery, Stop All, restart): only after the user's explicit OK; fault injection only on a test runtime.
-      - Routes, private IPC only (the allowlist gains each, and an exact query pattern where one is needed):
-        - `GET /dashboard`: counts of runtimes, profiles, tunnels, endpoints and exit IPs, current throughput, incidents and recent events, from one route snapshot and the endpoint view.
-        - `GET /topology`: nodes (endpoint, profile, runtime, tunnel, exit IP) and edges, from the bindings, the route snapshot and the endpoint registry. No application node.
-        - `GET /metrics`: each served listener's counters, `sampled_at`, and its rate since the last sample.
-        - `GET /metrics/history?range=live|hour|day`: samples per listener series (live at 2 s for 3 min, hour at 1 min, day at 15 min), under the supervisor's 1 MiB reply.
-        - `GET /ip-status`: each hold's reserved address, when the helper's probe observed it, lease and monitor health, connection checks seen by this controller, and the address history kept in memory.
-        - `GET /events?after=N`: the structured events (`id`, `timestamp`, `level`, `code`, and the profile, runtime, endpoint, operation and reservation IDs), never a key, password, config, capability, URL or traffic content.
-        - `GET /diagnostics`: the controller, observer, snapshot, operation store, registry, collector and event log state.
-      - Limits: the counters include DNS streams and no WireGuard overhead, so the screens never call them the interface's or the VPN's total. No ASN, geolocation or reputation lookup, which would send the exit address to third parties.
-      - Progress (2026-12-04): steps 1 to 3 done in the controller, tested on Windows.
-        - Findings: Connect and Import config take `recover-<id>.lock` (`holdRecovery`); tests `TestConnectAndImportRefuseASupervisedProfile`, `TestConnectKeepsTheRecoveryLock`, `TestConnectionCheckOverSOCKS5`, `TestCountStreamDirections`. Still open: no test runs `countStream` inside `ListenProxy` (its stream is the concrete `labruntime.ProxyStream`, backed by a `helperctl` process only `labruntime`'s tests can fake), and the desktop recovery paths against `labops.Recovery`.
-        - Controller: `internal/desktop/telemetry` (collector, sample, history, rates), `events.go`, `topology.go`, `dashboard.go`, `ip_status.go`, `diagnostics.go`, `observability.go`; the seven routes and their IPC allowlist entries; `listener_id` on each start; `probed_at` on each hold in `/routes`.
-        - Event model: the user's fields plus `error_code`. Codes: `operation.<kind>.<status>`, `runtime.<status>`, `route.<state>`, `reservation.added|removed`, `endpoint.started|stopped|failed|lost`, `recovery.route_faulted|route_replaced|route_lost|stopped|exhausted`, `controller.started`.
-        - agy review of the controller: no high finding; 3 medium and 4 low, all confirmed and fixed:
-          - `/metrics/history` could pass the IPC's 1 MiB with about 57 series (`IPC_REPLY_TOO_LARGE`): now at most 32 series (live first) with `omitted`, and samples no longer repeat the listener ID. The events ring went from 2000 to 1000 for the same reason. Tests build the largest of each: 694 KB and 447 KB;
-          - the collector's ticker kept one tick, so a round delayed by the registry lock was followed at once and a burst read as a spike: a timer now waits a full second after each round;
-          - `/ip-status` answered `history: null` before any entry;
-          - a listener ending was read for a moment with no runtime, and its end event named its first hold after a recovery: it keeps its runtime, and its end names its last route's hold;
-          - a read that could not read the state file had no routes or runtimes, so the next read repeated every `route.*` and `runtime.*` event: each now compares with the last read that could;
-          - a topology read before the runtimes were read drew every bound runtime as untrusted: it is now unknown;
-          - `since` overflowed at the largest `after` (the IPC pattern never allowed it).
-        - Telemetry, after the review: a range kept only samples on a wall-clock slot, so a listener that started and ended between two slots of `day` lost its bytes. Each series now keeps its first sample in the range too (`TestAShortListenerKeepsItsBytesInADay`).
-      - Progress (2026-12-05): step 4 done; the five screens and the diagnostics panel read the seven routes through strict decoders, in en and vi.
-        - Review of the screens: 13 findings, all confirmed and fixed (`df98d91`): Day undercounted a listener started in the range; a failed `/metrics` read still showed the last counters as current; a range switch read the history twice and a return showed the old chart; a row said "Deleted" when the endpoint list was unread; samples a slow poll apart were split, and a lone sample drew nothing; empty states showed after a failed read; a duplicate key in the diagnostics list; an endpoint deleted while served lost its degraded state when the routes were stale; the chart tooltip drifted to another point on each poll; expanded Activity rows survived a controller restart, and the Live marker pulsed while reads failed; event levels and lane links had no text for a screen reader; two labels; older events had no date.
-        - Checked with `npm run check`, the build and Prettier, and in Edge through Playwright: 6 screens in en and vi, light and dark, stale and empty data, a controller restart, and one or more cases per finding.
-        - Open: `TopologyNode` carries no `error_code`, so the app looks it up in `endpoint-status`; adding it changes the decoded JSON, the user's call.
-    - [ ] **Performance pass (2026-12-05): in progress.** "va phai toi uu hieu nang cho ca project nua ... toi muon test it nhat cover dc nhieu case nhat"; frontend and backend ("ke ca fe lan be"). The controller and the app now, the helper later where measurement shows a gain; each phase reviewed by an independent agent, then by agy once its quota returns (about 2026-12-08 16:00).
-      - Done in the controller: the journal lookup on every CONNECT reuses the parse of identical bytes; `HelperInfo` runs one process with the installed helperctl; test time down by a third (lock waits and lingers the tests waited out). See `docs/DEV-LINUX-VM.md`.
-      - Waiting for the user: the options in `docs/CONNECT-LATENCY.md` (reuse `HelperInfo` between CONNECTs; one helperctl for many streams; shorter waits for a traffic window, after measuring their parts).
-      - Done in the app: cached Intl formatters, raw state for the counters, no wait after the window is shown again, no seed read between Overview and Traffic, the policies poll only on Profiles; vitest with 254 cases, run in CI; reviewed by an independent agent (4 fixed, 3 accepted as designed). Script time per minute: Activity 2269 → 102 ms, Traffic Live 1669 → 410 ms, Overview 668 → 154 ms.
-      - Suggested, not done: one shell snapshot in the controller instead of 6 reads; concurrent requests in the Rust supervisor, so a slow `/runtime-targets` does not hold every poll.
-      - Next: test consolidation in the controller without losing coverage (85.1% merged on Windows); then the package split and lint, with the wire, journal, state and IPC formats frozen.
-  - No longer called by any UI: `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery`. The controller and its desktop allowlist still serve them; decide whether they stay.
-  - The Tauri window was first opened on Windows on 2026-12-03, and two real profiles were connected from it on 2026-12-04 (Batch 2, sections 7 to 11, above). Not run on macOS.
-- Handle app/window lifecycle and system tray
-- Add diagnostic workflow and runtime metrics
-- Implement accessibility and keyboard shortcuts
-
-## 0.5 — UX coverage
-
-- Expand VPN Tunnels, Network Topology, IP Intelligence, Traffic Monitor, Activity & Logs
-- Improve based on v1.1.1 design prototype and actual workflow testing
-
-## Open findings (logged 2026-11-30, not fixed)
-
-Found in tests and runs on macOS with Lima, recorded as they are. Each needs a decision before any change; the details are in `docs/DEV-LINUX-VM.md`.
-
-- **A slow client learns of a fault late.**
-  - The helper reads about 3 to 3.8 MB ahead of a 2 KB/s client.
-  - After a fault the client keeps receiving that pre-fault data, for 25.6 minutes in the one-hour soak, and its last 34 KB never arrive.
-  - The relay ends a client only when its reader reaches the stream's end, which comes after the buffered data.
-  - Options:
-    - close a faulted route's clients as soon as the recovery sees the fault;
-    - bound the bytes in flight per stream.
-  - See "One-hour soak on macOS with Lima" and "Release v0.3.0-alpha.4 on macOS and two Lima runtimes".
-- **OVH resets slow proxied readers.** It does not reset them directly. This is the same read-ahead, and bounding the bytes in flight per stream would address both. See "Slow readers reset by the destination".
-- **Bursts to one destination.**
-  - 24 connections at once to `speed.cloudflare.com` through the VPN lose 7 or 8 at the 3 s connect timeout.
-  - Spread over 6 hosts, or made directly, all 24 connect. It looks like a per-address limit at that destination.
-  - Options: a dial retry, or a per-host cap on concurrent dials.
-- **DNS errors.** The DNS cache shares one query among concurrent lookups, so one invalid DoH answer fails every waiter, and the error does not say which DoH `Status` came back. Option: log the `Status`.
-- **A cleanup that only timed out waiting for its namespace guard** answers `ErrManagedTunnelUncertain`, although it touched nothing (Step 40.2.6C, as specified). It cannot happen while the profile guard serializes a profile's operations (since Step 40.2.7A the lifecycle lock lets different profiles overlap, still not one profile's). Decide when that changes.
-- **A verification that only timed out waiting for its namespace guard** (Step 40.2.6D) checks nothing and faults nothing in the backend. But helperipc faults the lab on any error from `Verify` or `VerifyConfigured`, and clears a tunnel. This cannot happen while the profile guard serializes a profile's operations. Decide along with the cleanup case above.
-- **Proxy admission while creation is blocked** (Step 40.2.7B, as specified). A request on an existing plane is now refused while creation is blocked, for example after another profile's lease mismatch; before, it was admitted on that plane, and only new planes were refused. Releases are unaffected. Decide whether one profile's mismatch should stop the other profiles' new streams.
-- **From the review of Step 40.2.7C.1** (details in `docs/DEV-LINUX-VM.md`, "Review of Step 40.2.7C.1"):
-  - **Policy read during a fault cleanup.** `MultiProbePolicy` answers `STATE_UNCERTAIN` rather than `LAB_BUSY` while a shared operation's fault cleanup runs: a window, and since Step 40.2.7C.2 also the monitor, a candidate or a preparation. Options:
-    - mark the cleanup as in progress;
-    - read a tunnel on a faulted lab as busy while its profile's guard is held.
-  - **Shutdown code of a window.** A window ended by shutdown reaches the client as `AUTHORIZATION_DENIED`. Option: return `errLabUnavailable` alone after a shutdown.
-  - **A theoretical cleanup gap.** A kernel cleanup can begin under a containment requested just after its last check. The proof is still refused, and with one tunnel slot this cannot happen. Reachable since Step 45B.1 with `-experimental-dual-tunnel`, and since Step 46C.1 with `-experimental-tunnel-slots` above 1: another profile's monitor can request containment between `clearTunnelLocked`'s check and its `CleanupStage`. That still needs a registry divergence.
-  - **Two test gaps:** the late-containment check exercised through a shared window's fault cleanup, and what follows a block inside a window.
-  - **The window's lookup by reservation** takes a profile's guard for a wrong reservation. It needs the reservation index planned for several tunnels.
-- **Real-clock tests in Lima.** The `egresslab` instance's wall clock steps back about 0.1 s every 30 s. Tests that verify capabilities with the real clock then fail now and then with `helper clock behind the latest time seen`: the verifier pauses authorization while the clock reads an earlier second than it has seen, by design. Seen on 2026-12-01 in `TestEgressMonitorFaults`, `TestGenerationProbeClockStepped` and `TestLifecycleContainmentRefusesRetirementCommit`. In the controller (Step 44A), `TestServeEndpointRecoveryBudgetLeavesTheNextFault` fails now and then with `the original trusted runtime is required`. The release requires the runtime's stored trust time not after now, and the test trusts the runtime milliseconds before it releases. Interleaved 150-run batches gave the same rate on `e7ef5d0` and on the Step 44A tree: 2, 2 and 0 failures each. The same test once failed instead with `INVALID_EGRESS_CANDIDATE` at the reserve, in 25 runs of the recovery tests. Option: inject a monotonic-based clock into the test fixtures' verifier, as was done for the agent's concurrent probe fixture.
-  - **On WSL2 too (2026-12-02, at `91a958b`).** `TestMultiProxyGlobalStreamLimit` failed once in a full `-race` run: a stream was refused with `AUTHORIZATION_DENIED`.
-    - The guest's journal shows a clock change at 19:15:24.005, the second of the refusal, with five more within 20 s right after timesyncd resynchronized.
-    - The test passed 30 of 30 runs on its own, and the full package passed when run again.
-    - WSL's clock was stepping +1.7 s every 34 s that day, and also back by 1.2–1.3 s (3 of 11 steps in 4 minutes), which pauses the verifier.
-    - **Fixed in `helperipc`'s tests** with `helperauth.NewVerifierWithClock` and a verifier clock read off the monotonic clock. The controller's trust-time flake and the Lima ones in other packages are not changed. Test mints still read the real clock.
-- **Concurrent monitor checks (Step 42, as specified):**
-  - **Exclusive operations meet more busy moments.** Create, connect, disconnect and delete took `LabLifecycle.mu` with `TryLock`, and answered `LAB_BUSY` while any profile's check probed. Decided in Step 44B: with several tunnel slots, they now wait a bounded time and new shared operations are held off, with teardown before build. See "Topology admission" below.
-  - **Shutdown faults every check in flight.** The helper's shutdown cancels the monitor; a probe that the cancellation ends faults its tunnel and cleans it up before `labs.Close()`, now possibly several at once. Unchanged from the sequential monitor, where it hit one tunnel.
-  - **Two cleanups at once.** Two profiles' monitor faults now clean up at the same moment. The backend's two cleanups at once ran on a real kernel in Step 45A (WSL2), but not through the monitor.
-- **Multi-proxy plane (Step 43, as specified):**
-  - **A global block faults every tunnel with a live window.** `blockNewAuthorizationLocked` itself drops no lease and proves no retirement (Step 40.3C). But the windows it cancels return an error, and `withPreparedTrafficWindow` faults their tunnels. Each is cleaned up and, the cleanup confirmed, its generation retired at once. Seen with two planes in `TestMultiProxyGlobalBlock`: both labs faulted, both leases dropped, both records retired, each after one confirmed cleanup. The monitor would fault them at its next check anyway, under the block. Decide whether a window cancelled by the block should end without a fault.
-  - **Stream admission now blocks the helper on a lease mismatch.** This is one more source of the block in the item "Proxy admission while creation is blocked" above.
-- **Recovery contention (Step 44A, as specified):**
-  - Every contention wait of an attempt shares the attempt's 300 s operation timeout. When that runs out, the stop reads `context deadline exceeded`, like a shutdown.
-  - Two failures in the VM are not fully explained (details in `docs/DEV-LINUX-VM.md`, Step 44A):
-    - `TestServeEndpointRecoveryWaitsOutContention` once failed with "no new hold" after the 10 s fix;
-    - `TestServeEndpointRecoveryBudgetLeavesTheNextFault` once failed with `INVALID_EGRESS_CANDIDATE`, not compared with the old commit. The same error came once from a test harness's setup `reserve-egress`, outside the Step 44A code. The fake runtime stamps observations with `time.Now().UTC()`, without the monotonic reading, so a VM clock step can fail the admission. Option: stamp from a monotonic-based clock, as in the agent's fixture.
-- **Topology admission (Step 44B).** Mostly as specified; the deviations are in `docs/DEV-LINUX-VM.md`. One tunnel slot stays the default; since Step 45B.1, `-experimental-dual-tunnel` gives two, and since Step 46C.1 `-experimental-tunnel-slots` gives 2, 4 or 8, so all of this is reachable in a real runtime with those flags.
-  - **Another profile's health.** Addressed in Step 45B.1:
-    - a monitor check enters beside a waiting topology operation;
-    - an admitted operation answers `LAB_BUSY` while another profile's check is due or its health is short.
-
-    Still open:
-    - The check is at admission only. An operation admitted with 35 s of another profile's health left may run long: up to 80 s, plus a connect's rollback.
-    - A foreign check that keeps answering softly (a source without an answer, rechecked every 2 s) holds topology operations off while it lasts, perhaps 35 s or more. The controller retries `LAB_BUSY` for 45 s.
-      - The health refusal comes only after admission: each retry first takes a ticket and waits for the foreign probe's read lock.
-      - Meanwhile the healthy profile's new windows are refused too.
-  - **Policy reads across profiles (with the flag).** `MultiProbePolicy` answers `STATE_UNCERTAIN` for every profile while any tracked tunnel sits on a faulted lab. With two tunnels, a failed cleanup on one profile blocks the other's policy reads until it is recovered. The review of Step 45B.1 noted it; not checked further.
-  - **Everything shared waits too.** New traffic windows, new streams, releases, probes, candidates, preparations, the probe policy and `ListLabs` answer `LAB_BUSY` during the wait.
-    - Other profiles' running streams pause for the whole wait and the operation, since no window opens.
-    - A release waits only 5 s for the lock, cancelling its own streams on each try. If a topology operation's wait outlasts that, its streams are gone, its answer is `LAB_BUSY`, and its hold stays.
-    - A new stream waits 45 s for its first window, so it outlasts the wait.
-    - The controller retries `LAB_BUSY` in its recovery (Step 44A), but not in manual commands.
-  - **Budget.** The wait spends the operation's 80 s. A teardown that waited 35 s has 45 s left for a tunnel cleanup of up to 40 s plus the namespace delete.
-  - **The 10 s capability reserve was chosen, not measured.** It is meant to cover the managed preflight, which verifies every tunnel. That preflight has not been timed with several tunnels on a real kernel.
-  - **Checks before the wait read without the lock.** The teardown's lab and namespace checks (as specified) and the build's checks can see another operation of the same profile still running, for example a lab that a running delete has not removed yet. The old code answered `LAB_BUSY` then; these answer `LAB_EXISTS`, `LAB_NOT_FOUND` or `OWNERSHIP_MISMATCH`. The controller runs one profile's steps in order, so it should not meet this.
-- **Tunnel MTU from the underlay (2026-12-01):**
-  - **A failed lookup ended a recovery.** Decided on 2026-12-01 and done: a failed route lookup and a failed endpoint resolution now answer `UNDERLAY_UNAVAILABLE`, with the lab sealed, and the controller's recovery moves to its next attempt (see `docs/DEV-LINUX-VM.md`).
-  - **Read once, first hop only.** A later underlay change (a host VPN, a Wi-Fi switch, a WSL restart) is not followed: verification compares `wg0` with the planned MTU only. A 1500 device in front of a smaller path that drops fragments still loses full-size packets.
-  - **No path MTU discovery inside the lab.** The lab firewall accepts established TCP only, so ICMP "fragmentation needed" from a smaller hop past the VPN server would be dropped, and full-size packets lost. It did not happen in the WSL2 capture, where no such ICMP came back. Options: accept that ICMP on `wg0` for marked connections (`ct state related`), or clamp the MSS.
-  - **Unexplained:** before the fix, a 3 KB request header and a Go ML-KEM hello went through the proxy to `api4.ipify.org` and `ifconfig.co`, while the probe's hello to 1.1.1.1 never did. A capture of a proxied flow needs a hold.
-  - **A learnt path MTU counts.** `ip route get` reports an unexpired PMTU exception for the endpoint as the route's MTU, as wg-quick reads it too. A forged ICMP "fragmentation needed" could lower it to the kernel's 552, which the 576 floor then refuses for up to 10 minutes.
-- **`TestMultiProxyGlobalBlock` failed now and then; fixed on 2026-12-02** (seen since the Step 46A runs): "a plane survived the block". Once in 20 runs of the whole IPC set under `-race` in `egresslab`, and once more in the Step 46B review's runs.
-  - Alone, it passed 400 of 400 runs, on the Step 46A tree and on `fa0d3e4` alike.
-  - **Cause, found in the Step 46B review (2026-12-02).** The block cancels every traffic window before it closes the planes. While it closes the first plane, the other plane's cancelled window faults its tunnel: the cleanup's `invalidateAuthorizationLocked` takes the plane out of its state (`Swap(nil)`) and only then closes it. If the block reaches that state between the two, it finds no plane, skips it, and returns while the plane and its stream are still open. The cleanup closes them a moment later. The keeper's own exit closes first and unpublishes after.
-  - **Confirmed:** with a 20 ms pause added between `Swap(nil)` and `close` (an experiment, reverted), at least 12 of 40 runs failed the same way, for A or for B: "closing=false cancelled=false streams=1 …; published now: none".
-  - Nothing that calls the block answers from the planes' state; each returns `LAB_UNCERTAIN`. No new stream is admitted in the gap, since the block is already set.
-  - **Fixed** (a later review rated it P1): `invalidateAuthorizationLocked` now closes the plane before it unpublishes it, as the keeper does, so a block either closes the plane itself or waits on the close in progress. No new plane can be published between the two: its caller holds the profile's guard or the exclusive lock. With the same 20 ms pause, now between the load and the close, 0 of 40 runs failed. See `docs/DEV-LINUX-VM.md`.
-  - The assertion describes the surviving plane and the one published now.
-- **Step 46B review (2026-12-02):**
-  - **A removed profile's slots drain with its handlers.** Kept by design: a successor may answer `LAB_BUSY` until the old streams' handlers return. Counters are never released by force.
-  - **Silent connections still fill the pending pool, in part.** 40 connections from the allowed UID that send nothing hold every pending slot, each for up to 5 s (the request timeout). Since Step 46C.3A a shutdown closes them at once. Since Step 46C.3B a new connection reclaims the oldest one silent for 500 ms, so stuck clients no longer lock a release out. Still open:
-    - a process of the allowed UID that reconnects within 500 ms still holds the pool;
-    - under a full pool, any client of that UID can reclaim another's handshake that takes longer than 500 ms. The Go clients write their request right after the dial, so none of theirs is expected to.
-    - A guarantee needs a separate trust boundary or IPC endpoint for control requests.
-  - **`LAB_BUSY` from a full pool.** A control request now gets it where a full pool used to close the connection. The controller's recovery already retries `LAB_BUSY` for up to 45 s as contention; it now does so for a full pool too. Every other operation reports it as a failure.
-  - **A stream's signature is verified twice** (`Check`, then the consumption), about 43 µs each on the Mac.
-    - Measured in Step 46D.5's CPU profiles of the fake churn in Lima.
-    - **Ed25519:** verification was 23–31% of the CPU samples in two profiles.
-    - **The two calls:** in the second profile (6,400 streams), `Check` was 13.5% and the consumption 14.1%, each including its other checks.
-    - **Also:**
-      - the intent's regexp validation (`validateIntent`): 13–16%;
-      - the relay (`io.Copy`): 8–11%.
-    - These shares include the test fixture's own signing (about 7%).
-    - Not changed.
-- **Unexplained tunnel silence.** At the end of the one-hour soak, the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. The cause is unknown: the VPN's path, or test load on the Mac at the time. Watch for it again.
-- **Soak script.** `macos-lima.sh` counts every hold before it stops its helper, so in two parallel runs the first to finish leaves its helper running. Stop that helper by hand once `list-reservations` is empty.
-- **Not checked yet:**
-  - **Step 46D.6B, to test later (status on 2026-12-02):**
-    - **Done:** the controlled origin, the load script's `--controlled` and `--wsl-distro` modes, and the verifier, built and tested (121 soak tests, the origin's Go tests, 37 of 37 mutations). The capacity phases also ran against Cloudflare on Windows and WSL2: 12:12 passed 72 of 72, 24:8 got 78 of 96 and the churn 632 of 640.
-    - **An origin of our own (2026-12-02):** the user's temporary NAT VPS (Ubuntu 24.04 container; ports 11451–11459 forwarded one to one). It runs the origin on 11451 with a throwaway test CA: its keys stay on the VPS, and `dual-tunnel-load.py --origin-cacert` makes curl trust only that CA. Checked directly, with no tunnel: the origin's peer tag matched this machine's public address, so the NAT keeps the source address. The VPS will be cancelled after the tests. See `docs/DEV-LINUX-VM.md`, Step 46D.6B.2.
-    - **Run against that origin (Step 46D.6B.2, 2026-12-02; `docs/DEV-LINUX-VM.md`):**
-      - T1, T2 and T3 (close, delay and hold), ramp 4:4 and 8:8, T4 12:12 and T6 24:8 passed all three verdicts: isolation, workload and lifecycle.
-      - Every row that downloaded was verified at its own profile's address, 842 of 856, with no cross-route or unknown egress.
-      - T6 passed 96 of 96, where Cloudflare had lost 18 of A's 72.
-      - **The churn reached 626 of 640:** isolation and lifecycle passed, workload failed on 14 dials.
-      - **The controlled `hold` reproduced the half-close bound on purpose:** each held download ended with `download-idle-timeout` exactly 60.0 s after `client-fin`, with no `target-fin-frame`. The Cloudflare holds therefore fit a destination that stays silent after the client's FIN; the bound itself works as designed.
-    - **The dial losses, traced (Step 46D.6C):**
-      - **Every lost dial was the worker's TCP connect at its 3 s limit:** 14 of 14 `timeout`. The helper's 4 s never fired, and no dial was refused, unreachable or `LAB_BUSY`.
-      - **The dialer itself takes about 0.1 s at p99,** even at 32 streams; the worker's start through `ip netns exec` and setpriv is most of it.
-      - **The wait for a traffic window is the long part:** p90 5–8 s, up to 11.3 s. That explains the 11–13 s TLS-ready p95.
-      - **Lost SYNs:** the guest's 6.6 kernel sends a lost SYN again at 1 s, 2 s and 3 s (`tcp_syn_linear_timeouts=4`). Connect times cluster at 1 s and 2 s plus the round trip, and at the 3 s timeout (three lost in a row). In the churn, 266 of 665 connects were slow or failed: 47% of A's and 33% of B's. With 9 or more dials in flight, the median connect was about 1.1 s.
-      - **Where they are lost:** the origin retransmitted only 4 SYN-ACKs in the whole run, so the SYNs never reached it. With no tunnel, the same churn from Windows and from the WSL guest got 640 of 640.
-      - **So the loss is not the dialer, the origin, its NAT or the guest's own path.** Still open: the lab's own path (firewall, veth, WireGuard device; no rate limit in its ruleset, but no counters read), WireGuard's UDP, the two free VPN servers (a limit on new connections per client would fit), the provider filtering VPN addresses, and congestion from the downloads (the direct probe carried none).
-      - **Next, without changing the policy** (each needs two new holds): count SYNs on the lab's WireGuard device against the origin's, the churn rate-limited, fewer connections per round, or another VPN plan.
-      - A strict 640 of 640 is not expected while three SYNs in a row can be lost within the worker's 3 s.
-    - **SYNs counted, and the connection rate matrix (Steps 46D.6D and 46D.6D.1, 2026-12-02/03; `docs/DEV-LINUX-VM.md`):**
-      - **Only SYNs are lost, and only on the way out:** the lab sent them, the origin never saw them, and no SYN-ACK was lost.
-      - **It depends on how many connections are in flight per tunnel.** At 16 per tunnel, 39% of connects lost their first SYN and 41% of those the second; at 8, 25% lost the first and none the second.
-      - **The matrix, 640 downloads per phase:** every 16:16 phase lost 11 to 17 to connect timeouts, unlimited, at 32 KiB/s or with 5 s between rounds, and a repeat at the end showed no drift. 8:8 lost none. Isolation and lifecycle passed in all five; workload only at 8:8.
-      - A per-client limit at the free VPN servers would fit; not proven. Nothing was tuned, and a strict 16:16 pass is still not met.
-      - The lab-side SYN count needed a packet socket in the lab's namespace. The user's spec stopped that for now: `syn-count.py` stays in the repository for research, and the runs no longer use it.
-    - **The VPS** still runs the origin, with this session's temporary SSH key; the user will cancel it after the tests.
-    - **The orchestration scripts are now in the repository** (review of Step 46D.6B, P3): `scripts/soak/dual-wsl-run.ps1` (the two scratch scripts, with every value a parameter), `build-runtime.ps1`, and `wsl-root.sh`, with `dual.sh`'s install, stage and inventory folded in.
-  - **The 46D.6E–48 batch (2026-12-03; `docs/DEV-LINUX-VM.md`, "Traffic window, cleanup ownership and the dual-tunnel soak"):**
-    - **Done:**
-      - the early monitor check for a waiting request or a dial in flight;
-      - cleanup owned by ID, after a precheck that fails closed; `stop-helper` bound to its PID and start time;
-      - the load's `validation_pass`, required by the verifier;
-      - `dual-tunnel-soak.py`, and the soak and recovery phases in `dual-wsl-run.ps1`;
-      - tests, `-race`, 50 of 51 mutations (the last equivalent) and a separate review, its findings fixed.
-    - **Final benchmark (46D.7):** 12:12 got 72 of 72 and the 8:8 churn 640 of 640, passing all three verdicts. 24:8 got 87 of 96 and the 16:16 churn 626 of 640; every loss was a connect timeout (lost SYNs). Nothing was tuned.
-    - **One-hour soak and recovery (01:17 to 02:18):**
-      - the soak passed: 30 of 30 rounds, 60 of 60 requests matched, the helper's identity and the holds unchanged throughout;
-      - the recovery check passed: A recovered at the same address in 22 s, B kept its hold and matched 9 of 9;
-      - the run adopted A's new hold, and its teardown left nothing.
-    - **Release checklist (the user's Step 48 proposal, not a milestone the repository had), 9 of 12:**
-      - [x] IP uniqueness and sticky IP
-      - [x] OS-level isolation and fail-closed
-      - [x] Kill switch and fault isolation
-      - [x] SOCKS5 runtime and capacity fairness
-      - [x] Fake four- and eight-tunnel validation
-      - [x] Real dual-tunnel validation
-      - [x] Controlled origin validation
-      - [x] Traffic window optimization tested: unit tests, and in the real runs the longest window wait fell from 7.6–10.4 s to under 3.9 s
-      - [x] Cleanup ownership safety
-      - [ ] Final performance validation: 24:8 and the 16:16 churn are not strict passes
-      - [ ] 24-hour continuous soak: the run of 2026-12-03 (`--max-failed 3`, the user's choice) matched 640 of 640 over 10 h 39 min with no fault, then ended when a `git pull` changed its scripts under it; the user stopped there, so this is not a 24-hour pass
-      - [ ] Release build and provenance
-    - Real four and eight tunnels still need VPN configs that keep that many connections; fake tunnels do not count. macOS was not run in this batch.
-    - **Checked on macOS and Lima afterwards (2026-12-03):** gofmt, `go vet` for three systems, `-race` for both modules on both, the soak tests and `check-wsl-root.sh` as root all passed. One mutation survived: `needsTrafficWindow` without `p.ctx.Err() == nil`. It is not equivalent, since `plane.cancel()` in the revocation path and the parent's cancel do not set `closing`; no test covers a canceled plane without `closing`.
-  - **Step 46D.6F, cleanup safety (2026-12-03; `docs/DEV-LINUX-VM.md`, "Cleanup safety and the soak's full duration"):** the review's four findings, fixed in `scripts/soak` with no Go change.
-    - The soak waits out its whole duration, then checks the wall clock, the holds, their ownership and the endpoints' credentials once more. A run shorter than `--hours` fails.
-    - `dual-wsl-run.ps1` reports `execution_pass`, `workload_pass` and `cleanup_pass`, records cleanup failures, and exits 1 without all three.
-    - A runner lock in `wsl-root.sh`, with the helper's pidfile inside it, and a host lock in `dual-wsl-run.ps1`. A recovered hold is adopted only when the run's own endpoint logged that reservation.
-    - Samples fail closed when `ip`, `nft` or `pgrep` fails. The soak also watches the underlay table count and both endpoints' memory, descriptors and threads.
-    - **Tested:**
-      - the soak's Python tests pass, and 25 of 25 mutations fail them;
-      - `check-wsl-root.sh` passes as root in Lima, and 19 of 20 mutations fail it (the last is equivalent);
-      - a short real run on macOS and Lima went through the lock, `start-helper`, the new samples, the full duration, `stop-helper` and `unlock`, and left nothing.
-    - **Not run:** the PowerShell changes (`dual-wsl-run.ps1`, `check-dual-wsl-run.ps1`, `windows-wsl.ps1`). This Mac has no PowerShell; run `check-dual-wsl-run.ps1` on Windows first.
-  - **Review findings checked against the code (2026-12-03), not fixed.** An external list of eight; each was traced in the code.
-    - **Two profiles can share an address for a while.** The duplicate check runs only at reserve. Later the stored sticky pin and its freshness authorize streams, not a fresh observation. If a provider's NAT moves one tunnel onto the other's address, the monitor faults it on its next check ("reserved egress IP changed", every 20 s), and new streams stop at the latest when the 60 s health ends. There is no per-stream check. The docs cover an address change, not two profiles on one address.
-    - **A long topology operation on one tunnel can fault another.** Already recorded above, under the admission check (35 s left, up to 80 s plus a rollback). Only with more than one slot. The lock is exclusive, not shared.
-    - **A hold whose helper stopped needs a reboot.** Retirement proofs live only in the helper's memory. `release-egress` needs the original epoch, and `recover-egress` needs a new epoch and a new boot ID. The profile cannot reserve again meanwhile, and its endpoint will not start. Releasing every hold before stopping the helper is only practice, which the scripts follow. Recorded as not implemented in `PRIVILEGED-HELPER.md` and `ARCHITECTURE.md`; there is no forced release.
-    - **A torn journal frame blocks every profile.** A short tail or a bad digest makes the whole journal corrupt, by design (`ARCHITECTURE.md`). Every CONNECT goes through `MintProxyStream`, which replays the journal, and there is one authority per OS user. So new streams, reserve, release, recover, listing and `serve-endpoint` stop for every profile; open streams go on. A write error after a short write leaves the partial bytes; a process killed mid-write is not shown to tear a frame. There is no repair. The effect on every profile was not recorded.
-    - **Endpoint delete and password rotation reach only new listeners.** A running `serve-endpoint` reads its credentials once. A delete is checked on every CONNECT, but the listener keeps its port, its authentication and its open streams, for up to 24 h. A new endpoint can be given the deleted one's port. Rotation being local is documented; the deleted listener is not.
-    - **Cumulative limits.** The helper keeps at most 1,024 retirement records per process and never deletes them; a restart clears them but spends one of 4,096 epoch witnesses, never evicted. The controller allows 4,096 reservations in its history, with no compaction, and a second `init-reservations` is refused. Recorded. Not recorded: each CONNECT and each DNS lookup replays the whole journal, measured at 13 ms for 100 reservations, 75 ms for 1,000 and 244 ms for 4,096. The live journal holds 87. A CONNECT also fails at once as busy while a reserve or release holds the lock.
-    - **`LAB_BUSY` from the stream limits and the half-close bounds.** Recorded, with the user's decisions (32 streams, 8 reserved, 16 burst at two slots; 30 s and 60 s after a FIN).
-    - **The state store's directory sync.** `Store.saveLocked` (`state.json`) renames, then syncs the directory. If the sync fails, the caller rolls back in memory while the new file is already in place, and the next save reverts it on disk. On Windows the sync is a no-op. Not recorded, and no test injects a sync failure.
-  - **Second review, the services part (2026-12-03; `docs/DEV-LINUX-VM.md`, "Review fixes in the controller"):**
-    - **Fixed:**
-      - `serve-socks` reads the hold's profile again at start and for every CONNECT, as `serve-endpoint` reads its endpoint. A deleted profile gets no new stream.
-      - A release whose journal record was appended returns it, even if its deadline ends right after. Before, it answered `STATE_UNCERTAIN`, and the recovery stopped with the hold released and the lab left.
-      - The SOCKS5 and HTTP CONNECT reply gets a fresh `handshakeTimeout` after the dial. Before, a dial slower than the client's 60 s (the transport waits up to 70 s for the helper) opened the stream, then failed to send the success reply.
-      - The DNS cache drops only the address a CONNECT could not reach, not the whole answer. The next lookup takes the next address, with no retry inside a CONNECT. With no address left that the mint allows, the answer goes, as before.
-      - `serve-endpoint` and `serve-socks` ask the helper before they bind their port, through the new read-only `LeaseInfo` call (the user's choice). A hold whose preparation failed after the commit is refused with `EGRESS_PREPARATION_UNCONFIRMED`, and the port stays free.
-        - A runtime from an earlier build cannot answer, so both commands refuse with `OPERATION_DISABLED`.
-        - The Lima VM runs the new build (`build/runtime/40ec337-lease`, helper `4857087d`). **The user's WSL must be reinstalled from this build.**
-    - **By the user's decision, not changed:**
-      - Staging or replacing a WireGuard config still needs the helper stopped, so it stops every profile's tunnels. Every fix would break the rule that vault commands never reach the socket.
-      - `DeleteProfile` still refuses only when the profile has endpoints, not runtime bindings. `unbind-profile` needs a running helper, so stale bindings would block the Desktop. P1's and P2's on `egresslab`, and the collision test profile's on `egresslab-b`, were removed with `unbind-profile` on 2026-12-03, each helper started only for that.
-    - **Still open:**
-      - A release whose journal handle fails to close after the append is still `STATE_UNCERTAIN`.
-      - An operator's release during the recovery's own release ends it with `EGRESS_RESERVATION_NOT_FOUND`; the journal keeps no record of released IDs that a lookup could read.
-  - **Third review: 29 points, checked against the code (2026-12-03), not fixed.** Points 1, 3, 6, 8, 18, 20 and 25 are the eight above, and 10, 12, 13, 16, 22 and 23 are the second review's. What is new:
-    - **Several listeners of one profile (2).** Only the one with `-recover` follows a recovery. The others keep their port and refuse every CONNECT (SOCKS `0x02`, HTTP 403) until restarted. `DEV-LINUX-VM.md` notes that they need a restart, not what clients see.
-    - **Leftovers after a helper crash (4).** A stale socket refuses the start. `lab-recover -delete` keeps a namespace that still holds WireGuard and never removes underlay tables, and the preflight then refuses every new lab. The docs say to clean by hand. They do not say to reboot the guest, give no step for an orphan `wg0`, and wrongly say `-delete` removes such labs (`PRIVILEGED-HELPER.md`, near line 388).
-    - **A failed connect blocks the other profiles (5), and worse.**
-      - The rollback cannot finish when the nft apply failed or the link was never created, so A's tunnel stays faulted for good.
-      - Another profile's `create-lab` then gets `RECOVERY_REQUIRED`. Its `connect-tunnel` into a sealed lab gets `STATE_UNCERTAIN` and faults that lab too: `adaptConnectError` does not count `ErrRecoveryRequired` as "touched nothing".
-      - `PRIVILEGED-HELPER.md` lines 952–957 predate Step 40.3B.
-    - **A slow successful check starves new streams (7).** A window opens only in the first 16 s of a check's 60 s health. Checks of 16 s or more in a row leave no window, while the lab still reads `tunnel_configured`. New CONNECTs then get `LAB_BUSY` at 45 s, or `AUTHORIZATION_DENIED` once their 30 s capability has passed. The 16 s limit is recorded; the endless case and the client's view are not.
-    - **A lost controller key (9).** No rotation, as recorded. The key-replacement steps (`PRIVILEGED-HELPER.md`, near line 344) do not warn that the authority and every hold become unusable.
-    - **Recovery cleanup against a manual reserve (11).** Partly true. Only a failed attempt's lab is at risk, not the faulted one: `reserve-egress` takes no binding lock, and `dropLeftover` reads the holds before it locks and deletes. Not recorded.
-    - **`untrust-runtime` (15).** It touches only `runtimes.json`. New streams stop, but open ones go on, and `release-egress` and `recover-egress` refuse until the runtime is trusted again. Not recorded.
-    - **An incompatible WireGuard file replaces the stage (16b).** Fixed in Batch 2: `vault-stage` now reads, parses and checks compatibility before it encrypts and saves (`StageManagedFile`). A refused file stays in the import slot and the current stage stays.
-    - **Probe sources (17).** Partly true.
-      - Both sources must answer, as recorded, and new streams already stall from the first unanswered check, about 20 s in, not at the 60 s expiry.
-      - The ident.me pin is read only at start, so a new pin means a new epoch, and its holds need a reboot. The docs do not link the two.
-      - A clock step back pauses the helper's capability checks, not the controller's signing.
-    - **Per-CONNECT work (19).** The trust file, `helper-info`, a full replay of the journal (with its flush), two signing-key reads, and the stream's own process.
-      - Process launches per CONNECT: 7 on macOS with Lima (two `limactl`, two Keychain `security`, and in the guest two `helperctl` and one dial worker); 5 on WSL; 3 native. A DNS miss doubles them.
-      - The Keychain launches are not recorded.
-    - **Gaps between traffic windows (21).** Every gap deletes the gate's rules, so established flows also lose packets both ways until the next window: 250 ms plus two tunnel checks and several nft runs. TCP retransmits. The docs say the gate closes only while the monitor probes.
-    - **Capability 30 s against a 45 s window wait (22b).** A request taken after its capability expired gets `AUTHORIZATION_DENIED` and is never dialed, so the wait's last 15 s can only end in a refusal. A comment and `PRIVILEGED-HELPER.md` (near line 2412) say the wait cannot outlast it.
-    - **The HTTP API (24).** No authentication, deliberately, in development mode only (`-desktop` serves pipes). It matters for other OS users on the host. It serves no credentials. Recorded as a development choice.
-    - **The vault's directory sync (25b).** The same split as the state store's. Low impact: no long-lived writer reverts it.
-    - **Creating a key file (26).** The controller's key on Linux and Windows and the helper's vault key are written into their final path. A crash in between leaves a file that every later create refuses. The macOS Keychain is not affected. Not recorded.
-    - **helperctl's FIN (27).** Any end of the helper's socket becomes a FIN. The client then waits out `uploadIdleAfterFin`, 30 s. A destination reset or a fault reaches the client as a clean end of the data. Partly recorded.
-    - **`egresslab-wg-vault-lab` (28).** Partly true. It is documented as never to be pointed at the managed vault. Not recorded: end of input counts as Enter and revokes the stage.
-    - **`egresslab-vpn-lab`'s kill-switch line (29).** Any probe error after the peer is removed prints "no fallback route", including a non-200 answer, which proves that a response came back. Not recorded.
-  - **Final review of the Network Engine at `898f6bb` (2026-12-03), checked against the code.**
-    - **The reviewer's "fixed" list holds.** That covers the soak's full duration, the orchestrator's exit code, the runner lock, cleanup ownership after a recovery, sampling both endpoints, fail-closed sampling, the lease check, the DNS cache, the reply deadline and the deleted profile.
-    - **The reviewer's notes are confirmed.**
-      - **Shared address.** Two tunnels can share an address until the monitor's next check: one every 20 s, and new streams stop at the latest when the 60 s health ends.
-      - **Health is not part of the start check.** A listener can be bound while the helper refuses each CONNECT for stale health (`proxy_stream_linux.go`, `monitor.fresh`). Health is visible only through `helperctl lease-info`, and only at start.
-      - **`Get-Verdict`.** It counts only the run's own holds, not `holds_after_all`. Since a run starts only with an empty journal, any other hold at the end came from someone else.
-    - **Not in the reviewer's classification:**
-      - **A failed connect blocks the other profiles (5).** The faulted tunnel cannot roll back. Another profile's `create-lab` then gets `RECOVERY_REQUIRED`, and its `connect-tunnel` faults its lab.
-      - **Staging a WireGuard config stops every tunnel (second review, P1.2).** The import screen has to release every hold first, which the user decided to keep. 16b is fixed; the import screen is not built.
-      - **A crash while creating a key file blocks every later create (26).** This hits the first run on Windows and Linux.
-      - **A replaced controller key leaves the authority unusable, with no warning (9).**
-      - Also left out:
-        - leftovers after a helper crash (4);
-        - starved windows (7);
-        - recovery against a manual reserve (11);
-        - `untrust-runtime` (15);
-        - probe sources (17);
-        - the capability-versus-wait gap (22b);
-        - the unauthenticated development API (24);
-        - directory syncs (25b);
-        - helperctl's FIN (27);
-        - the two release points still open from the second review.
-    - **For the app (started 2026-12-03, see "0.4 — Desktop integration"):**
-      - The app's API still refuses activation: `POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`, and `/tunnels` lists only discovered interfaces.
-      - Labs, holds, endpoints and health are reachable only through `egresslab-controller-lab`.
-    - **New, from an independent review of `40ec337..898f6bb`.** Each was traced in the code, and all were fixed the same day at the user's request (see `DEV-LINUX-VM.md`). They are in `f0ce61f`, released as v0.3.0-alpha.5. The PowerShell part is not tested.
-      - **The lease check can time out with `LAB_BUSY` while the profile carries traffic.**
-        - `LeaseInfo` takes the profile's exclusive guard. A running proxy plane holds that guard for each window, up to 6 s, with 250 ms gaps.
-        - A second listener on a hold that is streaming may miss every gap for 45 s and refuse, although its CONNECTs would join the plane.
-        - A single listener per profile starts with no plane, so it is not affected.
-        - **Fixed:** `LeaseInfo` now waits up to 3 s for the guard, polling every 20 ms as a new stream does.
-      - **`serve-socks` reads the lease before it checks trust.** A runtime the user untrusted gets the `lease-info` call, and its answer is reported instead of `RUNTIME_UNTRUSTED`. `DEV-LINUX-VM.md` ("Review fixes in the controller") wrongly says both commands check the helper identity first; only `serve-endpoint` does.
-        - **Fixed:** `serve-socks` now checks the trust record, then the helper identity (the hold's runtime, epoch and key), and only then reads the lease, as `serve-endpoint` does.
-      - **`wsl-root.sh start-helper` writes its pidfile before the `exec`.** The `id` lookups run in between. During those milliseconds `/proc/PID/exe` is bash, so `stop-helper` answers "already stopped" and `unlock` removes the lock. The helper then runs with neither.
-        - **Fixed:**
-          - the lookups run before the pidfile is written;
-          - `unlock` refuses any live process with the recorded PID and start time;
-          - `stop-helper` waits up to 5 s for that process to become the helper, then stops it, or refuses.
-      - **`sample` with two helpers fails.**
-        - It reads `/proc/"123 456"/status` and exits with `unreadable`, so the `multiple` branch of `soak-sample` is never reached. The run still fails closed.
-        - `macos-lima.sh` and `windows-wsl.ps1` ignore `sample`'s exit code and write `unreadable: …` as one CSV field.
-        - **Fixed:**
-          - `sample` reports the number of helpers, with no resources, and `soak-sample` the identity `multiple`;
-          - the soak stops with "2 helpers running";
-          - the older scripts log an unreadable sample and write six empty fields.
-      - **Not confirmed: a kept runner lock on WSL.** `/run` is tmpfs. `dual-wsl-run.ps1` stops the helper even when it keeps the lock, so if WSL idles the distro out, the lock disappears before a person checks.
-        - **Documented, with no code change.** `precheck` and the empty-journal check still refuse the next run while runtime state or a hold remains. Only state that the controller alone keeps (an endpoint) goes unchecked. A host-side marker would close that gap, but it needs testing on Windows.
-        - **Confirmed on Windows (2026-12-03), and changed:** WSL stopped the idle distribution within minutes (an uptime of 6.9 s on the next call), which also clears the namespaces and tables `precheck` looks for. The lock is now `/var/lib/egresslab/runner.lock` on disk, and its pidfile carries the boot ID, so a PID and start time from before a restart name nothing.
-  - **Review of `40ec337..829df47` on Windows (2026-12-03; `DEV-LINUX-VM.md`, "Review of the new code on Windows").** A separate agent reviewed it, since Codex was unavailable. Each finding was checked, and fixed:
-    - `LeaseInfo` reported a lease that every CONNECT refuses (another generation, or a contradicted one). It now makes the admission's read-only owner check.
-    - The runner lock on tmpfs, above.
-    - `windows-wsl.ps1` ran its profile-wide teardown after a refused `precheck`, and stopped its helper even with a hold left, so its `unlock` always went through. Now `precheck` comes before any teardown, also in `macos-lima.sh`, and the helper stops only once the profile has no hold.
-    - `Get-LastRecovery` threw in Windows PowerShell 5.1 for a missing `serve-X.err`.
-    - The soak's end did not see a Windows sleep.
-    - `test_linux` failed without the symlink privilege.
-    - Desktop: the focus ring disappeared in forced-colours mode and under `NavItem`'s `.active`; `brand-icons.mjs` started a `.cmd` without a shell; the macOS minimum is now 15.0 (the user's choice), so `Object.hasOwn` is safe.
-    - **Left open:**
-      - the i18n check misses `label=` props;
-      - desktop pagination when `next_offset` does not advance;
-      - unchecked timestamp format and ID uniqueness;
-      - `health.status` unread;
-      - no journal check at the start of `windows-wsl.ps1`.
-  - **Backlog, from the review of Step 46D.6A:** the test verifiers read a monotonic-based clock, but the test mints still read the wall clock. A large enough VM clock jump between a mint and its check can still fail a test. Not handled yet.
-  - a strict pass of the connection churn (640 of 640). Step 46D's run reached 626, and Step 46D.6A's 638 and 637, see below. The refusals came while the half-close bound held streams; the rest are dial failures. Against the controlled origin in Step 46D.7 (2026-12-03), the 16:16 churn got 626, all lost SYNs; the 8:8 churn's 640 does not stand in for it.
-    - **Watch:** in Step 46D.1, both endpoints' resident memory jumped together between about 5 and 9 MiB while idle. The cause is not determined.
-  - the build provenance of v0.3.0-alpha.5 (`gh attestation verify`), as for alpha.4;
+- **Performance pass (started 2026-12-05, in progress).** Controller and app, frontend and backend, with tests covering as many cases as possible; the helper later, where measurement shows a gain. Each phase is reviewed by an independent agent, then by agy once its quota returns (about 2026-12-08 10:40).
+  - Next: consolidate the controller's tests without losing coverage (85.1% merged on Windows); then the package split and lint, with the wire, journal, state and IPC formats frozen.
+  - Suggested, not done: one shell snapshot in the controller instead of 6 reads; concurrent requests in the Rust supervisor, so a slow `/runtime-targets` does not hold every poll.
+  - Waiting on the owner: the options in `docs/CONNECT-LATENCY.md` (reuse `HelperInfo` between CONNECTs; one helperctl for many streams; shorter traffic-window waits, after measuring their parts).
+- **Batch 4, Observability & Diagnostics: acceptance open.** Steps 1 to 4 are done. Step 5, the plan's section 9 (two real profiles, three endpoints, recovery, Stop All, restart), runs only after the owner's explicit OK; fault injection only on a test runtime.
+- **Batch 3, Proxy Integration: acceptance open.** The plan's section 9 (ten runs) is not run; each needs a real runtime and profile, and the owner's go-ahead.
+- **Batch 2, sections 7 to 11: acceptance open.** Everything passed except a real run of the Tauri app on macOS, which this Windows machine cannot do.
+- **Network Engine release checklist** (proposed in Step 48; 9 of 12 done). Open:
+  - final performance validation: 24:8 and the 16:16 churn are not strict passes (see "Connection churn" below);
+  - a 24-hour continuous soak: the run of 2026-12-03 (`--max-failed 3`) matched 640 of 640 over 10 h 39 min with no fault, then ended when a `git pull` changed its scripts under it, and was not repeated;
+  - release build and provenance.
+- **Runs still to do:**
+  - build provenance of v0.3.0-alpha.5 (`gh attestation verify`), as for alpha.4;
   - a release during downloads with the alpha.5 binaries;
-  - the Windows and WSL archives of v0.3.0-alpha.5, which the user runs on Windows. The macOS and Lima ones passed a real run (see "Release v0.3.0-alpha.5 on macOS and two Lima runtimes");
-  - four and eight real tunnels in one runtime (Steps 46C.4B and 46C.4C, with `scripts/soak/multi-tunnel-smoke.py`). One and two have run for real; four and eight only with fake tunnels. Eight waits until four meets the criteria.
-    - **The first four-tunnel attempt (2026-12-02) did not pass,** before the smoke test. All four were reserved at different addresses. Then CA-29 and JP-25 (Proton Free) went silent from about when the third and fourth tunnels came up, and could not connect again while MX-17 and NL-126 were up. The cause is not determined. CA-29 brought up alone afterwards (one slot, about 7 minutes after the others stopped) also got no answer. So the other tunnels in the runtime are not what keeps it silent. A new key for the same CA-29 server then worked, together with a new JP-20 key: 20 of 20 each in `dual-tunnel-smoke.py`. So the old CA-29 key was no longer accepted. Why remains open; the account's limit on simultaneous connections is a likely trigger. The four configs come from one Proton Free account. See `docs/DEV-LINUX-VM.md`.
-    - **Current limit (the user's decision, 2026-12-02):** with the Proton Free account now in use, real runs stay at two tunnels at the same time. Two have always worked; with four, keys stopped being accepted. Steps 46C.4B and 46C.4C wait for configs that allow four or eight connections, from a paid plan or from several accounts.
-- **Found in the Step 46D run (2026-12-02), not fixed:**
-  - **A few streams stay open about a minute after their download, and the churn's refusals line up with them.**
-    - In the churn, 7 of 626 completed streams did not end when curl had all its bytes. Each had its full 64 KiB (about 70.7 kB down). The helper ended them 64–69 s later as "client gone", not "closed by both sides".
-    - **Which rounds they spanned** (the helper logs whole seconds, so ±1 round):
-      - 2 from round 1 stayed into round 6;
-      - 1 from round 8 or 9 stayed into round 14;
-      - 3 from round 18 and 1 from round 19 stayed past the last round.
-    - **Refusals:**
-      - 12 of 640 streams got `LAB_BUSY` at admission (8 on A, 4 on B): 2 each in rounds 2 and 4, 1 each in rounds 11–14, and 4 in round 20.
-      - Each came while such streams were still open. No round without them had a refusal, though not every round with them had one.
-      - Every round asks for the full 32, and a stream's capacity is held until its handler returns. So a stream left over from an earlier round can make one of the 32 too many.
-      - Whether it does depends on how many of the round's own streams are still held when the last ones arrive. All 32 clients were in flight at once, but at most 20 had TLS ready at the same time.
-    - The rate-limited layouts had no such stream.
-    - 2 more failed their dial (`DESTINATION_UNREACHABLE`, rounds 16 and 19).
-    - **Step 46D.6A traced it.** The endpoint's half-close bound holds these streams:
-      - curl closes its side, and the endpoint forwards the FIN at once;
-      - the destination then sends nothing, so `downloadIdleAfterFin` (60 s) closes the stream;
-      - while it waits, the stream keeps its helper capacity.
-      - In a traced default-mode churn, 2 of 638 streams were held exactly 60.0 s this way, and the run's only 2 `LAB_BUSY` came while they were held. The earlier 7 fit the same timing but were not traced.
-      - With `Connection: close` (the only difference; all runs used HTTP/1.1), the destination finished first in 624 of 645 relays, and no stream was held or refused.
-    - **Still open:** why a destination stays silent after the FIN. The FIN returning (`target-closewrite-return`) is local to the endpoint, so it does not show the FIN reached the destination.
-    - **Decided by the user (2026-12-02):**
-      - the 60 s bound is not shortened for now;
-      - no retry of `LAB_BUSY`;
-      - the capacity is not raised to 64;
-      - the 24-hour soak waits until this is settled (superseded on 2026-12-03: the user had it run as the 46D.6E–48 batch spec asks; it sends one request per profile per round, so it does not load the half-close bound);
-      - an independent check against a download server of the user's own is still to run (12:12, 16:16, then 24:8).
-  - **Dial failures to `speed.cloudflare.com`:** in Step 46D.6A, 3 in the first default try, none in the second, and 3 with `Connection: close` (`DESTINATION_UNREACHABLE` at the 4 s dial timeout). No run reached 640.
-  - **A long real run needs the Mac kept awake.** In Step 46D.6A the Mac idle-slept for 16.5 minutes mid-run. On waking, the monitor's health had expired, both labs faulted, and the proxy streams got `AUTHORIZATION_DENIED`. Keep the Mac awake with `caffeinate -s -i` for the run.
-  - **24 connections at once to `speed.cloudflare.com` through one VPN address fail in part.** In layout 24:8, 6 and then 5 of profile A's 24 dials failed with `DESTINATION_UNREACHABLE` at the worker's 4 s timeout. This is the same as 2026-11-30's finding. Up to 16 per address passed. The error shows only that the dials did not finish in time; a limit at Cloudflare per address is a hypothesis, not shown.
-  - **A stream can wait 8–13 s before its TLS is ready,** even with only two in flight: in layout 1:1, the 95th percentile was 10.2 s on A. This is likely the traffic window being closed during a monitor check, as in Step 34. **Checked in Step 46D.6C:** the dial trace's `window_wait` (queue to the keeper's next window) reached p90 5–8 s and at most 11.3 s, while the dial itself stayed near 0.3 s. After Step 46D.6E's early check (2026-12-03): p90 2.5–3.1 s, at most 3.9 s.
-  - **Threads do not return after the load.** Helper 9 → 11; endpoints 13 → 36 and 13 → 29. Descriptors did return: helper 8 → 200 → 8, endpoints 7 → about 80 → 7. Go keeps the OS threads it has created, so watch whether the count grows across repeated runs.
-  - **`egresslab-proxy-dial` exits once it has dialed,** so no proxy worker outlives the dial (up to 16 seen at once under load). "No proxy worker at the end of the drain" therefore says little; the helper's descriptors are the drain's measure. Each stream also has its own `egresslab-helperctl` in the runtime (558 seen while active).
-- **Found in the Step 46C.4B run (2026-12-02), not fixed:**
-  - **Manual lifecycle commands answer `LAB_BUSY` while other tunnels are monitored.** With more than one tunnel slot, every exclusive lab operation (create, connect, disconnect, delete; `checkTopologyHealthLocked`) is refused with "another profile's monitor check must run first" while another profile's check is due or its health is close to running out. It was seen on `delete-lab`. `egresslab-controller-lab` does not retry, so with several tunnels an operator has to repeat the command; a second command about 20 s later went through at once.
-  - **A firewall read-back that timed out is reported as drift.** P1's fault read "managed egress probe failed" and then "lab firewall drifted from the installed ruleset …: nft list in namespace …: context deadline exceeded" on an idle VM. The deadline was presumably the monitor's own, spent on the probe; the drift wording hides that nothing was compared.
-- **Soak scripts (found in Step 46C.4A, not fixed):**
-  - `controller()` in `dual-tunnel-smoke.py` names its first argument when it fails. For a call with runtime flags, such as `verify_owner`'s `helper-info` and `list-labs`, that reads "Controller operation failed: -runtime".
-  - `Runtime.verify_owner` asks once, while `read_holds` asks again when the journal is busy. `multi-tunnel-smoke.py` now runs it after every round. In Step 46D it ran after every round of every layout and of the churn, under up to 32 streams, and never failed.
+  - the Windows and WSL archives of v0.3.0-alpha.5 (the macOS and Lima ones passed: "Release v0.3.0-alpha.5 on macOS and two Lima runtimes");
+  - the PowerShell soak changes (`dual-wsl-run.ps1`, `check-dual-wsl-run.ps1`, `windows-wsl.ps1`) of Step 46D.6F and of the alpha.5 review fixes; run `check-dual-wsl-run.ps1` on Windows first;
+  - the new Windows Rust CI job (runs on the next push);
+  - four and eight real tunnels in one runtime (Steps 46C.4B and 46C.4C, `scripts/soak/multi-tunnel-smoke.py`); eight waits until four meets the criteria. Blocked on VPN configs (see below).
+- **Roadmap leftovers:**
+  - 0.1 — Control plane vertical slice: a native Tauri bundle. The Rust supervisor already builds and passes `cargo fmt`, clippy and its tests in CI.
+  - 0.2 — Linux agent foundation (not marked done): authenticated controller-agent pairing; VPN interface and routing discovery; namespace and veth lifecycle; agent health and diagnostics; loopback-only listeners by default.
+  - 0.3 — Verified route and proxy runtime: delivered as v0.3.0-alpha.1; native Linux end-to-end validation and safe desktop activation remain open.
+  - 0.4 — Desktop integration: app and window lifecycle and the system tray; the diagnostic workflow and runtime metrics (Batch 4 covers part); accessibility and keyboard shortcuts; showing a WireGuard stage before the first connect.
+  - 0.5 — UX coverage: expand VPN Tunnels, Network Topology, IP Intelligence, Traffic Monitor, Activity & Logs, from the v1.1.1 design prototype and real workflow testing.
+
+## Waiting on the owner
+
+**Decisions:**
+
+- **Shipping the app.** The release archives carry no desktop app, so a release user creates profiles and endpoints over the HTTP API (README quickstart, step 4). Shipping the app means Tauri bundles per platform and their signing.
+- **Legacy HTTP routes.** `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery` are called by no UI but still served, also through the desktop allowlist: keep or remove. That API still refuses activation (`POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`), and its `/tunnels` lists only discovered interfaces.
+- **Sidecar watch.** A dead controller restarts only when the UI sends a request. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar and report its exit as an event. Needs the go-ahead, since it changes the Rust supervisor.
+- **Config copies left in memory** (freed, not cleared, until reused): the base64 request the Rust supervisor writes to the sidecar (a change to `controller.rs`); the copies made by Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader; and, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer.
+- **`TopologyNode` has no `error_code`**, so the app looks it up in `/endpoint-status`. Adding it changes the decoded JSON.
+- **To confirm:** deleting an endpoint that another process serves is now refused (`409 CONFLICT`), where it used to be deleted.
+- **Disconnect:** whether it should stop the app's listeners (it now refuses with `ENDPOINT_ACTIVE`) and how to detect an ad-hoc `serve-socks`; whether it should offer `recover-egress` after a helper restart (an Unbind operation now clears a stale binding).
+- **The observer's 30 s interval** keeps a WSL distribution awake while the app is open.
+- **UI scope:** which whole-screen parts to build, and when (topology canvas, lanes map, crosshair chart, the incident, recovery and connection-test flows, command palette, wizard, log rows, settings rows); the tones for `RuntimeStatus`, `TunnelStatus` and `EndpointStatus`; whether the component gallery (`src/routes/dev/`) is eventually deleted (it stays for UI work for now).
+- **Network-engine findings:** each item under "Open findings: network engine" needs a decision before any change.
+
+**Go-aheads for real runs:**
+
+- the Batch 3 and Batch 4 acceptance runs (above);
+- unbinding a real profile from the app (it changes `runtimes.json`); `unbind_profile` has not run against a real runtime;
+- starting a real endpoint from the app (needs a ready profile); the endpoint manager has run only against a stand-in listener.
+
+**Runtimes and infrastructure:**
+
+- WSL and Lima `egresslab-b` (helper `799aad78`, interface 1) refuse a WireGuard import with `HELPER_INCOMPATIBLE` until reinstalled from a current build; connects work on interface 1. Lima `egresslab` runs helper `f2906eee` (interface 2).
+- The WSL runtime (`b05085b-dirty`, helper `aab5c96d`) prints `interface` in `helper-info`, so an alpha.5 controller or lab CLI cannot read it. A controller from this tree reads either shape; reinstalling the runtime from this tree restores the old shape.
+- The temporary VPS that runs the controlled origin (with a temporary SSH key from that session) is to be cancelled by the owner after the tests.
+- Real runs stay at two tunnels at a time with the free VPN account in use (decision, 2026-12-02): with four, keys stopped being accepted, likely the account's connection limit. Four and eight wait for configs that allow them (a paid plan or several accounts); fake tunnels do not count.
+
+**Standing decisions that leave a limit:**
+
+- Stream limits and half-close bounds: 32 streams, 8 reserved, 16 burst at two slots; 30 s and 60 s after a FIN. Clients over them get `LAB_BUSY`.
+- From the held-stream finding (2026-12-02): the 60 s half-close bound is not shortened for now, `LAB_BUSY` is not retried, and the capacity is not raised to 64.
+- A stop during a recovery phase cancels the helper call in flight (2026-12-04; see "Recovery supervisor" below).
+- The lab-side SYN count needs a packet socket inside the lab's namespace, which is stopped for now: `syn-count.py` stays in the repository for research, and the runs no longer use it.
+
+## Open findings: desktop app and controller
+
+**Endpoints and listeners:**
+
+- A listener dies with the controller (the app's exit, or a request the supervisor gives up on); after a restart it reads `LISTENER_LOST` and nothing restarts it. With no recovery policy (off by default), a served endpoint never recovers its route; a reconnect needs a stop and a start.
+- Bytes are counted on the tunnel side, on every stream the listener opened, DNS included, with no WireGuard overhead: not the client's TCP bytes, so the screens never call them the interface's or the VPN's total.
+- No ASN, geolocation or reputation lookup, which would send the exit address to third parties.
+- A connection check holds the controller's one operation slot for up to 30 s (recovery phases still run). It asks a third party (`api4.ipify.org`, in `apiConfig`) through the VPN exit only; ident.me cannot be used, because the proxy refuses the probe sources.
+- A rotation, like every operation with an endpoint ID, is kept in memory only (an older controller refuses `endpoint_id` in `desktop-operations.json`), so a controller killed during one leaves no `interrupted` record.
+
+**Recovery supervisor:**
+
+- With a policy enabled, a start accepts a faulted lab (as `serve-endpoint -recover` does) and the supervisor's first reading recovers it. With the policy off, a start refuses one.
+- A stop of a profile's last endpoint during a recovery phase cancels the helper call in flight (release, lab creation or deletion, tunnel connection, probe or reserve); kept by the owner's decision (2026-12-04). A killed `helperctl` may have committed, so the release or reserve outcome is unknown and a lab may be left until the routes are read again and the profile is disconnected; the recovery reads `interrupted`. The alternative (finish the call, then drop the attempt's lab) makes the stop wait up to 300 s and changes `labops.Recovery`, shared with the lab CLI. Seen on Lima, where Disconnect cleaned up; a stop during the release call itself or the reserve was not hit.
+- `recover-<id>.lock` outlives the profile until the supervisor's goroutine ends, when a listener outlasts its stop wait or the last listener ends on its own; an operation then gets `PROFILE_SUPERVISED`, and a retry passes.
+- The stop signal comes before the worker writes the operation as running; if that write fails, the operation reads `failed` (`OPERATION_STORE_UNAVAILABLE`) although its listeners stopped, and nothing waited for the supervisor.
+- The recovery is cancelled only once the profile's last listener has left, so a listener slow to end its clients delays it.
+- A profile being ended (route lost, say) reads `recovering` until its stop gets the operation gate.
+- A `Preflight` refusal inside a recovery attempt is recorded as `uncertain` (`INTERNAL`), because the attempt's step is already mutating; the release before it did change the runtime.
+
+**Observer and routes:**
+
+- A journal busy at the moment of a round leaves that round's routes `unknown` for 30 s (nothing retries). A long operation lets the view go stale until the reconcile after it.
+- The observer skips a round whose gate is held, a recovery phase's included, so a refresh asked for after a tracked operation waits for the next round, up to 30 s.
+- During traffic the routes read can answer `LAB_BUSY` (the route reads `unknown`, Activity logs a warning): the helper's `LeaseInfo` waits 3 s for the profile's guard, and a traffic window holds it longer. A controller retry cannot outlast a window; the fix belongs in the helper (seen 2026-12-05).
+- Connect and disconnect retry `LAB_BUSY` for 45 s, so a connect with every tunnel slot taken is refused only after 45 s; the helper's answer does not say which cause it is.
+
+**Profiles, runtimes and import:**
+
+- Deleting a profile leaves its WireGuard stage in the helper's vault on each runtime that has one. No helper operation deletes a stage; a later profile never reuses the ID.
+- The lab CLI's `untrust-runtime` still drops the runtime's bindings, whatever they hold, and touches only `runtimes.json`: new streams stop, open ones go on, and `release-egress` and `recover-egress` refuse until the runtime is trusted again.
+- Untrust against `reserve-egress` (narrow): untrust reads the journal before its write, and `reserve-egress` reads the runtime state without its lock, so a `reserve-egress` whose profile is deleted and unbound from the CLI meanwhile can commit a hold owned by a runtime untrusted in between. Closing it needs `ReserveEgress` to check the runtime under that lock.
+- A refused WireGuard config says only `CONFIG_INVALID`; `vault-stage` on the same file in the runtime prints why. Import config is disabled on a helper older than interface 2. An import interrupted by a controller restart is lost, and the file must be picked again.
+- Deferred by reviews, not scheduled: a runtime installer (provisioning), controller key initialization (first-run setup), helper crash recovery (runtime lifecycle), detecting an ad-hoc `serve-socks`.
+
+**Frontend:**
+
+- `Menu` places itself once, under its trigger; it does not flip or shift at the window edge, or follow a resize. Fix when real context menus are built.
+- The `/dev/components` gallery route still ships in the production build (it answers 404 there); leave it out of the bundle.
+- Health probes and polls stop while `document.hidden`, which WebView2 does not set for a minimised Tauri window (2026-12-05), so on Windows they go on. A fix needs a visibility signal from the Tauri side.
+- Deleting an endpoint is neither an operation nor an event.
+- The theme does not follow the OS setting.
+- From the Windows review of `40ec337..829df47`: the i18n check misses `label=` props; desktop pagination when `next_offset` does not advance; timestamp format and ID uniqueness are not checked; `health.status` is not read; no journal check at the start of `windows-wsl.ps1`.
+
+**Watch:** one `go test -race` run of the controller in WSL failed in `egresslab-controller-lab` (2026-12-04), and the log kept too little to name the test. Every run since passed.
+
+## Open findings: network engine
+
+Each needs a decision before any change. Details are in `docs/DEV-LINUX-VM.md` under the step named.
+
+**Streams and the data plane:**
+
+- **Slow clients and read-ahead.** The helper reads about 3 to 3.8 MB ahead of a 2 KB/s client, so after a fault the client keeps receiving pre-fault data (25.6 minutes in the one-hour soak) and its last 34 KB never arrive; the relay ends a client only at the stream's end. The same read-ahead is why OVH resets slow proxied readers. Options: close a faulted route's clients as soon as the recovery sees the fault; bound the bytes in flight per stream (addresses both). See "One-hour soak on macOS with Lima" and "Slow readers reset by the destination".
+- **Bursts to one destination.** 24 connections at once to `speed.cloudflare.com` through one VPN address lose 5 to 8 at the connect timeout; 16 per address, 6 hosts or direct connections all pass. A per-address limit there is a hypothesis. Options: a dial retry, or a per-host cap on concurrent dials.
+- **Connection churn: no strict 640 of 640.** Cloudflare: 626, 638, 637, lost mostly to `LAB_BUSY` while held streams kept capacity (next item), the rest to dial failures. Controlled origin: 16:16 got 626, 24:8 87 of 96 (8:8's 640 does not stand in); every loss there is a connect timeout from SYNs lost on the way out, more often with more connections in flight per tunnel (first SYN lost by 39% at 16, 25% at 8). Ruled out: the dialer, the origin, its NAT, the guest's own path. Still open: the lab's own path (no counters read), WireGuard's UDP, a per-client limit at the free VPN servers (fits, not proven), provider filtering, congestion. Next, each needing two new holds: count SYNs on the lab's WireGuard device against the origin's, a rate-limited churn, fewer connections per round, or another VPN plan. A strict pass is not expected while three SYNs in a row can be lost within the worker's 3 s. Steps 46D.6C to 46D.7.
+- **Streams held after their download.** The destination sends nothing after the client's FIN, so `downloadIdleAfterFin` (60 s) closes the stream, which keeps its helper capacity meanwhile; the churn's `LAB_BUSY` refusals came only then, and `Connection: close` avoids it. Still open: why the destination stays silent (the FIN's return is local to the endpoint). Step 46D.6A.
+- **DNS errors.** The DNS cache shares one query among concurrent lookups, so one invalid DoH answer fails every waiter, and the error does not name the DoH `Status`. Option: log it.
+- **helperctl's FIN.** Any end of the helper's socket becomes a FIN, so the client waits out `uploadIdleAfterFin` (30 s), and a destination reset or a fault reaches it as a clean end. Partly recorded.
+- **Gaps between traffic windows** delete the gate's rules, so established flows lose packets both ways until the next window (250 ms plus two tunnel checks and several nft runs); TCP retransmits. The docs say the gate closes only while the monitor probes.
+- **A slow successful check starves new streams.** A window opens only in the first 16 s of a check's 60 s health. Checks of 16 s or more in a row leave no window while the lab reads `tunnel_configured`; new CONNECTs then get `LAB_BUSY` at 45 s, or `AUTHORIZATION_DENIED` once their 30 s capability has passed. The 16 s limit is recorded; the endless case and the client's view are not.
+- **Capability 30 s against a 45 s window wait.** A request taken after its capability expired gets `AUTHORIZATION_DENIED` and is never dialed, so the wait's last 15 s can only end in a refusal. A code comment and `PRIVILEGED-HELPER.md` say the wait cannot outlast it.
+- **Traffic-window wait.** Since Step 46D.6E's early check: p90 2.5 to 3.1 s, at most 3.9 s (it reached 11.3 s before); the dial itself takes about 0.1 to 0.3 s. Further cuts are among the `docs/CONNECT-LATENCY.md` options.
+- **Per-CONNECT work.** The trust file, `helper-info`, a full journal replay (with its flush), two signing-key reads and the stream's own process: 7 process launches on macOS with Lima (two `limactl`, two Keychain `security`, two `helperctl`, one dial worker; the Keychain ones not recorded), 5 on WSL, 3 native; a DNS miss doubles them. The replay takes 13 ms for 100 reservations, 75 ms for 1,000, 244 ms for 4,096 (the live journal holds 87). A CONNECT fails at once as busy while a reserve or release holds the lock.
+- **A stream's signature is verified twice** (`Check`, then the consumption), about 43 µs each on the Mac. Step 46D.5's CPU profiles: Ed25519 23–31%, `validateIntent`'s regexp 13–16%, `io.Copy` 8–11%.
+- **Several listeners of one profile.** Only the one with `-recover` follows a recovery; the others keep their port and refuse every CONNECT (SOCKS `0x02`, HTTP 403) until restarted. The docs note the restart, not what clients see.
+- **Endpoint delete and password rotation reach only new listeners.** A running `serve-endpoint` reads its credentials once. A delete is checked on every CONNECT, but the listener keeps its port, its authentication and its open streams for up to 24 h, and a new endpoint can be given the deleted one's port. Rotation being local is documented; the deleted listener is not.
+- **Health is not part of the start check.** A listener can be bound while the helper refuses each CONNECT for stale health (`proxy_stream_linux.go`, `monitor.fresh`). Health is visible only through `helperctl lease-info`, at start.
+
+**Addresses, holds and the journal:**
+
+- **Two profiles can share an address for a while.** The duplicate check runs only at reserve; later the stored sticky pin authorizes streams. If a provider's NAT moves one tunnel onto the other's address, the monitor faults it at its next check (every 20 s), and new streams stop by the end of the 60 s health. No per-stream check; the docs cover an address change, not two profiles on one address.
+- **A hold whose helper stopped needs a reboot.** Retirement proofs live only in the helper's memory: `release-egress` needs the original epoch, `recover-egress` a new epoch and boot ID. Meanwhile the profile cannot reserve and its endpoint will not start. Releasing every hold before stopping the helper is practice only (the scripts follow it); there is no forced release.
+- **A torn journal frame blocks every profile.** A short tail or a bad digest makes the whole journal corrupt, by design, and every CONNECT replays it (`MintProxyStream`, one authority per OS user): new streams, reserve, release, recover, listing and `serve-endpoint` stop for every profile, while open streams go on. A write error after a short write leaves the partial bytes. No repair; the effect on every profile is not recorded.
+- **Cumulative limits.** At most 1,024 retirement records per helper process, never deleted; a restart clears them but spends one of 4,096 epoch witnesses, never evicted. The controller allows 4,096 reservations in its history, with no compaction, and a second `init-reservations` is refused.
+- **Release edge cases.** A release whose journal handle fails to close after the append is still `STATE_UNCERTAIN`. An operator's release during the recovery's own release ends it with `EGRESS_RESERVATION_NOT_FOUND`; the journal keeps no record of released IDs.
+- **Recovery cleanup against a manual reserve.** Only a failed attempt's lab is at risk: `reserve-egress` takes no binding lock, and `dropLeftover` reads the holds before it locks and deletes. Not recorded.
+- **Probe sources.** Both must answer (recorded), and new streams stall from the first unanswered check, about 20 s in. The ident.me pin is read only at start, so a new pin means a new epoch, whose holds need a reboot; the docs do not link the two. A clock step back pauses the helper's capability checks, not the controller's signing.
+
+**Lifecycle, faults and recovery:**
+
+- **A failed connect blocks the other profiles.** The rollback cannot finish when the nft apply failed or the link was never created, so the tunnel stays faulted for good. Another profile's `create-lab` then gets `RECOVERY_REQUIRED`, and its `connect-tunnel` into a sealed lab gets `STATE_UNCERTAIN` and faults that lab too: `adaptConnectError` does not count `ErrRecoveryRequired` as touching nothing. The `PRIVILEGED-HELPER.md` text on this predates Step 40.3B.
+- **Leftovers after a helper crash.** A stale socket refuses the start. `lab-recover -delete` keeps a namespace that still holds WireGuard and never removes underlay tables, so the preflight refuses every new lab. `PRIVILEGED-HELPER.md` says to clean by hand, but not to reboot the guest, has no step for an orphan `wg0`, and wrongly says `-delete` removes such labs.
+- **A lost controller key.** No rotation (recorded). The key-replacement steps in `PRIVILEGED-HELPER.md` do not warn that the authority and every hold become unusable.
+- **A crash while creating a key file.** The controller's key on Linux and Windows and the helper's vault key are written into their final path, so a crash in between leaves a file that every later create refuses. This hits a first run. The macOS Keychain is not affected.
+- **Directory syncs.** `Store.saveLocked` (`state.json`) renames, then syncs the directory; if the sync fails, memory rolls back while the new file stays, and the next save reverts it on disk. On Windows the sync is a no-op. The vault has the same split (low impact).
+- **A cleanup or verification that only timed out on its namespace guard.** The cleanup answers `ErrManagedTunnelUncertain` although it touched nothing (Step 40.2.6C, as specified); the verification checks nothing (Step 40.2.6D), but helperipc faults the lab on any error from `Verify` or `VerifyConfigured` and clears a tunnel. Neither can happen while the profile guard serializes a profile's operations; decide when that changes.
+- **Proxy admission while creation is blocked** (Step 40.2.7B, as specified). A request on an existing plane is refused while creation is blocked, for example after another profile's lease mismatch; stream admission is one more source of that block (Step 43). Releases are unaffected. Decide whether one profile's mismatch should stop the other profiles' new streams.
+- **A global block faults every tunnel with a live window** (Step 43). The block drops no lease itself, but the windows it cancels return an error and `withPreparedTrafficWindow` faults their tunnels; each is cleaned up and its generation retired. Decide whether a window cancelled by the block should end without a fault.
+- **From the review of Step 40.2.7C.1:**
+  - `MultiProbePolicy` answers `STATE_UNCERTAIN` rather than `LAB_BUSY` while a shared operation's fault cleanup runs (a window, the monitor, a candidate or a preparation). Options: mark the cleanup as in progress; read a tunnel on a faulted lab as busy while its profile's guard is held.
+  - A window ended by shutdown reaches the client as `AUTHORIZATION_DENIED`. Option: return `errLabUnavailable` alone after a shutdown.
+  - A kernel cleanup can begin under a containment requested just after its last check (the proof is still refused): with several slots, another profile's monitor can request containment between `clearTunnelLocked`'s check and its `CleanupStage`. It still needs a registry divergence.
+  - The window's lookup by reservation takes a profile's guard for a wrong reservation; it needs the reservation index planned for several tunnels.
+- **Concurrent monitor checks (Step 42).** The helper's shutdown cancels the monitor, and every probe it ends faults its tunnel and cleans it up before `labs.Close()`, now possibly several at once. Two profiles' monitor faults can clean up at the same moment; the backend's two cleanups at once ran on a real kernel in Step 45A, not through the monitor.
+- **Recovery contention (Step 44A).** Every contention wait of an attempt shares the attempt's 300 s operation timeout; when it runs out, the stop reads `context deadline exceeded`, like a shutdown.
+- **Topology admission** (Step 44B; with `-experimental-dual-tunnel` or `-experimental-tunnel-slots` 2, 4 or 8, one slot being the default):
+  - The health check is at admission only: an operation admitted with 35 s of another profile's health left may run up to 80 s plus a connect's rollback, so a long topology operation on one tunnel can fault another.
+  - A foreign check that keeps answering softly (rechecked every 2 s) holds topology operations off for 35 s or more; the controller retries `LAB_BUSY` for 45 s, each retry waiting for the probe's read lock, and the healthy profile's new windows are refused meanwhile. Back-to-back topology operations give the checks no guaranteed turn.
+  - Everything shared answers `LAB_BUSY` during the wait (new windows and streams, releases, probes, candidates, preparations, the probe policy, `ListLabs`), and other profiles' running streams pause. A release waits only 5 s, cancelling its own streams on each try, so its streams can be gone and its hold kept. A new stream waits 45 s for its first window.
+  - The controller retries `LAB_BUSY` for 45 s in its recovery and in the desktop's connect and disconnect, not in the lab CLI's manual commands, so an operator repeats the command (seen on `delete-lab` in Step 46C.4B).
+  - Budget: a teardown that waited 35 s has 45 s of its 80 s left for a cleanup of up to 40 s plus the namespace delete. The 10 s capability reserve was chosen, not measured; the managed preflight with several tunnels is not timed on a real kernel.
+  - Checks before the wait read without the lock, so they can answer `LAB_EXISTS`, `LAB_NOT_FOUND` or `OWNERSHIP_MISMATCH` instead of `LAB_BUSY` beside another operation of the same profile; the controller runs one profile's steps in order, so it should not meet this.
+  - `MultiProbePolicy` answers `STATE_UNCERTAIN` for every profile while any tracked tunnel sits on a faulted lab, so a failed cleanup on one profile blocks the other's policy reads. Not checked further.
+- **The pending pool** (Step 46B review). Silent connections from the allowed UID can fill it, each for up to 5 s; since Step 46C.3B a new connection reclaims the oldest one silent for 500 ms. Still open: a process of that UID reconnecting within 500 ms still holds the pool, and under a full pool any client of that UID can reclaim another's handshake slower than 500 ms (not expected from the Go clients). A guarantee needs a separate trust boundary or IPC endpoint for control requests. A full pool now answers a control request with `LAB_BUSY`, which only the controller's recovery retries (45 s).
+- **A removed profile's slots drain with its handlers** (by design): a successor may answer `LAB_BUSY` until the old streams' handlers return.
+- **A firewall read-back that timed out is reported as drift** (Step 46C.4B, on an idle VM); the wording hides that nothing was compared.
+
+**Tunnel MTU** (2026-12-01):
+
+- **Read once, from the first hop only.** A later underlay change (a host VPN, a Wi-Fi switch, a WSL restart) is not followed; verification compares `wg0` with the planned MTU only. A 1500 device in front of a smaller path that drops fragments still loses full-size packets.
+- **No path MTU discovery inside the lab.** The lab firewall accepts established TCP only, so ICMP "fragmentation needed" from a smaller hop past the VPN server would be dropped. Options: accept that ICMP on `wg0` for marked connections (`ct state related`), or clamp the MSS.
+- **A learnt path MTU counts.** `ip route get` reports an unexpired PMTU exception for the endpoint as the route's MTU, as wg-quick reads it. A forged ICMP could lower it to the kernel's 552, which the 576 floor then refuses for up to 10 minutes.
+- **Unexplained:** before the MTU fix, a 3 KB request header and a Go ML-KEM hello went through the proxy to `api4.ipify.org` and `ifconfig.co`, while the probe's own hello never did. A capture of a proxied flow needs a hold.
+
+**Flaky or unexplained in tests and runs:**
+
+- **Real clocks in tests.** Lima `egresslab`'s clock steps back about 0.1 s every 30 s, and WSL's stepped both ways on 2026-12-02. The verifier pauses authorization while the clock reads an earlier second than it has seen (by design), so real-clock tests fail now and then with `helper clock behind the latest time seen` (`TestEgressMonitorFaults`, `TestGenerationProbeClockStepped`, `TestLifecycleContainmentRefusesRetirementCommit`). Fixed only in `helperipc`'s tests (a monotonic verifier clock); other packages and every test mint still read the real clock. In the controller, `TestServeEndpointRecoveryBudgetLeavesTheNextFault` fails now and then with `the original trusted runtime is required` (the runtime is trusted milliseconds before the release), and once failed with `INVALID_EGRESS_CANDIDATE` (the fake runtime stamps observations with `time.Now().UTC()`, no monotonic reading). Option: a monotonic-based clock in the fixtures.
+- **`TestServeEndpointRecoveryWaitsOutContention`** once failed with "no new hold" after the 10 s fix (Step 44A). Not explained.
+- **Tunnel silence.** At the end of the one-hour soak the tunnel answered nothing for about 45 s and the monitor faulted the lab, correctly. Cause unknown (the VPN's path, or test load on the Mac). Watch for it.
+- **Threads and memory.** Threads do not return after load (helper 9 → 11; endpoints 13 → 36 and 13 → 29) while descriptors do; Go keeps its OS threads, so watch the count across runs. In Step 46D.1 both endpoints' resident memory jumped by 5 to 9 MiB while idle; cause not determined.
+- **Drain measure.** `egresslab-proxy-dial` exits once it has dialed, so an empty worker list after the drain says little; the helper's descriptors are the measure. Each stream has its own `egresslab-helperctl` in the runtime (558 seen at once).
+
+**Scripts, tools and the development API:**
+
+- `macos-lima.sh` counts every hold before it stops its helper, so of two parallel runs the first to finish leaves its helper running; stop it by hand once `list-reservations` is empty.
+- A long real run on a Mac needs it kept awake (`caffeinate -s -i`); an idle sleep expired the monitor's health and faulted both labs (Step 46D.6A).
+- The next run's checks (`precheck`, the empty journal) do not see an endpoint that only the controller keeps. A host-side marker would close that gap; it needs testing on Windows.
+- `Get-Verdict` counts only the run's own holds, not `holds_after_all` (a run starts with an empty journal, so any other hold came from someone else).
+- `controller()` in `dual-tunnel-smoke.py` names its first argument when it fails (`-runtime` for a call with runtime flags).
+- `Runtime.verify_owner` asks once, while `read_holds` asks again when the journal is busy; it never failed in Step 46D.
+- `egresslab-vpn-lab`'s kill-switch line prints "no fallback route" for any probe error after the peer is removed, even a non-200 answer, which proves a response came back. Not recorded.
+- `egresslab-wg-vault-lab` (never to be pointed at the managed vault) counts end of input as Enter and revokes the stage. Not recorded.
+- The HTTP API has no authentication, on purpose, in development mode only (`-desktop` serves pipes). It matters for other OS users on the host; it serves no credentials.
+
+## Test gaps
+
+- **No desktop test runs `listenEndpoint` itself**: the tests replace it with a stand-in. Its steps are the CLI's, tested there; a test needs a fake runtime with a hold on disk, as the CLI's fixtures have.
+- No desktop test runs `recoverProfile` or `runtimeSupervision` against `labops.Recovery`, nor `listenEndpoint` with a recovery policy enabled. The desktop tests use a fake supervision; the moved recovery runs through the CLI's recovery tests.
+- No test runs `countStream` inside `ListenProxy`: its stream is the concrete `labruntime.ProxyStream`, backed by a `helperctl` process that only `labruntime`'s tests can fake. `TestCountStreamDirections` covers the directions.
+- Three mutants of the CLI's serve path survive its tests (they predate the move to `labops`): the hold's helper epoch compared with the binding's in `ReadEndpointPlan`, the refusal of empty credentials in `ListenProxy`, and the runtime trust re-read on each CONNECT.
+- No test opens the native WireGuard file picker.
+- `needsTrafficWindow` without `p.ctx.Err() == nil` survives: no test covers a cancelled plane without `closing` (`plane.cancel()` in the revocation path and the parent's cancel do not set it).
+- From the review of Step 40.2.7C.1: the late-containment check exercised through a shared window's fault cleanup, and what follows a block inside a window.
+- No test injects a directory sync failure into the state store.
+- Two monitor cleanups at once run with fakes only.
+- The components were checked in Chrome only, not in WebKit.
+
+## Done
+
+Details are in `docs/DEV-LINUX-VM.md` unless another doc is named.
+
+**Roadmap and network engine:**
+
+- 0.1 — Control plane vertical slice, except the native bundle: app shell, Tauri 2 wrapper, Go loopback API, JSON persistence, validation, fail-closed status, Go tests, frontend checks in CI.
+- 0.3 goals, as v0.3.0-alpha.1, the Network Engine MVP (Step 36): WireGuard import without keys in the UI, firewall kill switch, egress IP verification and uniqueness, SOCKS5 only on verified routes, leak and collision scenarios.
+- Controller as a sidecar (Step 37): Rust supervisor, private stdin/stdout IPC, writer lock. `docs/ARCHITECTURE.md`.
+- Tunnel MTU (2026-12-01): a failed route lookup or endpoint resolution answers `UNDERLAY_UNAVAILABLE`, and the recovery moves on.
+- Topology admission (Steps 44B, 45B.1): bounded waits, teardown before build, monitor checks beside a waiting operation.
+- `TestMultiProxyGlobalBlock` flake fixed (2026-12-02): `invalidateAuthorizationLocked` closes the plane before unpublishing it.
+- Controlled origin and soak tooling (Step 46D.6B, 2026-12-02), scripts in `scripts/soak/`; dial losses traced and SYNs counted (46D.6C to 46D.6D.1).
+- The 46D.6E–48 batch (2026-12-03, Windows and WSL; checks on macOS and Lima afterwards): early monitor check, cleanup owned by ID, `dual-tunnel-soak.py`; 12:12 and the 8:8 churn passed strictly; one-hour soak and recovery check passed. "Traffic window, cleanup ownership and the dual-tunnel soak".
+- Release checklist items: IP uniqueness and sticky IP; isolation and fail-closed; kill switch and fault isolation; SOCKS5 runtime and capacity fairness; fake four- and eight-tunnel validation; real dual-tunnel validation; controlled origin validation; traffic window optimization (longest wait 7.6–10.4 s → under 3.9 s); cleanup ownership safety.
+- Cleanup safety (Step 46D.6F, 2026-12-03). "Cleanup safety and the soak's full duration".
+- Review findings checked against the code (2026-12-03): eight external points and a third review of 29; the open ones are above.
+- Second review of the services (2026-12-03): five fixes, "Review fixes in the controller". The two points left as they were by the owner's decision were superseded on 2026-12-04: config staging no longer needs the helper stopped on interface-2 helpers (signed stage operation), and `delete_profile` checks bindings and holds.
+- Independent review of `40ec337..898f6bb` (2026-12-03): five points fixed in `f0ce61f` (v0.3.0-alpha.5), including the on-disk runner lock.
+- Review of `40ec337..829df47` on Windows (2026-12-03). "Review of the new code on Windows".
+- 16b (Batch 2): `vault-stage` checks a file before it replaces the stage.
+
+**Desktop app** (`docs/ARCHITECTURE.md` section names in quotes):
+
+- New UI on the network engine (2026-12-03): old screens deleted; Rust supervisor, IPC, Tauri configs, scripts, icons and lockfiles kept.
+- Batch 1 (2026-12-03). "Desktop app on the network engine".
+- i18n (2026-12-03): English and Vietnamese, enforced by `yarn run check`; a new screen adds its keys to `messages/en.ts` and `messages/vi.ts`. "Text and languages".
+- Styles (`5dd18a8`), components and icons, semantic HTML, review fixes (2026-12-03). "Styles", "Components", "Elements", "Frontend layout".
+- Batch 2, sections 2 to 6 (2026-12-03). "Shared engine and desktop operations".
+- Batch 2, sections 7 to 11 (2026-12-03/04); first real connects and disconnects from the Tauri app on Windows and WSL, 2026-12-04. "App screens".
+- Reviews of `6283cdc` and `ab5f0cb` (`8be6dcc`), 2026-12-04.
+- Proxy endpoint manager (2026-12-04). "Proxy endpoint manager".
+- WireGuard import (2026-12-04), run from the Mac app on Lima `egresslab`. "WireGuard import"; `docs/PRIVILEGED-HELPER.md`, "Managed WireGuard vault".
+- Untrust (2026-12-04). "Untrust".
+- Review list of 2026-12-04 and the trust form (`5cd3ed6`), in `docs/DEV-LINUX-VM.md`.
+- Batch 3, Proxy Integration (2026-12-04; `e991679`, `7824895`, `d199fe2`, `a2cc39f`). "Proxy integration, Batch 3".
+- Batch 4, steps 1 to 4 (2026-12-04/05; `f78c8a7`, `df98d91`): Connect and Import config take `recover-<id>.lock`; telemetry and seven observability routes; five screens. agy reviewed the controller (7 findings), an independent agent the screens (13), all fixed.
+- Performance pass so far (2026-12-05): faster CONNECT journal lookup, one-process `HelperInfo`, controller tests a third faster; app script time per minute 2269 → 102 ms (Activity), 1669 → 410 ms (Traffic Live), 668 → 154 ms (Overview); vitest (254 cases) in CI.
+- The app in real use on Windows (2026-12-05, uncommitted fixes): every screen and control exercised on both real profiles; the `LAB_BUSY` connect, Import gating, form conflicts, wide tables, startup and post-operation states fixed, re-run in the app. Details and what is left: `docs/DEV-LINUX-VM.md`, "The app in real use on Windows (2026-12-05)".

@@ -4,7 +4,7 @@
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
   import Table from '$lib/components/data/Table.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
-  import Skeleton from '$lib/components/feedback/Skeleton.svelte';
+  import Loading from '$lib/components/feedback/Loading.svelte';
   import Lifecycle from '$lib/components/patterns/Lifecycle.svelte';
   import { lifecycleState, type LifecycleState } from '$lib/components/patterns/lifecycle';
   import Badge from '$lib/components/status/Badge.svelte';
@@ -28,10 +28,16 @@
 
   // Only a fresh, readable view is listed: an old one could show a route that is gone.
   const routes = $derived(readRoutes());
+  // In the profiles' own order, as the other screens list them.
+  const rank = $derived(new Map(profiles.profiles.map((profile, index) => [profile.id, index])));
+  const byProfile = (a: { profile_id: string }, b: { profile_id: string }) =>
+    (rank.get(a.profile_id) ?? Infinity) - (rank.get(b.profile_id) ?? Infinity);
   const tunnels = $derived(
-    (routes?.tunnels ?? []).filter((tunnel) => tunnel.state !== routeState.disconnected)
+    (routes?.tunnels ?? [])
+      .filter((tunnel) => tunnel.state !== routeState.disconnected)
+      .sort(byProfile)
   );
-  const reservations = $derived(routes?.reservations ?? []);
+  const reservations = $derived([...(routes?.reservations ?? [])].sort(byProfile));
 
   function lifecycle(tunnel: ManagedTunnel, route: ProfileRoute) {
     const reached = [
@@ -75,10 +81,7 @@
 
 {#if !profiles.loaded}
   <Card>
-    <div class="loading" role="status" aria-label={t('tunnels.loading')}>
-      <Skeleton width="40%" />
-      <Skeleton />
-    </div>
+    <Loading label={t('tunnels.loading')} />
   </Card>
 {:else}
   <p class="text-secondary observed">
@@ -192,12 +195,6 @@
 {/if}
 
 <style>
-  .loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-
   .observed {
     margin: 0;
     font-size: 12px;

@@ -153,6 +153,22 @@ func TestEventsAreRecordedOnChange(t *testing.T) {
 	}
 }
 
+func TestRouteEventsSkipAFirstDisconnectedRoute(t *testing.T) {
+	l := newEventLog(time.Now)
+
+	idle := readyRoute(testProfile, "", "")
+	idle.State = RouteDisconnected
+	l.routes(Snapshot{}, snapshotAt(observedAt, []ProfileRoute{idle}, nil))
+
+	ready := readyRoute(testProfile, testHold, "192.0.2.1")
+	l.routes(snapshotAt(observedAt, []ProfileRoute{idle}, nil), snapshotAt(observedAt.Add(time.Minute), []ProfileRoute{ready}, nil))
+	l.routes(snapshotAt(observedAt, []ProfileRoute{ready}, nil), snapshotAt(observedAt.Add(2*time.Minute), []ProfileRoute{idle}, nil))
+
+	if got := codes(l.since(0).Items); !slices.Equal(got, []string{"route.ready", "route.disconnected"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
 func TestOperationEvents(t *testing.T) {
 	l := newEventLog(time.Now)
 
