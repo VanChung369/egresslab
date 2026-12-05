@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -314,8 +315,9 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 		respond(w, http.StatusAccepted, op)
 	})
 
-	// Each part is what its own route answers, read through this same handler. None asks a helper:
-	// they read state the controller holds, so their sum stays well inside the supervisor's 15 s.
+	// Each part is what its own route answers, read through this same handler. None asks a helper or
+	// takes the operation gate; they wait only on short locks and state-file reads and writes, the
+	// same 15 s supervisor budget the six reads shared when sent together.
 	mux.HandleFunc("GET /api/v1/shell-snapshot", func(w http.ResponseWriter, r *http.Request) {
 		parts := make(map[string]shellPart, len(shellParts))
 
@@ -323,12 +325,11 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 			reply := httptest.NewRecorder()
 			mux.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1"+part.path, nil).WithContext(r.Context()))
 
-			body := reply.Body.Bytes()
-			if len(bytes.TrimSpace(body)) == 0 {
-				body = []byte("null")
+			if read, ok := shellPartOf(reply); ok {
+				parts[part.name] = read
+			} else {
+				log.Printf("shell snapshot: %s answered %d without JSON; left out", part.path, reply.Code)
 			}
-
-			parts[part.name] = shellPart{Status: reply.Code, Body: body}
 		}
 
 		respond(w, http.StatusOK, map[string]any{"parts": parts})
@@ -385,6 +386,21 @@ var shellParts = []struct{ name, path string }{
 type shellPart struct {
 	Status int             `json:"status"`
 	Body   json.RawMessage `json:"body"`
+}
+
+// shellPartOf leaves out a reply that is not JSON, which would void the whole snapshot; the app then
+// reads that route itself. An empty body is null, as the desktop IPC passes it on.
+func shellPartOf(reply *httptest.ResponseRecorder) (shellPart, bool) {
+	body := reply.Body.Bytes()
+	if len(bytes.TrimSpace(body)) == 0 {
+		body = []byte("null")
+	}
+
+	if !json.Valid(body) {
+		return shellPart{}, false
+	}
+
+	return shellPart{Status: reply.Code, Body: body}, true
 }
 
 // statusWriter keeps the status a wrapped handler answered with.

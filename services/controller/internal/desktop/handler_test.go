@@ -241,6 +241,23 @@ func TestShellSnapshotThroughDesktopIPC(t *testing.T) {
 		}
 	}
 
+	// The app names the parts too (state/shell.ts): a renamed or swapped one must fail here.
+	pinned := map[string]string{
+		"runtime_config": "/runtime-config", "runtime_status": "/runtime-status", "profiles": "/profiles?limit=200&offset=0",
+		"routes": "/routes", "endpoint_status": "/endpoint-status", "operations": "/operations",
+	}
+
+	for _, part := range shellParts {
+		if pinned[part.name] != part.path {
+			t.Errorf("part %s reads %s", part.name, part.path)
+		}
+	}
+
+	if len(pinned) != len(shellParts) || !strings.Contains(string(snapshot.Parts["routes"].Body), `"tunnels"`) ||
+		!strings.Contains(string(snapshot.Parts["operations"].Body), `"items"`) {
+		t.Fatalf("parts: %s", replies[0].Body)
+	}
+
 	if snapshot.Parts["runtime_config"].Status != http.StatusServiceUnavailable ||
 		!strings.Contains(string(snapshot.Parts["profiles"].Body), profile.ID) ||
 		!strings.Contains(string(snapshot.Parts["endpoint_status"].Body), `"name":"Local"`) {
@@ -250,6 +267,28 @@ func TestShellSnapshotThroughDesktopIPC(t *testing.T) {
 	for _, refused := range replies[len(shellParts)+1:] {
 		if refused.Status != http.StatusForbidden {
 			t.Errorf("refused: %d %s", refused.Status, refused.Body)
+		}
+	}
+}
+
+func TestShellPartOf(t *testing.T) {
+	for _, c := range []struct {
+		body   string
+		status int
+		want   string
+		kept   bool
+	}{
+		{"{\"items\":[]}\n", http.StatusOK, "{\"items\":[]}\n", true},
+		{"", http.StatusNoContent, "null", true},
+		{"404 page not found\n", http.StatusNotFound, "", false},
+	} {
+		reply := httptest.NewRecorder()
+		reply.WriteHeader(c.status)
+		_, _ = reply.WriteString(c.body)
+
+		part, kept := shellPartOf(reply)
+		if kept != c.kept || (kept && (part.Status != c.status || string(part.Body) != c.want)) {
+			t.Errorf("%q: %+v %v", c.body, part, kept)
 		}
 	}
 }

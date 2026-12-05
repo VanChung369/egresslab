@@ -172,6 +172,34 @@ describe('shell snapshot', () => {
     expect(rest).toEqual(others);
   });
 
+  it('a part missing alone is read by its own store only', async () => {
+    const reply = snapshotOf();
+    delete (reply.body as { parts: Record<string, unknown> }).parts.operations;
+    transport.answers.set('/shell-snapshot', reply);
+    const { refreshShell, state } = await stores();
+    await refreshShell();
+    expect(state()).toEqual(expected);
+    expect(transport.calls).toEqual(['/shell-snapshot', '/operations']);
+  });
+
+  // Tickets are taken when the snapshot is sent: a read asked for while it is in flight is newer,
+  // and the snapshot's older answer must not overwrite it.
+  it('a refresh asked for during the poll wins over the poll', async () => {
+    let answer: (reply: ApiResponse) => void = () => {};
+    transport.answers.set(
+      '/shell-snapshot',
+      new Promise<ApiResponse>((resolve) => (answer = resolve))
+    );
+    const view = { ...replies.endpointStatus, items: [] };
+    transport.answers.set('/endpoint-status', ok(view));
+    const { refreshShell, endpoints } = await stores();
+    const poll = refreshShell();
+    await endpoints.refreshEndpoints();
+    answer(snapshotOf());
+    await poll;
+    expect(endpoints.endpointsState().view).toEqual(view);
+  });
+
   it('more than one page of profiles: the whole list is read', async () => {
     const second = { ...replies.profile, id: 'p2', name: 'Home' };
     transport.answers.set(
