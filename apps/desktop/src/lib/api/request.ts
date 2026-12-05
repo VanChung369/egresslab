@@ -27,7 +27,8 @@ async function receive(send: () => Promise<unknown>): Promise<unknown> {
   return response;
 }
 
-function settle<T>(response: unknown, decode: Decoder<T>): T {
+// Reads a reply as request does: a value, or the ApiError the reply carries.
+export function settle<T>(response: unknown, decode: Decoder<T>): T {
   if (!isResponse(response))
     throw new ApiError(clientErrorCodes.invalidResponse, '', 0, 'reply: expected status');
   if (response.status < 200 || response.status >= 300)

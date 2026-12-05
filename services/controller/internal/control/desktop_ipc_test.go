@@ -459,6 +459,7 @@ func TestHTTPAPIHasNoDesktopOperations(t *testing.T) {
 		{"GET", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"PATCH", "/profiles/" + profile.ID},
 		{"GET", "/recovery-policies"}, {"PUT", "/profiles/" + profile.ID + "/recovery"},
+		{"GET", "/shell-snapshot"},
 	} {
 		req := httptest.NewRequest(route[0], "http://127.0.0.1/api/v1"+route[1], strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")
@@ -493,6 +494,7 @@ func TestDesktopRoutesAllowed(t *testing.T) {
 		{"GET", "/events?after=0"},
 		{"GET", "/events?after=1234567890123456789"},
 		{"GET", "/diagnostics"},
+		{"GET", "/shell-snapshot"},
 	} {
 		if !desktopRouteAllowed(route[0], route[1]) {
 			t.Errorf("%s %s refused", route[0], route[1])

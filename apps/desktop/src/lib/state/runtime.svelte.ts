@@ -34,12 +34,15 @@ export function runtimeState(): Readonly<RuntimeState> {
   return state;
 }
 
-export async function refreshRuntimes(quiet = false): Promise<void> {
+const readRuntimes = () => Promise.allSettled([getRuntimeConfig(), getRuntimeStatus()]);
+
+// read is the shell snapshot's in its periodic poll.
+export async function refreshRuntimes(quiet = false, read = readRuntimes): Promise<void> {
   const ticket = refreshes.start(quiet);
   if (ticket === undefined) return;
 
   try {
-    const [config, status] = await Promise.allSettled([getRuntimeConfig(), getRuntimeStatus()]);
+    const [config, status] = await read();
     if (!refreshes.isLatest(ticket)) return;
 
     if (config.status === 'fulfilled') {

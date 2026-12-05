@@ -53,12 +53,15 @@ export function profilesState(): Readonly<ProfilesState> {
   return state;
 }
 
-export async function refreshProfiles(quiet = false): Promise<void> {
+const readProfiles = () => Promise.allSettled([getProfiles(), getRoutes()]);
+
+// read is the shell snapshot's in its periodic poll.
+export async function refreshProfiles(quiet = false, read = readProfiles): Promise<void> {
   const ticket = refreshes.start(quiet);
   if (ticket === undefined) return;
 
   try {
-    const [profiles, routes] = await Promise.allSettled([getProfiles(), getRoutes()]);
+    const [profiles, routes] = await read();
     if (!refreshes.isLatest(ticket)) return;
 
     if (profiles.status === 'fulfilled') {

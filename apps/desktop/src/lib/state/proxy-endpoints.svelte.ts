@@ -37,12 +37,13 @@ export function endpointsState(): Readonly<EndpointsState> {
   return state;
 }
 
-export async function refreshEndpoints(quiet = false): Promise<void> {
+// read is the shell snapshot's in its periodic poll.
+export async function refreshEndpoints(quiet = false, read = getEndpointStatus): Promise<void> {
   const ticket = refreshes.start(quiet);
   if (ticket === undefined) return;
 
   try {
-    const view = await getEndpointStatus();
+    const view = await read();
     if (!refreshes.isLatest(ticket)) return;
     state.view = view;
     state.error = null;

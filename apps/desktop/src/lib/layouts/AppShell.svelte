@@ -19,6 +19,7 @@
     refreshOperations
   } from '$lib/state/operations.svelte';
   import { startClock } from '$lib/state/clock.svelte';
+  import { refreshShell } from '$lib/state/shell';
   import { refreshUntil, startPolling } from '$lib/state/polling';
   import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
   import { endpointsState, refreshEndpoints } from '$lib/state/proxy-endpoints.svelte';
@@ -71,10 +72,7 @@
     const stops = [
       startClock(),
       startHealthMonitor(),
-      startPolling(refreshRuntimes),
-      startPolling(refreshProfiles),
-      startPolling(refreshEndpoints),
-      startPolling(refreshOperations),
+      startPolling(refreshShell),
       refreshUntil(
         () => {
           const routes = profilesState();

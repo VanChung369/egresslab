@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -313,6 +314,26 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 		respond(w, http.StatusAccepted, op)
 	})
 
+	// Each part is what its own route answers, read through this same handler. None asks a helper:
+	// they read state the controller holds, so their sum stays well inside the supervisor's 15 s.
+	mux.HandleFunc("GET /api/v1/shell-snapshot", func(w http.ResponseWriter, r *http.Request) {
+		parts := make(map[string]shellPart, len(shellParts))
+
+		for _, part := range shellParts {
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1"+part.path, nil).WithContext(r.Context()))
+
+			body := reply.Body.Bytes()
+			if len(bytes.TrimSpace(body)) == 0 {
+				body = []byte("null")
+			}
+
+			parts[part.name] = shellPart{Status: reply.Code, Body: body}
+		}
+
+		respond(w, http.StatusOK, map[string]any{"parts": parts})
+	})
+
 	mux.Handle("/", base)
 
 	return mux
@@ -349,6 +370,21 @@ func decodeRequest(r *http.Request) (OperationRequest, error) {
 	}
 
 	return request, nil
+}
+
+// shellParts are the shell's periodic reads; the profiles page is the app's first.
+var shellParts = []struct{ name, path string }{
+	{"runtime_config", "/runtime-config"},
+	{"runtime_status", "/runtime-status"},
+	{"profiles", "/profiles?limit=200&offset=0"},
+	{"routes", "/routes"},
+	{"endpoint_status", "/endpoint-status"},
+	{"operations", "/operations"},
+}
+
+type shellPart struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
 }
 
 // statusWriter keeps the status a wrapped handler answered with.

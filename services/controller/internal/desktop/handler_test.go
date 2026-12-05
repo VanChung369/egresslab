@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -153,6 +155,101 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 
 		if reply.Status != status {
 			t.Errorf("%s: %d", lines[i], reply.Status)
+		}
+	}
+}
+
+// Through the desktop IPC, each part of the snapshot is what its own route answers there, a failing
+// one included; the snapshot takes no other method and no query.
+func TestShellSnapshotThroughDesktopIPC(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	access := testEndpointAccess(t)
+
+	store, err := control.NewStore(filepath.Join(access.dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	access.profiles = store
+
+	profile, err := store.CreateProfile("Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.CreateEndpoint("Local", "socks5", profile.ID, 1080); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(access.dataDir, control.RuntimeStateFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	base := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(access.dataDir, (&control.API{Store: store}).Handler()))
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, base)
+
+	request := func(method, path string) string {
+		return `{"version":1,"method":"` + method + `","path":"` + path + `","body":null}`
+	}
+
+	lines := []string{request(http.MethodGet, "/shell-snapshot")}
+	for _, part := range shellParts {
+		lines = append(lines, request(http.MethodGet, part.path))
+	}
+
+	lines = append(lines, request(http.MethodPost, "/shell-snapshot"), request(http.MethodGet, "/shell-snapshot?limit=1&offset=0"))
+
+	var out bytes.Buffer
+	if err := control.ServeDesktopIPC(strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, h); err != nil {
+		t.Fatal(err)
+	}
+
+	replies := make([]control.DesktopResponse, len(lines))
+	decoder := json.NewDecoder(&out)
+
+	for i := range replies {
+		if err := decoder.Decode(&replies[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var snapshot struct {
+		Parts map[string]shellPart `json:"parts"`
+	}
+
+	if err := json.Unmarshal(replies[0].Body, &snapshot); err != nil || replies[0].Status != http.StatusOK ||
+		len(snapshot.Parts) != len(shellParts) {
+		t.Fatalf("snapshot: %d %s", replies[0].Status, replies[0].Body)
+	}
+
+	compact := func(raw []byte) string {
+		var b bytes.Buffer
+		if err := json.Compact(&b, raw); err != nil {
+			t.Fatal(err)
+		}
+
+		return b.String()
+	}
+
+	for i, part := range shellParts {
+		got, own := snapshot.Parts[part.name], replies[i+1]
+		if got.Status != own.Status || compact(got.Body) != compact(own.Body) {
+			t.Errorf("%s: %d %s, its route %d %s", part.name, got.Status, got.Body, own.Status, own.Body)
+		}
+	}
+
+	if snapshot.Parts["runtime_config"].Status != http.StatusServiceUnavailable ||
+		!strings.Contains(string(snapshot.Parts["profiles"].Body), profile.ID) ||
+		!strings.Contains(string(snapshot.Parts["endpoint_status"].Body), `"name":"Local"`) {
+		t.Fatalf("parts: %s", replies[0].Body)
+	}
+
+	for _, refused := range replies[len(shellParts)+1:] {
+		if refused.Status != http.StatusForbidden {
+			t.Errorf("refused: %d %s", refused.Status, refused.Body)
 		}
 	}
 }

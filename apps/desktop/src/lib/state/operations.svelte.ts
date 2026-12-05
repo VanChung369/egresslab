@@ -121,13 +121,14 @@ export function latestStageFor(profileId: string): string | undefined {
   )?.stage_id;
 }
 
-export async function refreshOperations(quiet = false): Promise<void> {
+// read is the shell snapshot's in its periodic poll.
+export async function refreshOperations(quiet = false, read = getOperations): Promise<void> {
   const ticket = refreshes.start(quiet);
   if (ticket === undefined) return;
   const before = submitted;
 
   try {
-    const items = await getOperations();
+    const items = await read();
     if (!refreshes.isLatest(ticket)) return;
     if (before === submitted) state.items = items;
     state.error = null;

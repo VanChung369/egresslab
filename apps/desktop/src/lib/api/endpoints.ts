@@ -20,7 +20,8 @@ export const endpoints = {
   metricsHistory: '/metrics/history',
   ipStatus: '/ip-status',
   events: '/events',
-  diagnostics: '/diagnostics'
+  diagnostics: '/diagnostics',
+  shellSnapshot: '/shell-snapshot'
 } as const;
 
 export function withQuery(path: string, query: Record<string, string | number>): string {
