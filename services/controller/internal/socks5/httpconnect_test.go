@@ -205,7 +205,7 @@ func TestHTTPConnectRefusals(t *testing.T) {
 				t.Fatalf("405 without Allow: %q", resp.Header.Get("Allow"))
 			}
 
-			if err := <-h.done; err == nil {
+			if err := endAfterRefusal(c, h); err == nil {
 				t.Fatal("refusal reported success")
 			}
 

@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-func newTestAuthority(t *testing.T) (string, *ReservationAuthority, *seedSigner) {
+func newTestAuthority(t testing.TB) (string, *ReservationAuthority, *seedSigner) {
 	t.Helper()
 
 	dir := t.TempDir()

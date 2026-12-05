@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -532,37 +534,37 @@ func parseReservationJournalRecords(data []byte, headerText string, authority *R
 	return state, nil
 }
 
-func readReservationJournalRecords(file *os.File, headerText string, authority *ReservationAuthorityInfo) (
-	reservationJournalState, error) {
+func readReservationJournalBytes(file *os.File, headerText string) ([]byte, error) {
 	info, err := file.Stat()
 	if err != nil {
-		return reservationJournalState{}, errors.Join(ErrReservationUnavailable, err)
+		return nil, errors.Join(ErrReservationUnavailable, err)
 	}
 
 	if info.Size() < int64(len(headerText)) || info.Size() > int64(maxReservationJournalBytes) {
-		return reservationJournalState{}, ErrReservationJournalCorrupt
+		return nil, ErrReservationJournalCorrupt
 	}
 
 	// A writer that died before its own Sync can leave a complete frame in the cache only; flush it
 	// first, so everything read below is durable.
 	if err := file.Sync(); err != nil {
-		return reservationJournalState{}, errors.Join(ErrReservationUnavailable, err)
+		return nil, errors.Join(ErrReservationUnavailable, err)
 	}
 
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return reservationJournalState{}, errors.Join(ErrReservationUnavailable, err)
+		return nil, errors.Join(ErrReservationUnavailable, err)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(file, int64(maxReservationJournalBytes)+1))
-	if err != nil {
-		return reservationJournalState{}, errors.Join(ErrReservationUnavailable, err)
+	// Sized for the whole file plus the read that finds its end, so the buffer never grows.
+	data := bytes.NewBuffer(make([]byte, 0, info.Size()+bytes.MinRead))
+	if _, err := data.ReadFrom(io.LimitReader(file, int64(maxReservationJournalBytes)+1)); err != nil {
+		return nil, errors.Join(ErrReservationUnavailable, err)
 	}
 
-	if int64(len(data)) != info.Size() {
-		return reservationJournalState{}, ErrReservationJournalCorrupt
+	if int64(data.Len()) != info.Size() {
+		return nil, ErrReservationJournalCorrupt
 	}
 
-	return parseReservationJournalRecords(data, headerText, authority)
+	return data.Bytes(), nil
 }
 
 func appendReservationHold(file *os.File, state reservationJournalState, reservation EgressReservation) error {
@@ -694,30 +696,99 @@ func inspectReservationJournal(dataDir string) ([]EgressReservation, error) {
 }
 
 func inspectReservationJournalSpec(journal reservationJournalSpec) ([]EgressReservation, error) {
-	state, err := loadReservationJournalState(journal)
+	data, err := readSharedJournal(journal)
 	if err != nil {
 		return nil, err
 	}
 
-	return state.registry.snapshot(), nil
+	key := parsedJournalKey{directory: journal.directory, header: journal.header}
+	if journal.authority != nil {
+		key.authority, key.bound = *journal.authority, true
+	}
+
+	sum := sha256.Sum256(data)
+	if cached, ok := parsedJournals.get(key, sum); ok {
+		return cached, nil
+	}
+
+	state, err := journal.parse(data)
+	if err != nil {
+		return nil, err
+	}
+
+	holds := state.registry.snapshot()
+	parsedJournals.put(key, sum, holds)
+
+	return holds, nil
 }
 
-// loadReservationJournalState releases its shared lock again: the state is a snapshot for
-// inspection, never the basis of a write, so readers never block each other.
-func loadReservationJournalState(journal reservationJournalSpec) (state reservationJournalState, resultErr error) {
-	handle, err := journal.lock(true)
+// parsedJournals keeps the holds parsed from the last bytes read of each journal: every served
+// CONNECT looks its hold up, and parsing every frame again, each one verified, grows with the
+// history. The journal is still locked, flushed and read whole each time; only bytes with the same
+// SHA-256 reuse the parse, so a damaged journal is refused as before.
+var parsedJournals = parsedJournalCache{entries: map[parsedJournalKey]parsedJournal{}}
+
+type parsedJournalKey struct {
+	directory string
+	header    string
+	authority ReservationAuthorityInfo
+	bound     bool
+}
+
+type parsedJournal struct {
+	sum   [sha256.Size]byte
+	holds []EgressReservation
+}
+
+type parsedJournalCache struct {
+	mu      sync.Mutex
+	entries map[parsedJournalKey]parsedJournal
+}
+
+func (c *parsedJournalCache) get(key parsedJournalKey, sum [sha256.Size]byte) ([]EgressReservation, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	entry, ok := c.entries[key]
+	if !ok || entry.sum != sum {
+		return nil, false
+	}
+
+	return slices.Clone(entry.holds), true
+}
+
+func (c *parsedJournalCache) put(key parsedJournalKey, sum [sha256.Size]byte, holds []EgressReservation) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.entries[key] = parsedJournal{sum: sum, holds: slices.Clone(holds)}
+}
+
+// loadReservationJournalState's state is a snapshot for inspection, never the basis of a write.
+func loadReservationJournalState(journal reservationJournalSpec) (reservationJournalState, error) {
+	data, err := readSharedJournal(journal)
 	if err != nil {
 		return reservationJournalState{}, err
 	}
 
+	return journal.parse(data)
+}
+
+// readSharedJournal releases its shared lock again, so readers never block each other.
+func readSharedJournal(journal reservationJournalSpec) (data []byte, resultErr error) {
+	handle, err := journal.lock(true)
+	if err != nil {
+		return nil, err
+	}
+
 	defer func() {
 		if err := handle.Close(); err != nil {
-			state = reservationJournalState{}
+			data = nil
 			resultErr = errors.Join(resultErr, ErrReservationUnavailable, err)
 		}
 	}()
 
-	return journal.read(handle.File)
+	return readReservationJournalBytes(handle.File, journal.header)
 }
 
 func lookupDurableReservationByIP(dataDir string, ip netip.Addr) (EgressReservation, bool, error) {

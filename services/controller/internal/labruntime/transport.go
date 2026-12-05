@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -75,7 +76,16 @@ func (b *truncatingBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type commandTransport struct{ l launcher }
+type commandTransport struct {
+	l launcher
+
+	mu sync.Mutex
+	// helperInfoOnly is a helper whose helperctl refused helper-interface while its helper-info still
+	// carried the level: helper-info alone then answers the same, one process instead of two on every
+	// CONNECT. A newer helperctl prints level 0 in helper-info, so 0, another helper or a refusal
+	// starts over.
+	helperInfoOnly string
+}
 
 func (t *commandTransport) run(ctx context.Context, expected string, input []byte, args ...string) (helperResponse, error) {
 	for _, arg := range args {
@@ -339,14 +349,38 @@ func (t *commandTransport) ping(ctx context.Context) error {
 }
 
 func (t *commandTransport) HelperInfo(ctx context.Context) (control.LabHelperInfo, error) {
+	t.mu.Lock()
+	known := t.helperInfoOnly
+	t.mu.Unlock()
+
+	if known != "" {
+		resp, err := t.run(ctx, "HelperInfo", nil, "helper-info")
+
+		switch {
+		case ErrorCode(err) == CodeInvalidRequest:
+		case err != nil:
+			return control.LabHelperInfo{}, err
+		case resp.Info.HelperID == known && resp.Info.Interface > 0:
+			return *resp.Info, nil
+		}
+	}
+
 	resp, err := t.run(ctx, "HelperInfo", nil, "helper-interface")
-	if ErrorCode(err) == CodeInvalidRequest {
+	refused := ErrorCode(err) == CodeInvalidRequest
+	if refused {
 		resp, err = t.run(ctx, "HelperInfo", nil, "helper-info")
 	}
 
 	if err != nil {
 		return control.LabHelperInfo{}, err
 	}
+
+	t.mu.Lock()
+	t.helperInfoOnly = ""
+	if refused && resp.Info.Interface > 0 {
+		t.helperInfoOnly = resp.Info.HelperID
+	}
+	t.mu.Unlock()
 
 	return *resp.Info, nil
 }

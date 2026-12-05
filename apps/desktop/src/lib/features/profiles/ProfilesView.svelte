@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Button from '$lib/components/buttons/Button.svelte';
   import Card from '$lib/components/data/Card.svelte';
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
@@ -26,6 +27,7 @@
     stepText
   } from '$lib/features/presentation';
   import { t } from '$lib/i18n/index.svelte';
+  import { startPolling } from '$lib/state/polling';
   import {
     activeOperation,
     importConfig,
@@ -68,6 +70,9 @@
   const runtimes = runtimeState();
   const policies = policiesState();
   const endpoints = endpointsState();
+
+  // Only this screen shows the policies: read here, not by the shell on every screen.
+  onMount(() => startPolling(refreshPolicies));
 
   let editing = $state<RoutingProfile | null>(null);
   let creating = $state(false);

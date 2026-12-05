@@ -19,6 +19,7 @@
   import PageHeader from '$lib/features/PageHeader.svelte';
   import { clockTime, rateText } from '$lib/features/observability';
   import { bytesParts, bytesText, endpointTone } from '$lib/features/presentation';
+  import { formatNumber } from '$lib/i18n/format';
   import { locale, t } from '$lib/i18n/index.svelte';
   import { startPolling } from '$lib/state/polling';
   import { profileName, profilesState } from '$lib/state/profiles.svelte';
@@ -161,12 +162,13 @@
     return { value: parts.value, unit: t('observe.perSecond', { value: parts.unit }) };
   };
   const number = (value: number, digits = 0) =>
-    value.toLocaleString(locale(), { maximumFractionDigits: digits });
+    formatNumber(value, locale(), { maximumFractionDigits: digits });
   const counted = (value: number, digits = 0) =>
     unread ? t('common.empty') : number(value, digits);
 
+  // Its own derived: on Hour and Day the rows follow each live read, the bytes only the history.
+  const moved = $derived(transferredByEndpoint(source.series, from, include));
   const rows = $derived.by(() => {
-    const moved = transferredByEndpoint(source.series, from, include);
     const ids = new Set([...moved.keys(), ...current.map((item) => item.endpoint_id)]);
     const total = [...moved.values()].reduce((s, m) => s + m.download + m.upload, 0);
     return [...ids]
@@ -393,9 +395,7 @@
       </thead>
       <tbody>
         {#each rows as row (row.id)}
-          {@const percent = (row.share * 100).toLocaleString(locale(), {
-            maximumFractionDigits: 1
-          })}
+          {@const percent = formatNumber(row.share * 100, locale(), { maximumFractionDigits: 1 })}
           <tr>
             <td title={row.id}>
               {#if row.status}

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,15 +88,20 @@ func TestFakeHelperctl(t *testing.T) {
 		switch mode {
 		case "no-legacy-info":
 			failWith(CodeInternal, "helper-info was not expected")
+		case "no-helper-info":
+			fail("usage: egresslab-helperctl ping|helper-interface|recover-scan|list-labs|multi-probe-policy")
 		case "interim-helper":
 			respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q, \"interface\": 1}",
 				testHelperID, testFingerprint))
+		case "interim-restarted":
+			respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q, \"interface\": 1}",
+				testRestartedHelperID, testFingerprint))
 		}
 		respond("HelperInfo", fmt.Sprintf(",\n  \"helper_info\": {\"authorization_configured\": true, \"helper_id\": %q, \"public_key_sha256\": %q}",
 			testHelperID, testFingerprint))
 	case "helper-interface":
 		switch mode {
-		case "old-helper", "interim-helper":
+		case "old-helper", "interim-helper", "interim-restarted":
 			fail("usage: egresslab-helperctl ping|helper-info|recover-scan|list-labs|multi-probe-policy")
 		case "interface-unavailable":
 			failWith(CodeRuntimeUnavailable, "helper socket unavailable")
@@ -1768,5 +1774,57 @@ func TestHelperInfoReadsTheInterfaceLevel(t *testing.T) {
 
 	if !safeArg.MatchString("helper-interface") {
 		t.Fatal("helper-interface does not pass safeArg")
+	}
+}
+
+const testRestartedHelperID = "helper_ffffffffffffffffffffffffffffffff"
+
+// A helperctl that refused helper-interface but printed the level in helper-info is asked
+// helper-info alone, as long as the same helper answers with a level: the answer is the one the full
+// sequence gives, in one process instead of two.
+func TestHelperInfoRemembersAnInterimHelperctl(t *testing.T) {
+	ctx := context.Background()
+	launcher := &fakeLauncher{mode: "interim-helper"}
+	transport := newCommandProvider(launcher).Transport()
+
+	for _, step := range []struct {
+		mode      string
+		helper    string
+		level     int
+		processes []string
+	}{
+		{"interim-helper", testHelperID, 1, []string{"helper-interface", "helper-info"}},
+		{"interim-helper", testHelperID, 1, []string{"helper-info"}},
+		{"interim-helper", testHelperID, 1, []string{"helper-info"}},
+		// Restarted: another helper ID.
+		{"interim-restarted", testRestartedHelperID, 1, []string{"helper-info", "helper-interface", "helper-info"}},
+		{"interim-restarted", testRestartedHelperID, 1, []string{"helper-info"}},
+		// A newer helperctl: helper-info prints level 0, helper-interface answers.
+		{"ok", testHelperID, 1, []string{"helper-info", "helper-interface"}},
+		{"ok", testHelperID, 1, []string{"helper-interface"}},
+		// A helperctl that refuses helper-info is asked helper-interface again.
+		{"interim-helper", testHelperID, 1, []string{"helper-interface", "helper-info"}},
+		{"no-helper-info", testHelperID, 1, []string{"helper-info", "helper-interface"}},
+		{"no-helper-info", testHelperID, 1, []string{"helper-interface"}},
+		// An old helperctl with no level anywhere is never remembered.
+		{"interim-helper", testHelperID, 1, []string{"helper-interface", "helper-info"}},
+		{"old-helper", testHelperID, 0, []string{"helper-info", "helper-interface", "helper-info"}},
+		{"old-helper", testHelperID, 0, []string{"helper-interface", "helper-info"}},
+	} {
+		launcher.mode, launcher.calls = step.mode, nil
+
+		info, err := transport.HelperInfo(ctx)
+		if err != nil || info.HelperID != step.helper || info.Interface != step.level {
+			t.Fatalf("%q: %+v %v", step.mode, info, err)
+		}
+
+		ran := []string{}
+		for _, call := range launcher.calls {
+			ran = append(ran, call[len(call)-1])
+		}
+
+		if !slices.Equal(ran, step.processes) {
+			t.Fatalf("%q: ran %v, want %v", step.mode, ran, step.processes)
+		}
 	}
 }

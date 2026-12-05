@@ -1,4 +1,5 @@
 import type { Tone } from '$lib/components/tone';
+import { formatNumber } from '$lib/i18n/format';
 import { hasMessage, t } from '$lib/i18n/index.svelte';
 import { operationStatus, type OperationStatus } from '$lib/types/operations';
 import { observedStatus, type ObservedStatus } from '$lib/types/runtime-status';
@@ -11,7 +12,6 @@ export function shortId(value: string, length: number = idLength.short): string 
   return value.length > length ? `${value.slice(0, length)}…` : value;
 }
 
-// A known code reads as its message; an unknown one as the code itself.
 export function codeText(code: string): string {
   const key = `errors.${code}`;
   return hasMessage(key) ? t(key) : code;
@@ -53,7 +53,7 @@ export function bytesParts(bytes: number, locale: string): { value: string; unit
   }
   const digits = unit === 0 || value >= wholeFrom ? 0 : 1;
   return {
-    value: value.toLocaleString(locale, { maximumFractionDigits: digits }),
+    value: formatNumber(value, locale, { maximumFractionDigits: digits }),
     unit: byteUnits[unit]
   };
 }

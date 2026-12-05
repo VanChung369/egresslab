@@ -525,9 +525,10 @@ func TestCredentialsReadIsBounded(t *testing.T) {
 
 	access := testEndpointAccess(t)
 	access.credentialsWait = 50 * time.Millisecond
+	// Released at cleanup, the abandoned read must touch no file while the temp folder is removed.
 	access.openKeys = func(string) (keystore.KeyStore, error) {
 		<-blocked
-		return fakeKeys{seed: 7}, nil
+		return nil, errors.New("answered after the wait")
 	}
 
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, http.NotFoundHandler())

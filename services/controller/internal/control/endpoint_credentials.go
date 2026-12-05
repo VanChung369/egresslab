@@ -190,7 +190,7 @@ func lockEndpointServing(dataDir, endpointID string) (*os.File, error) {
 		return nil, err
 	}
 
-	lock, err := lockNamedFileWithin(filepath.Join(dir, endpointID+".lock"), profileLockWait, 20*time.Millisecond)
+	lock, err := lockNamedFileWithin(filepath.Join(dir, endpointID+".lock"), ProfileLockWait, 20*time.Millisecond)
 	if errors.Is(err, ErrReservationBusy) {
 		return nil, ErrEndpointServed
 	}

@@ -157,7 +157,10 @@
     open = { boot: events.bootId, ids };
   }
 
-  const dated = $derived(shown.some((event) => !sameDay(event.timestamp, currentTime())));
+  // Local midnight: it changes once a day, not on each clock tick, so the rows' times are not
+  // formatted again every few seconds.
+  const today = $derived(new Date(currentTime()).setHours(0, 0, 0, 0));
+  const dated = $derived(shown.some((event) => !sameDay(event.timestamp, today)));
 </script>
 
 <PageHeader title={t('activity.title')} description={t('activity.description')}>
@@ -276,7 +279,7 @@
               onclick={() => toggle(event.id)}
             >
               <time class="text-code-small" datetime={event.timestamp}>
-                {sameDay(event.timestamp, currentTime())
+                {sameDay(event.timestamp, today)
                   ? timeWithMilliseconds(event.timestamp)
                   : `${shortDate(event.timestamp)} ${timeWithMilliseconds(event.timestamp)}`}
               </time>

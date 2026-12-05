@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +30,7 @@ type releaseTestFixture struct {
 
 // releaseAdmissionFor signs a revocation for hold, from the helper and runtime of candidate, and
 // fakes the helper's receipt; no kernel cleanup runs.
-func releaseAdmissionFor(t *testing.T, authority ReservationAuthorityInfo, signer *seedSigner, hold EgressReservation,
+func releaseAdmissionFor(t testing.TB, authority ReservationAuthorityInfo, signer *seedSigner, hold EgressReservation,
 	candidate candidateAdmission, mintedAt time.Time) releaseAdmission {
 	t.Helper()
 
@@ -65,7 +66,7 @@ func releaseAdmissionFor(t *testing.T, authority ReservationAuthorityInfo, signe
 	}
 }
 
-func newReleaseTestFixture(t *testing.T) releaseTestFixture {
+func newReleaseTestFixture(t testing.TB) releaseTestFixture {
 	t.Helper()
 
 	dir, authority, signer := newTestAuthority(t)
@@ -545,13 +546,11 @@ func TestReservationReleaseAtHistoryLimit(t *testing.T) {
 	}
 }
 
-// The real limits on disk: a journal of every historical hold, all but one released.
-func TestReservationJournalFullHistory(t *testing.T) {
-	if testing.Short() {
-		t.Skip("writes the largest valid journal")
-	}
-
-	dir, authority, signer := newTestAuthority(t)
+// historicalJournal is a journal of n holds (n at least 1), all but the last released, as the
+// authority would have written it.
+func historicalJournal(t testing.TB, authority *ReservationAuthority, n int) (data []byte, tail [sha256.Size]byte,
+	last EgressReservation, lastCandidate candidateAdmission) {
+	t.Helper()
 
 	journal, err := authority.journal()
 	if err != nil {
@@ -560,19 +559,16 @@ func TestReservationJournalFullHistory(t *testing.T) {
 
 	info := authority.Info()
 	base := reservationTestBase
-	data := []byte(journal.header)
+	data = []byte(journal.header)
 
 	state, err := parseReservationJournalRecords(data, journal.header, journal.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tail := state.tail
+	tail = state.tail
 
-	var last EgressReservation
-	var lastCandidate candidateAdmission
-
-	for i := 1; i <= maxHistoricalReservations; i++ {
+	for i := 1; ; i++ {
 		candidate := testReservationAdmission(t, i, i, i, fmt.Sprintf("8.8.%d.%d", i/250, i%250+1), base)
 
 		registry := testRegistryAt(base.Add(11 * time.Second))
@@ -590,9 +586,8 @@ func TestReservationJournalFullHistory(t *testing.T) {
 		data = append(data, frame...)
 		tail = reservationFrameDigest(tail, frame[:len(frame)-len(tail)])
 
-		if i == maxHistoricalReservations {
-			last, lastCandidate = normalizeReservationRecord(hold), candidate
-			break
+		if i >= n {
+			return data, tail, normalizeReservationRecord(hold), candidate
 		}
 
 		intent, err := revokeIntentFromHold(info, hold)
@@ -614,6 +609,24 @@ func TestReservationJournalFullHistory(t *testing.T) {
 		data = append(data, release...)
 		tail = reservationFrameDigest(tail, release[:len(release)-len(tail)])
 	}
+}
+
+// The real limits on disk: a journal of every historical hold, all but one released.
+func TestReservationJournalFullHistory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes the largest valid journal")
+	}
+
+	dir, authority, signer := newTestAuthority(t)
+
+	journal, err := authority.journal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info := authority.Info()
+	base := reservationTestBase
+	data, tail, last, lastCandidate := historicalJournal(t, authority, maxHistoricalReservations)
 
 	// Room is left for exactly the last release.
 	if len(data)+4+maxReservationRecordBytes+len(tail) > maxReservationJournalBytes {

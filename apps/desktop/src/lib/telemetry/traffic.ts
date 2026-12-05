@@ -21,11 +21,12 @@ const slotOf = (sample: MetricsSample, slotMs: number) =>
 // The last sample of each slot: a series sampled faster than the resolution adds one rate per slot.
 function perSlot(samples: readonly MetricsSample[], slotMs: number): MetricsSample[] {
   const kept: MetricsSample[] = [];
+  let previous: number | undefined;
   for (const sample of samples) {
-    const previous = kept.at(-1);
-    if (previous && slotOf(previous, slotMs) === slotOf(sample, slotMs))
-      kept[kept.length - 1] = sample;
+    const slot = slotOf(sample, slotMs);
+    if (slot === previous) kept[kept.length - 1] = sample;
     else kept.push(sample);
+    previous = slot;
   }
   return kept;
 }

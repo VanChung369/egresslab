@@ -13,7 +13,7 @@ import (
 
 // testReservationAdmission builds one complete admission: real Ed25519 capabilities from the
 // controller's test key, synthetic addresses and observations, no network.
-func testReservationAdmission(t *testing.T, profileNumber, runtimeNumber, generationNumber int, rawIP string,
+func testReservationAdmission(t testing.TB, profileNumber, runtimeNumber, generationNumber int, rawIP string,
 	base time.Time) candidateAdmission {
 	t.Helper()
 
@@ -25,7 +25,7 @@ type testLeaseNumbers struct {
 	profile, runtime, helper, namespace, generation int
 }
 
-func testLeaseAdmission(t *testing.T, n testLeaseNumbers, rawIP string, base time.Time) candidateAdmission {
+func testLeaseAdmission(t testing.TB, n testLeaseNumbers, rawIP string, base time.Time) candidateAdmission {
 	t.Helper()
 
 	signer, profile, helper, binding, lab, policy := multiProbeFixture()

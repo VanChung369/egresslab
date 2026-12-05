@@ -123,7 +123,7 @@ func TestDomainFailureReplyAfterHandshakeDeadline(t *testing.T) {
 
 	expect(t, c, []byte{5, 1})
 
-	if err := <-h.done; err == nil {
+	if err := endAfterRefusal(c, h); err == nil {
 		t.Fatal("failure reported success")
 	}
 }
@@ -177,7 +177,7 @@ func TestDomainRefusals(t *testing.T) {
 
 			expect(t, c, tt.want)
 
-			if err := <-h.done; err == nil {
+			if err := endAfterRefusal(c, h); err == nil {
 				t.Fatal("refusal reported success")
 			}
 

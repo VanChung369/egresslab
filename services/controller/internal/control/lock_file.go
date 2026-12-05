@@ -43,9 +43,9 @@ func lockNamedFileWithin(path string, wait, poll time.Duration) (*os.File, error
 	}
 }
 
-// profileLockWait covers Windows releasing a closed handle's lock a moment late, so that a supervisor
-// restarted at once is not refused by its own predecessor.
-var profileLockWait = 2 * time.Second
+// ProfileLockWait covers Windows releasing a closed handle's lock a moment late, so that a supervisor
+// restarted at once is not refused by its own predecessor. Tests shorten it in TestMain.
+var ProfileLockWait = 2 * time.Second
 
 // LockProfileRecovery: two supervisors of one profile would race to release, delete and recreate
 // the same route. root is the reservation authority's folder: the holds live there whatever data
@@ -59,7 +59,7 @@ func LockProfileRecovery(root, profileID string) (*os.File, error) {
 		return nil, err
 	}
 
-	file, err := lockNamedFileWithin(filepath.Join(root, "recover-"+profileID+".lock"), profileLockWait, 50*time.Millisecond)
+	file, err := lockNamedFileWithin(filepath.Join(root, "recover-"+profileID+".lock"), ProfileLockWait, 50*time.Millisecond)
 	if errors.Is(err, ErrReservationBusy) {
 		return nil, ErrProfileSupervised
 	}

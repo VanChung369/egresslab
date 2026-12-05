@@ -427,9 +427,18 @@ func (j reservationJournalSpec) lock(shared bool) (reservationJournalHandle, err
 	return handle, nil
 }
 
-// read: with an authority, every hold ever recorded, released ones included, must carry its key.
 func (j reservationJournalSpec) read(file *os.File) (reservationJournalState, error) {
-	return readReservationJournalRecords(file, j.header, j.authority)
+	data, err := readReservationJournalBytes(file, j.header)
+	if err != nil {
+		return reservationJournalState{}, err
+	}
+
+	return j.parse(data)
+}
+
+// parse: with an authority, every hold ever recorded, released ones included, must carry its key.
+func (j reservationJournalSpec) parse(data []byte) (reservationJournalState, error) {
+	return parseReservationJournalRecords(data, j.header, j.authority)
 }
 
 func (a *ReservationAuthority) List() ([]EgressReservation, error) {

@@ -306,10 +306,6 @@ func TestDeleteEndpointForgetsItsCredentials(t *testing.T) {
 }
 
 func TestServedEndpointCredentialsHoldTheRotation(t *testing.T) {
-	saved := profileLockWait
-	profileLockWait = 50 * time.Millisecond
-	t.Cleanup(func() { profileLockWait = saved })
-
 	dir, _, a, b := credentialFixture(t)
 	signer := newSeedSigner()
 
@@ -355,10 +351,6 @@ func TestServedEndpointCredentialsHoldTheRotation(t *testing.T) {
 }
 
 func TestServedEndpointIsNotDeleted(t *testing.T) {
-	saved := profileLockWait
-	profileLockWait = 50 * time.Millisecond
-	t.Cleanup(func() { profileLockWait = saved })
-
 	dir, store, a, _ := credentialFixture(t)
 	signer := newSeedSigner()
 
@@ -393,9 +385,9 @@ func TestServedEndpointIsNotDeleted(t *testing.T) {
 }
 
 func TestServingAfterADeletionFindsItGone(t *testing.T) {
-	saved := profileLockWait
-	profileLockWait = 2 * time.Second
-	t.Cleanup(func() { profileLockWait = saved })
+	saved := ProfileLockWait
+	ProfileLockWait = 2 * time.Second
+	t.Cleanup(func() { ProfileLockWait = saved })
 
 	dir, _, a, _ := credentialFixture(t)
 

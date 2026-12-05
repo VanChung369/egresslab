@@ -596,3 +596,68 @@ func TestReservationJournalAppendFailures(t *testing.T) {
 		t.Fatal("refused append changed the journal")
 	}
 }
+
+// The parse is reused only for the same bytes: a hold appended since is seen, a journal damaged
+// after a read is still refused, and a caller changing its copy changes nothing kept.
+func TestParsedJournalsFollowTheBytes(t *testing.T) {
+	dir, authority, _ := newTestAuthority(t)
+	path := filepath.Join(dir, reservationJournalFile)
+
+	write := func(data []byte) {
+		t.Helper()
+
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	three, _, third, _ := historicalJournal(t, authority, 3)
+	four, _, fourth, _ := historicalJournal(t, authority, 4)
+
+	journal, err := authority.journal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key := parsedJournalKey{directory: journal.directory, header: journal.header, authority: *journal.authority,
+		bound: true}
+
+	for _, step := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"first read", three, third.ID},
+		{"same bytes", three, third.ID},
+		{"same bytes again", three, third.ID},
+		{"appended", four, fourth.ID},
+		{"back again", three, third.ID},
+	} {
+		write(step.data)
+
+		items, err := authority.List()
+		if err != nil || len(items) != 1 || items[0].ID != step.want {
+			t.Fatalf("%s: %v %v", step.name, items, err)
+		}
+
+		if _, kept := parsedJournals.get(key, sha256.Sum256(step.data)); !kept {
+			t.Fatalf("%s: the parse was not kept", step.name)
+		}
+
+		items[0].ID = "changed by the caller"
+	}
+
+	damaged := bytes.Clone(three)
+	damaged[len(damaged)/2] ^= 1
+	write(damaged)
+
+	if _, err := authority.List(); !errors.Is(err, ErrReservationJournalCorrupt) {
+		t.Fatalf("damaged after a read: %v", err)
+	}
+
+	write(three[:len(three)-1])
+
+	if _, err := authority.List(); !errors.Is(err, ErrReservationJournalCorrupt) {
+		t.Fatalf("cut after a read: %v", err)
+	}
+}

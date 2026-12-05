@@ -126,6 +126,13 @@ func serve(t *testing.T, h *harness) *net.TCPConn {
 	return client
 }
 
+// endAfterRefusal closes the client's side once it has read the refusal, as a client does, so that
+// the server stops draining at once rather than after refuseLinger.
+func endAfterRefusal(c *net.TCPConn, h *harness) error {
+	_ = c.CloseWrite()
+	return <-h.done
+}
+
 func expect(t *testing.T, c net.Conn, want []byte) {
 	t.Helper()
 
@@ -263,7 +270,7 @@ func TestRefusals(t *testing.T) {
 				}
 			}
 
-			if err := <-h.done; err == nil {
+			if err := endAfterRefusal(c, h); err == nil {
 				t.Fatal("refusal reported success")
 			}
 

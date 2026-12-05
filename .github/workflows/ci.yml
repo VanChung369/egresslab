@@ -131,6 +131,9 @@ jobs:
       - name: svelte-check
         run: yarn run check
 
+      - name: Unit tests
+        run: yarn test
+
       - name: Build
         run: yarn build
 

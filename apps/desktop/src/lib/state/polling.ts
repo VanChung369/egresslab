@@ -1,14 +1,34 @@
 import { apiConfig } from '$lib/api/config';
 
+// Reads now, then every intervalMs while the window is shown. Hidden, nothing is read; shown again,
+// a read that fell due meanwhile runs at once, and one not yet due keeps its time.
 export function startPolling(
   refresh: (quiet: boolean) => Promise<void>,
   intervalMs: number = apiConfig.refreshIntervalMs
 ): () => void {
-  void refresh(false);
-  const timer = window.setInterval(() => {
-    if (!document.hidden) void refresh(true);
-  }, intervalMs);
-  return () => window.clearInterval(timer);
+  // Monotonic: a wall clock stepped back would hold the next read for as long.
+  let last = 0;
+  let timer: number | undefined;
+
+  function poll(quiet: boolean): void {
+    last = performance.now();
+    void refresh(quiet);
+    schedule();
+  }
+
+  function schedule(): void {
+    window.clearTimeout(timer);
+    timer = document.hidden
+      ? undefined
+      : window.setTimeout(() => poll(true), Math.max(0, last + intervalMs - performance.now()));
+  }
+
+  document.addEventListener('visibilitychange', schedule);
+  poll(false);
+  return () => {
+    window.clearTimeout(timer);
+    document.removeEventListener('visibilitychange', schedule);
+  };
 }
 
 export function refreshUntil(

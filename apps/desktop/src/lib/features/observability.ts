@@ -1,4 +1,5 @@
 import type { Tone } from '$lib/components/tone';
+import { formatDate } from '$lib/i18n/format';
 import { hasMessage, locale, t } from '$lib/i18n/index.svelte';
 import { profileName } from '$lib/state/profiles.svelte';
 import { endpointName } from '$lib/state/proxy-endpoints.svelte';
@@ -81,7 +82,7 @@ export const rateText = (bytesPerSecond: number) =>
   t('observe.perSecond', { value: bytesText(bytesPerSecond, locale()) });
 
 export function timeWithMilliseconds(value: string): string {
-  return new Date(value).toLocaleTimeString(locale(), {
+  return formatDate(value, locale(), {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -95,11 +96,11 @@ export function sameDay(value: string, now: number): boolean {
 }
 
 export function shortDate(value: string): string {
-  return new Date(value).toLocaleDateString(locale(), { day: '2-digit', month: '2-digit' });
+  return formatDate(value, locale(), { day: '2-digit', month: '2-digit' });
 }
 
 export function clockTime(value: string | number, seconds = true): string {
-  return new Date(value).toLocaleTimeString(locale(), {
+  return formatDate(value, locale(), {
     hour: '2-digit',
     minute: '2-digit',
     second: seconds ? '2-digit' : undefined,

@@ -2226,6 +2226,61 @@ Tests:
   - an ended context still taking a free lock.
 - Not covered: the lock on Linux and macOS (`flock`) has only compiled here, and the race detector waits for WSL.
 
+### Performance pass: the controller (2026-12-05)
+
+"va phai toi uu hieu nang cho ca project nua ... toi muon test it nhat cover dc nhieu case nhat". The user's choices: the controller and the app now, the helper later and only where measurement shows a gain; a design first for the CONNECT path (`docs/CONNECT-LATENCY.md`). Windows only; no runtime, hold or reservation authority was touched. The one WSL command run was `egresslab-helperctl helper-interface` and `helper-info` (read-only, as the app runs them), timed: 112 to 146 ms per `wsl.exe` process.
+
+- **A CONNECT's controller share:**
+  - The hold lookup parsed and verified the whole journal on every CONNECT: 3.4 ms at 16 holds, 24 ms at 256, 364 ms at 4096 (`BenchmarkReservationLookup`). The read path now reuses the parse of identical bytes (same SHA-256), still locking, flushing and reading the journal each time: 1.7, 2.7 and 26 ms. `TestParsedJournalsFollowTheBytes`: each read is kept, an appended hold is seen, a journal damaged or cut after a read is refused, a caller's copy changes nothing kept. Mutations (ignore the digest; return the kept slice; never keep) fail it.
+  - `HelperInfo` ran two processes per CONNECT with the installed helperctl, which predates `helper-interface` but prints the level in `helper-info`; it now runs one while the same helper answers with a level, and the full sequence on a level of 0, another helper or a refused `helper-info` (`TestHelperInfoRemembersAnInterimHelperctl`, with process counts; a mutation of any of the three fails it).
+  - What is left: about 2 ms (the authority folder's canonical-path and same-file checks, kept) and two `wsl.exe` processes, then the helper's traffic window. The options for those are in `docs/CONNECT-LATENCY.md`, for the user to decide.
+  - Not changed: the regular expressions that validate IDs. After the journal change they are under 2% of a CONNECT's controller time.
+- **Test time** (`go test ./...`, Windows): the sum of the tests went from 113 s to about 72 s, and the slowest package (the bound on the run) from 32 s to 22 s.
+  - `control.ProfileLockWait` (2 s, for a lock Windows releases late) was waited out in full by every test that holds a profile's recovery lock on purpose. It is exported, and `TestMain` in `control`, `desktop`, `labops` and the lab CLI sets 200 ms; `TestServingAfterADeletionFindsItGone` keeps 2 s. desktop went from 32 s to 15 s.
+  - socks5's refusal tests waited out the server's 100 ms linger for a client they never closed; the client now closes its side after reading the refusal (`endAfterRefusal`), as a client does. `TestRefusalsSurviveALateRead` still tests the linger. socks5 went from 20 s to 13 s.
+  - A flake found by the repeated runs: `TestCredentialsReadIsBounded`'s abandoned key read, released at cleanup, could write in the temp folder while it was removed. The stand-in key store now answers an error once released.
+- **Review** (an independent agent; agy once its quota returns): no high or medium finding. Fixed: the journal read dropped a read error that `io.ReadAll` had reported (now `bytes.Buffer.ReadFrom`, as before, into a buffer sized for the file); a refused `helper-info` on the remembered path failed instead of running the full sequence; the shared-lock read was written twice (now `readSharedJournal`); a test helper's comments and an unreachable return; the cache test could not tell a kept parse from none. Left: `ProfileLockWait` stays an exported variable of an internal package rather than a test-only setter; the cache keeps one entry per journal and never drops it.
+- **Checks:** `gofmt`; `go vet` on Windows, `GOOS=linux` and `GOOS=darwin`; `go test ./...` on Windows; `control`, `desktop`, `labops` and the lab CLI 8 times in a row on Windows, socks5 6 times, the credentials test 30 times; in WSL `go test -race` of `control`, `desktop`, `labops`, `labruntime`, `socks5` and the lab CLI. Merged coverage on Windows: 85.1% of statements.
+
+### Performance pass: the app (2026-12-05)
+
+"ke ca fe lan be chu ko phai moi be": the app measured as the controller was. Production builds in Edge through Playwright, a frozen fixture (32 series, 1000 events) behind a stubbed IPC at 25 ms per request; function costs from the dev build's profiler. Nothing outside `apps/desktop` changed except the CI step below.
+
+- **Measured costs, fixed:**
+  - Every date, time and number built a new Intl formatter (`toLocale*String`, 82 µs for a time). `src/lib/i18n/format.ts` keeps one per locale, options and system time zone (2.2 µs), with the same text, "Invalid Date" included; a zone changed while the app runs is read again within a second. Activity also decides date-or-time from today's date, not from each clock tick. Script time per minute: Activity 2269 → 102 ms, Overview 668 → 154 ms.
+  - The live series and the history (thousands of samples) sat behind deep proxies; they are only ever replaced whole, so they are `$state.raw`. Traffic Live 1669 → 410 ms per minute; Hour 160 → 34, Day 205 → 43 (the bytes per endpoint follow the history, not each live read).
+  - The polls read nothing while hidden but, shown again, waited out their interval: up to 15 s for the shell's lists and 60 s for a day's history. A read that fell due now runs at once.
+  - Moving between Overview and Traffic stopped the live read and read the 350 KB seed again; the stop now waits until the navigation ends.
+  - The recovery policies were polled on every screen and read only by Profiles: −4 requests per minute on 11 of 12 screens.
+- **Measured and left:** decoding (under 2 ms for the largest reply), identical replies (they already change no DOM), the immediate read on entering a screen, the shell's 6 reads every 15 s (a controller change), the clock tick while hidden.
+- **Suggested outside the app, not done:** one shell snapshot or change token in the controller; a smaller live seed; requests that do not wait on one session lock in the Rust supervisor, where a slow `/runtime-targets` (up to 8 s) holds every poll behind it; pushed events and counters.
+- **Tests:** `npm test` (vitest, 254 cases in 10 files, mostly tables): every route's reply decoded, and 48 malformed replies refused at the exact path; `request()` error mapping; rates and bytes in a range (restarts, counters going down, first-sample rule); serial refresh; freshness; incidents and event texts; the topology graph; the cached formatters against the calls they replace in en and vi; the polls with the window hidden and shown, and the live counters' subscribers (a swap in one flush, the last screen gone, the faster of two, retime, a stopped handle), on fake timers. CI runs it.
+- **Checks:** `npm test`, `npm run check` (0 errors, 717 keys in en and vi), the build, Prettier; `yarn install --frozen-lockfile`; in Edge, the Batch 4 screens' scripts (stale, empty and failing reads, a controller restart: no errors, at most one read in flight, none after leaving a screen) and Profiles, Endpoints, Tunnels and Operations in en and vi, light and dark. After the review's fixes, the screens' scripts again (no errors; 26 of 26 cases) and the timings again: Traffic Live 366, Activity 88, Overview 155 ms per minute.
+- **Review** (an independent agent; agy once its quota returns): no serious finding. Fixed: a formatter built before a time zone change kept the old zone; an invalid date threw instead of reading "Invalid Date"; the topology test's baseline came from the code it tested; the live counters' start, stop and release had no test. Each new case fails on a mutation of what it covers. Accepted, as designed: after Traffic on Hour or Day (live reads 5 s apart), Overview's live chart shows those samples until they leave its 180 s window, where the seed had 2 s ones; a gap left while hidden is no longer filled by the seed of the next screen. Profiles shows `—` in its recovery column for the one read after entering, which the shell made before.
+- **Not checked:** slow replies (an 8 s `/runtime-targets`, the 15 s timeout) in the harness, and whether WebView2 reports a minimised window as hidden.
+
+### Observability and diagnostics, Batch 4, on Windows (2026-12-04 and 05)
+
+The user's pasted Batch 4 plan, built on Windows and committed by the user as `f78c8a7` (controller and screens) and `df98d91` (the screens' review fixes). What was built is in "Observability and diagnostics, Batch 4" in `docs/ARCHITECTURE.md`. No runtime, VM, hold, reservation authority or real profile was touched; the plan's section 9 (real profiles, recovery, Stop All, restart) waits for the user's OK, with fault injection only on a test runtime.
+
+- **Tests added:**
+  - `telemetry`: rates, the collector's spacing (`TestADelayedRoundIsNotFollowedAtOnce`), the ranges' slots, `TestRangeKeepsTheLiveSeriesFirst`, `TestTheLargestRangeFitsTheIPCReply` and `TestAShortListenerKeepsItsBytesInADay`.
+  - `desktop`: the seven routes and their refusals; the event ring's bound and `truncated`, the largest after (`MaxUint64`), `TestTheLargestEventReadFitsTheIPCReply`; route and runtime events against the last readable snapshot; a listener's end and a replaced hold; topology before the runtimes are read; no `null` in any reply; and the Batch 3 items (`TestConnectAndImportRefuseASupervisedProfile`, `TestConnectKeepsTheRecoveryLock`, `TestConnectionCheckOverSOCKS5`, `TestCountStreamDirections`).
+- **Reviews:** agy reviewed the controller (3 medium, 4 low, all fixed); an independent agent reviewed the screens (13 findings, all fixed), as `docs/NEXT_MILESTONES.md` lists. The first-sample rule of the ranges came from the screens' review.
+- **Checks:**
+  - On Windows: `gofmt`, `go vet` (Windows, `GOOS=linux`, `GOOS=darwin`) and `go test ./...` for the controller.
+  - In WSL: `go test -race` of `desktop` and `telemetry`.
+  - `npm run check` (0 errors, 717 keys in en and vi), `npm run build`, Prettier; in Edge through Playwright, the five screens and the diagnostics panel in en and vi, light and dark, with stale, empty and failing reads and a controller restart, against a stubbed IPC.
+- **Not run:** the real app with these screens, and section 9.
+
+### Comments thinned across the project (2026-12-04 and 05)
+
+"xoa voi comment di, nhung cai nao that su can thiet thi comment, cua ca project": committed by the user as `c908033` (340 files, 2541 lines out, 1267 in).
+
+- Go, the scripts, the Rust sidecar and the CI files. A comment stays where it says why, a limit, a format or a security reason, or which lock a function's caller holds; about 30 such lock clauses, dropped on a first pass, were put back.
+- Go was checked to change nothing but comments: every file's tokens (comments skipped) and build directives match the baseline. The one other change in that commit is the telemetry first-sample fix and its test.
+- The app (`apps/desktop/src`) had few comments; two that repeated their code went on 2026-12-05.
+
 ### Trust form: only targets whose helper answers (2026-12-04)
 
 On `a2cc39f`, uncommitted. Windows; the WSL helper of run `app-20261204-iface` kept running. No runtime was trusted, and no authority file was touched.

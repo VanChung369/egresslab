@@ -7,7 +7,6 @@ export const routeState = {
 
 export const routeStates = Object.values(routeState);
 
-// The lab states the controller reports that the app reads.
 export const labState = {
   tunnelConfigured: 'tunnel_configured'
 } as const;

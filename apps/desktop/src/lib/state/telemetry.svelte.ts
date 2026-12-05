@@ -12,30 +12,24 @@ import {
   type MetricsView
 } from '$lib/types/telemetry';
 
-type LiveState = {
-  series: MetricsSeries[];
-  current: MetricsView | null;
-  windowS: number;
-  resolutionS: number;
-  omitted: number;
-  error: ApiError | null;
-  loaded: boolean;
-};
-
 // The live range's shape, until the seed says otherwise.
 const liveWindowS = 180;
 const liveResolutionS = 2;
 const millisecondsPerSecond = 1000;
 
-const live = $state<LiveState>({
-  series: [],
-  current: null,
-  windowS: liveWindowS,
-  resolutionS: liveResolutionS,
-  omitted: 0,
-  error: null,
-  loaded: false
-});
+// The series and the reply are replaced whole on each read, never changed in place: raw state, so
+// that the screens deriving from thousands of samples read them without a proxy.
+class LiveState {
+  series = $state.raw<MetricsSeries[]>([]);
+  current = $state.raw<MetricsView | null>(null);
+  windowS = $state(liveWindowS);
+  resolutionS = $state(liveResolutionS);
+  omitted = $state(0);
+  error = $state<ApiError | null>(null);
+  loaded = $state(false);
+}
+
+const live = new LiveState();
 
 const liveReads = createRefreshGate();
 const subscribers = new Map<number, number>();
@@ -44,6 +38,7 @@ let generation = 0;
 let seeded = false;
 let timer: number | undefined;
 let timerMs = 0;
+let release: number | undefined;
 
 export function liveTelemetry(): Readonly<LiveState> {
   return live;
@@ -158,8 +153,9 @@ function schedule(): void {
 export function startLiveTelemetry(intervalMs: number) {
   const id = (nextSubscriber += 1);
   subscribers.set(id, intervalMs);
+  window.clearTimeout(release);
 
-  if (subscribers.size === 1) {
+  if (timer === undefined) {
     generation += 1;
     seeded = false;
     live.series = [];
@@ -183,21 +179,26 @@ export function startLiveTelemetry(intervalMs: number) {
         schedule();
         return;
       }
-      generation += 1;
-      window.clearInterval(timer);
-      timer = undefined;
+      // Not before the navigation ends: a screen it opens that shows the counters too keeps the
+      // series rather than reading the seed again.
+      release = window.setTimeout(() => {
+        generation += 1;
+        window.clearInterval(timer);
+        timer = undefined;
+      });
     }
   };
 }
 
-type HistoryState = {
-  range: MetricsRange | null;
-  view: MetricsHistory | null;
-  error: ApiError | null;
-  loaded: boolean;
-};
+// The view is raw for the same reason as the live series.
+class HistoryState {
+  range = $state<MetricsRange | null>(null);
+  view = $state.raw<MetricsHistory | null>(null);
+  error = $state<ApiError | null>(null);
+  loaded = $state(false);
+}
 
-const history = $state<HistoryState>({ range: null, view: null, error: null, loaded: false });
+const history = new HistoryState();
 
 export function telemetryHistory(): Readonly<HistoryState> {
   return history;

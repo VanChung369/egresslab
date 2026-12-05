@@ -611,7 +611,7 @@ export const vi: Record<MessageKey, string> = {
   'overview.tile.endpoints': 'Proxy endpoint hoạt động',
   'overview.tile.tunnels': 'Tunnel đã kết nối',
   'overview.tile.exitIps': 'IP thoát riêng biệt',
-  'overview.tile.throughput': 'Thông lượng proxy endpoint',
+  'overview.tile.throughput': 'Thông lượng proxy',
   'overview.tile.incidents': 'Sự cố đang mở',
   'overview.tile.runtimes': 'Runtime trực tuyến',
   'overview.ofTotal': '/ {total}',
