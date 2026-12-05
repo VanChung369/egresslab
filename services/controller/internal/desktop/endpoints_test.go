@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -512,6 +513,111 @@ func TestEndpointRoutes(t *testing.T) {
 
 	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusNoContent || deleted != 1 {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A delete is recorded only once the store has it, with the profile the endpoint belonged to.
+func TestEndpointDeleteIsRecorded(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	access := testEndpointAccess(t)
+	access.registry.events = newEventLog(time.Now)
+
+	store, err := control.NewStore(filepath.Join(access.dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	access.profiles = store
+
+	profile, err := store.CreateProfile("Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint, err := store.CreateEndpoint("Local", "socks5", profile.ID, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// failWith stands for the store's own refusals: the serving lock held elsewhere (409), a failed save (500).
+	failWith := 0
+	api := (&control.API{Store: store}).Handler()
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failWith != 0 {
+			w.WriteHeader(failWith)
+			return
+		}
+
+		api.ServeHTTP(w, r)
+	})
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, base)
+
+	deletes := func() []Event {
+		var out []Event
+		for _, e := range access.registry.events.since(0).Items {
+			if e.Code == EventEndpointDeleted {
+				out = append(out, e)
+			}
+		}
+
+		return out
+	}
+
+	if err := access.registry.claim(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusConflict ||
+		errorCode(t, rec) != CodeEndpointActive || len(deletes()) != 0 {
+		t.Fatalf("delete while starting: %d %s %v", rec.Code, rec.Body, deletes())
+	}
+
+	access.registry.unclaim(endpoint.ID)
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/proxy_ffffffffffffffff", ""); rec.Code != http.StatusNotFound ||
+		len(deletes()) != 0 {
+		t.Fatalf("unknown endpoint: %d %s %v", rec.Code, rec.Body, deletes())
+	}
+
+	for _, status := range []int{http.StatusConflict, http.StatusInternalServerError} {
+		failWith = status
+		if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != status || len(deletes()) != 0 {
+			t.Fatalf("store refusal %d: %d %v", status, rec.Code, deletes())
+		}
+	}
+
+	failWith = 0
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("second delete: %d %s", rec.Code, rec.Body)
+	}
+
+	got := deletes()
+	if len(got) != 1 || got[0].EndpointID != endpoint.ID || got[0].ProfileID != profile.ID || got[0].Level != LevelInfo ||
+		got[0].ErrorCode != "" {
+		t.Fatalf("events: %+v", got)
+	}
+
+	// The status kept is the one the client got: a body with no header is 200, a second header is ignored.
+	for want, write := range map[int]func(http.ResponseWriter){
+		http.StatusOK:        func(w http.ResponseWriter) { _, _ = w.Write([]byte("{}")) },
+		http.StatusNoContent: func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent); w.WriteHeader(http.StatusConflict) },
+	} {
+		rec := httptest.NewRecorder()
+		reply := &statusWriter{ResponseWriter: rec}
+		write(reply)
+
+		if reply.status != want || rec.Code != want {
+			t.Fatalf("kept %d, sent %d, want %d", reply.status, rec.Code, want)
+		}
 	}
 }
 

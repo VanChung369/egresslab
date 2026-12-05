@@ -501,6 +501,7 @@ export const en = {
   'activity.event.endpoint.stopped': 'Endpoint stopped',
   'activity.event.endpoint.failed': 'Endpoint stopped listening on its own',
   'activity.event.endpoint.lost': 'Endpoint listener lost with the previous controller',
+  'activity.event.endpoint.deleted': 'Endpoint deleted',
   'activity.event.recovery.route_faulted': 'Route faulted: new clients refused',
   'activity.event.recovery.route_replaced': 'Route replaced and verified',
   'activity.event.recovery.route_lost': 'Route lost: endpoints stopped',

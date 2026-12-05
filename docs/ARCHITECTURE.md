@@ -109,8 +109,8 @@ Other folders in `src/lib/`: `types/`, `health/`, `i18n/`, `styles/`, `theme/`, 
 **Health monitor** (`health/index.svelte.ts`, started by `AppShell`) holds the controller health shown in the top bar.
 
 - `GET /health` every 10 s. A request that cannot reach the controller turns it red at once; one that reaches it while red triggers a probe.
-- One probe at a time, never a probe for a probe's failure, so a dead controller is asked once per interval. A tick is skipped while green if other requests got through, and while `document.hidden`; showing the window probes at once.
-- A probe goes through the supervisor, which restarts a stopped sidecar. Restarting a dead controller is the supervisor's job, not the monitor's: while hidden, only the Runtimes view's refresh reaches the controller.
+- One probe at a time, never a probe for a probe's failure, so a dead controller is asked once per interval. A tick is skipped while green if other requests got through, and while the page is hidden; showing it probes at once.
+- A probe goes through the supervisor, which restarts a stopped sidecar. Restarting a dead controller is the supervisor's job, not the monitor's: while hidden, only the startup loop and an operation's follow-up reach the controller.
 
 #### Text and languages
 
@@ -292,7 +292,7 @@ Sidebar pages in `apps/desktop/src` (observability screens: see "Observability a
 **State** (`src/lib/state/`):
 
 - **Polling.** The shell polls every 15 s. At startup it reads every 1.5 s, up to 30 s, until the routes and runtimes carry an `observed_at` and the operations read cleanly; a failed read does not end this early (the sidecar may still be starting). Recovery policies are read by Profiles only, on entry and every 15 s.
-- **Hidden window.** Polls (`startPolling`) pause while `document.hidden` and catch up when shown; the startup loop and an operation's follow-up keep reading. WebView2 on Windows does not set `document.hidden` when the window is minimised or hidden, so there the polls keep running.
+- **Hidden window.** Polls (`startPolling`), the health monitor, the live counters and the clock pause while the page is hidden, and polls catch up when it is shown; the startup loop and an operation's follow-up keep reading. Hidden (`state/visibility.ts`) is `document.hidden` or a minimised window: WebView2 leaves `document.hidden` false for a minimised Tauri window, so each resize or focus change reads Tauri's `isMinimized`, one read at a time. No listener, a refused read or one unanswered in 2 s counts as shown. The live counters read their history again on the first tick shown.
 - **Active operation.** Read every 1.5 s, and every button that starts an operation is disabled (profile create and rename stay).
   - Failed reads back off by doubling until the 15 s poll takes over (at once if unreachable or not found). Whichever read first sees the end announces it.
   - A list whose read started before a submit's reply was applied is discarded, since it may lack the new operation. The supervisor serializes requests; `yarn dev` does not.
@@ -469,7 +469,7 @@ Overview, topology, traffic, exit address, log and diagnostics screens. No new r
   - Download is bytes read from the tunnel, upload bytes a client sent: proxy traffic including DNS streams, never WireGuard overhead or the network card's.
 - **Events.**
   - `{id, timestamp, level, code, profile_id, runtime_id, endpoint_id, operation_id, reservation_id, error_code}`; levels `info`, `warning`, `error`.
-  - Codes: `controller.started`; `operation.<kind>.<status>`; `runtime.<status>` and `route.<state>` on a change since the last read that could read the state file; `reservation.added|removed` between two snapshots that both read the journal; `endpoint.started|stopped|failed|lost`; `recovery.route_faulted|route_replaced|route_lost|stopped|exhausted`.
+  - Codes: `controller.started`; `operation.<kind>.<status>`; `runtime.<status>` and `route.<state>` on a change since the last read that could read the state file; `reservation.added|removed` between two snapshots that both read the journal; `endpoint.started|stopped|failed|lost`, and `endpoint.deleted` once a delete through the desktop controller succeeds (not one made outside the app); `recovery.route_faulted|route_replaced|route_lost|stopped|exhausted`.
   - Resources by ID only: never a key, password, WireGuard config, capability, URL or anything a client sent.
   - A ring of 1000 in memory, which stays under 1 MiB at its largest. IDs are a sequence within one controller (`boot_id`); `truncated` says events after `after` were dropped. Its lock is a leaf, taken under the registry's and the manager's.
 - **Exit addresses** (`/ip-status`): each hold with route state, lease, monitor, endpoints and last check. The history (500 entries, in memory) records holds appearing and going and each check's outcome; a mismatching address is not kept. The first snapshot that reads the journal adds the holds it finds; a release is timed when first seen.

@@ -47,6 +47,12 @@ jobs:
       - name: go test
         run: go test ./...
 
+      - name: Acceptance hook build
+        if: matrix.module == 'services/controller'
+        run: |
+          go vet -tags acceptancelinger ./internal/desktop/
+          go test -tags acceptancelinger -run TestAcceptanceLinger ./internal/desktop/
+
       - name: go vet (every target platform)
         run: |
           for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do

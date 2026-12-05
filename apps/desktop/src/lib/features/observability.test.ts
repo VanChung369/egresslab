@@ -69,6 +69,7 @@ describe('observability helpers', () => {
       'operation.check_connection.succeeded.late'
     ],
     ['eventText of a known code', () => eventText('route.attention'), 'Route needs attention'],
+    ['eventText of an endpoint delete', () => eventText('endpoint.deleted'), 'Endpoint deleted'],
     ['eventText of an unknown code', () => eventText('mystery.code'), 'mystery.code'],
     ['incidentText of its own code', () => incidentText('endpoint.faulted'), 'Endpoint faulted'],
     [

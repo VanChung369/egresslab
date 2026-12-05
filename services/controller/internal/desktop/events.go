@@ -23,6 +23,7 @@ const (
 	EventEndpointStopped = "endpoint.stopped"
 	EventEndpointFailed  = "endpoint.failed"
 	EventEndpointLost    = "endpoint.lost"
+	EventEndpointDeleted = "endpoint.deleted"
 
 	EventReservationAdded   = "reservation.added"
 	EventReservationRemoved = "reservation.removed"

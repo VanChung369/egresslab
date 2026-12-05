@@ -1,4 +1,5 @@
 import { apiConfig } from '$lib/api/config';
+import { onVisibilityChange, pageHidden } from './visibility';
 
 // Reads now, then every intervalMs while the window is shown. Hidden, nothing is read; shown again,
 // a read that fell due meanwhile runs at once, and one not yet due keeps its time.
@@ -18,16 +19,16 @@ export function startPolling(
 
   function schedule(): void {
     window.clearTimeout(timer);
-    timer = document.hidden
+    timer = pageHidden()
       ? undefined
       : window.setTimeout(() => poll(true), Math.max(0, last + intervalMs - performance.now()));
   }
 
-  document.addEventListener('visibilitychange', schedule);
+  const stopWatching = onVisibilityChange(schedule);
   poll(false);
   return () => {
     window.clearTimeout(timer);
-    document.removeEventListener('visibilitychange', schedule);
+    stopWatching();
   };
 }
 

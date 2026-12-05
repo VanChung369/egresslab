@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const reads = vi.hoisted(() => [] as string[]);
+const page = vi.hoisted(() => ({ hidden: false }));
+
+vi.mock('./visibility', () => ({ pageHidden: () => page.hidden }));
 
 vi.mock('$lib/api/services/telemetry', () => ({
   getMetricsHistory: async () => {
@@ -21,6 +24,7 @@ describe('live telemetry subscribers', () => {
     vi.stubGlobal('window', globalThis);
     vi.stubGlobal('document', { hidden: false });
     reads.length = 0;
+    page.hidden = false;
   });
 
   afterEach(() => {
@@ -29,7 +33,7 @@ describe('live telemetry subscribers', () => {
   });
 
   // [case, steps as 'ms action screen interval', reads up to 6 s]. Steps at the same ms run in one
-  // flush, as a screen swap does.
+  // flush, as a screen swap does. hide and show stand for the window (minimised or not).
   const cases: [string, string[], string[]][] = [
     [
       'one screen: the seed, then a read per interval',
@@ -60,6 +64,16 @@ describe('live telemetry subscribers', () => {
       'a stopped handle: stopping or retiming it again changes nothing',
       ['0 start a 2000', '0 start b 1000', '500 stop b', '500 stop b', '500 retime b 100'],
       ['0 seed', '2500 poll', '4500 poll']
+    ],
+    [
+      'hidden: nothing read; the first tick shown again seeds again',
+      ['0 start a 2000', '1000 hide', '4500 show'],
+      ['0 seed', '6000 seed']
+    ],
+    [
+      'hidden between two ticks: no tick skipped, the seed kept',
+      ['0 start a 2000', '2500 hide', '3500 show'],
+      ['0 seed', '2000 poll', '4000 poll', '6000 poll']
     ]
   ];
 
@@ -72,6 +86,7 @@ describe('live telemetry subscribers', () => {
       if (wait > 0) await vi.advanceTimersByTimeAsync(wait);
       if (action === 'start') handles.set(screen, startLiveTelemetry(Number(interval)));
       else if (action === 'retime') handles.get(screen)?.retime(Number(interval));
+      else if (action === 'hide' || action === 'show') page.hidden = action === 'hide';
       else handles.get(screen)?.stop();
     }
     await vi.advanceTimersByTimeAsync(6000 - Date.now());

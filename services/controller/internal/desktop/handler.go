@@ -71,6 +71,21 @@ type endpointAccess struct {
 	profiles profileStore
 }
 
+// profileOf is "" for an endpoint the store does not have.
+func (a endpointAccess) profileOf(endpointID string) string {
+	if a.profiles == nil {
+		return ""
+	}
+
+	for _, endpoint := range a.profiles.Endpoints() {
+		if endpoint.ID == endpointID {
+			return endpoint.ProfileID
+		}
+	}
+
+	return ""
+}
+
 func (a endpointAccess) profileIDs() []string {
 	ids := []string{}
 
@@ -174,7 +189,17 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 	})
 
 	mux.HandleFunc("DELETE /api/v1/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !endpoints.registry.whileIdle(r.PathValue("id"), func() { base.ServeHTTP(w, r) }) {
+		id := r.PathValue("id")
+
+		if !endpoints.registry.whileIdle(id, func() {
+			profileID := endpoints.profileOf(id)
+			reply := &statusWriter{ResponseWriter: w}
+			base.ServeHTTP(reply, r)
+
+			if reply.status >= 200 && reply.status < 300 {
+				endpoints.registry.events.emit(LevelInfo, EventEndpointDeleted, Event{EndpointID: id, ProfileID: profileID})
+			}
+		}) {
 			fail(w, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first"))
 		}
 	})
@@ -324,6 +349,28 @@ func decodeRequest(r *http.Request) (OperationRequest, error) {
 	}
 
 	return request, nil
+}
+
+// statusWriter keeps the status a wrapped handler answered with.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+
+	return w.ResponseWriter.Write(b)
 }
 
 func respond(w http.ResponseWriter, status int, value any) {

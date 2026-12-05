@@ -2,6 +2,7 @@ import { apiConfig } from '$lib/api/config';
 import { toApiError, type ApiError } from '$lib/api/errors';
 import { getMetrics, getMetricsHistory } from '$lib/api/services/telemetry';
 import { createRefreshGate, createSerialRefresh } from '$lib/refresh';
+import { pageHidden } from './visibility';
 import {
   metricsRange,
   type CurrentMetrics,
@@ -133,9 +134,13 @@ async function poll(run: number): Promise<void> {
   }
 }
 
-// The seed comes first; a failed one is tried again on the next tick.
+// The seed comes first; a failed one is tried again on the next tick. A hidden tick reads nothing and
+// drops the seed, so the first one shown again fills the gap from the controller's history.
 function tick(): void {
-  if (document.hidden) return;
+  if (pageHidden()) {
+    seeded = false;
+    return;
+  }
   const run = generation;
   void (seeded ? poll(run) : seed(run));
 }

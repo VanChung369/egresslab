@@ -587,7 +587,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		e.startSupervisor(p, policy, e.runtimeSupervision(p, watching, authority, policy), supervisor)
 	}
 
-	return &servingListener{ProxyListener: listener, serving: serving}, nil
+	return &servingListener{ProxyListener: listener, serving: serving, endpointID: endpointID}, nil
 }
 
 func (e *labEngine) lockRecovery(profileID string) (*os.File, error) {
@@ -612,14 +612,18 @@ func (e *labEngine) lockRecovery(profileID string) (*os.File, error) {
 // credentials it checks, or serves the endpoint twice.
 type servingListener struct {
 	*labops.ProxyListener
-	serving io.Closer
-	once    sync.Once
+	serving    io.Closer
+	endpointID string
+	once       sync.Once
 }
 
 func (l *servingListener) Serve(ctx context.Context, clientError func(error)) error {
 	defer l.release()
 
-	return l.ProxyListener.Serve(ctx, clientError)
+	err := l.ProxyListener.Serve(ctx, clientError)
+	lingerAfterClients(l.endpointID)
+
+	return err
 }
 
 func (l *servingListener) Close() error {

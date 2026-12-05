@@ -2,6 +2,7 @@ import { apiConfig } from '$lib/api/config';
 import { onConnection, type ConnectionEvent } from '$lib/api/connection';
 import { toApiError, type ApiError } from '$lib/api/errors';
 import { getHealth } from '$lib/api/services/health';
+import { onVisibilityChange, pageHidden } from '$lib/state/visibility';
 import type { Health } from '$lib/types/health';
 
 type ControllerHealth = { health: Health | null; error: ApiError | null; checking: boolean };
@@ -29,7 +30,7 @@ async function check(): Promise<void> {
 }
 
 function tick(): void {
-  if (document.hidden) return;
+  if (pageHidden()) return;
   const reachedMeanwhile = contactSinceTick && state.health;
   contactSinceTick = false;
   if (!reachedMeanwhile) void check();
@@ -46,18 +47,18 @@ function follow(event: ConnectionEvent): void {
   else void check();
 }
 
-function onVisibilityChange(): void {
-  if (!document.hidden) void check();
+function shownAgain(): void {
+  if (!pageHidden()) void check();
 }
 
 export function startHealthMonitor(): () => void {
   const stopFollowing = onConnection(follow);
   const timer = window.setInterval(tick, apiConfig.healthIntervalMs);
-  document.addEventListener('visibilitychange', onVisibilityChange);
+  const stopWatching = onVisibilityChange(shownAgain);
   void check();
   return () => {
     window.clearInterval(timer);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
+    stopWatching();
     stopFollowing();
   };
 }

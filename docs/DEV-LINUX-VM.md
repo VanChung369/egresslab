@@ -847,8 +847,8 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   - Startup shows a loading state, not "routes could not be read", until the first read or 30 s; a shared `Loading` component replaces the screens' skeleton blocks. After an operation a profile shows "Reading the route…" until the routes are read again, not its old state.
   - A profile first seen disconnected logs no route event; the incidents tile scrolls to the Needs attention list.
 - **Left open:**
-  - Polls while minimised need a Tauri-side visibility signal.
-  - Deleting an endpoint is still neither an operation nor an event.
+  - Polls while minimised need a Tauri-side visibility signal (done the same day: "Desktop performance on Windows").
+  - Deleting an endpoint is still neither an operation nor an event (an event since the same day).
 - **Second pass the same day (both real profiles):**
   - Worked: Unbind, then a connect that binds again; New events while paused and Show them; IP, Tunnels, Topology and Traffic with two routes; a 900 px window (endpoint actions stay in view); keyboard (focus ring, Tab kept inside a dialog, Escape closes it and gives focus back, Enter opens); closing the app with both routes up and opening it again (routes read ready on their labs, the served endpoint reads faulted, Start serves it again). Teardown clean.
   - Fixed: a short last row of Overview tiles left a grey block; Tunnels listed the profiles in ID order, not the profiles' order.
@@ -865,6 +865,14 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   - WSL `-race`, run once: controller 1099 pass, 1 fail, 0 skip; network-agent 1887 pass, 0 fail, 1 skip (the real-kernel test). The fail was the clock refusal in a lab CLI test, which has no skip; rerun 20x and the package once, all pass. The changed `desktop` tests 10x: 370 pass, no skip.
   - WSL steps its wall clock by about 1.7 s every 30 to 60 s (measured), and the reservation workflow refuses a step over 1 s. One WSL run failed in a way consistent with that (its log was filtered; another run's log shows a 2 s wall-clock jump inside a 0.24 s test). A test whose reservation then fails skips (`skipIfClockStepped`); on Windows they always run.
 
+### Desktop performance on Windows (2026-12-05)
+
+- Build: `a5de139` plus the tree; sidecar sha256 `83c58ddc`, no acceptance hook; helper `aab5c96d`. Driven through the app's IPC over CDP.
+- Shell reads, 20 rounds each (IPC round trip, median): runtime-config 5.3 ms, runtime-status 3.9 ms, profiles 4.2 ms, routes 4.2 ms, endpoint-status 4.8 ms, operations 9.5 ms (p90 13.4 ms, 22 kB); all six together 11.0 ms. A shell snapshot would save round trips only (6 to 1 every 15 s); not built.
+- Minimised window, before the change: `document.hidden` false; Tauri's `isMinimized` true, and a 0×0 resize sent. The six shell reads went on every 15 s.
+- After (`state/visibility.ts`), 22 s minimised on Overview, run on the first build and again after the review fixes: no controller request (shown: `/metrics` every 2 s, dashboard and topology every 5 s, the shell every 15 s). On restore, `/health`, dashboard, topology and the six shell reads ran together within 1 ms of the app's `isMinimized` read (that read came about 0.7 s after the restore was requested, the same lag as on minimise, so mostly the PowerShell call). After the fixes the live counters read `/metrics/history?range=live` once on their next tick; no endpoint was served, so no chart was checked.
+- Endpoint delete: a never-started endpoint created on the CA profile, then deleted: 204, then 404 `NOT_FOUND`; one `endpoint.deleted` event (info, endpoint and profile IDs). `state.json` byte-identical to before.
+
 ### Batch 4 section 9 run on Windows (2026-12-05)
 
 - Build: `215885a` plus the uncommitted tree; sidecar sha256 `eb2f808c068af5df`, the same after the app restart; helper `aab5c96d` (`b05085b-dirty`). Driven through the app's IPC over CDP. Evidence records exits as hashes only.
@@ -879,8 +887,11 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   - **App restart:** both endpoints read `LISTENER_LOST`, the record was cleared, and the route stayed.
   - **Recovery of A while B (JP config) served on the same helper:** B's 30 MB download across the fault finished in full, and 42 of 42 clients by name passed. B's hold, lab and generation were unchanged, and its monitor stayed healthy throughout. A recovered in about 46 s (finding in `docs/NEXT_MILESTONES.md`).
   - No reservation clock refusal in any run.
-- **After:** 0 holds, and no lab, table or link in either distro. The test helpers are stopped, helper A runs again (`app-20261205-final`), and the test endpoints are deleted. Still there: the two test profiles, their runtime, bindings and A's recovery policy, the vault stages in `egresslab-test`, and the distro.
-- **Not run on a real listener:** Stop All with a listener that overruns its stop wait.
+- **Stop All past a slow listener** (`egresslab-test`, test profile A with two endpoints, three runs): the app ran an acceptance build of the sidecar (`-tags acceptancelinger`, sha256 `f1e6a4b7…`). `EGRESSLAB_ACCEPTANCE_LINGER` held one listener for 15 s after its clients ended, with its `done` and serving lock, as a slow client would; only its active-connection count read 0 meanwhile (a real slow client counts). Build it with `GOFLAGS=-tags=acceptancelinger EGRESSLAB_ACCEPTANCE_BUILD=1`.
+  - The open client on the slow endpoint was cut at once. Both ports refused new connections at once, and the other endpoint read `stopped`.
+  - The stop returned after its 10 s wait: `uncertain`, `STATE_UNCERTAIN`, naming only the slow endpoint. That endpoint read `stopping` until its listener ended, then `stopped`. Disconnect meanwhile was refused (`ENDPOINT_ACTIVE`).
+  - A start during the post-operation reconcile got `OPERATION_ACTIVE`. The first start accepted after it (about 1.3 s after the stop returned, while the slow listener still ended) started only the stopped endpoint and read `succeeded` (finding in `docs/NEXT_MILESTONES.md`). A start after the slow listener ended served both.
+- **After:** 0 holds, and no lab, table or link in either distro. The test endpoints and profiles are deleted, the test runtime untrusted, and `egresslab-test` unregistered. Helper A runs again (`app-20261205-close`), and the app runs a normal build again (no hook code in its sidecar). App state matches the backup taken before the acceptance, except the real bindings' `updated_at`.
 - **Checks after the run** (same tree, code-only hash unchanged): Windows tests, controller 1096 pass, 0 fail, 1 skip, and network-agent 1579 pass, 0 fail, 2 skip (symlinks, Windows path and permission semantics); vet for 3 OSes. WSL `-race`: controller 1100 pass, 0 fail, 0 skip; the changed `desktop` tests 10x, 370 pass; network-agent 1887 pass, 0 fail, 1 skip (the real-kernel test); no race. Frontend: 276 tests, svelte-check (727 keys), Prettier, build.
 
 ### Observability and diagnostics, Batch 4, on Windows (2026-12-04 and 05)

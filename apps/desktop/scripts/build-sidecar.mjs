@@ -19,12 +19,25 @@ if (!triple) {
 
 mkdirSync(outputDir, { recursive: true });
 
-const build = (goos, goarch, output) =>
+// The acceptance hook (-tags acceptancelinger) can come in through GOFLAGS, also one set with
+// `go env -w`; only a build that asks for it may keep it.
+function refuseAcceptanceHook(output) {
+  const info = execFileSync('go', ['version', '-m', output], { cwd: moduleDir, encoding: 'utf8' });
+  if (/acceptancelinger/.test(info) && process.env.EGRESSLAB_ACCEPTANCE_BUILD !== '1') {
+    throw new Error(
+      `${output} was built with the acceptance hook; set EGRESSLAB_ACCEPTANCE_BUILD=1 only for an acceptance run`
+    );
+  }
+}
+
+const build = (goos, goarch, output) => {
   execFileSync('go', ['build', '-trimpath', '-o', output, './cmd/egresslab-controller'], {
     cwd: moduleDir,
     env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: '0' },
     stdio: 'inherit'
   });
+  refuseAcceptanceHook(output);
+};
 
 // A universal macOS app needs one sidecar holding both architectures, and Tauri builds the Rust
 // app once per architecture, each needing its own sidecar too.

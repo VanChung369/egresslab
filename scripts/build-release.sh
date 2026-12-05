@@ -155,6 +155,12 @@ build_package() {
                 -ldflags "-X github.com/VanChung369/egresslab/services/controller/internal/control.Version=${VERSION#v}" \
                 -o "$dir/$cmd$ext" \
                 "./cmd/$cmd"
+
+            # A release never carries the acceptance hook, even through GOFLAGS or `go env -w`.
+            if go version -m "$dir/$cmd$ext" | grep -q acceptancelinger; then
+                echo "$cmd was built with the acceptance hook" >&2
+                exit 1
+            fi
         )
 
         binaries+=("$cmd$ext")

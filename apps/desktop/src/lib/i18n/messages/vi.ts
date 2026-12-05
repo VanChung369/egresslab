@@ -503,6 +503,7 @@ export const vi: Record<MessageKey, string> = {
   'activity.event.endpoint.stopped': 'Endpoint đã dừng',
   'activity.event.endpoint.failed': 'Endpoint tự ngừng lắng nghe',
   'activity.event.endpoint.lost': 'Listener của endpoint mất cùng controller trước',
+  'activity.event.endpoint.deleted': 'Đã xóa endpoint',
   'activity.event.recovery.route_faulted': 'Route bị lỗi: từ chối client mới',
   'activity.event.recovery.route_replaced': 'Route đã được thay và xác minh',
   'activity.event.recovery.route_lost': 'Mất route: các endpoint đã dừng',
