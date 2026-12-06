@@ -80,9 +80,13 @@ func (b *ManagedTunnelBackend) cleanupRootAttempt(ctx context.Context, expected 
 	return b.disconnectLocked(ctx, current)
 }
 
-// lockTopology takes manager.mu's write lock for a cleanup, until ctx ends.
+// lockTopology takes manager.mu's write lock for a cleanup, until ctx ends. While it waits no new
+// namespace guard is given, so steady probes and windows in other labs cannot keep it out.
 func (b *ManagedTunnelBackend) lockTopology(ctx context.Context) (func(), error) {
 	m := b.sealed.manager
+
+	release := m.holdOffGuards()
+	defer release()
 
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()

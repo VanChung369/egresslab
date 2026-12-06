@@ -62,21 +62,19 @@ type ManagedMultiProbeObservation struct {
 	StartedAt   time.Time  `json:"started_at"`
 	FinishedAt  time.Time  `json:"finished_at"`
 	ObservedAt  time.Time  `json:"observed_at"`
-	HandshakeAt time.Time  `json:"handshake_at"`
+	HandshakeAt time.Time  `json:"handshake_at"` // a route's older hop's
 
 	Sources []ManagedProbeSourceObservation `json:"sources"`
 
 	NetworkReady bool `json:"network_ready"`
 }
 
-// The source policy is fixed when the backend is built and never comes from an IPC request.
+// The source policy is fixed when the backend is built and never comes from an IPC request, so it is
+// read without the topology lock.
 func (b *ManagedTunnelBackend) MultiProbePolicyPin() (netip.Addr, error) {
-	if b == nil || b.sealed == nil || b.sealed.manager == nil {
+	if b == nil {
 		return netip.Addr{}, ErrManagedProbeUnavailable
 	}
-
-	b.sealed.manager.mu.RLock()
-	defer b.sealed.manager.mu.RUnlock()
 
 	config := b.multiProbe
 	if config == nil || config.run == nil {
@@ -362,9 +360,9 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		})
 	}
 
-	raw, err := b.vpn.runWG(ctx, namespace, nil, "show", labWGInterface, "latest-handshakes")
+	read, err := b.readHandshakesLocked(ctx, t)
 	if err != nil {
-		return ManagedMultiProbeObservation{}, ErrManagedHandshake
+		return ManagedMultiProbeObservation{}, err
 	}
 
 	// Across a step, the handshake's age cannot be judged, but its peer and format still can.
@@ -375,7 +373,7 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 			return ManagedMultiProbeObservation{}, errors.Join(interrupted, err)
 		}
 
-		if _, err := parseManagedHandshakeSeconds(raw, t.peer.peerPublicKey); err != nil {
+		if err := checkHandshakeFormats(read); err != nil {
 			return ManagedMultiProbeObservation{}, err
 		}
 
@@ -390,7 +388,7 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 	}
 
 	// Judged at the same checked reading as FinishedAt, so the handshake cannot postdate it.
-	handshake, err := parseManagedHandshake(raw, t.peer.peerPublicKey, finishedAt)
+	handshake, err := oldestHandshake(read, finishedAt)
 	if err != nil {
 		return ManagedMultiProbeObservation{}, err
 	}

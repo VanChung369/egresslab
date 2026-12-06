@@ -22,6 +22,8 @@ func (b *ManagedTunnelBackend) removeRouteLocked(ctx context.Context, r *managed
 		func() error { return b.removeRouteLinkLocked(ctx, r, r.entry) },
 		func() error { return b.removeRootTableLocked(ctx, b.underlayTableOf(r.entry)) },
 		func() error { return b.removeHopLocked(ctx, r.hop) },
+		// Neither link came back while the rest went: the entry is never nil.
+		func() error { _, err := b.locateRouteLinkLocked(ctx, r, r.entry); return err },
 	}
 
 	for _, step := range steps {
@@ -37,37 +39,19 @@ func (b *ManagedTunnelBackend) removeRouteLocked(ctx context.Context, r *managed
 // without a "link del" of ours vanished on its own, which proves nothing. The caller holds manager.mu
 // exclusively.
 func (b *ManagedTunnelBackend) removeRouteLinkLocked(ctx context.Context, r *managedRoute, t *managedTunnel) error {
-	if t == nil || t.linkRemoved {
+	if t == nil {
 		return nil
 	}
 
+	// Run even for a link already removed: a resumed attempt proves it has not come back.
 	location, err := b.locateRouteLinkLocked(ctx, r, t)
-	if err != nil {
+	if err != nil || t.linkRemoved {
 		return err
 	}
 
 	if location != nil {
-		// deleteIssued records a "link del" that may have run, so one that cannot start is not issued.
-		if err := ctx.Err(); err != nil {
+		if err := b.deleteRouteLinkLocked(ctx, r, t, location); err != nil {
 			return err
-		}
-
-		t.deleteIssued = true
-
-		args := []string{"link", "del", "dev", location.name}
-		if location.namespace != "" {
-			args = append([]string{"-n", location.namespace}, args...)
-		}
-
-		// Its result proves nothing either way: the inventory below decides.
-		deleteErr := b.vpn.ip(ctx, args...)
-
-		if location, err = b.locateRouteLinkLocked(ctx, r, t); err != nil {
-			return errors.Join(err, deleteErr)
-		}
-
-		if location != nil {
-			return errors.Join(fmt.Errorf("%w: tunnel link still present", ErrManagedTunnelUncertain), deleteErr)
 		}
 	}
 
@@ -80,8 +64,38 @@ func (b *ManagedTunnelBackend) removeRouteLinkLocked(ctx context.Context, r *man
 	return nil
 }
 
-// locateRouteLinkLocked finds t's link in the VM namespace, the lab, or the hop namespace while owned.
-// The caller holds manager.mu exclusively.
+// deleteRouteLinkLocked deletes t's link found at location. The command's result proves nothing either
+// way: a fresh inventory decides. The caller holds manager.mu exclusively.
+func (b *ManagedTunnelBackend) deleteRouteLinkLocked(ctx context.Context, r *managedRoute, t *managedTunnel, location *managedLinkLocation) error {
+	// deleteIssued records a "link del" that may have run, so one that cannot start is not issued.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	t.deleteIssued = true
+
+	args := []string{"link", "del", "dev", location.name}
+	if location.namespace != "" {
+		args = append([]string{"-n", location.namespace}, args...)
+	}
+
+	deleteErr := b.vpn.ip(ctx, args...)
+
+	location, err := b.locateRouteLinkLocked(ctx, r, t)
+	if err != nil {
+		return errors.Join(err, deleteErr)
+	}
+
+	if location != nil {
+		return errors.Join(fmt.Errorf("%w: tunnel link still present", ErrManagedTunnelUncertain), deleteErr)
+	}
+
+	return nil
+}
+
+// locateRouteLinkLocked finds t's link in the VM namespace, the lab, or the hop namespace while owned,
+// and refuses a link of either hop that was already proven removed. The caller holds manager.mu
+// exclusively.
 func (b *ManagedTunnelBackend) locateRouteLinkLocked(ctx context.Context, r *managedRoute, t *managedTunnel) (*managedLinkLocation, error) {
 	namespaces := []string{"", r.lab}
 	if _, owned := b.sealed.manager.owned[r.hop]; owned {
@@ -100,6 +114,11 @@ func (b *ManagedTunnelBackend) locateRouteLinkLocked(ctx context.Context, r *man
 			owner, err := r.classify(link, namespace)
 			if err != nil {
 				return nil, err
+			}
+
+			// An attempt that resumes skips a hop it removed: its link must not come back meanwhile.
+			if owner != nil && owner.linkRemoved {
+				return nil, fmt.Errorf("%w: removed tunnel link reappeared", ErrManagedTunnelUncertain)
 			}
 
 			if owner == t && found != nil {

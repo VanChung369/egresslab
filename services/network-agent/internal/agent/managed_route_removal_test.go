@@ -114,3 +114,64 @@ func TestRouteFailedProbeDefersCleanup(t *testing.T) {
 
 	requireNoRoute(t, b, k)
 }
+
+// A removal stopped after the exit link was proven gone resumes past it; if that link comes back
+// meanwhile, the resumed attempt refuses instead of retiring the route over it.
+func TestRouteRemovalRefusesAReappearedLink(t *testing.T) {
+	ctx := context.Background()
+	b, k := connectedRoute(t)
+	exit := *k.find(routeLab, labWGInterface)
+
+	k.failOn("delete table inet "+routeDrop, false, 1)
+
+	if err := b.CleanupStage(ctx, routeLab); err == nil || !b.routes[routeLab].exit.linkRemoved {
+		t.Fatalf("first attempt: %v", err)
+	}
+
+	k.links = append(k.links, &exit)
+
+	if err := b.CleanupStage(ctx, routeLab); !errors.Is(err, ErrManagedTunnelUncertain) || b.routes[routeLab] == nil ||
+		k.ran("netns delete") {
+		t.Fatalf("resumed attempt: %v", err)
+	}
+}
+
+// Both links are proven removed but the hop namespace cannot go while a process is in it; the exit
+// link reappears before the retry, which refuses instead of deleting the hop and retiring the route.
+func TestRouteRetryAfterBothLinksRefusesAReappearedLink(t *testing.T) {
+	ctx := context.Background()
+	b, k := connectedRoute(t)
+	exit := *k.find(routeLab, labWGInterface)
+	k.pids = map[string]string{routeHop: "4321\n"}
+
+	err := b.CleanupStage(ctx, routeLab)
+	if r := b.routes[routeLab]; !errors.Is(err, ErrNetNSBusy) || !r.entry.linkRemoved || !r.exit.linkRemoved {
+		t.Fatalf("first attempt: %v", err)
+	}
+
+	k.pids = nil
+	k.links = append(k.links, &exit)
+
+	if err := b.CleanupStage(ctx, routeLab); !errors.Is(err, ErrManagedTunnelUncertain) || b.routes[routeLab] == nil ||
+		!k.present[routeHop] {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+// The exit link comes back while the hop namespace is deleted, after both links were proven gone: the
+// last inventory refuses, and the route stays tracked.
+func TestRouteRemovalRefusesALinkBackDuringHopDeletion(t *testing.T) {
+	b, k := connectedRoute(t)
+	exit := *k.find(routeLab, labWGInterface)
+
+	k.onChange = func(command string) {
+		if command == "netns delete "+routeHop {
+			k.links = append(k.links, &exit)
+		}
+	}
+
+	if err := b.CleanupStage(context.Background(), routeLab); !errors.Is(err, ErrManagedTunnelUncertain) ||
+		b.routes[routeLab] == nil || k.present[routeHop] {
+		t.Fatalf("cleanup: %v", err)
+	}
+}

@@ -119,7 +119,7 @@ When a namespace goes, the kernel closes what it held: deleting the hop namespac
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).
-- Each hop: `wg show` checks as today (key, one peer, pinned endpoint, `0.0.0.0/0`, keepalive, fwmark), a handshake at most 180 s old on both, and the network readback in each namespace.
+- Each hop: `wg show` checks as today (key, one peer, pinned endpoint, `0.0.0.0/0`, keepalive, fwmark), a handshake at most 180 s old on both, and the network readback in each namespace. Each hop's handshake is judged on its own; the evidence carries the older one.
 - No `ip` or `wg` readback shows which namespace holds a WireGuard socket, so the path through the entry is shown by:
   - `ss -uan` listing the exit's listen port in the hop namespace and in neither the VM namespace nor the lab (kernel WireGuard sockets are listed; seen, below);
   - the hop permit's counter advancing across the exit's first handshake;
@@ -188,23 +188,25 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
   - Connect order: hop namespace, entry, exit lookup in the hop namespace (through `wg0`, from an entry address, which the input permit then names), drop table read back, permits, the lab's inventory, exit link. Exit endpoint: a public IPv4 literal, port not 53 or 853, not the entry's server. Explicit MTUs above the derived ones are refused.
   - A route tunnel's link is attributed by its ifindex, under its own name, between `link add` and its alias, read with its own timeout so a cancelled request still records it; a link `link add` reported created counts as seen even if the inventory misses it. If that inventory fails, the rollback reads it again under the same write lock; if that fails too, the unaliased link is left and the route stays tracked, as for a single-hop tunnel, which keeps the stricter rule throughout.
   - Removal in the order above, each object proven gone by a fresh inventory. A table is removed only if the route ran its creation and it still holds the route's rules; one it never tried to create is left for the recovery gate. A link that vanished without our delete, a device nothing attributes, a colliding table, or a hop namespace present but not owned leaves the route tracked and faulted.
-  - A failed probe faults the route and leaves its removal to `CleanupStage`, which takes the write lock. Every exported method refuses a hop namespace name.
-  - Tests: a rollback at each kernel change, failing before and after it takes effect; resumed removal; link and table identity; preflight drift and inconsistent records; a route beside a single-hop tunnel.
+  - A failed probe faults the route and leaves its removal to `CleanupStage`, which takes the write lock. While a cleanup waits for it no new namespace guard is given, so steady probes and windows in other labs cannot starve it (single-hop root cleanup too). Every exported method refuses a hop namespace name.
+  - Every route verification, the exit's pre-peer check included, requires the hop namespace to hold no process. A link proven removed that reappears stops a resumed removal.
+  - Tests: a rollback at each kernel change, failing before and after it takes effect; resumed removal, a link back during it; link and table identity; preflight drift and inconsistent records; a route beside a single-hop tunnel; forced interleavings of verification, cleanup and preflight across two labs, run 20 times under `-race`.
+- Probes and windows through a route (2026-12-06; fake tests only):
+  - Both hops' latest handshakes are read and judged at the same instant, each on its own; `HandshakeAt` is the older, so the helper's and controller's existing checks judge the weaker hop. Per-hop fields wait for slice D's wire.
+  - The route verification run before the first window and after each one checks the hop namespace's processes and firewall; no separate check is added.
+  - Tests: the older hop's handshake, a stale, future or foreign one on either hop, a busy or drifted hop before, between and after windows, no-answer with and without a busy hop, a clock step at the finish, the single-source probe, traffic windows, and probes and windows interleaved with cleanups of both labs under `-race`.
 - Tests (2026-12-06, after slice C): Go on Windows, network-agent 1715 pass, 0 fail, 2 skip (Linux-only), controller 1131 pass, 0 fail, 1 skip (the symlink test); WSL `-race` network-agent 2023 pass, 0 fail, 1 skip (the real-kernel test), controller 1135 pass, 0 fail, 0 skip, no race; frontend 314 pass, `svelte-check` clean.
 
 ## Gates before the route is wired (slice D)
 
-Each needs a kernel check on a disposable runtime with no helper running; the real-kernel test stays skipped until then and blocks any install.
+Kernel items need a disposable runtime with no helper running; the real-kernel test stays skipped until then and blocks any install.
 
 - Namespace identity for retirement: a name missing from `/run/netns` does not prove the namespace gone.
-- Both hops' handshake ages in the evidence (`managed_multi_probe.go:365`).
-- No process in the hop namespace.
 - M05: the exit socket's placement (`ss -uan`) and the permit counter across the first handshake.
 - Route verification within the traffic gate's 2 s close budget.
 - `link add ... netns` followed by the alias in the lab, as the backend issues it.
 - The hop permits' nft listing.
-- Route cleanup takes the write lock by polling `TryLock`, as the single-hop root cleanup does: under steady readers in other labs it can time out and stay faulted. The monitor and revocation will call it, so this needs a bounded handoff first.
-- The route tests run on one goroutine: a `-race` test of a route's removal beside other labs' probes and windows.
+- The monitor's 30 s budget and the traffic gate's admission headroom with both hops' readbacks, under load.
 - A failed firewall readback during preflight marks that namespace drifted, as for a single-hop tunnel; the hop namespace has no reconcile, so a transient read error ends the route. A read-only verifier for preflight changes drift semantics and needs its own review.
 
 ## Decisions for the owner

@@ -65,9 +65,18 @@ func (b *ManagedTunnelBackend) prepareExitLocked(ctx context.Context, r *managed
 	return exit, hopPermits{mark: exit.mark, exit: d.exitPlan.endpoint, entry: route.source}, nil
 }
 
-// verifyExitPathLocked repeats the exit server's route lookup in the hop namespace: through wg0, from
-// the address the input permit admits. The caller must hold manager.mu.
+// verifyExitPathLocked: the hop namespace holds no process, and its route to the exit server leaves
+// through wg0 from the address the input permit admits. The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) verifyExitPathLocked(ctx context.Context, r *managedRoute) error {
+	busy, err := b.sealed.manager.hasProcessesLocked(ctx, r.hop)
+	if err != nil {
+		return fmt.Errorf("hop process inventory: %w", err)
+	}
+
+	if busy {
+		return fmt.Errorf("%w: %s", ErrNetNSBusy, r.hop)
+	}
+
 	route, err := b.lookupUnderlayLocked(ctx, r.hop, r.permits.exit, r.permits.mark)
 	if err != nil || !r.permits.valid() || route.dev != labWGInterface || route.source != r.permits.entry {
 		return fmt.Errorf("%w: exit path", ErrManagedNetworkDrift)

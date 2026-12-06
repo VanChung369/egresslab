@@ -10,19 +10,17 @@ import (
 var errNotLabNamespace = errors.New("not a lab namespace")
 
 // tryLockTrafficNamespace takes the read lock and namespace's guard, without waiting: a topology
-// writer, holding or waiting for the lock, goes first. The holder may remove its own namespace's
-// tunnel, never another's. The release runs once.
+// writer, holding or waiting for the lock, goes first, as does a cleanup waiting in lockTopology. The
+// holder may remove its own namespace's tunnel, never another's. The release runs once.
 func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), bool) {
-	if !labNamePattern.MatchString(namespace) || !m.mu.TryRLock() {
+	if !labNamePattern.MatchString(namespace) {
 		return nil, false
 	}
 
 	m.windowMu.Lock()
+	defer m.windowMu.Unlock()
 
-	if _, exists := m.windows[namespace]; exists {
-		m.windowMu.Unlock()
-		m.mu.RUnlock()
-
+	if _, exists := m.windows[namespace]; exists || m.cleanups > 0 || !m.mu.TryRLock() {
 		return nil, false
 	}
 
@@ -31,7 +29,6 @@ func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), boo
 	}
 
 	m.windows[namespace] = struct{}{}
-	m.windowMu.Unlock()
 
 	var once sync.Once
 
@@ -44,6 +41,24 @@ func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), boo
 			m.mu.RUnlock()
 		})
 	}, true
+}
+
+// holdOffGuards keeps new namespace guards from being given until the returned release, so the guards
+// held now drain and a cleanup polling for the write lock gets it.
+func (m *NetNSLabManager) holdOffGuards() func() {
+	m.windowMu.Lock()
+	m.cleanups++
+	m.windowMu.Unlock()
+
+	var once sync.Once
+
+	return func() {
+		once.Do(func() {
+			m.windowMu.Lock()
+			m.cleanups--
+			m.windowMu.Unlock()
+		})
+	}
 }
 
 // lockProbeNamespace waits for namespace's guard, which traffic windows, probes and cleanups share,
@@ -65,6 +80,10 @@ func (m *NetNSLabManager) lockProbeNamespace(ctx context.Context, namespace stri
 			}
 
 			return release, nil
+		}
+
+		if m.guardTaken != nil {
+			m.guardTaken(namespace)
 		}
 
 		select {

@@ -21,6 +21,9 @@ func (k *routeKernel) find(ns, name string) *routeLink {
 }
 
 func (k *routeKernel) namespaces() ([]string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
 	var names []string
 
 	for name, present := range k.present {
@@ -53,6 +56,8 @@ func (k *routeKernel) runIP(ctx context.Context, args ...string) ([]byte, error)
 	command := strings.Join(args, " ")
 
 	switch {
+	case len(args) == 3 && args[0] == "netns" && args[1] == "pids":
+		return k.processes(args[2])
 	case args[0] == "netns":
 		return nil, k.netns(args)
 	case command == "-details -json link show":
@@ -75,16 +80,22 @@ func (k *routeKernel) runIP(ctx context.Context, args ...string) ([]byte, error)
 	return nil, k.link(ns, args)
 }
 
+var errInjectedPids = errors.New("injected process inventory failure")
+
+func (k *routeKernel) processes(name string) ([]byte, error) {
+	if k.pidsFail == name {
+		return nil, errInjectedPids
+	}
+
+	if !k.present[name] {
+		return nil, errors.New("no such namespace")
+	}
+
+	return []byte(k.pids[name]), nil
+}
+
 func (k *routeKernel) netns(args []string) error {
 	name := args[len(args)-1]
-
-	if args[1] == "pids" {
-		if !k.present[name] {
-			return errors.New("no such namespace")
-		}
-
-		return nil
-	}
 
 	skip, err := k.inject("netns " + args[1] + " " + name)
 	if skip {
@@ -205,7 +216,8 @@ func (k *routeKernel) link(ns string, args []string) error {
 	case strings.HasSuffix(command, labWGInterface+" up") || args[0] == "addr" || strings.Contains(command, "route add default"):
 
 	default:
-		k.t.Fatalf("unexpected ip command in %q: %s", ns, command)
+		k.t.Errorf("unexpected ip command in %q: %s", ns, command)
+		return errors.New("unexpected ip command")
 	}
 
 	return err

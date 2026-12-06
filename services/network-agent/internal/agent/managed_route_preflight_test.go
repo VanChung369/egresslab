@@ -211,3 +211,40 @@ func TestRoutePreflightRefusesInconsistentRecords(t *testing.T) {
 		t.Fatalf("preflight with a disagreeing underlay record: %v", err)
 	}
 }
+
+// A process in the hop namespace, or an unreadable process inventory there, refuses the route at every
+// verification, and the exit's peer is never set at connect.
+func TestRouteRefusesAProcessInTheHop(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  func(*routeKernel)
+		want error
+	}{
+		"process":    {func(k *routeKernel) { k.pids = map[string]string{routeHop: "4321\n"} }, ErrNetNSBusy},
+		"unreadable": {func(k *routeKernel) { k.pidsFail = routeHop }, errInjectedPids},
+	} {
+		t.Run(name+" at connect", func(t *testing.T) {
+			b, k := newRouteFixture(t)
+			c.set(k)
+
+			// The busy hop namespace cannot be deleted either, so the route stays tracked.
+			err := k.connect(b, vpnTestConfig(t), routeExitConfig(t))
+			if !errors.Is(err, c.want) || !errors.Is(err, ErrManagedTunnelUncertain) || b.routes[routeLab] == nil ||
+				k.ran(routeLab+" wg set wg0 peer") {
+				t.Fatalf("connect: %v", err)
+			}
+		})
+
+		t.Run(name+" after connect", func(t *testing.T) {
+			b, k := connectedRoute(t)
+			c.set(k)
+
+			if err := b.Preflight(context.Background()); !errors.Is(err, ErrRecoveryRequired) || !errors.Is(err, c.want) {
+				t.Fatalf("preflight: %v", err)
+			}
+
+			if err := b.VerifyConfigured(context.Background(), routeLab); !errors.Is(err, c.want) {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}

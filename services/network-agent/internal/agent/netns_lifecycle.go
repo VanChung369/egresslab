@@ -42,6 +42,9 @@ type NetNSLabManager struct {
 
 	windowMu sync.Mutex
 	windows  map[string]struct{} // namespaces with a traffic window open
+	cleanups int                 // cleanups waiting for the write lock: no new guard is given meanwhile
+
+	guardTaken func(namespace string) // tests only: lockProbeNamespace found the guard taken
 
 	// Under the read lock: membership of managed tunnels and underlay records, which a cleanup
 	// holding only its namespace's guard may retire. Root nftables readbacks and deletions, never
@@ -216,6 +219,16 @@ func (m *NetNSLabManager) Delete(ctx context.Context, name string) error {
 	defer cancel()
 
 	return m.deleteLocked(commandCtx, name)
+}
+
+// The caller must hold manager.mu.
+func (m *NetNSLabManager) hasProcessesLocked(ctx context.Context, name string) (bool, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+	defer cancel()
+
+	pids, err := m.run(commandCtx, "netns", "pids", name)
+
+	return len(bytes.TrimSpace(pids)) != 0, err
 }
 
 func (m *NetNSLabManager) deleteLocked(ctx context.Context, name string) error {

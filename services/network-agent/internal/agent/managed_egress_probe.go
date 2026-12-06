@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -31,34 +29,9 @@ var (
 type ManagedProbeObservation struct {
 	IPv4         netip.Addr `json:"ipv4"`
 	ObservedAt   time.Time  `json:"observed_at"`
-	HandshakeAt  time.Time  `json:"handshake_at"`
+	HandshakeAt  time.Time  `json:"handshake_at"` // a route's older hop's
 	Source       string     `json:"source"`
 	NetworkReady bool       `json:"network_ready"`
-}
-
-// parseManagedHandshake reads "wg show wg0 latest-handshakes" for exactly the expected peer.
-func parseManagedHandshake(output, expectedPeer string, now time.Time) (time.Time, error) {
-	seconds, err := parseManagedHandshakeSeconds(output, expectedPeer)
-	if err != nil || seconds > now.Unix() || now.Unix()-seconds > int64(maxManagedHandshakeAge/time.Second) {
-		return time.Time{}, ErrManagedHandshake
-	}
-
-	return time.Unix(seconds, 0).UTC(), nil
-}
-
-// parseManagedHandshakeSeconds checks the peer and the format, which need no clock.
-func parseManagedHandshakeSeconds(output, expectedPeer string) (int64, error) {
-	fields := strings.Split(strings.TrimSpace(output), "\t")
-	if len(fields) != 2 || fields[0] != expectedPeer {
-		return 0, ErrManagedHandshake
-	}
-
-	seconds, err := strconv.ParseInt(fields[1], 10, 64)
-	if err != nil || seconds <= 0 || strconv.FormatInt(seconds, 10) != fields[1] {
-		return 0, ErrManagedHandshake
-	}
-
-	return seconds, nil
 }
 
 // Nothing may share the probe window, and the worker must be gone once it closes.
@@ -72,15 +45,12 @@ func (b *ManagedTunnelBackend) requireIdleProbeNamespaceLocked(ctx context.Conte
 		return ErrManagedProbeFailed
 	}
 
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
-
-	data, err := b.sealed.manager.run(commandCtx, "netns", "pids", namespace)
+	busy, err := b.sealed.manager.hasProcessesLocked(ctx, namespace)
 	if err != nil {
 		return fmt.Errorf("%w: process inventory unavailable", ErrManagedProbeFailed)
 	}
 
-	if strings.TrimSpace(string(data)) != "" {
+	if busy {
 		return ErrNetNSBusy
 	}
 
@@ -179,12 +149,12 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		return ManagedProbeObservation{}, err
 	}
 
-	raw, err := b.vpn.runWG(ctx, namespace, nil, "show", labWGInterface, "latest-handshakes")
+	read, err := b.readHandshakesLocked(ctx, t)
 	if err != nil {
-		return ManagedProbeObservation{}, ErrManagedHandshake
+		return ManagedProbeObservation{}, err
 	}
 
-	handshake, err := parseManagedHandshake(raw, t.peer.peerPublicKey, time.Now())
+	handshake, err := oldestHandshake(read, time.Now())
 	if err != nil {
 		return ManagedProbeObservation{}, err
 	}
