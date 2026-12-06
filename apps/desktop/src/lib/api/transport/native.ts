@@ -25,13 +25,17 @@ async function invokeImport<T>(command: string, args?: Record<string, unknown>):
   }
 }
 
-export const prepareWireGuardConfig = (source: ConfigSource) =>
-  invokeImport<WireGuardPreview | null>('prepare_wireguard_config', { source });
+export const prepareWireGuardConfig = (source: ConfigSource, stageRole?: RouteStageRole) =>
+  invokeImport<WireGuardPreview | null>('prepare_wireguard_config', { source, stageRole });
 
-export const discardWireGuardConfig = () => invokeImport<void>('discard_wireguard_config');
+export const discardWireGuardConfig = (stageRole?: RouteStageRole) =>
+  invokeImport<void>('discard_wireguard_config', { stageRole });
 
-export const stageNativeWireGuardConfig = (profileId: string, runtimeId: string) =>
-  invokeImport<ApiResponse>('stage_wireguard_config', { profileId, runtimeId });
+export const stageNativeWireGuardConfig = (
+  profileId: string,
+  runtimeId: string,
+  stageRole?: RouteStageRole
+) => invokeImport<ApiResponse>('stage_wireguard_config', { profileId, runtimeId, stageRole });
 
 // The app picks, reads and sends the file itself, so the config never reaches the webview. Null:
 // the picker was cancelled.

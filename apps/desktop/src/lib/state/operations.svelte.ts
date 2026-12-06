@@ -198,9 +198,10 @@ export function importConfig(
 
 export function stagePreparedConfig(
   profileId: string,
-  runtimeId: string
+  runtimeId: string,
+  stageRole?: RouteStageRole
 ): Promise<Operation | null> {
-  return launch(() => stageWireGuardConfig(profileId, runtimeId));
+  return launch(() => stageWireGuardConfig(profileId, runtimeId, stageRole));
 }
 
 function upsert(op: Operation): void {

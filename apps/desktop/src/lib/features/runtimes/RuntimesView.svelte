@@ -6,9 +6,9 @@
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Loading from '$lib/components/feedback/Loading.svelte';
-  import Field from '$lib/components/inputs/Field.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import TextInput from '$lib/components/inputs/TextInput.svelte';
+  import Icon from '$lib/components/icons/Icon.svelte';
   import Modal from '$lib/components/overlays/Modal.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import Tag from '$lib/components/status/Tag.svelte';
@@ -265,6 +265,14 @@
   </Card>
 
   <Card title={t('runtimes.trust.title')}>
+    {#snippet actions()}
+      {#if provider}
+        <span class="provider-meta">
+          <Tag>{provider}</Tag>
+          <span class="text-caption">{t('runtimes.trust.detected')}</span>
+        </span>
+      {/if}
+    {/snippet}
     <form
       class="trust"
       onsubmit={(event) => {
@@ -272,32 +280,27 @@
         if (canTrust) void trust();
       }}
     >
-      <p class="text-secondary">{t('runtimes.trust.note')}</p>
+      <p class="trust-note text-secondary">{t('runtimes.trust.note')}</p>
       {#if runtimes.targetsError}
         <ErrorBanner error={runtimes.targetsError} title={t('runtimes.trust.listFailed')} />
       {:else if !discovered}
-        <p class="text-secondary" role="status">{t('runtimes.trust.reading')}</p>
+        <div class="trust-state" role="status">
+          <Icon name="loader" size={15} spin />
+          <span>{t('runtimes.trust.reading')}</span>
+        </div>
       {:else if !provider}
-        <p class="text-secondary">{t('runtimes.trust.unsupported')}</p>
-      {:else}
-        <dl class="detected">
-          <dt class="text-label">{t('runtimes.trust.provider')}</dt>
-          <dd>
-            <Tag>{provider}</Tag>
-            <span class="text-secondary">{t('runtimes.trust.detected')}</span>
-          </dd>
-        </dl>
-        {#if discovered.error_code}
-          <Banner tone="warning" title={t('runtimes.trust.listUnavailable', { provider })}>
-            {codeText(discovered.error_code)}
-          </Banner>
-          <div class="target">
-            <Field
-              label={t('runtimes.trust.target')}
-              for="trust-target"
-              hint={t('runtimes.trust.targetHint')}
-              error={typedInvalid ? t('runtimes.trust.targetInvalid') : undefined}
-            >
+        <div class="trust-state">
+          <Icon name="info" size={15} />
+          <span>{t('runtimes.trust.unsupported')}</span>
+        </div>
+      {:else if discovered.error_code}
+        <Banner tone="warning" title={t('runtimes.trust.listUnavailable', { provider })}>
+          {codeText(discovered.error_code)}
+        </Banner>
+        <div class="trust-field">
+          <label class="text-label" for="trust-target">{t('runtimes.trust.target')}</label>
+          <div class="trust-controls">
+            <div class="trust-input">
               <TextInput
                 id="trust-target"
                 bind:value={typedTarget}
@@ -306,34 +309,53 @@
                 autocomplete="off"
                 spellcheck={false}
               />
-            </Field>
+            </div>
+            <Button type="submit" variant="primary" icon="shield-check" disabled={!canTrust}>
+              {t('runtimes.trust.submit')}
+            </Button>
           </div>
-        {:else if discovered.items.length === 0}
-          <p class="text-secondary">{t(`runtimes.trust.noneFound.${provider}`)}</p>
-        {:else if available.length === 0}
-          <p class="text-secondary">{t('runtimes.trust.allTrusted', { provider })}</p>
-        {:else}
-          <div class="target">
-            <Field label={t('runtimes.trust.target')} for="trust-target" hint={unreachableHint}>
+          {#if typedInvalid}
+            <p class="trust-error" role="alert">{t('runtimes.trust.targetInvalid')}</p>
+          {:else}
+            <p class="trust-hint text-caption">{t('runtimes.trust.targetHint')}</p>
+          {/if}
+        </div>
+      {:else if discovered.items.length === 0}
+        <div class="trust-state">
+          <Icon name="server" size={15} />
+          <span>{t(`runtimes.trust.noneFound.${provider}`)}</span>
+        </div>
+      {:else if available.length === 0}
+        <div class="trust-state ok">
+          <Icon name="check-circle" size={15} />
+          <span>{t('runtimes.trust.allTrusted', { provider })}</span>
+        </div>
+      {:else}
+        <div class="trust-field">
+          <label class="text-label" for="trust-target">{t('runtimes.trust.target')}</label>
+          <div class="trust-controls">
+            <div class="trust-input">
               <Select
                 id="trust-target"
                 value={picked?.name}
                 options={targetOptions}
                 onchange={(target) => (chosenTarget = target)}
               />
-            </Field>
+            </div>
+            <Button type="submit" variant="primary" icon="shield-check" disabled={!canTrust}>
+              {t('runtimes.trust.submit')}
+            </Button>
           </div>
-        {/if}
+          {#if unreachableHint}
+            <div class="trust-callout" role="status">
+              <span class="trust-callout-icon"><Icon name="alert-triangle" size={15} /></span>
+              <span>{unreachableHint}</span>
+            </div>
+          {/if}
+        </div>
       {/if}
       {#if trustError}
         <ErrorBanner error={trustError} title={t('runtimes.trust.failed')} />
-      {/if}
-      {#if provider && (!listed || available.length > 0)}
-        <div>
-          <Button type="submit" variant="primary" icon="shield-check" disabled={!canTrust}>
-            {t('runtimes.trust.submit')}
-          </Button>
-        </div>
       {/if}
     </form>
   </Card>
@@ -412,21 +434,87 @@
     gap: var(--space-md);
   }
 
-  .detected {
-    display: flex;
+  .provider-meta {
+    display: inline-flex;
     align-items: center;
-    gap: var(--space-md);
+    gap: 8px;
+  }
+
+  .trust-note {
+    max-width: 62ch;
     margin: 0;
   }
 
-  .detected dd {
+  .trust-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .trust-controls {
     display: flex;
     align-items: center;
-    gap: var(--space-sm);
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .trust-input {
+    flex: 1 1 280px;
+    max-width: 380px;
+  }
+
+  .trust-input :global(button.select),
+  .trust-input :global(input) {
+    width: 100%;
+  }
+
+  .trust-callout {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 8px;
+    max-width: 560px;
+    padding: 8px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-warning-border);
+    background: var(--color-warning-background);
+    color: var(--color-text-secondary);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+
+  .trust-callout-icon {
+    display: inline-flex;
+    flex: none;
+    margin-top: 2px;
+    color: var(--color-warning);
+  }
+
+  .trust-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+    padding: 8px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-sunken);
+    color: var(--color-text-secondary);
+    font-size: 13px;
+  }
+
+  .trust-state.ok {
+    border-color: var(--color-success-border);
+    background: var(--color-success-background);
+    color: var(--color-success);
+  }
+
+  .trust-hint {
     margin: 0;
   }
 
-  .target {
-    max-width: 360px;
+  .trust-error {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--color-critical);
   }
 </style>

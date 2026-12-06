@@ -3,6 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::Read,
     net::IpAddr,
@@ -36,7 +37,16 @@ const CONFIG_CLIPBOARD_UNAVAILABLE: &str = "CONFIG_CLIPBOARD_UNAVAILABLE";
 const CONFIG_NOT_LOADED: &str = "CONFIG_NOT_LOADED";
 
 #[derive(Default)]
-pub struct PendingConfig(Mutex<Option<Zeroizing<Vec<u8>>>>);
+pub struct PendingConfig(Mutex<HashMap<String, Zeroizing<Vec<u8>>>>);
+
+fn slot_key(stage_role: Option<&str>) -> Result<&'static str, String> {
+    match stage_role {
+        None => Ok("single"),
+        Some("entry") => Ok("entry"),
+        Some("exit") => Ok("exit"),
+        Some(_) => Err("Invalid import request".into()),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,10 +164,12 @@ pub async fn prepare_wireguard_config(
     window: WebviewWindow,
     pending: State<'_, Arc<PendingConfig>>,
     source: ConfigSource,
+    stage_role: Option<String>,
 ) -> Result<Option<ConfigPreview>, String> {
     if window.label() != MAIN_WINDOW {
         return Err(WINDOW_NOT_AUTHORIZED.into());
     }
+    let slot = slot_key(stage_role.as_deref())?;
     let pending = Arc::clone(pending.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let config = match source {
@@ -180,10 +192,11 @@ pub async fn prepare_wireguard_config(
             }
         };
         let summary = preview(&config);
-        *pending
+        pending
             .0
             .lock()
-            .map_err(|_| CONFIG_UNREADABLE.to_string())? = Some(config);
+            .map_err(|_| CONFIG_UNREADABLE.to_string())?
+            .insert(slot.to_owned(), config);
         Ok(Some(summary))
     })
     .await
@@ -194,15 +207,21 @@ pub async fn prepare_wireguard_config(
 pub fn discard_wireguard_config(
     window: WebviewWindow,
     pending: State<'_, Arc<PendingConfig>>,
+    stage_role: Option<String>,
 ) -> Result<(), String> {
     if window.label() != MAIN_WINDOW {
         return Err(WINDOW_NOT_AUTHORIZED.into());
     }
-    pending
+    let mut map = pending
         .0
         .lock()
-        .map_err(|_| CONFIG_UNREADABLE.to_string())?
-        .take();
+        .map_err(|_| CONFIG_UNREADABLE.to_string())?;
+    if let Some(role) = stage_role.as_deref() {
+        let slot = slot_key(Some(role))?;
+        map.remove(slot);
+    } else {
+        map.clear();
+    }
     Ok(())
 }
 
@@ -214,10 +233,12 @@ pub async fn stage_wireguard_config(
     supervisor: State<'_, Arc<ControllerSupervisor>>,
     profile_id: String,
     runtime_id: String,
+    stage_role: Option<String>,
 ) -> Result<Value, String> {
     if window.label() != MAIN_WINDOW {
         return Err(WINDOW_NOT_AUTHORIZED.into());
     }
+    let slot = slot_key(stage_role.as_deref())?;
     if !valid_id(&profile_id, PROFILE_ID_PREFIX, PROFILE_ID_HEX)
         || !valid_id(&runtime_id, RUNTIME_ID_PREFIX, RUNTIME_ID_HEX)
     {
@@ -229,8 +250,8 @@ pub async fn stage_wireguard_config(
             .0
             .lock()
             .map_err(|_| CONFIG_UNREADABLE.to_string())?;
-        let config = pending.as_ref().ok_or(CONFIG_NOT_LOADED)?;
-        import_request(&profile_id, &runtime_id, None, config)
+        let config = pending.get(slot).ok_or(CONFIG_NOT_LOADED)?;
+        import_request(&profile_id, &runtime_id, stage_role.as_deref(), config)
     };
     tauri::async_runtime::spawn_blocking(move || supervisor.request(&app, request))
         .await
@@ -476,5 +497,33 @@ mod tests {
             RUNTIME_ID_PREFIX,
             RUNTIME_ID_HEX
         ));
+    }
+
+    #[test]
+    fn maps_stage_role_to_pending_slot() {
+        assert_eq!(slot_key(None).unwrap(), "single");
+        assert_eq!(slot_key(Some("entry")).unwrap(), "entry");
+        assert_eq!(slot_key(Some("exit")).unwrap(), "exit");
+        assert!(slot_key(Some("other")).is_err());
+
+        let pending = PendingConfig::default();
+        {
+            let mut map = pending.0.lock().unwrap();
+            map.insert(
+                slot_key(Some("entry")).unwrap().to_owned(),
+                Zeroizing::new(b"entry-conf".to_vec()),
+            );
+            map.insert(
+                slot_key(Some("exit")).unwrap().to_owned(),
+                Zeroizing::new(b"exit-conf".to_vec()),
+            );
+            assert_eq!(map.get("entry").unwrap().as_slice(), b"entry-conf");
+            assert_eq!(map.get("exit").unwrap().as_slice(), b"exit-conf");
+            map.remove("entry");
+            assert!(!map.contains_key("entry"));
+            assert!(map.contains_key("exit"));
+            map.clear();
+            assert!(map.is_empty());
+        }
     }
 }

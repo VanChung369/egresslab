@@ -20,5 +20,12 @@ export const importWireGuardConfig = (
   stageRole?: RouteStageRole
 ) => requestOptional(() => importConfigFile(profileId, runtimeId, stageRole), decodeOperation);
 
-export const stageWireGuardConfig = (profileId: string, runtimeId: string) =>
-  requestOptional(() => stageNativeWireGuardConfig(profileId, runtimeId), decodeOperation);
+export const stageWireGuardConfig = (
+  profileId: string,
+  runtimeId: string,
+  stageRole?: RouteStageRole
+) =>
+  requestOptional(
+    () => stageNativeWireGuardConfig(profileId, runtimeId, stageRole),
+    decodeOperation
+  );

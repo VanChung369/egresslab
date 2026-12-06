@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Button from '$lib/components/buttons/Button.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
@@ -15,15 +15,25 @@
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { codeText, operationTone } from '$lib/features/presentation';
   import { t } from '$lib/i18n/index.svelte';
+  import {
+    discardWireGuardConfig,
+    prepareWireGuardConfig,
+    type WireGuardPreview
+  } from '$lib/api/transport/native';
   import type { ProfileEditorStep } from '$lib/state/modals.svelte';
-  import { importConfig, latestImportFor, mutationsLocked } from '$lib/state/operations.svelte';
+  import {
+    latestImportFor,
+    mutationsLocked,
+    profileRecovering,
+    stagePreparedConfig,
+    waitForOperation
+  } from '$lib/state/operations.svelte';
   import {
     addProfile,
     changeProfile,
     profileRoute,
     profilesState
   } from '$lib/state/profiles.svelte';
-  import { profileRecovering } from '$lib/state/operations.svelte';
   import { servedFor } from '$lib/state/proxy-endpoints.svelte';
   import {
     policiesState,
@@ -47,6 +57,10 @@
     type RecoveryPolicy
   } from '$lib/types/recovery-policies';
   import { observedStatus } from '$lib/types/runtime-status';
+  import { isActive, operationStatus } from '$lib/types/operations';
+
+  type StageSlot = 'single' | RouteStageRole;
+  const slotOf = (role?: RouteStageRole): StageSlot => role ?? 'single';
 
   let {
     open,
@@ -74,13 +88,31 @@
   let originalRecovery = $state<RecoveryPolicy>();
   let nameError = $state<ApiError | null>(null);
   let saving = $state(false);
+  let pickingSlot = $state<StageSlot | null>(null);
+  let pendingImports = $state<Partial<Record<StageSlot, WireGuardPreview>>>({});
+  let stageAbort: AbortController | null = null;
   let initialized = false;
+
+  function resetPending(): void {
+    stageAbort?.abort();
+    stageAbort = null;
+    pickingSlot = null;
+    if (Object.keys(pendingImports).length > 0) {
+      pendingImports = {};
+      void discardWireGuardConfig().catch(() => {});
+    }
+  }
+
+  onDestroy(() => {
+    resetPending();
+  });
 
   $effect(() => {
     if (open) {
       if (!initialized) {
         initialized = true;
         untrack(() => {
+          resetPending();
           editorStep = initialStep;
           name = profile?.name ?? '';
           routeType = routeKind(profile?.route);
@@ -97,8 +129,25 @@
           editing = profile ?? null;
         });
       }
-    } else {
+    } else if (initialized) {
       initialized = false;
+      untrack(() => {
+        resetPending();
+      });
+    }
+  });
+
+  $effect(() => {
+    if (!open) return;
+    if (routeType === 'double_hop') {
+      untrack(() => {
+        if (pendingImports.single) clearPending(undefined);
+      });
+    } else {
+      untrack(() => {
+        if (pendingImports.entry) clearPending('entry');
+        if (pendingImports.exit) clearPending('exit');
+      });
     }
   });
 
@@ -114,14 +163,14 @@
     return runtimes.config?.bindings.find((b) => b.profile_id === profileId);
   }
 
-  const editorSteps = $derived(
-    (['basics', 'routing', 'recovery'] as const).map((value) => ({
-      value,
-      label: t(`profiles.editor.${value}`),
-      description: t(`profiles.editor.${value}.hint`),
-      disabled: saving
-    }))
+  const stepOrder: ProfileEditorStep[] = ['basics', 'routing', 'recovery'];
+  const stepIndex = $derived(stepOrder.indexOf(editorStep));
+  const nameTaken = $derived(
+    profiles.profiles.some(
+      (p) => p.id !== editing?.id && p.name.toLowerCase() === name.trim().toLowerCase()
+    )
   );
+  const basicsValid = $derived(name.trim().length >= nameLengthRange.min && !nameTaken);
 
   const editorBinding = $derived(editing ? bindingOf(editing.id) : undefined);
   const shownPreferredRuntime = $derived(editorBinding?.runtime_id ?? preferredRuntime);
@@ -162,11 +211,6 @@
         : editorRuntimeStatus.config_import)
   );
 
-  const nameTaken = $derived(
-    profiles.profiles.some(
-      (p) => p.id !== editing?.id && p.name.toLowerCase() === name.trim().toLowerCase()
-    )
-  );
   const recoveryLocked = $derived(Boolean(editing && servedFor(editing.id)));
   const attempts = $derived(Number(recoveryDraft.attempts));
   const attemptsValid = $derived(
@@ -180,12 +224,54 @@
       (routeType !== routeKind(editing?.route) ||
         preferredRuntime !== (editing?.preferred_runtime_id ?? ''))
   );
+  const activePendingRoles = $derived<(RouteStageRole | undefined)[]>(
+    routeType === 'double_hop'
+      ? routeStageRoles.filter((role) => Boolean(pendingImports[role]))
+      : pendingImports.single
+        ? [undefined]
+        : []
+  );
+  const hasPendingImports = $derived(activePendingRoles.length > 0);
+  const configsReady = $derived(
+    routeType === 'double_hop'
+      ? Boolean(pendingImports.entry && pendingImports.exit)
+      : Boolean(pendingImports.single)
+  );
+  const routingValid = $derived(
+    !blockedRoutingChange &&
+      (editing
+        ? !(hasPendingImports && (!editorRuntime || !editorImportAvailable || editorImportLocked))
+        : Boolean(editorRuntime && editorImportAvailable && !editorImportLocked && configsReady))
+  );
+  const canAdvance = $derived(
+    !saving &&
+      pickingSlot === null &&
+      (editorStep === 'basics' ? basicsValid : editorStep === 'routing' ? routingValid : false)
+  );
+  const editorSteps = $derived(
+    stepOrder.map((value) => ({
+      value,
+      label: t(`profiles.editor.${value}`),
+      description: t(`profiles.editor.${value}.hint`),
+      done:
+        !editing &&
+        ((value === 'basics' && stepIndex > 0 && basicsValid) ||
+          (value === 'routing' && stepIndex > 1 && routingValid)),
+      disabled:
+        saving ||
+        pickingSlot !== null ||
+        (!editing &&
+          ((value === 'routing' && !basicsValid) ||
+            (value === 'recovery' && (!basicsValid || !routingValid))))
+    }))
+  );
   const formReady = $derived(
-    name.trim().length >= nameLengthRange.min &&
-      !nameTaken &&
+    basicsValid &&
+      routingValid &&
       recoveryValid &&
-      !blockedRoutingChange &&
-      !saving
+      !saving &&
+      pickingSlot === null &&
+      !(hasPendingImports && mutationsLocked())
   );
   const attemptsError = $derived(
     recoveryValid
@@ -204,13 +290,41 @@
     };
   }
 
-  async function saveEditor(importFile = false, role?: RouteStageRole): Promise<void> {
+  function clearPending(role?: RouteStageRole): void {
+    const slot = slotOf(role);
+    if (!pendingImports[slot]) return;
+    const next = { ...pendingImports };
+    delete next[slot];
+    pendingImports = next;
+    void discardWireGuardConfig(role).catch(() => {});
+  }
+
+  async function pickConfig(role?: RouteStageRole): Promise<void> {
     if (
-      !formReady ||
-      (importFile &&
-        (!editorRuntime || !editorImportAvailable || editorImportLocked || mutationsLocked()))
+      !editorRuntime ||
+      !editorImportAvailable ||
+      editorImportLocked ||
+      saving ||
+      pickingSlot !== null
     )
       return;
+    const slot = slotOf(role);
+    pickingSlot = slot;
+    nameError = null;
+    try {
+      const preview = await prepareWireGuardConfig('file', role);
+      if (preview) {
+        pendingImports = { ...pendingImports, [slot]: preview };
+      }
+    } catch (error) {
+      nameError = toApiError(error);
+    } finally {
+      pickingSlot = null;
+    }
+  }
+
+  async function saveEditor(): Promise<void> {
+    if (!formReady) return;
 
     const previous = editing;
     const runtimeId = editorRuntime;
@@ -256,10 +370,31 @@
           void refreshPolicies();
         }
       }
-      if (importFile && runtimeId) await importConfig(saved.id, runtimeId, role);
-      else onclose();
+      const rolesToStage = [...activePendingRoles];
+      if (rolesToStage.length > 0 && runtimeId) {
+        stageAbort?.abort();
+        const controller = new AbortController();
+        stageAbort = controller;
+        for (let index = 0; index < rolesToStage.length; index++) {
+          const role = rolesToStage[index];
+          const op = await stagePreparedConfig(saved.id, runtimeId, role);
+          clearPending(role);
+          if (op?.status === operationStatus.failed) {
+            return;
+          }
+          if (index < rolesToStage.length - 1 && op && isActive(op)) {
+            const done = await waitForOperation(op, controller.signal);
+            if (done.status === operationStatus.failed) {
+              return;
+            }
+          }
+        }
+      }
+      onclose();
     } catch (error) {
-      nameError = toApiError(error);
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        nameError = toApiError(error);
+      }
     } finally {
       saving = false;
     }
@@ -275,7 +410,7 @@
   })}
   stepTitle={t(`profiles.editor.${editorStep}`)}
   stepDescription={t(`profiles.editor.${editorStep}.hint`)}
-  dismissible={!saving}
+  dismissible={!saving && pickingSlot === null}
   {onclose}
 >
   {#snippet side()}
@@ -285,7 +420,11 @@
       note={t('endpoints.wizard.lockNote')}
       steps={editorSteps}
       current={editorStep}
-      onchange={(step) => (editorStep = step)}
+      onchange={(step) => {
+        if (!editorSteps.find((item) => item.value === step)?.disabled) {
+          editorStep = step;
+        }
+      }}
     />
   {/snippet}
   <form
@@ -293,6 +432,12 @@
     class="form"
     onsubmit={(event) => {
       event.preventDefault();
+      if (!editing && editorStep !== 'recovery') {
+        if (canAdvance) {
+          editorStep = editorStep === 'basics' ? 'routing' : 'recovery';
+        }
+        return;
+      }
       void saveEditor();
     }}
   >
@@ -364,6 +509,8 @@
             class:hop-single={routeType !== 'double_hop'}
           >
             {#each routeType === 'double_hop' ? routeStageRoles : [undefined] as role (role)}
+              {@const slot = slotOf(role)}
+              {@const pending = pendingImports[slot]}
               {@const operation =
                 editing && editorRuntime
                   ? latestImportFor(editing.id, editorRuntime, role)
@@ -372,15 +519,32 @@
                 <Button
                   type="button"
                   icon="upload"
-                  disabled={!formReady ||
+                  busy={pickingSlot === slot}
+                  disabled={saving ||
+                    pickingSlot !== null ||
                     !editorImportAvailable ||
                     editorImportLocked ||
                     mutationsLocked()}
-                  onclick={() => void saveEditor(true, role)}
+                  onclick={() => void pickConfig(role)}
                 >
                   {t(role ? `profiles.importHop.${role}` : 'profiles.importConfig')}
                 </Button>
-                {#if operation}
+                {#if pending}
+                  <div class="hop-status">
+                    <Badge tone="info">{t('profiles.importSelected')}</Badge>
+                    {#if pending.endpoint}
+                      <span class="pending-endpoint text-code">{pending.endpoint}</span>
+                    {/if}
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon="close"
+                      label={t('profiles.importClear')}
+                      disabled={saving}
+                      onclick={() => clearPending(role)}
+                    />
+                  </div>
+                {:else if operation}
                   <div class="hop-status">
                     <Badge tone={operationTone(operation.status)}>
                       {t('profiles.lastImport', {
@@ -467,7 +631,7 @@
     {#if editorStep !== 'basics'}
       <Button
         variant="ghost"
-        disabled={saving}
+        disabled={saving || pickingSlot !== null}
         onclick={() => (editorStep = editorStep === 'recovery' ? 'routing' : 'basics')}
       >
         {t('common.back')}
@@ -475,25 +639,29 @@
     {/if}
   {/snippet}
   {#snippet footer()}
-    <Button disabled={saving} onclick={onclose}>{t('common.cancel')}</Button>
+    <Button disabled={saving || pickingSlot !== null} onclick={onclose}>{t('common.cancel')}</Button
+    >
     {#if editorStep !== 'recovery'}
       <Button
-        disabled={saving}
+        variant={editing ? 'secondary' : 'primary'}
+        disabled={!canAdvance}
         trailingIcon="arrow-right"
         onclick={() => (editorStep = editorStep === 'basics' ? 'routing' : 'recovery')}
       >
         {t('common.continue')}
       </Button>
     {/if}
-    <Button
-      type="submit"
-      form="profile-editor"
-      variant="primary"
-      busy={saving}
-      disabled={!formReady}
-    >
-      {editing ? t('common.save') : t('profiles.create')}
-    </Button>
+    {#if editing || editorStep === 'recovery'}
+      <Button
+        type="submit"
+        form="profile-editor"
+        variant="primary"
+        busy={saving}
+        disabled={!formReady}
+      >
+        {editing ? t('common.save') : t('profiles.create')}
+      </Button>
+    {/if}
   {/snippet}
 </Modal>
 
@@ -534,7 +702,7 @@
     min-width: 0;
   }
 
-  .hop-grid .hop-item :global(.button) {
+  .hop-grid .hop-item > :global(.button) {
     width: 100%;
   }
 
@@ -543,6 +711,15 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+
+  .pending-endpoint {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--color-text-secondary);
   }
 
   @media (max-width: 560px) {

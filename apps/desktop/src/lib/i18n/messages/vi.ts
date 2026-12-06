@@ -346,7 +346,9 @@ export const vi: Record<MessageKey, string> = {
   'profiles.editImportNoRuntime':
     'Thêm runtime tin cậy trong mục Runtime rồi chọn runtime đó tại đây để nhập cấu hình.',
   'profiles.editImportOffline': 'Khởi động runtime đã chọn để nhập cấu hình.',
-  'profiles.editImportSaves': 'Nút Nhập sẽ lưu thiết lập profile rồi mở hộp chọn tệp.',
+  'profiles.editImportSaves': 'Tệp đã chọn sẽ được nhập khi bạn lưu hoặc tạo profile.',
+  'profiles.importSelected': 'Đã chọn tệp',
+  'profiles.importClear': 'Bỏ chọn tệp',
   'profiles.routeHint.single_hop': 'Dùng một cấu hình WireGuard.',
   'profiles.routeHint.provider_multi_hop':
     'Dùng một cấu hình WireGuard cho chuỗi do nhà cung cấp vận hành.',

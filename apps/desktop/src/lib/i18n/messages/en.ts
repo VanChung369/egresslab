@@ -315,7 +315,9 @@ export const en = {
   'profiles.editImportNoRuntime':
     'Trust a runtime in Runtimes and select it here to import configs.',
   'profiles.editImportOffline': 'Bring the selected runtime online to import configs.',
-  'profiles.editImportSaves': 'Import saves the profile settings, then opens the file picker.',
+  'profiles.editImportSaves': 'Selected files are imported when you save or create this profile.',
+  'profiles.importSelected': 'File selected',
+  'profiles.importClear': 'Remove selected file',
   'profiles.connect': 'Connect',
   'profiles.importConfig': 'Import config',
   'profiles.importTitle': 'Import a WireGuard config for {name}?',
