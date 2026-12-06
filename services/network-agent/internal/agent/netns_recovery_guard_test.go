@@ -108,7 +108,7 @@ func TestRecoveryRechecksStaleMarker(t *testing.T) {
 	// A namespace appeared after the scan.
 	f.present[recStale] = true
 
-	if err := f.recovery.removeStaleMarker(recStale); !errors.Is(err, ErrRecoveryMarkerNotStale) {
+	if err := f.recovery.removeStaleMarker(context.Background(), recStale); !errors.Is(err, ErrRecoveryMarkerNotStale) {
 		t.Fatalf("new namespace not protected: %v", err)
 	}
 
@@ -117,14 +117,14 @@ func TestRecoveryRechecksStaleMarker(t *testing.T) {
 	// The marker's owner (pid 102) is running again.
 	f.recovery.env.alive = func(pid int, _ string) bool { return pid == 102 || pid == 200 }
 
-	if err := f.recovery.removeStaleMarker(recStale); !errors.Is(err, ErrRecoveryMarkerNotStale) {
+	if err := f.recovery.removeStaleMarker(context.Background(), recStale); !errors.Is(err, ErrRecoveryMarkerNotStale) {
 		t.Fatalf("live marker owner not protected: %v", err)
 	}
 
 	// Namespace absent and owner gone: removal is safe within this ownership model.
 	f.recovery.env.alive = func(pid int, _ string) bool { return pid == 200 }
 
-	if err := f.recovery.removeStaleMarker(recStale); err != nil {
+	if err := f.recovery.removeStaleMarker(context.Background(), recStale); err != nil {
 		t.Fatal(err)
 	}
 
@@ -133,11 +133,11 @@ func TestRecoveryRechecksStaleMarker(t *testing.T) {
 	}
 
 	// A second call (marker already gone) is not an error.
-	if err := f.recovery.removeStaleMarker(recStale); err != nil {
+	if err := f.recovery.removeStaleMarker(context.Background(), recStale); err != nil {
 		t.Fatalf("already-removed marker reported as error: %v", err)
 	}
 
-	if err := f.recovery.removeStaleMarker("../etc"); !errors.Is(err, ErrRecoveryMarkerNotStale) {
+	if err := f.recovery.removeStaleMarker(context.Background(), "../etc"); !errors.Is(err, ErrRecoveryMarkerNotStale) {
 		t.Fatalf("invalid name accepted: %v", err)
 	}
 }
@@ -165,6 +165,39 @@ func TestRecoveryKeepsOrphanUnderlayTables(t *testing.T) {
 	for _, table := range []string{"egresslab_ul_00000000000000a1", "egresslab_ul_00000000000000ff"} {
 		if got[table] != LabStateOrphanTable {
 			t.Fatalf("expected retained orphan table %s: %s", table, got[table])
+		}
+	}
+}
+
+// Another process takes the name over between the orphan's checks and its deletion, with a new
+// namespace or by adopting the one checked: what it owns now stays, with its marker.
+func TestOrphanCleanupKeepsATakeover(t *testing.T) {
+	for _, replaced := range []bool{true, false} {
+		f := newRecoveryFixture(t)
+		id := fakeIdentityOf(f.manager)
+		adopted, _, _ := f.manager.markers.read(recOrphan)
+
+		f.recovery.env.inspectLinks = func(_ context.Context, namespace string) ([]byte, error) {
+			if namespace == recOrphan {
+				m := *f.manager.markers
+				m.pid, m.start = 300, "7"
+				identity := adopted.Identity
+				if replaced {
+					identity = id.recorded(recOrphan)
+				}
+				if err := m.write(recOrphan, identity); err != nil {
+					t.Error(err)
+				}
+			}
+			return []byte(`[{"ifname":"lo"}]`), nil
+		}
+
+		if err := f.recovery.deleteOrphanNamespace(context.Background(), recOrphan); err == nil || !f.present[recOrphan] {
+			t.Fatalf("replaced %v: deleted a namespace taken over: %v", replaced, err)
+		}
+
+		if m, _, _ := f.manager.markers.read(recOrphan); m.PID != 300 {
+			t.Fatalf("replaced %v: removed the marker of a takeover", replaced)
 		}
 	}
 }

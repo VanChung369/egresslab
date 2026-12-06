@@ -128,7 +128,9 @@ export const replies = {
         lab_state: 'tunnel_configured',
         generation: 'g1',
         state: 'attention',
-        error_code: 'MONITOR_UNHEALTHY'
+        error_code: 'MONITOR_UNHEALTHY',
+        desired_topology: 'double_hop',
+        observed_topology: 'single_hop'
       }
     ],
     reservations: [

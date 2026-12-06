@@ -73,8 +73,9 @@ func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespa
 	return nil
 }
 
-// removeStaleMarker re-checks staleness under the manager lock; the caller must not hold r.manager.mu.
-func (r *LabRecovery) removeStaleMarker(name string) error {
+// removeStaleMarker re-checks staleness under the manager lock: no name, no live owner, and the
+// namespace it records proven dead. The caller must not hold r.manager.mu.
+func (r *LabRecovery) removeStaleMarker(ctx context.Context, name string) error {
 	if !managedNamespace(name) {
 		return fmt.Errorf("%w: invalid name", ErrRecoveryMarkerNotStale)
 	}
@@ -95,18 +96,18 @@ func (r *LabRecovery) removeStaleMarker(name string) error {
 		return fmt.Errorf("%w: namespace exists", ErrRecoveryMarkerNotStale)
 	}
 
-	marker, ok, err := r.manager.markers.read(name)
-	if err != nil {
-		return fmt.Errorf("%w: read marker: %w", ErrRecoveryMarkerNotStale, err)
-	}
-
 	// Another cleanup may already have removed it.
-	if !ok {
+	if _, found, err := r.manager.markers.read(name); err == nil && !found {
 		return nil
 	}
 
-	if r.env.alive(marker.PID, marker.PIDStart) {
-		return fmt.Errorf("%w: marker owner is running", ErrRecoveryMarkerNotStale)
+	present, err := r.env.listNamespaces()
+	if err != nil {
+		return fmt.Errorf("%w: list namespaces: %w", ErrRecoveryMarkerNotStale, err)
+	}
+
+	if item := r.namelessMarkerLocked(ctx, name, present); item.State != LabStateStaleMarker {
+		return fmt.Errorf("%w: %s: %s", ErrRecoveryMarkerNotStale, item.State, item.Detail)
 	}
 
 	return r.manager.removeMarker(name)

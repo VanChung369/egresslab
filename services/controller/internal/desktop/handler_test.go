@@ -460,7 +460,8 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 		ObservedAt: &at,
 		Routes: []ProfileRoute{{ProfileID: testProfile, RuntimeID: testRuntime, Namespace: testNamespace,
 			LabState: control.LabTunnelConfigured, Generation: testGeneration, ReservationID: testHold, EgressIPv4: "192.0.2.10",
-			LeasePrepared: true, MonitorHealthy: true, State: RouteReady, holdNamespace: testNamespace}},
+			LeasePrepared: true, MonitorHealthy: true, State: RouteReady, holdNamespace: testNamespace,
+			DesiredTopology: control.TopologySingleHop, ObservedTopology: control.TopologySingleHop}},
 		Reservations: []ReservedIP{{ID: testHold, ProfileID: testProfile, RuntimeID: testRuntime, Namespace: testNamespace,
 			Generation: testGeneration, EgressIPv4: "192.0.2.10", ReservedAt: at}},
 	}}
@@ -478,7 +479,8 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), nil, http.NotFoundHandler())
 
 	want := map[string][]string{
-		"tunnels":      {"generation", "lab_state", "namespace", "profile_id", "runtime_id", "state"},
+		"tunnels": {"desired_topology", "generation", "lab_state", "namespace", "observed_topology", "profile_id", "runtime_id",
+			"state", "verified_topology"},
 		"reservations": {"egress_ipv4", "generation", "id", "namespace", "probed_at", "profile_id", "reserved_at", "runtime_id"},
 		"leases":       {"monitor_healthy", "prepared", "profile_id", "reservation_id"},
 	}

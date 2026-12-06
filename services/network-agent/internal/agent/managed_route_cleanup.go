@@ -17,6 +17,7 @@ func (b *ManagedTunnelBackend) removeRouteLocked(ctx context.Context, r *managed
 	r.fault()
 
 	steps := []func() error{
+		func() error { return b.reconcileRouteNamesLocked(ctx, r) },
 		func() error { return b.removeRouteLinkLocked(ctx, r, r.exit) },
 		func() error { return b.removeRootTableLocked(ctx, b.dropTableOf(r)) },
 		func() error { return b.removeRouteLinkLocked(ctx, r, r.entry) },
@@ -35,9 +36,7 @@ func (b *ManagedTunnelBackend) removeRouteLocked(ctx context.Context, r *managed
 	return b.retireRouteLocked(r)
 }
 
-// removeRouteLinkLocked deletes t's link wherever it is found. A link found before and missing now
-// without a "link del" of ours vanished on its own, which proves nothing. The caller holds manager.mu
-// exclusively.
+// removeRouteLinkLocked deletes t's link wherever it is found. The caller holds manager.mu exclusively.
 func (b *ManagedTunnelBackend) removeRouteLinkLocked(ctx context.Context, r *managedRoute, t *managedTunnel) error {
 	if t == nil {
 		return nil
@@ -55,7 +54,11 @@ func (b *ManagedTunnelBackend) removeRouteLinkLocked(ctx context.Context, r *man
 		}
 	}
 
-	if t.linkSeen && !t.deleteIssued {
+	// A link missing without a "link del" of ours, or only because the namespace that delete ran in is
+	// no longer listed, proves nothing, even with that namespace proven dead: the kernel drops the nsid
+	// before it tears devices down, so the link's socket may still send and its root tables stay.
+	listed := slices.Contains(b.routeNamespacesLocked(r), t.deletedIn)
+	if t.linkSeen && (!t.deleteIssued || !listed) {
 		return fmt.Errorf("%w: tunnel link vanished", ErrManagedTunnelUncertain)
 	}
 
@@ -72,7 +75,7 @@ func (b *ManagedTunnelBackend) deleteRouteLinkLocked(ctx context.Context, r *man
 		return err
 	}
 
-	t.deleteIssued = true
+	t.deleteIssued, t.deletedIn = true, location.namespace
 
 	args := []string{"link", "del", "dev", location.name}
 	if location.namespace != "" {
@@ -93,18 +96,41 @@ func (b *ManagedTunnelBackend) deleteRouteLinkLocked(ctx context.Context, r *man
 	return nil
 }
 
-// locateRouteLinkLocked finds t's link in the VM namespace, the lab, or the hop namespace while owned,
+// reconcileRouteNamesLocked runs before any inventory lists links by the route's names: a lab or hop
+// that lost its name or holds another namespace retires, and the removal goes on only once that
+// namespace is proven dead, its links with it. The caller holds manager.mu exclusively.
+func (b *ManagedTunnelBackend) reconcileRouteNamesLocked(ctx context.Context, r *managedRoute) error {
+	m := b.sealed.manager
+
+	for _, name := range []string{r.lab, r.hop} {
+		if _, owned := m.owned[name]; owned {
+			state, err := m.nameStateLocked(ctx, name, true)
+			if err != nil {
+				return err
+			}
+
+			if state == nameSame {
+				continue
+			}
+
+			m.retireLocked(name)
+		}
+
+		if err := m.requireDeadLocked(ctx, name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// locateRouteLinkLocked finds t's link in the VM namespace, or the lab or hop namespace while owned,
 // and refuses a link of either hop that was already proven removed. The caller holds manager.mu
 // exclusively.
 func (b *ManagedTunnelBackend) locateRouteLinkLocked(ctx context.Context, r *managedRoute, t *managedTunnel) (*managedLinkLocation, error) {
-	namespaces := []string{"", r.lab}
-	if _, owned := b.sealed.manager.owned[r.hop]; owned {
-		namespaces = append(namespaces, r.hop)
-	}
-
 	var found *managedLinkLocation
 
-	for _, namespace := range namespaces {
+	for _, namespace := range b.routeNamespacesLocked(r) {
 		links, err := b.listLinksLocked(ctx, namespace)
 		if err != nil {
 			return nil, err
@@ -132,6 +158,19 @@ func (b *ManagedTunnelBackend) locateRouteLinkLocked(ctx context.Context, r *man
 	}
 
 	return found, nil
+}
+
+// routeNamespacesLocked: where the route's links are listed, the VM namespace and the lab or hop while
+// owned. The caller holds manager.mu.
+func (b *ManagedTunnelBackend) routeNamespacesLocked(r *managedRoute) []string {
+	namespaces := []string{""}
+	for _, namespace := range []string{r.lab, r.hop} {
+		if _, owned := b.sealed.manager.owned[namespace]; owned {
+			namespaces = append(namespaces, namespace)
+		}
+	}
+
+	return namespaces
 }
 
 // classify returns the route tunnel owning link: nil for lo, or for a VM-namespace device with neither
@@ -217,11 +256,12 @@ func (b *ManagedTunnelBackend) rootTablePresentLocked(ctx context.Context, table
 	return slices.Contains(tables, table), err
 }
 
-// removeHopLocked deletes the hop namespace while it is owned; it is gone once it is neither owned nor
-// present. A present namespace that is not owned is never touched. The caller holds manager.mu
-// exclusively.
+// removeHopLocked deletes the hop namespace while it is owned, or settles it while retiring; it is gone
+// once it is neither and its name is free. A present namespace that is not owned is never touched. The
+// caller holds manager.mu exclusively.
 func (b *ManagedTunnelBackend) removeHopLocked(ctx context.Context, hop string) error {
-	if _, owned := b.sealed.manager.owned[hop]; owned {
+	_, retiring := b.sealed.manager.retiring[hop]
+	if _, owned := b.sealed.manager.owned[hop]; owned || retiring {
 		if err := b.sealed.deleteHopLocked(ctx, hop); err != nil {
 			return err
 		}

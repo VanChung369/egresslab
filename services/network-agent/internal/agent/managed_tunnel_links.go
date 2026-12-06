@@ -50,11 +50,12 @@ type managedTunnel struct {
 	// nil for a single-hop tunnel. A route's tunnels share its generation and the lab's guard.
 	route *managedRoute
 
-	// linkSeen: the link was found or reported created. deleteIssued: a removal ran "link del" for it,
-	// so a link gone afterwards was removed, not lost. tableIssued: its underlay table's creation ran.
-	// indexUnread: the inventory after "link add" failed.
+	// linkSeen: the link was found or reported created. deleteIssued: a removal ran "link del" for it in
+	// deletedIn, so a link gone afterwards from that namespace's inventory was removed, not lost.
+	// tableIssued: its underlay table's creation ran. indexUnread: the inventory after "link add" failed.
 	linkSeen     bool
 	deleteIssued bool
+	deletedIn    string
 	tableIssued  bool
 	indexUnread  bool
 

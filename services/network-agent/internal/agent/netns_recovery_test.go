@@ -48,7 +48,7 @@ func TestParseProcStatStart(t *testing.T) {
 func TestMarkersRoundTrip(t *testing.T) {
 	markers := testMarkers(t, 4242, "987654")
 
-	if err := markers.write(recOrphan); err != nil {
+	if err := markers.write(recOrphan, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -80,14 +80,15 @@ func TestMarkersRoundTrip(t *testing.T) {
 }
 
 func TestCreateWritesMarkerFirstAndDeleteRemovesIt(t *testing.T) {
-	var markerAtAdd bool
+	var markerAtAdd, present bool
 
-	m := newNetNSLabManager(nil, func() (string, error) { return recOrphan, nil }, func(string) (bool, error) { return false, nil })
+	m := newTestLabManager(nil, func() (string, error) { return recOrphan, nil }, func(string) (bool, error) { return present, nil })
 	m.markers = testMarkers(t, 1, "1")
 	m.run = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[1] == "add" {
 			_, markerAtAdd, _ = m.markers.read(recOrphan)
 		}
+		present = args[1] == "add" || present && args[1] != "delete"
 		return nil, nil
 	}
 
@@ -110,7 +111,7 @@ func TestCreateWritesMarkerFirstAndDeleteRemovesIt(t *testing.T) {
 }
 
 func TestCreateFailureRemovesMarker(t *testing.T) {
-	m := newNetNSLabManager(
+	m := newTestLabManager(
 		func(context.Context, ...string) ([]byte, error) { return nil, errors.New("add failed") },
 		func() (string, error) { return recOrphan, nil },
 		func(string) (bool, error) { return false, nil },
@@ -141,7 +142,7 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 		recOrphan: true, recActive: true, recUnmarked: true, recBusy: true,
 	}}
 
-	f.manager = newNetNSLabManager(
+	f.manager = newTestLabManager(
 		func(_ context.Context, args ...string) ([]byte, error) {
 			f.ipCalls = append(f.ipCalls, args)
 			if args[1] == "pids" && args[2] == recBusy {
@@ -161,7 +162,7 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 	for name, pid := range map[string]int{recOrphan: 100, recBusy: 101, recActive: 200, recStale: 102} {
 		m := *f.manager.markers
 		m.pid, m.start = pid, "7"
-		if err := m.write(name); err != nil {
+		if err := m.write(name, fakeIdentityOf(f.manager).recorded(name)); err != nil {
 			t.Fatal(err)
 		}
 	}

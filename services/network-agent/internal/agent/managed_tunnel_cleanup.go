@@ -23,8 +23,10 @@ func (b *ManagedTunnelBackend) removeManagedTunnel(ctx context.Context, namespac
 	}
 	defer release()
 
+	// A route's lab may be retiring: its removal settles that before any ownership refusal.
 	if missingOK {
-		if _, owned := b.sealed.manager.owned[namespace]; !owned {
+		_, owned := b.sealed.manager.owned[namespace]
+		if _, retiring := b.sealed.manager.retiring[namespace]; !owned && (!retiring || b.trackedRoute(namespace) == nil) {
 			return fmt.Errorf("%w: namespace not owned", ErrManagedTunnelUncertain)
 		}
 	}

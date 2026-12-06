@@ -3,7 +3,7 @@ import { toApiError, type ApiError } from '$lib/api/errors';
 import { createProfile, getProfiles, renameProfile } from '$lib/api/services/profiles';
 import { getRoutes } from '$lib/api/services/routes';
 import { createRefreshGate } from '$lib/refresh';
-import type { RoutingProfile } from '$lib/types/profile';
+import { topologyOf, type RoutingProfile } from '$lib/types/profile';
 import {
   routeState,
   type LeaseStatus,
@@ -13,6 +13,7 @@ import {
   type RouteView
 } from '$lib/types/routes';
 import { currentTime } from './clock.svelte';
+import { settle } from './unconfirmed.svelte';
 
 type ProfilesState = {
   profiles: RoutingProfile[];
@@ -97,10 +98,18 @@ export function readRoutes(): RouteView | null {
   return routesCondition() === routesConditions.read ? state.routes : null;
 }
 
+// The profiles and the routes are read apart: ready holds only for the topology of the profile shown.
 export function routeStateOf(profileId: string): RouteState {
   const routes = readRoutes();
   if (!routes) return routeState.unknown;
-  return routes.tunnels.find((r) => r.profile_id === profileId)?.state ?? routeState.disconnected;
+  const tunnel = routes.tunnels.find((r) => r.profile_id === profileId);
+  if (!tunnel) return routeState.disconnected;
+  if (tunnel.state !== routeState.ready) return tunnel.state;
+  const profile = state.profiles.find((p) => p.id === profileId);
+  if (!profile) return state.profilesError ? routeState.unknown : routeState.attention;
+  return tunnel.verified_topology === topologyOf(profile.route)
+    ? routeState.ready
+    : routeState.attention;
 }
 
 export function profileRoute(profileId: string): ProfileRoute {
@@ -112,16 +121,15 @@ export function profileRoute(profileId: string): ProfileRoute {
   };
 }
 
-export async function addProfile(name: string): Promise<RoutingProfile> {
-  const profile = await createProfile(name);
-  await refreshProfiles();
-  return profile;
+export async function addProfile(name: string): Promise<RoutingProfile | undefined> {
+  return settle(() => createProfile(name), refreshProfiles);
 }
 
-export async function changeProfileName(id: string, name: string): Promise<RoutingProfile> {
-  const profile = await renameProfile(id, name);
-  await refreshProfiles();
-  return profile;
+export async function changeProfileName(
+  id: string,
+  name: string
+): Promise<RoutingProfile | undefined> {
+  return settle(() => renameProfile(id, name), refreshProfiles);
 }
 
 export function profileName(id: string): string {

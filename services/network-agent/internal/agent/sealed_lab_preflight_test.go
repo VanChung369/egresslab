@@ -48,7 +48,7 @@ func (f *preflightFixture) otherMarker(t *testing.T, name string, pid int, start
 	t.Helper()
 
 	other := &labMarkers{dir: f.backend.manager.markers.dir, pid: pid, start: start, now: time.Now}
-	if err := other.write(name); err != nil {
+	if err := other.write(name, fakeIdentityOf(f.backend.manager).recorded(name)); err != nil {
 		t.Fatal(err)
 	}
 }

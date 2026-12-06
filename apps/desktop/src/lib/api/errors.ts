@@ -10,7 +10,8 @@ export const clientErrorCodes = {
 export const controllerErrorCodes = {
   endpointNotFound: 'ENDPOINT_NOT_FOUND',
   operationActive: 'OPERATION_ACTIVE',
-  operationNotFound: 'OPERATION_NOT_FOUND'
+  operationNotFound: 'OPERATION_NOT_FOUND',
+  stateUnsynced: 'STATE_UNSYNCED'
 } as const;
 
 // The desktop app's own refusals of a picked config file, before anything is sent.

@@ -12,6 +12,22 @@ export type RouteDefinition = {
   provider_multi_hop?: boolean;
 };
 
+export type RouteKind = 'single_hop' | 'provider_multi_hop' | 'double_hop';
+
+export function routeKind(route?: RouteDefinition): RouteKind {
+  if (route?.topology === 'double_hop') return 'double_hop';
+  return route?.provider_multi_hop ? 'provider_multi_hop' : 'single_hop';
+}
+
+// The helper builds single hops only; a provider's chain is one hop to it.
+export function routeSupported(route?: RouteDefinition): boolean {
+  return routeKind(route) !== 'double_hop';
+}
+
+export function topologyOf(route?: RouteDefinition): RouteDefinition['topology'] {
+  return route?.topology ?? 'single_hop';
+}
+
 export type RoutingProfile = {
   id: string;
   name: string;

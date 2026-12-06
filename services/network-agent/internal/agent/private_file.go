@@ -54,6 +54,16 @@ func readPrivateFile(path string, maxBytes int64) ([]byte, error) {
 }
 
 func writePrivateFile(path string, data []byte) error {
+	return publishPrivateFile(path, data, os.Rename)
+}
+
+// createPrivateFile publishes a new file, never replacing one already there: a hard link fails if
+// path exists.
+func createPrivateFile(path string, data []byte) error {
+	return publishPrivateFile(path, data, os.Link)
+}
+
+func publishPrivateFile(path string, data []byte, publish func(tmp, path string) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -81,7 +91,7 @@ func writePrivateFile(path string, data []byte) error {
 		return err
 	}
 
-	if err := os.Rename(name, path); err != nil {
+	if err := publish(name, path); err != nil {
 		return err
 	}
 

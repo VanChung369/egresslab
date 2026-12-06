@@ -14,10 +14,10 @@ var (
 // tracked under the hop's name, and the exit tunnel in the lab, tracked under the lab's. Both share the
 // route's generation and are faulted together.
 //
-// Locking: the route's tunnels' faulted, linkRemoved and deleteIssued are guarded by the LAB's guard with
-// manager.mu's read lock, or by the write lock; nothing takes the hop namespace's guard, since every
-// public method refuses a name that is not a lab's. Membership in routes and tunnels changes only under
-// the write lock.
+// Locking: the route's tunnels' faulted, linkRemoved, deleteIssued and deletedIn are guarded by the LAB's
+// guard with manager.mu's read lock, or by the write lock; nothing takes the hop namespace's guard, since
+// every public method refuses a name that is not a lab's. Membership in routes and tunnels changes only
+// under the write lock.
 type managedRoute struct {
 	lab, hop   string
 	generation string

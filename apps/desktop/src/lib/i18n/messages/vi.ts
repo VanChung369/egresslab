@@ -132,6 +132,10 @@ export const vi: Record<MessageKey, string> = {
   'errors.EGRESS_RELEASE_UNCONFIRMED': 'Việc nhả IP chưa được xác nhận nên chưa xóa gì.',
   'errors.VALIDATION_ERROR': 'Hãy kiểm tra giá trị: tên dài từ 2 đến 64 ký tự.',
   'errors.CONFLICT': 'Thay đổi xung đột với dữ liệu đã lưu, ví dụ tên đã được dùng.',
+  'errors.STATE_UNSYNCED': 'Thay đổi đã được lưu nhưng ổ đĩa chưa xác nhận.',
+  'state.unconfirmed.title': 'Một thay đổi chưa được ổ đĩa xác nhận',
+  'state.unconfirmed.body':
+    'Thay đổi đang có hiệu lực, nhưng nếu máy bị sập nó có thể mất. Thay đổi không được gửi lại; hãy kiểm tra sau khi khởi động lại.',
   'errors.NOT_FOUND': 'Không tìm thấy.',
   'errors.PROFILE_BOUND': 'Profile đang gắn với một runtime. Hãy ngắt kết nối và bỏ gắn trước.',
   'errors.PROFILE_SUPERVISED':
@@ -266,6 +270,14 @@ export const vi: Record<MessageKey, string> = {
   'profiles.actionFailed': 'Thao tác chưa được bắt đầu',
   'profiles.stateUnknown': 'Không đọc được route; chưa cho phép thay đổi cho tới khi đọc được.',
   'profiles.routeReading': 'Đang đọc route…',
+  'profiles.route': 'Route',
+  'profiles.route.single_hop': 'Một chặng',
+  'profiles.route.provider_multi_hop': 'Một chặng, chuỗi của nhà cung cấp',
+  'profiles.route.double_hop': 'Hai chặng',
+  'profiles.routeUnsupported':
+    'Route này đã được lưu nhưng runtime này chỉ dựng route một chặng: kết nối và nhập cấu hình bị tắt.',
+  'profiles.topologyChanged':
+    'Route của profile đã đổi trong khi tunnel đang chạy nên các luồng mới bị từ chối. Hãy ngắt kết nối để dừng tunnel.',
   'profiles.delete': 'Xóa',
   'profiles.deleteTitle': 'Xóa {name}?',
   'profiles.deleteBody':

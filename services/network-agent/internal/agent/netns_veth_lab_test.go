@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -15,10 +16,11 @@ func TestConnectLabVethCommandSequence(t *testing.T) {
 	b := "egresslab-lab-0000000000000002"
 
 	var calls [][]string
+	present := map[string]bool{}
 	nextName := 0
 	names := []string{a, b}
 
-	manager := newNetNSLabManager(
+	manager := newTestLabManager(
 		func(
 			_ context.Context,
 			args ...string,
@@ -27,6 +29,7 @@ func TestConnectLabVethCommandSequence(t *testing.T) {
 				calls,
 				append([]string(nil), args...),
 			)
+			present[strings.Join(args, " ")] = true
 			return nil, nil
 		},
 		func() (string, error) {
@@ -34,8 +37,8 @@ func TestConnectLabVethCommandSequence(t *testing.T) {
 			nextName++
 			return name, nil
 		},
-		func(string) (bool, error) {
-			return false, nil
+		func(name string) (bool, error) {
+			return present["netns add "+name], nil
 		},
 	)
 
@@ -96,7 +99,7 @@ func TestConnectLabVethCommandSequence(t *testing.T) {
 func TestConnectLabVethRejectsForeignNamespace(t *testing.T) {
 	calls := 0
 
-	manager := newNetNSLabManager(
+	manager := newTestLabManager(
 		func(
 			context.Context,
 			...string,
@@ -124,7 +127,7 @@ func TestConnectLabVethRejectsForeignNamespace(t *testing.T) {
 }
 
 func TestConnectLabVethRejectsSameNamespace(t *testing.T) {
-	manager := newNetNSLabManager(
+	manager := newTestLabManager(
 		nil,
 		nil,
 		nil,
@@ -150,13 +153,15 @@ func TestConnectLabVethStopsOnFailure(t *testing.T) {
 	names := []string{a, b}
 	nextName := 0
 	commandCount := 0
+	present := map[string]bool{}
 
-	manager := newNetNSLabManager(
+	manager := newTestLabManager(
 		func(
 			_ context.Context,
 			args ...string,
 		) ([]byte, error) {
 			commandCount++
+			present[strings.Join(args, " ")] = true
 
 			// Fail the first address configuration.
 			if commandCount == 4 {
@@ -174,8 +179,8 @@ func TestConnectLabVethStopsOnFailure(t *testing.T) {
 			nextName++
 			return name, nil
 		},
-		func(string) (bool, error) {
-			return false, nil
+		func(name string) (bool, error) {
+			return present["netns add "+name], nil
 		},
 	)
 

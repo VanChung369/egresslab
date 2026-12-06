@@ -211,7 +211,7 @@ sudo /usr/local/bin/egresslab-helper -uid "$(id -u)" -gid "$(id -g)" \
 - Every start generates a new random helper ID (epoch), logged with the key's SHA-256 fingerprint and returned by `helper-info`. Capabilities minted for an earlier start are refused, so after a restart the controller must read the new ID first. The old `-helper-id` flag is refused. To replace the key: stop the helper, write the new key file, start again.
 - A backward WSL clock step between two checks used to make the helper refuse every capability (`authorization denied`), silently, until a restart. Since 2026-11-27 authorization only pauses until the clock catches up ("Clock rollback and host clock skew in authorization (2026-11-27)").
 - `egresslab-helperctl` cannot send `AuthorizeCheck`; the controller mints capabilities; the agent does not forward them yet.
-- `-enable-lab-lifecycle` (requires `-auth-public-key-file`) lets the helper create, verify and delete sealed labs, at most 8, one per profile. The flag is refused if the kernel would add fallback tunnel devices to new namespaces; `create-lab` is refused while any lab resource the helper does not own exists (run `egresslab-lab-recover`). `list-labs`, `verify-lab` and `delete-lab` work from helperctl directly; `create-lab` reads a controller-signed capability from stdin. On Ctrl+C the helper deletes its labs; after a `SIGKILL`, `sudo egresslab-lab-recover` reports them as orphans and `-delete` removes them.
+- `-enable-lab-lifecycle` (requires `-auth-public-key-file`) lets the helper create, verify and delete sealed labs, at most 8, one per profile. The flag is refused if the kernel would add fallback tunnel devices to new namespaces; `create-lab` is refused while any lab resource the helper does not own exists (run `egresslab-lab-recover`). `list-labs`, `verify-lab` and `delete-lab` work from helperctl directly; `create-lab` reads a controller-signed capability from stdin. On Ctrl+C the helper deletes its labs; after a `SIGKILL`, `sudo egresslab-lab-recover` reports them as orphans and `-delete` removes those holding only `lo` (and a lab veth) whose recorded identity still matches; one with WireGuard stays, with its underlay table, until a kernel restart.
 - Run the `internal/helperipc` socket tests as a non-root user (under root, tests needing a non-root client skip); the key-loader and vault tests in `cmd/egresslab-helper` run under both.
 
 ### Controller lab CLI (Step 26)
@@ -284,7 +284,7 @@ Then add `-enable-vault` to the helper (with `-enable-lab-lifecycle` and the pub
 - A hostname endpoint is resolved once by `connect-tunnel` and pinned (Step 27C.3); `stage-info` never resolves.
 - `verify-lab` re-checks the IPv6 switches (Step 28A), the peer, the IPv4 addresses, MTU, rules and routes (Step 27C.2); any drift faults the lab and removes the tunnel.
 - One tunnel per helper: while it exists, `create-lab` gets `LAB_BUSY`.
-- Stop the helper normally (Ctrl+C, `SIGTERM`) so it removes the tunnel before the namespace; after a crash, the underlay table must be removed by hand.
+- Stop the helper normally (Ctrl+C, `SIGTERM`) so it removes the tunnel before the namespace; after a crash, keep the underlay table: nothing proves the WireGuard socket it confines gone, so it stays until a kernel restart (on WSL `wsl --shutdown`, which stops every distribution).
 
 ### Managed probe worker (Step 29B.1)
 

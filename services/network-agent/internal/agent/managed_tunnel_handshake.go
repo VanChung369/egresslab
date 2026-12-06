@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +52,27 @@ func oldestHandshake(read []hopHandshake, now time.Time) (time.Time, error) {
 	}
 
 	return oldest, nil
+}
+
+// requireExitCrossedEntryLocked: a route's exit handshake, just judged, went out through the entry,
+// so the hop's output permit counted packets. Read after the handshakes: one they report predates the
+// count. The caller must hold manager.mu.
+func (b *ManagedTunnelBackend) requireExitCrossedEntryLocked(ctx context.Context, t *managedTunnel) error {
+	r := t.route
+	if r == nil {
+		return nil
+	}
+
+	packets, err := b.sealed.firewall.requireHopPolicyLocked(ctx, r.hop, r.permits)
+	if err != nil {
+		return err
+	}
+
+	if packets == 0 {
+		return fmt.Errorf("%w: no exit packet crossed the hop permit", ErrManagedHandshake)
+	}
+
+	return nil
 }
 
 // checkHandshakeFormats checks each hop's peer and format, for when no age can be judged.

@@ -273,7 +273,7 @@ function Get-Verdict([hashtable]$facts) {
     $workload = $execution -and (@($facts.phases | Where-Object { $_.exit -ne 0 }).Count -eq 0)
     $cleanup = (@($facts.cleanup_failures).Count -eq 0) -and (@($facts.uncertain).Count -eq 0) -and
         ($facts.holds_after -is [int]) -and ($facts.holds_after -eq 0) -and ($facts.leftovers_code -eq 0) -and
-        ([string]$facts.leftovers -match '^namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0$')
+        ([string]$facts.leftovers -match '^namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0 markers=0$')
     return [ordered]@{ execution_pass = $execution; workload_pass = $workload; cleanup_pass = $cleanup;
         pass = ($execution -and $workload -and $cleanup) }
 }

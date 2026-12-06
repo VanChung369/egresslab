@@ -141,3 +141,12 @@ func (p RoutingProfile) SingleHop() bool {
 	return p.Route == (RouteDefinition{}) ||
 		(p.Route.Topology == TopologySingleHop && p.Route.Transport == TransportDirect)
 }
+
+// Topology is the one the profile asks for; a profile without a route asks for a single hop.
+func (p RoutingProfile) Topology() string {
+	if p.Route == (RouteDefinition{}) {
+		return TopologySingleHop
+	}
+
+	return p.Route.Topology
+}

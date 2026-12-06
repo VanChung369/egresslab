@@ -226,7 +226,7 @@ func TestRecoveryFindsHopNamespaces(t *testing.T) {
 	marker := *f.manager.markers
 	marker.pid, marker.start = 100, "7"
 
-	if err := marker.write(hop); err != nil {
+	if err := marker.write(hop, fakeIdentityOf(f.manager).recorded(hop)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -270,7 +270,7 @@ func TestRecoveryCleansAHopNamespaceOnlyAfterItsLab(t *testing.T) {
 		marker := *f.manager.markers
 		marker.pid, marker.start = 100, "7"
 
-		if err := marker.write(hop); err != nil {
+		if err := marker.write(hop, fakeIdentityOf(f.manager).recorded(hop)); err != nil {
 			t.Fatal(err)
 		}
 	}

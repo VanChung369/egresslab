@@ -105,7 +105,7 @@ func (o *observability) routes(mux *http.ServeMux, manager *Manager, observer *r
 	})
 
 	mux.HandleFunc("GET /api/v1/dashboard", func(w http.ResponseWriter, r *http.Request) {
-		snapshot := manager.Snapshot()
+		snapshot := endpoints.current(manager.Snapshot())
 		at, _, totals := o.history().Current()
 
 		respond(w, http.StatusOK, dashboardView(endpoints.profileNames(), endpoints.view(snapshot), snapshot, observer.Snapshot(),
@@ -113,12 +113,12 @@ func (o *observability) routes(mux *http.ServeMux, manager *Manager, observer *r
 	})
 
 	mux.HandleFunc("GET /api/v1/topology", func(w http.ResponseWriter, r *http.Request) {
-		snapshot := manager.Snapshot()
+		snapshot := endpoints.current(manager.Snapshot())
 		respond(w, http.StatusOK, topologyView(endpoints.profileNames(), endpoints.view(snapshot), snapshot, observer.Snapshot()))
 	})
 
 	mux.HandleFunc("GET /api/v1/ip-status", func(w http.ResponseWriter, r *http.Request) {
-		snapshot := manager.Snapshot()
+		snapshot := endpoints.current(manager.Snapshot())
 		respond(w, http.StatusOK, ipStatusView(snapshot, endpoints.view(snapshot), o.addresses().list()))
 	})
 

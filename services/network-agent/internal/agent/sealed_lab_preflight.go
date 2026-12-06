@@ -105,7 +105,7 @@ func (b *SealedLabBackend) checkPreflightItemsLocked(items []LabRecoveryItem, at
 	var leftovers []string
 
 	for _, item := range items {
-		if _, owned := b.manager.owned[item.Name]; owned && item.Kind == "namespace" {
+		if _, owned := b.manager.owned[item.Name]; owned && item.Kind == "namespace" && item.State == LabStateActive {
 			continue
 		}
 

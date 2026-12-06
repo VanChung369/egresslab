@@ -14,7 +14,10 @@ const decodeManagedTunnel = object<ManagedTunnel>({
   lab_state: optional(string),
   generation: optional(string),
   state: oneOf(routeStates),
-  error_code: optional(string)
+  error_code: optional(string),
+  desired_topology: optional(string),
+  observed_topology: optional(string),
+  verified_topology: optional(string)
 });
 
 const decodeReservedIP = object<ReservedIP>({

@@ -72,7 +72,7 @@ func TestExitDropTableInstallAndReadBack(t *testing.T) {
 	var applied []string
 	listing := exitDropListing(table, testExitMark, "")
 
-	l := &VPNEgressLab{manager: newNetNSLabManager(nil, nil, nil), rootNFT: underlayNFT{
+	l := &VPNEgressLab{manager: newTestLabManager(nil, nil, nil), rootNFT: underlayNFT{
 		run: func(_ context.Context, script string, check bool) error {
 			if !check {
 				applied = append(applied, script)

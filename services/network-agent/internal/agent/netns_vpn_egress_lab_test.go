@@ -39,7 +39,7 @@ func vpnTestConfig(t *testing.T, edits ...[2]string) *ImportedWireGuardConfig {
 func testVPNLab(sealed bool) (*VPNEgressLab, *vpnLabRecorder) {
 	rec := &vpnLabRecorder{body: "fl=1\nh=1.1.1.1\nip=203.0.113.9\nts=1\n"}
 
-	manager := &NetNSLabManager{
+	manager := identifyByHand(&NetNSLabManager{
 		owned: map[string]struct{}{vpnTestNS: {}},
 		run: func(_ context.Context, args ...string) ([]byte, error) {
 			rec.ipCalls = append(rec.ipCalls, append([]string(nil), args...))
@@ -48,7 +48,7 @@ func testVPNLab(sealed bool) (*VPNEgressLab, *vpnLabRecorder) {
 			}
 			return nil, nil
 		},
-	}
+	})
 
 	firewall := newLabFirewall(manager, func(_ context.Context, namespace, script string, check bool) error {
 		rec.nft = append(rec.nft, nftInvocation{namespace: namespace, script: script, check: check})

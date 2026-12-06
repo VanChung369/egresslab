@@ -20,6 +20,21 @@ type profileStore interface {
 	DeleteProfile(id string) error
 }
 
+// profileTopologies reads the store again, so a profile edited on disk counts at the next round; nil
+// when it cannot be read, as a failed reload keeps the profiles read before.
+func (e *labEngine) profileTopologies() map[string]string {
+	if e.profiles == nil || e.profiles.Reload() != nil {
+		return nil
+	}
+
+	out := map[string]string{}
+	for _, p := range e.profiles.Profiles() {
+		out[p.ID] = p.Topology()
+	}
+
+	return out
+}
+
 func (e *labEngine) admitProfileDelete(profileID string) error {
 	if e.profiles == nil {
 		return labruntime.Errorf(CodeStateStore, "the profile store is unavailable")

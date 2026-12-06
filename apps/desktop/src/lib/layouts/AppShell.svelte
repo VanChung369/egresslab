@@ -3,6 +3,8 @@
   import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import { controllerHealth, startHealthMonitor } from '$lib/health/index.svelte';
+  import Button from '$lib/components/buttons/Button.svelte';
+  import Banner from '$lib/components/feedback/Banner.svelte';
   import Toaster from '$lib/components/feedback/Toaster.svelte';
   import Breadcrumbs from '$lib/components/navigation/Breadcrumbs.svelte';
   import LanguageSwitcher from '$lib/components/navigation/LanguageSwitcher.svelte';
@@ -24,6 +26,7 @@
   import { profilesState, refreshProfiles } from '$lib/state/profiles.svelte';
   import { endpointsState, refreshEndpoints } from '$lib/state/proxy-endpoints.svelte';
   import { refreshRuntimes, runtimeState } from '$lib/state/runtime.svelte';
+  import { dismissUnconfirmed, unconfirmed } from '$lib/state/unconfirmed.svelte';
   import type { IconName } from '$lib/components/icons';
 
   let { children }: { children: Snippet } = $props();
@@ -141,6 +144,19 @@
       {/snippet}
     </TopBar>
 
+    {#if unconfirmed.shown}
+      <div class="unconfirmed">
+        <Banner tone="warning" title={t('state.unconfirmed.title')}>
+          <p>{t('state.unconfirmed.body')}</p>
+          {#snippet actions()}
+            <Button size="sm" variant="ghost" onclick={dismissUnconfirmed}
+              >{t('common.dismiss')}</Button
+            >
+          {/snippet}
+        </Banner>
+      </div>
+    {/if}
+
     <main class="content" bind:this={content}>
       <div class="page">
         {@render children()}
@@ -167,6 +183,11 @@
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
+  }
+
+  .unconfirmed {
+    flex: 0 0 auto;
+    padding: 12px 28px 0;
   }
 
   .content {

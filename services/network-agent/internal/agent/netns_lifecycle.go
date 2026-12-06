@@ -57,6 +57,11 @@ type NetNSLabManager struct {
 	exists   netNSExists
 	owned    map[string]struct{}
 	markers  *labMarkers // nil only in tests that do not model ownership markers
+
+	identity   netnsIdentifier
+	ids        map[string]netnsIdentity // owned namespaces' identities, recorded at creation
+	retiring   map[string]netnsIdentity // unlinked or replaced, kept until their death is proven
+	retireWait time.Duration            // how long a deletion polls for that proof
 }
 
 func NewNetNSLabManager() (*NetNSLabManager, error) {
@@ -86,7 +91,7 @@ func NewNetNSLabManager() (*NetNSLabManager, error) {
 		return nil, err
 	}
 
-	m := newNetNSLabManager(run, generateLabName, namespaceExists)
+	m := newNetNSLabManager(run, generateLabName, namespaceExists, kernelNetNSIdentity{run: run})
 	m.markers = markers
 
 	return m, nil
@@ -114,12 +119,16 @@ func namespaceExists(name string) (bool, error) {
 	return false, err
 }
 
-func newNetNSLabManager(run netNSCommand, makeName labNameGenerator, exists netNSExists) *NetNSLabManager {
+func newNetNSLabManager(run netNSCommand, makeName labNameGenerator, exists netNSExists, identity netnsIdentifier) *NetNSLabManager {
 	return &NetNSLabManager{
-		run:      run,
-		makeName: makeName,
-		exists:   exists,
-		owned:    make(map[string]struct{}),
+		run:        run,
+		makeName:   makeName,
+		exists:     exists,
+		owned:      make(map[string]struct{}),
+		identity:   identity,
+		ids:        make(map[string]netnsIdentity),
+		retiring:   make(map[string]netnsIdentity),
+		retireWait: 2 * time.Second,
 	}
 }
 
@@ -150,6 +159,10 @@ func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 		return errors.New("lab namespace name already registered")
 	}
 
+	if _, retiring := m.retiring[name]; retiring {
+		return fmt.Errorf("%w: %s is still retiring", ErrNetNSStateUncertain, name)
+	}
+
 	exists, err := m.exists(name)
 	if err != nil {
 		return fmt.Errorf("inspect namespace %s: %w", name, err)
@@ -162,7 +175,7 @@ func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 	// The marker is written first: a crash right after "netns add" still leaves a record of
 	// which process owned the namespace, so recovery can find it.
 	if m.markers != nil {
-		if err := m.markers.write(name); err != nil {
+		if err := m.markers.writeNew(name); err != nil {
 			return err
 		}
 	}
@@ -173,7 +186,7 @@ func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 	_, err = m.run(commandCtx, "netns", "add", name)
 	if err == nil {
 		m.owned[name] = struct{}{}
-		return nil
+		return m.recordIdentityLocked(commandCtx, name)
 	}
 
 	createErr := fmt.Errorf("create lab namespace %s: %w", name, err)
@@ -203,6 +216,7 @@ func (m *NetNSLabManager) removeMarker(name string) error {
 	return nil
 }
 
+// Delete settles a namespace already retiring before refusing one this manager does not own.
 func (m *NetNSLabManager) Delete(ctx context.Context, name string) error {
 	if !labNamePattern.MatchString(name) {
 		return errors.New("invalid lab namespace name")
@@ -211,12 +225,16 @@ func (m *NetNSLabManager) Delete(ctx context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+	defer cancel()
+
+	if _, retiring := m.retiring[name]; retiring {
+		return m.settleLocked(commandCtx, name)
+	}
+
 	if _, owned := m.owned[name]; !owned {
 		return errors.New("refusing to delete namespace not created by this manager")
 	}
-
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
 
 	return m.deleteLocked(commandCtx, name)
 }
@@ -231,10 +249,12 @@ func (m *NetNSLabManager) hasProcessesLocked(ctx context.Context, name string) (
 	return len(bytes.TrimSpace(pids)) != 0, err
 }
 
+// deleteLocked unlinks an owned namespace and waits a little for proof that it died; until then it
+// stays retiring. The caller must hold manager.mu exclusively.
 func (m *NetNSLabManager) deleteLocked(ctx context.Context, name string) error {
 	pids, err := m.run(ctx, "netns", "pids", name)
 	if err != nil {
-		return m.forgetIfGone(name, fmt.Errorf("inspect namespace processes: %w", err))
+		return m.retireIfGoneLocked(ctx, name, fmt.Errorf("inspect namespace processes: %w", err))
 	}
 
 	// Best-effort: a process can still join between "ip netns pids" and "ip netns delete".
@@ -242,30 +262,16 @@ func (m *NetNSLabManager) deleteLocked(ctx context.Context, name string) error {
 		return fmt.Errorf("namespace %s has processes; refusing deletion: %w", name, ErrNetNSBusy)
 	}
 
+	// The last check before the name goes: a namespace that replaced ours is never unlinked.
+	if err := m.requireSameLocked(ctx, name, true); err != nil {
+		return m.retireIfGoneLocked(ctx, name, err)
+	}
+
 	if _, err := m.run(ctx, "netns", "delete", name); err != nil {
-		return m.forgetIfGone(name, fmt.Errorf("delete lab namespace %s: %w", name, err))
+		return m.retireIfGoneLocked(ctx, name, fmt.Errorf("delete lab namespace %s: %w", name, err))
 	}
 
-	delete(m.owned, name)
+	m.retireLocked(name)
 
-	// A leftover marker without a namespace is reported as stale by recovery; it never blocks.
-	_ = m.removeMarker(name)
-
-	return nil
-}
-
-func (m *NetNSLabManager) forgetIfGone(name string, cause error) error {
-	exists, err := m.exists(name)
-	if err != nil {
-		return errors.Join(cause, fmt.Errorf("check namespace %s: %w", name, err))
-	}
-
-	if exists {
-		return cause
-	}
-
-	delete(m.owned, name)
-	_ = m.removeMarker(name)
-
-	return nil
+	return m.awaitSettledLocked(ctx, name)
 }

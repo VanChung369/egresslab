@@ -125,6 +125,10 @@ func (b *SealedLabBackend) requireOnlyLoopbackLocked(ctx context.Context, name s
 		return errors.New("namespace is not owned")
 	}
 
+	if err := b.manager.requireSameLocked(ctx, name, false); err != nil {
+		return err
+	}
+
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
@@ -170,33 +174,37 @@ func (b *SealedLabBackend) Delete(ctx context.Context, name string) error {
 	return b.deleteSealedLocked(ctx, name)
 }
 
-// deleteSealedLocked deletes an owned lab or hop namespace holding only lo. The caller must hold manager.mu.
+// deleteSealedLocked deletes an owned lab or hop namespace holding only lo, or settles one already
+// retiring. The caller must hold manager.mu exclusively.
 func (b *SealedLabBackend) deleteSealedLocked(ctx context.Context, name string) error {
-	if err := b.requireOnlyLoopbackLocked(ctx, name); err != nil {
-		// "ip -n" also fails when the namespace was removed outside the helper; forget it then.
-		if _, owned := b.manager.owned[name]; !owned {
-			return err
-		}
-
-		if err := b.manager.forgetIfGone(name, err); err != nil {
-			return err
-		}
-
-		b.forgetFirewallLocked(name)
-
-		return nil
-	}
-
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
-
-	if err := b.manager.deleteLocked(commandCtx, name); err != nil {
+	if err := b.deleteNamespaceLocked(ctx, name); err != nil {
 		return err
 	}
 
 	b.forgetFirewallLocked(name)
 
 	return nil
+}
+
+// The caller must hold manager.mu exclusively.
+func (b *SealedLabBackend) deleteNamespaceLocked(ctx context.Context, name string) error {
+	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+	defer cancel()
+
+	if _, retiring := b.manager.retiring[name]; retiring {
+		return b.manager.settleLocked(commandCtx, name)
+	}
+
+	if err := b.requireOnlyLoopbackLocked(ctx, name); err != nil {
+		// "ip -n" also fails when the namespace lost its name outside the helper: it retires then.
+		if _, owned := b.manager.owned[name]; !owned {
+			return err
+		}
+
+		return b.manager.retireIfGoneLocked(commandCtx, name, err)
+	}
+
+	return b.manager.deleteLocked(commandCtx, name)
 }
 
 // The caller must hold manager.mu.

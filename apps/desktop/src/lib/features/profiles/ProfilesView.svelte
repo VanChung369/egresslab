@@ -68,9 +68,15 @@
     runtimeState
   } from '$lib/state/runtime.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
-  import { nameLengthRange, type RoutingProfile } from '$lib/types/profile';
+  import {
+    nameLengthRange,
+    routeKind,
+    routeSupported,
+    topologyOf,
+    type RoutingProfile
+  } from '$lib/types/profile';
   import { defaultRecoveryPolicy, recoveryAttemptRange } from '$lib/types/recovery-policies';
-  import { routeState } from '$lib/types/routes';
+  import { routeState, topologyChanged } from '$lib/types/routes';
   import { observedStatus } from '$lib/types/runtime-status';
 
   const profiles = profilesState();
@@ -236,9 +242,11 @@
   }
 
   function confirmImport(): void {
-    const profile = importing;
+    const id = importing?.id;
     importing = null;
-    if (!profile) return;
+    // A refresh while the dialog was open may have changed the route.
+    const profile = profiles.profiles.find((p) => p.id === id);
+    if (!profile || !routeSupported(profile.route)) return;
     const runtimeId = runtimeFor(profile.id);
     if (!runtimeId) return;
     void act(profile.id, () => importConfig(profile.id, runtimeId));
@@ -416,6 +424,7 @@
       {@const served = owned.filter(isServed).length}
       {@const recovery = recoveryFor(profile.id)}
       {@const recovering = profileRecovering(profile.id)}
+      {@const unsupported = !routeSupported(profile.route)}
       <Card title={profile.name}>
         {#snippet actions()}
           {#if settling}
@@ -448,6 +457,10 @@
 
           <KeyValueList
             items={[
+              {
+                label: t('profiles.route'),
+                value: t(`profiles.route.${routeKind(profile.route)}`)
+              },
               {
                 label: t('profiles.stage'),
                 value: stage ? shortId(stage) : t('profiles.stage.atConnect'),
@@ -507,9 +520,16 @@
             <ErrorBanner error={actionError.error} title={t('profiles.actionFailed')} />
           {/if}
 
+          {#if unsupported}
+            <p class="note text-secondary">{t('profiles.routeUnsupported')}</p>
+          {/if}
+          {#if shownRoute === routeState.attention && topologyChanged(route.tunnel, topologyOf(profile.route))}
+            <p class="note text-secondary">{t('profiles.topologyChanged')}</p>
+          {/if}
+
           <div class="route-actions">
             {#if shownRoute === routeState.disconnected}
-              {#if !binding}
+              {#if !binding && !unsupported}
                 <div class="runtime-select">
                   <Select
                     compact
@@ -527,7 +547,10 @@
               <Button
                 variant="primary"
                 icon="plug"
-                disabled={mutationsLocked() || !runtimeFor(profile.id) || proxy !== undefined}
+                disabled={mutationsLocked() ||
+                  !runtimeFor(profile.id) ||
+                  proxy !== undefined ||
+                  unsupported}
                 onclick={() => connect(profile)}
               >
                 {t('profiles.connect')}
@@ -538,12 +561,13 @@
                 disabled={mutationsLocked() ||
                   !runtimeFor(profile.id) ||
                   proxy !== undefined ||
-                  importUnsupported(profile.id)}
+                  importUnsupported(profile.id) ||
+                  unsupported}
                 onclick={() => (importing = profile)}
               >
                 {t('profiles.importConfig')}
               </Button>
-              {#if importUnsupported(profile.id)}
+              {#if importUnsupported(profile.id) && !unsupported}
                 <p class="note text-secondary">{t('profiles.importNeedsUpdate')}</p>
               {/if}
               {#if binding}

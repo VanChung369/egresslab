@@ -6,6 +6,8 @@ set -u
 SOCK=/run/egresslab/helper.sock
 BINS="egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent"
 IMPORT=/var/lib/egresslab/vault/import.conf
+# Ownership markers: one left may stand for a namespace without a name that still lives.
+MARKERS=/run/egresslab/netns
 # One run at a time: lock RUN_ID makes this directory, and only unlock RUN_ID removes it. A run that
 # ended without unlocking keeps it until a person checks the runtime and unlocks with its ID. On disk,
 # not under /run: WSL stops an idle VM, and a lock on tmpfs would vanish with it.
@@ -29,6 +31,16 @@ count_matching() {
   shift
   out=$("$@") || return 1
   printf '%s\n' "$out" | grep -E -c -- "$pattern"
+  return 0
+}
+
+count_markers() {
+  local out
+  # A dangling link is unreadable, never an absent directory.
+  [ -e "$MARKERS" ] || [ -L "$MARKERS" ] || { echo 0; return 0; }
+  [ -d "$MARKERS" ] || return 1
+  out=$(find -H "$MARKERS" -mindepth 1 -maxdepth 1 -name '*.json') || return 1
+  printf '%s' "$out" | grep -c .
   return 0
 }
 
@@ -274,6 +286,12 @@ precheck)
     exit 1
   fi
 
+  markers=$(count_markers) || { echo "unreadable: ownership markers"; exit 1; }
+  if [ "$markers" != 0 ]; then
+    echo "refused: existing ownership marker"
+    exit 1
+  fi
+
   echo "precheck clean"
   ;;
 
@@ -283,7 +301,8 @@ leftovers)
   tables=$(count_matching 'egresslab_(ul|xd)_' nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
   probes=$(count_processes egresslab-probe) || { echo "unreadable: pgrep egresslab-probe"; exit 1; }
   proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
-  echo "namespaces=$netns tables=$tables probe_processes=$probes proxy_processes=$proxies socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
+  markers=$(count_markers) || { echo "unreadable: ownership markers"; exit 1; }
+  echo "namespaces=$netns tables=$tables probe_processes=$probes proxy_processes=$proxies socket=$([ -e $SOCK ] && echo 1 || echo 0) markers=$markers" ;;
 
 sample)
   # helpers,rss_kb,fds,threads,namespaces,proxy_processes: the resources are those of the only helper.

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -81,7 +82,9 @@ func (k *routeKernel) nftList(_ context.Context, ns string) ([]byte, error) {
 		return window, nil
 	}
 
-	return encodeRuleset(k.t, ruleset), nil
+	// The permit's counter, the only one in the ruleset, as the exit's packets left it.
+	return bytes.ReplaceAll(encodeRuleset(k.t, ruleset), []byte(`"counter":{"bytes":0,"packets":0}`),
+		fmt.Appendf(nil, `"counter":{"bytes":%d,"packets":%d}`, 148*k.crossed, k.crossed)), nil
 }
 
 func (k *routeKernel) rootRun(_ context.Context, script string, check bool) error {

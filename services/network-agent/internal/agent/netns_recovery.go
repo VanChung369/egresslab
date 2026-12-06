@@ -20,6 +20,9 @@ const (
 	LabStateUnreadable  = "unreadable"      // marker exists but cannot be trusted; report only
 	LabStateOrphanTable = "orphan_underlay" // no named namespace; never deleted automatically
 	LabStateKeptTable   = "underlay_kept"   // its namespace still exists; removing it would unconfine wg0
+	LabStateRetiring    = "retiring"        // namespace without its name, or its marker, not proven dead
+	LabStateUnproven    = "unproven"        // no recorded identity (legacy or incomplete); report only
+	LabStateReplaced    = "replaced"        // the name holds another namespace than the one recorded
 )
 
 type LabRecoveryItem struct {
@@ -42,6 +45,11 @@ type recoveryEnv struct {
 type LabRecovery struct {
 	manager *NetNSLabManager
 	env     recoveryEnv
+
+	// unlinked: orphans this recovery adopted for deletion that still retire, by the identity recorded,
+	// guarded by manager.mu. Only these are settled here; a retirement of a tracked tunnel or route is
+	// its own cleanup's to settle.
+	unlinked map[string]netnsIdentity
 }
 
 func NewLabRecovery(m *NetNSLabManager) (*LabRecovery, error) {
@@ -183,37 +191,43 @@ func (r *LabRecovery) scanLocked(ctx context.Context) ([]LabRecoveryItem, error)
 	}
 
 	var items []LabRecoveryItem
-	present := map[string]bool{}
+
+	// held: a namespace that exists, or may still live on behind a marker not proven stale.
+	held := map[string]bool{}
 
 	for _, name := range namespaces {
-		present[name] = true
-		items = append(items, r.classifyLocked(name))
+		held[name] = true
+		item, _ := r.classifyLocked(ctx, name)
+		items = append(items, item)
 	}
 
 	for _, name := range markerNames {
-		if present[name] {
+		if held[name] {
 			continue
 		}
 
-		item := LabRecoveryItem{Kind: "marker", Name: name, State: LabStateStaleMarker}
-		if marker, ok, err := r.manager.markers.read(name); err != nil || !ok {
-			item.State, item.Detail = LabStateUnreadable, fmt.Sprint(err)
-		} else if r.env.alive(marker.PID, marker.PIDStart) {
-			// The owner may be between writing the marker and creating the namespace.
-			item.State, item.Detail = LabStateActive, fmt.Sprintf("owner pid %d is running", marker.PID)
-		}
-
+		item := r.namelessMarkerLocked(ctx, name, namespaces)
+		held[name] = item.State != LabStateStaleMarker
 		items = append(items, item)
+	}
+
+	// A retirement of this process holds its name even once its marker is gone.
+	for name := range r.manager.retiring {
+		if !held[name] {
+			held[name] = true
+			items = append(items, LabRecoveryItem{Kind: "namespace", Name: name, State: LabStateRetiring,
+				Detail: "unlinked by this process; not proven dead"})
+		}
 	}
 
 	for _, table := range tables {
 		id, _ := rootTableID(table)
 		item := LabRecoveryItem{Kind: "underlay_table", Name: table, State: LabStateOrphanTable}
 
-		// Kept while the lab or its hop namespace exists: either may hold the tunnel the table confines.
+		// Kept while the lab or its hop namespace may live: either may hold the tunnel the table confines.
 		for _, namespace := range []string{labNamespacePrefix + id, hopNamespacePrefix + id} {
-			if present[namespace] {
-				item.State, item.Detail = LabStateKeptTable, "namespace "+namespace+" still exists"
+			if held[namespace] {
+				item.State, item.Detail = LabStateKeptTable, "namespace "+namespace+" may still exist"
 			}
 		}
 
@@ -230,35 +244,11 @@ func (r *LabRecovery) scanLocked(ctx context.Context) ([]LabRecoveryItem, error)
 	return items, nil
 }
 
-func (r *LabRecovery) classifyLocked(name string) LabRecoveryItem {
-	item := LabRecoveryItem{Kind: "namespace", Name: name}
-
-	if _, owned := r.manager.owned[name]; owned {
-		item.State, item.Detail = LabStateActive, "owned by this process"
-		return item
-	}
-
-	marker, ok, err := r.manager.markers.read(name)
-	switch {
-	case err != nil:
-		item.State, item.Detail = LabStateUnreadable, err.Error()
-
-	case !ok:
-		item.State, item.Detail = LabStateUnmarked, "no ownership marker; inspect and remove manually"
-
-	case r.env.alive(marker.PID, marker.PIDStart):
-		item.State, item.Detail = LabStateActive, fmt.Sprintf("owner pid %d is running", marker.PID)
-
-	default:
-		item.State, item.Detail = LabStateOrphan, fmt.Sprintf("owner pid %d is gone", marker.PID)
-	}
-
-	return item
-}
-
 // Clean refuses an orphan with processes still running inside. Active, unmarked, unreadable and unsafe
 // resources are preserved, and root underlay tables are never removed automatically.
 func (r *LabRecovery) Clean(ctx context.Context) ([]LabRecoveryItem, error) {
+	r.settleRetired(ctx)
+
 	items, err := r.Scan(ctx)
 	if err != nil {
 		return nil, err
@@ -288,7 +278,7 @@ func (r *LabRecovery) Clean(ctx context.Context) ([]LabRecoveryItem, error) {
 			continue
 		}
 
-		if err := r.removeStaleMarker(item.Name); err != nil {
+		if err := r.removeStaleMarker(ctx, item.Name); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -305,8 +295,9 @@ func (r *LabRecovery) deleteOrphanNamespace(ctx context.Context, name string) er
 	r.manager.mu.Lock()
 	defer r.manager.mu.Unlock()
 
-	// Re-check under the lock: the owner must still be gone.
-	if item := r.classifyLocked(name); item.State != LabStateOrphan {
+	// Re-check under the lock: the owner must still be gone and the name hold the recorded namespace.
+	item, checked := r.classifyLocked(ctx, name)
+	if item.State != LabStateOrphan {
 		return fmt.Errorf("%s is no longer an orphan (%s)", name, item.State)
 	}
 
@@ -318,23 +309,35 @@ func (r *LabRecovery) deleteOrphanNamespace(ctx context.Context, name string) er
 
 	// A hop namespace with only lo may still hold the socket of its lab's exit tunnel.
 	if lab, isHop := labOfHop(name); isHop {
-		exists, err := r.manager.exists(lab)
-		if err != nil {
-			return fmt.Errorf("refuse orphan cleanup for %s: check its lab: %w", name, err)
-		}
-
-		if exists {
-			return fmt.Errorf("refuse orphan cleanup for %s: its lab %s still exists", name, lab)
+		if err := r.requireLabGoneLocked(ctx, lab); err != nil {
+			return fmt.Errorf("refuse orphan cleanup for %s: %w", name, err)
 		}
 	}
 
+	// The checks above ran on the namespace classified; deleteLocked unlinks only that one.
+	if marker, _, err := r.manager.markers.read(name); err != nil || !marker.sameRecord(*checked) {
+		return fmt.Errorf("refuse orphan cleanup for %s: marker changed", name)
+	}
+
 	r.manager.owned[name] = struct{}{}
+	r.manager.ids[name] = *checked.Identity
 
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
+	// deleteLocked checks the identity again right before the unlink.
 	if err := r.manager.deleteLocked(commandCtx, name); err != nil {
 		delete(r.manager.owned, name)
+		delete(r.manager.ids, name)
+
+		if id, retiring := r.manager.retiring[name]; retiring {
+			if r.unlinked == nil {
+				r.unlinked = map[string]netnsIdentity{}
+			}
+
+			r.unlinked[name] = id
+		}
+
 		return fmt.Errorf("delete orphan %s: %w", name, err)
 	}
 

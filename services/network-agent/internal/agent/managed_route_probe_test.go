@@ -225,3 +225,36 @@ func TestRouteProbeClockStepAtTheFinish(t *testing.T) {
 		})
 	}
 }
+
+// An exit handshake with no packet through the hop permit did not cross the entry: either probe faults
+// the route.
+func TestRouteProbeRequiresTheExitThroughTheEntry(t *testing.T) {
+	for name, probe := range map[string]func(*testing.T, *ManagedTunnelBackend, *routeKernel) error{
+		"single source": func(_ *testing.T, b *ManagedTunnelBackend, _ *routeKernel) error {
+			b.multiProbe = nil
+			b.vpn.probe = func(context.Context, string, string) ([]byte, error) {
+				return []byte("fl=1\nip=" + routeEgressIP + "\nts=1\n"), nil
+			}
+
+			_, err := b.ProbeConfigured(context.Background(), routeLab)
+
+			return err
+		},
+		"multi source": func(t *testing.T, b *ManagedTunnelBackend, k *routeKernel) error {
+			routeMultiProbe(t, b, k, nil)
+			_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, k := connectedRoute(t)
+
+			k.mu.Lock()
+			k.crossed = 0
+			k.mu.Unlock()
+
+			requireProbeFaulted(t, b, k, probe(t, b, k), ErrManagedHandshake)
+		})
+	}
+}

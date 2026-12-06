@@ -21,7 +21,7 @@ func ownedTestManager(names ...string) *NetNSLabManager {
 		manager.owned[name] = struct{}{}
 	}
 
-	return manager
+	return identifyByHand(manager)
 }
 
 func recordingFirewall(manager *NetNSLabManager, fail func(check bool) error) (*LabFirewall, *[]nftInvocation) {

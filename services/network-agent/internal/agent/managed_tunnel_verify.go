@@ -15,6 +15,10 @@ func (b *ManagedTunnelBackend) verifyConfiguredLocked(ctx context.Context, t *ma
 // verifyTunnelLocked reads one tunnel back: link, firewall, IPv6, VM-namespace policy, peer, network.
 // The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) verifyTunnelLocked(ctx context.Context, t *managedTunnel) error {
+	if err := b.sealed.manager.requireSameLocked(ctx, t.namespace, false); err != nil {
+		return err
+	}
+
 	if err := b.requireInPlaceLocked(ctx, t); err != nil {
 		return err
 	}

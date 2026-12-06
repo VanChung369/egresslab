@@ -37,6 +37,11 @@ func (b *ManagedTunnelBackend) disconnectManagedLocked(ctx context.Context, t *m
 		return fmt.Errorf("%w: namespace no longer owned", ErrManagedTunnelUncertain)
 	}
 
+	// An inventory of another namespace at that name would miss the link and release the table.
+	if err := b.sealed.manager.requireSameLocked(ctx, t.namespace, true); err != nil {
+		return fmt.Errorf("%w: %w", ErrManagedTunnelUncertain, err)
+	}
+
 	// Missing after a failed install: the nft command may still have created the table.
 	underlay, exists := l.trackedUnderlay(t.namespace)
 	if !exists || underlay.table != t.table || underlay.mark != t.mark {

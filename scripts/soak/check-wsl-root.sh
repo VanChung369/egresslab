@@ -10,8 +10,9 @@ trap 'pkill -KILL -f "$T/egresslab-helper" 2>/dev/null; rm -rf "$T"' EXIT
 sed -e "s#/usr/local/bin/egresslab-helper#$T/egresslab-helper#g" \
     -e "s#^LOCK=.*#LOCK=$T/runner.lock#" \
     -e "s#^SOCK=.*#SOCK=$T/helper.sock#" \
-    -e "s#^IMPORT=.*#IMPORT=$T/import.conf#" "$src" > "$T/wsl-root.sh"
-for want in "$T/egresslab-helper" "^LOCK=$T/runner.lock\$" "^SOCK=$T/helper.sock\$" "^IMPORT=$T/import.conf\$" \
+    -e "s#^IMPORT=.*#IMPORT=$T/import.conf#" \
+    -e "s#^MARKERS=.*#MARKERS=$T/netns#" "$src" > "$T/wsl-root.sh"
+for want in "$T/egresslab-helper" "^LOCK=$T/runner.lock\$" "^SOCK=$T/helper.sock\$" "^IMPORT=$T/import.conf\$" "^MARKERS=$T/netns\$" \
     '^RUNNER_PID=\$LOCK/helper.pid$'; do
   grep -q "$want" "$T/wsl-root.sh" || { echo "sed failed: $want"; exit 1; }
 done
@@ -199,11 +200,29 @@ touch "$T/import.conf"
 out=$(R precheck); code=$?
 check "precheck, import.conf: refused ($out)" $([ $code = 1 ] && echo 1)
 rm -f "$T/import.conf"
+mkdir "$T/netns" && touch "$T/netns/egresslab-lab-0123456789abcdef.json"
+out=$(R precheck); code=$?
+check "precheck, an ownership marker: refused ($out)" $([ $code = 1 ] && [ "$out" = "refused: existing ownership marker" ] && echo 1)
+out=$(R leftovers); code=$?
+check "leftovers, an ownership marker: counted ($out)" $([ $code = 0 ] && [ "${out##* }" = markers=1 ] && echo 1)
+rm "$T/netns/egresslab-lab-0123456789abcdef.json" && mkdir "$T/netns/egresslab-lab-0123456789abcdef.json"
+out=$(R leftovers); code=$?
+check "leftovers, a directory at a marker path: counted ($out)" $([ $code = 0 ] && [ "${out##* }" = markers=1 ] && echo 1)
+mv "$T/netns" "$T/netns.real" && ln -s "$T/netns.real" "$T/netns"
+out=$(R leftovers); code=$?
+check "leftovers, a linked marker directory: counted ($out)" $([ $code = 0 ] && [ "${out##* }" = markers=1 ] && echo 1)
+rm "$T/netns" && rm -r "$T/netns.real" && touch "$T/netns"
+out=$(R leftovers); code=$?
+check "leftovers, a file at the marker directory: unreadable ($out)" $([ $code = 1 ] && [ "$out" = "unreadable: ownership markers" ] && echo 1)
+rm "$T/netns" && ln -s "$T/nowhere" "$T/netns"
+out=$(R leftovers); code=$?
+check "leftovers, a dangling marker directory link: unreadable ($out)" $([ $code = 1 ] && [ "$out" = "unreadable: ownership markers" ] && echo 1)
+rm "$T/netns"
 
 # Counts: an unreadable list fails, never counts as none.
 out=$(R leftovers); code=$?
 check "leftovers, nothing left: all zero ($out)" \
-  $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0" ] && echo 1)
+  $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0 markers=0" ] && echo 1)
 s=$(R soak-sample)
 check "soak-sample, no helper: eight fields, none ($s)" $([ "$(echo "$s" | awk -F, '{print NF}')" = 8 ] && [ "${s##*,}" = none ] && echo 1)
 
@@ -247,9 +266,9 @@ for cmd in leftovers sample; do
 done
 printf '#!/bin/sh\nexit 1\n' > "$T/stub/pgrep"
 out=$(PATH="$T/stub:$PATH" R leftovers); code=$?
-check "leftovers, pgrep finds none: zero ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0" ] && echo 1)
+check "leftovers, pgrep finds none: zero ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0 markers=0" ] && echo 1)
 printf '#!/bin/sh\necho 101\necho 102\n' > "$T/stub/pgrep"
 out=$(PATH="$T/stub:$PATH" R leftovers); code=$?
-check "leftovers, two worker processes each: counted ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=2 proxy_processes=2 socket=0" ] && echo 1)
+check "leftovers, two worker processes each: counted ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=2 proxy_processes=2 socket=0 markers=0" ] && echo 1)
 echo "failed: $fail"
 [ "$fail" = 0 ]

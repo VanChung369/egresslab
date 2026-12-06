@@ -31,6 +31,9 @@ type ProfileRoute struct {
 	State          string
 	ErrorCode      string
 
+	DesiredTopology  string // the profile's; "" when the profile or the store cannot be read
+	ObservedTopology string // the one the helper built; "" while it shows no lab
+
 	recorded       string // the binding's namespace
 	recordedEpoch  string // the binding's helper epoch
 	runtimeKey     string // pinned at trust-runtime
@@ -82,6 +85,10 @@ type (
 		Generation string `json:"generation,omitempty"`
 		State      string `json:"state"`
 		ErrorCode  string `json:"error_code,omitempty"`
+
+		DesiredTopology  string `json:"desired_topology,omitempty"`
+		ObservedTopology string `json:"observed_topology,omitempty"`
+		VerifiedTopology string `json:"verified_topology,omitempty"` // set only while ready
 	}
 
 	ReservedIP struct {
@@ -113,6 +120,21 @@ type (
 	}
 )
 
+// against reads a ready route as attention, until the next round, once its profile asks for another
+// topology than the one built, or is gone.
+func (s Snapshot) against(topologies map[string]string) Snapshot {
+	s.Routes = slices.Clone(s.Routes)
+
+	for i := range s.Routes {
+		r := &s.Routes[i]
+		if desired := topologies[r.ProfileID]; r.State == RouteReady && desired != r.ObservedTopology {
+			r.State, r.DesiredTopology = RouteAttention, desired
+		}
+	}
+
+	return s
+}
+
 func (s Snapshot) errorCode() string {
 	if s.ErrorCode != "" {
 		return s.ErrorCode
@@ -127,8 +149,14 @@ func (s Snapshot) View() RouteView {
 		Leases: []LeaseStatus{}, ErrorCode: s.errorCode()}
 
 	for _, r := range s.Routes {
-		out.Tunnels = append(out.Tunnels, ManagedTunnel{ProfileID: r.ProfileID, RuntimeID: r.RuntimeID, Namespace: r.Namespace,
-			LabState: r.LabState, Generation: r.Generation, State: r.State, ErrorCode: r.ErrorCode})
+		tunnel := ManagedTunnel{ProfileID: r.ProfileID, RuntimeID: r.RuntimeID, Namespace: r.Namespace, LabState: r.LabState,
+			Generation: r.Generation, State: r.State, ErrorCode: r.ErrorCode, DesiredTopology: r.DesiredTopology,
+			ObservedTopology: r.ObservedTopology}
+		if r.State == RouteReady {
+			tunnel.VerifiedTopology = r.ObservedTopology
+		}
+
+		out.Tunnels = append(out.Tunnels, tunnel)
 
 		if r.ReservationID != "" {
 			out.Leases = append(out.Leases, LeaseStatus{ProfileID: r.ProfileID, ReservationID: r.ReservationID,
@@ -233,7 +261,11 @@ func (e *labEngine) assemble(ctx context.Context, list labops.ReservationListRes
 		}
 	}
 
+	desired := e.profileTopologies()
+
 	for _, r := range routes {
+		r.DesiredTopology = desired[r.ProfileID]
+
 		if r.RuntimeID != "" && r.ErrorCode == "" && !slices.ContainsFunc(state.Runtimes, func(rt control.TrustedRuntime) bool {
 			return rt.ID == r.RuntimeID
 		}) {
@@ -296,7 +328,8 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 					continue
 				}
 
-				r.Namespace, r.LabState = lab.Namespace, lab.State
+				// The helper builds single hops only; a per-route report comes with the double hop.
+				r.Namespace, r.LabState, r.ObservedTopology = lab.Namespace, lab.State, control.TopologySingleHop
 
 				if lab.State != control.LabTunnelConfigured || r.ReservationID == "" {
 					break
@@ -365,7 +398,8 @@ func routeState(r *ProfileRoute, journalRead bool) string {
 		return RouteUnknown
 	case r.LabState == "" && r.ReservationID == "":
 		return RouteDisconnected
-	case r.LabState == control.LabTunnelConfigured && r.owned() && r.LeasePrepared && r.MonitorHealthy:
+	case r.LabState == control.LabTunnelConfigured && r.owned() && r.LeasePrepared && r.MonitorHealthy &&
+		r.DesiredTopology != "" && r.DesiredTopology == r.ObservedTopology:
 		return RouteReady
 	default:
 		return RouteAttention

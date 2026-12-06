@@ -130,6 +130,10 @@ export const en = {
   'errors.EGRESS_RELEASE_UNCONFIRMED': 'The release was not confirmed; nothing was deleted.',
   'errors.VALIDATION_ERROR': 'Check the values: a name has 2 to 64 characters.',
   'errors.CONFLICT': 'The change conflicts with saved data, for example a name already in use.',
+  'errors.STATE_UNSYNCED': 'The change was saved, but the disk did not confirm it.',
+  'state.unconfirmed.title': 'A change is not confirmed on disk',
+  'state.unconfirmed.body':
+    'It is in force, but a crash could undo it. It was not retried; check it after a restart.',
   'errors.NOT_FOUND': 'Not found.',
   'errors.PROFILE_BOUND': 'The profile is bound to a runtime. Disconnect and unbind it first.',
   'errors.PROFILE_SUPERVISED':
@@ -264,6 +268,14 @@ export const en = {
   'profiles.actionFailed': 'The operation was not started',
   'profiles.stateUnknown': 'The route could not be read; no change is offered until it can.',
   'profiles.routeReading': 'Reading the route…',
+  'profiles.route': 'Route',
+  'profiles.route.single_hop': 'Single hop',
+  'profiles.route.provider_multi_hop': "Single hop, the provider's chain",
+  'profiles.route.double_hop': 'Double hop',
+  'profiles.routeUnsupported':
+    'This route is saved, but this runtime builds single hops only: connect and import stay off.',
+  'profiles.topologyChanged':
+    "The profile's route changed while its tunnel runs, so new streams are refused. Disconnect to end the tunnel.",
   'profiles.delete': 'Delete',
   'profiles.deleteTitle': 'Delete {name}?',
   'profiles.deleteBody':

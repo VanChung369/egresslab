@@ -63,6 +63,7 @@ type routeKernel struct {
 	pids     map[string]string
 	pidsFail string // the namespace whose process inventory fails
 	hopRoute string // the hop namespace's answer for the exit server, instead of via wg0
+	crossed  int    // the hop permit's packet count: the exit's packets through the entry
 
 	armOn      string // after this change, the next armReads link inventories fail
 	armReads   int

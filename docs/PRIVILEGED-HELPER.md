@@ -303,9 +303,11 @@ duplicate profile, a full helper (8 labs) or a busy helper leave it unused.
   for inspection. A namespace removed outside the helper is released.
 - **Normal shutdown** (`SIGINT`, `SIGTERM`, `SIGHUP`) waits for a running operation, then deletes every
   lab it safely can. After a `SIGKILL` or crash, labs and markers remain; `egresslab-lab-recover`
-  reports them as orphans and `-delete` removes them. With a tunnel up, the namespace, its underlay
-  table and perhaps the link remain; recovery never removes underlay tables, so they are cleaned by
-  hand. Recovery also lists the hop namespaces (`egresslab-hop-*`) and exit drop tables
+  reports them as orphans and `-delete` removes those holding only `lo` (and a lab veth) whose recorded
+  identity still matches. With a tunnel up, the namespace, its underlay
+  table and perhaps the link remain. Recovery never removes underlay tables, and neither should the
+  operator: nothing proves the socket a table confines gone, so it stays until a kernel restart (on WSL
+  `wsl --shutdown`, which stops every distribution). Recovery also lists the hop namespaces (`egresslab-hop-*`) and exit drop tables
   (`egresslab_xd_*`) of double-hop routes (`docs/ROUTE-TOPOLOGY.md`): an orphan hop namespace is
   removed only with `lo` alone and once its lab is gone; an exit drop table never.
 - Ownership lives in memory only. If a `CreateLab` response is lost, `ListLabs` shows the namespace
@@ -458,7 +460,7 @@ UID nor its GID. In order, before the nonce is consumed:
 manager. Any lab resource this helper does not own refuses creation with `RECOVERY_REQUIRED`: a crashed
 session's orphans, another live process's labs, unmarked namespaces, stale markers, underlay tables.
 The gate never cleans; the helper logs leftovers at startup. Way out: `egresslab-lab-recover -delete`
-for orphans and stale markers, stopping the other process, or removing the rest by hand. `ListLabs`,
+for orphans and stale markers, stopping the other process, or removing the rest by hand, except underlay tables, which stay until a kernel restart. `ListLabs`,
 `VerifyLab` and `DeleteLab` stay available. With the managed tunnel enabled, `CreateLab` uses the
 managed backend's preflight (see "Tunnel registry").
 
@@ -714,8 +716,8 @@ STAGE_ID < capability.json`, `disconnect PROFILE_ID NAMESPACE`.
 - When removing a tunnel fails (`Disconnect`, `DeleteLab`, a failed verify, shutdown), the lab, its
   namespace and the slot stay: nothing is deleted around a tunnel whose removal is unproven.
 - Normal shutdown deletes every lab like `DeleteLab`, tunnel first. After a crash with a tunnel up,
-  the namespace, its underlay table and perhaps the link remain; recovery never removes underlay
-  tables, so they are cleaned by hand.
+  the namespace, its underlay table and perhaps the link remain; the table stays until a kernel
+  restart (see "Sealed lab lifecycle").
 - An operation gets 80 s plus up to 40 s for a tunnel rollback; the helper answers within 125 s and
   the client waits 130 s.
 
@@ -977,10 +979,10 @@ refresh or failover. The legacy `egresslab-vpn-lab` still needs an IPv4 literal
   egress monitoring").
 - A failed underlay install leaves the tunnel uncertain even when nft refused the script before
   changing anything: the lab cannot be deleted, `CreateLab` stays `LAB_BUSY` for the rest of the
-  process, and shutdown leaves the namespace (and perhaps the table) for manual recovery.
+  process, and shutdown leaves the namespace for recovery and perhaps the table, kept until a kernel restart.
 - If `ip link del` removes the link but reports an error (a timeout), or the inventory after it
-  fails, later `Disconnect` calls find no link and stay uncertain; the table is kept until the
-  operator recovers by hand.
+  fails, later `Disconnect` calls find no link and stay uncertain; the table is kept until a kernel
+  restart.
 - If `nft delete table` removes the table but reports an error, every retry fails on the missing
   table. The tunnel stays tracked with its mark and, since the table no longer reads back, the step-9
   check refuses new tunnels in every lab until the helper restarts.

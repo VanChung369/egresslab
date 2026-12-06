@@ -21,7 +21,19 @@ export type ManagedTunnel = {
   generation?: string;
   state: RouteState;
   error_code?: string;
+  desired_topology?: string;
+  observed_topology?: string;
+  verified_topology?: string; // only while ready
 };
+
+// The profile shown asks for another topology than the tunnel the helper built: new streams are refused.
+export function topologyChanged(tunnel: ManagedTunnel | undefined, asked: string): boolean {
+  return (
+    tunnel?.lab_state === labState.tunnelConfigured &&
+    Boolean(tunnel.observed_topology) &&
+    tunnel.observed_topology !== asked
+  );
+}
 
 export type ReservedIP = {
   id: string;

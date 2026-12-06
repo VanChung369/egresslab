@@ -298,7 +298,16 @@ func (l *VPNEgressLab) Disconnect(ctx context.Context, name string) error {
 		return nil
 	}
 
+	// A namespace that may live on, or whose name may hold another, could still need the table.
+	if l.manager.unsettled(name) {
+		return fmt.Errorf("%w: %s is not settled; underlay policy kept", ErrNetNSStateUncertain, name)
+	}
+
 	if _, owned := l.manager.owned[name]; owned {
+		if err := l.manager.requireSameLocked(ctx, name, true); err != nil {
+			return err
+		}
+
 		if err := l.ip(ctx, "-n", name, "link", "del", labWGInterface); err != nil && !linkMissing(err) {
 			return fmt.Errorf("remove tunnel link before its underlay policy: %w", err)
 		}

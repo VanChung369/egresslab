@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -542,12 +543,17 @@ func TestEndpointDeleteIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// failWith stands for the store's own refusals: the serving lock held elsewhere (409), a failed save (500).
-	failWith := 0
+	// failWith stands for the store's own refusals: the serving lock held elsewhere (409), a failed save (500),
+	// with failCode as its reply's code when set.
+	failWith, failCode := 0, ""
 	api := (&control.API{Store: store}).Handler()
 	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if failWith != 0 {
 			w.WriteHeader(failWith)
+			if failCode != "" {
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":"m"}}`, failCode)
+			}
+
 			return
 		}
 
@@ -590,7 +596,18 @@ func TestEndpointDeleteIsRecorded(t *testing.T) {
 		}
 	}
 
-	failWith = 0
+	failCode = control.CodeInternalError
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != 500 || len(deletes()) != 0 {
+		t.Fatalf("generic failure: %d %v", rec.Code, deletes())
+	}
+
+	failCode = control.CodeStateUnsynced
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != 500 || len(deletes()) != 1 ||
+		deletes()[0].Level != LevelWarning || deletes()[0].ErrorCode != control.CodeStateUnsynced {
+		t.Fatalf("unsynced: %d %+v", rec.Code, deletes())
+	}
+
+	failWith, failCode = 0, ""
 
 	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
@@ -600,9 +617,17 @@ func TestEndpointDeleteIsRecorded(t *testing.T) {
 		t.Fatalf("second delete: %d %s", rec.Code, rec.Body)
 	}
 
+	// Gone from the store, as by an external edit: a generic failure still emits nothing.
+	failWith, failCode = http.StatusInternalServerError, control.CodeInternalError
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != 500 || len(deletes()) != 2 {
+		t.Fatalf("generic failure, endpoint gone: %d %v", rec.Code, deletes())
+	}
+
+	failWith, failCode = 0, ""
+
 	got := deletes()
-	if len(got) != 1 || got[0].EndpointID != endpoint.ID || got[0].ProfileID != profile.ID || got[0].Level != LevelInfo ||
-		got[0].ErrorCode != "" {
+	if len(got) != 2 || got[1].EndpointID != endpoint.ID || got[1].ProfileID != profile.ID || got[1].Level != LevelInfo ||
+		got[1].ErrorCode != "" {
 		t.Fatalf("events: %+v", got)
 	}
 

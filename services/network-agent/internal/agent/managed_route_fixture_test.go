@@ -13,7 +13,7 @@ func newRouteFixture(t *testing.T) (*ManagedTunnelBackend, *routeKernel) {
 	k := &routeKernel{
 		t: t, present: map[string]bool{routeLab: true, routeOther: true}, next: 30,
 		wg: map[string]*routeWG{}, rulesets: map[string]map[string]any{}, windows: map[string][]byte{},
-		opened: map[string]int{}, tables: map[string]string{}, ipv6: &fakeNamespaceIPv6{},
+		opened: map[string]int{}, tables: map[string]string{}, ipv6: &fakeNamespaceIPv6{}, crossed: 3,
 	}
 	k.ctx, k.stop = context.WithCancel(context.Background())
 
@@ -31,7 +31,7 @@ func newRouteFixture(t *testing.T) (*ManagedTunnelBackend, *routeKernel) {
 }
 
 func (k *routeKernel) backend(t *testing.T) *ManagedTunnelBackend {
-	manager := newNetNSLabManager(k.serial(k.ipv6.wrap(k.runIP)), nil, k.exists)
+	manager := newTestLabManager(k.serial(k.ipv6.wrap(k.runIP)), nil, k.exists)
 	manager.markers = testMarkers(t, 4242, "s1")
 
 	firewall := newVerifyingLabFirewall(manager, k.nftRun, k.nftList)
@@ -54,11 +54,7 @@ func (k *routeKernel) backend(t *testing.T) *ManagedTunnelBackend {
 func sealRouteLab(t *testing.T, b *ManagedTunnelBackend, lab string) {
 	t.Helper()
 
-	b.sealed.manager.owned[lab] = struct{}{}
-
-	if err := b.sealed.manager.markers.write(lab); err != nil {
-		t.Fatal(err)
-	}
+	ownForTest(t, b.sealed.manager, lab)
 
 	if err := b.sealed.Seal(context.Background(), lab); err != nil {
 		t.Fatal(err)

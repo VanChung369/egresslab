@@ -19,6 +19,7 @@
     profilesState,
     readRoutes,
     refreshProfiles,
+    routeStateOf,
     type ProfileRoute
   } from '$lib/state/profiles.svelte';
   import { runtimeLabel } from '$lib/state/runtime.svelte';
@@ -63,7 +64,7 @@
       else if (index === next)
         state = busy
           ? lifecycleState.current
-          : tunnel.state === routeState.attention
+          : routeStateOf(tunnel.profile_id) === routeState.attention
             ? lifecycleState.failed
             : lifecycleState.pending;
       return { label, state };
@@ -104,9 +105,10 @@
     <div class="grid">
       {#each tunnels as tunnel (tunnel.profile_id)}
         {@const route = profileRoute(tunnel.profile_id)}
+        {@const state = routeStateOf(tunnel.profile_id)}
         <Card title={profileName(tunnel.profile_id)}>
           {#snippet actions()}
-            <Badge tone={routeTone[tunnel.state]}>{t(`routes.state.${tunnel.state}`)}</Badge>
+            <Badge tone={routeTone[state]}>{t(`routes.state.${state}`)}</Badge>
           {/snippet}
           <div class="tunnel">
             <Lifecycle label={t('tunnels.lifecycle')} steps={lifecycle(tunnel, route)} />

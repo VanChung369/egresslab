@@ -13,6 +13,7 @@ import {
   type NewProxyEndpoint
 } from '$lib/types/proxy-endpoints';
 import { routesReadFresh } from './freshness';
+import { settle } from './unconfirmed.svelte';
 
 type EndpointsState = {
   view: EndpointView | null;
@@ -88,20 +89,21 @@ export function endpointName(id: string): string {
 }
 
 export async function addProxyEndpoint(input: NewProxyEndpoint): Promise<void> {
-  await createProxyEndpoint(input);
-  await refreshEndpoints();
+  await settle(() => createProxyEndpoint(input), refreshEndpoints);
 }
 
 export const endpointServedElsewhere = 'ENDPOINT_SERVED_ELSEWHERE';
 
 export async function removeProxyEndpoint(id: string): Promise<void> {
-  try {
-    await deleteProxyEndpoint(id);
-  } catch (error) {
-    const refusal = toApiError(error);
-    // A delete answers CONFLICT only while another process holds the endpoint's serving lock.
-    if (refusal.code !== 'CONFLICT') throw refusal;
-    throw new ApiError(endpointServedElsewhere, refusal.message, refusal.status);
-  }
-  await refreshEndpoints();
+  const remove = async () => {
+    try {
+      await deleteProxyEndpoint(id);
+    } catch (error) {
+      const refusal = toApiError(error);
+      // A delete answers CONFLICT only while another process holds the endpoint's serving lock.
+      if (refusal.code !== 'CONFLICT') throw refusal;
+      throw new ApiError(endpointServedElsewhere, refusal.message, refusal.status);
+    }
+  };
+  await settle(remove, refreshEndpoints);
 }

@@ -647,7 +647,7 @@ func TestManagedTunnelCleanupStage(t *testing.T) {
 		}
 
 		other := "egresslab-lab-00000000000000bb"
-		b.sealed.manager.owned[other] = struct{}{}
+		ownForTest(t, b.sealed.manager, other)
 
 		// Nothing is tracked there: the other namespace's tunnel is neither touched nor faulted.
 		mutations := kernel.mutations

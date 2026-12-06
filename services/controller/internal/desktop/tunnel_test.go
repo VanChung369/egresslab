@@ -874,7 +874,8 @@ func TestReconcileReadsResources(t *testing.T) {
 
 	if view.ObservedAt == nil || view.ErrorCode != "" || len(view.Tunnels) != 1 || view.Tunnels[0] != (ManagedTunnel{ProfileID: f.profileID,
 		RuntimeID: testRuntime, Namespace: testNamespace, LabState: control.LabTunnelConfigured, Generation: testGeneration,
-		State: RouteReady}) {
+		State: RouteReady, DesiredTopology: control.TopologySingleHop, ObservedTopology: control.TopologySingleHop,
+		VerifiedTopology: control.TopologySingleHop}) {
 		t.Fatalf("tunnels %+v", view)
 	}
 

@@ -193,7 +193,7 @@ Update-OwnedAfterRecovery
 Check 'listing failed after a recovery: uncertain, so its lab is kept' ($script:uncertain -contains "hold of $A (listing failed)")
 
 # Verdicts: all three needed for a pass.
-$clean = 'namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0'
+$clean = 'namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0 markers=0'
 function Facts { @{ exit_reason = 'completed'; requested = @('smoke', 'soak'); phases = @(@{ name = 'smoke'; exit = 0 }, @{ name = 'soak'; exit = 0 });
     cleanup_failures = @(); uncertain = @(); holds_after = 0; leftovers_code = 0; leftovers = $clean } }
 $v = Get-Verdict (Facts)
@@ -210,7 +210,8 @@ $cases = @(
     @{ name = 'an owned hold still listed'; set = { param($f) $f.holds_after = 1 }; want = @($true, $true, $false) },
     @{ name = 'leftovers unreadable'; set = { param($f) $f.leftovers_code = 1; $f.leftovers = 'unreadable: nft list tables' }; want = @($true, $true, $false) },
     @{ name = 'leftovers unreadable with exit 0'; set = { param($f) $f.leftovers = '' }; want = @($true, $true, $false) },
-    @{ name = 'a table left'; set = { param($f) $f.leftovers = 'namespaces=0 tables=1 probe_processes=0 proxy_processes=0 socket=0' }; want = @($true, $true, $false) }
+    @{ name = 'a table left'; set = { param($f) $f.leftovers = 'namespaces=0 tables=1 probe_processes=0 proxy_processes=0 socket=0 markers=0' }; want = @($true, $true, $false) },
+    @{ name = 'a marker left'; set = { param($f) $f.leftovers = 'namespaces=0 tables=0 probe_processes=0 proxy_processes=0 socket=0 markers=1' }; want = @($true, $true, $false) }
 )
 foreach ($case in $cases) {
     $f = Facts; & $case.set $f

@@ -393,6 +393,10 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, err
 	}
 
+	if err := b.requireExitCrossedEntryLocked(ctx, t); err != nil {
+		return ManagedMultiProbeObservation{}, err
+	}
+
 	if err := ctx.Err(); err != nil {
 		return ManagedMultiProbeObservation{}, err
 	}

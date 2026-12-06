@@ -35,13 +35,13 @@ func testWGKey(b byte) string {
 func testWGLab() (*WireGuardLab, *wgLabRecorder) {
 	rec := &wgLabRecorder{}
 
-	manager := &NetNSLabManager{
+	manager := identifyByHand(&NetNSLabManager{
 		owned: map[string]struct{}{wgTestA: {}, wgTestB: {}},
 		run: func(_ context.Context, args ...string) ([]byte, error) {
 			rec.ipCalls = append(rec.ipCalls, append([]string(nil), args...))
 			return nil, nil
 		},
-	}
+	})
 
 	firewall := newLabFirewall(manager, func(_ context.Context, namespace, script string, check bool) error {
 		rec.nft = append(rec.nft, nftInvocation{namespace: namespace, script: script, check: check})

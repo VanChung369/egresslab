@@ -115,7 +115,7 @@ func sealedBackendFixture(t *testing.T) (*SealedLabBackend, *fakeSealedKernel, *
 		return fmt.Sprintf("egresslab-lab-%016x", kernel.next), nil
 	}
 
-	manager := newNetNSLabManager(kernel.ipv6.wrap(kernel.run), names, func(name string) (bool, error) {
+	manager := newTestLabManager(kernel.ipv6.wrap(kernel.run), names, func(name string) (bool, error) {
 		return kernel.present[name], nil
 	})
 
@@ -271,7 +271,7 @@ func TestSealedLabBackendForgetsVanishedNamespace(t *testing.T) {
 
 	delete(kernel.present, name)
 
-	if err := b.Verify(ctx, name); !errors.Is(err, ErrLabNotLoopbackOnly) {
+	if err := b.Verify(ctx, name); !errors.Is(err, ErrNetNSStateUncertain) {
 		t.Fatalf("verify of a vanished namespace: %v", err)
 	}
 

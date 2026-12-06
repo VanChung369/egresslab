@@ -22,7 +22,13 @@ import (
 )
 
 // Start is called by the -desktop controller only; the HTTP API has none of this.
-func Start(ctx context.Context, dataDir string, profiles *control.Store, base http.Handler) http.Handler {
+func Start(ctx context.Context, dataDir string, store *control.Store, base http.Handler) http.Handler {
+	// A nil *Store in the interface would pass every nil check.
+	var profiles profileStore
+	if store != nil {
+		profiles = store
+	}
+
 	gate := &sync.Mutex{}
 
 	obs := &observability{events: newEventLog(time.Now), ips: &ipHistory{}, startedAt: time.Now().UTC(), interval: time.Second}
@@ -164,7 +170,7 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/endpoint-status", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, endpoints.view(manager.Snapshot()))
+		respond(w, http.StatusOK, endpoints.view(endpoints.current(manager.Snapshot())))
 	})
 
 	obs.routes(mux, manager, observer, endpoints)
@@ -210,8 +216,15 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 			reply := &statusWriter{ResponseWriter: w}
 			base.ServeHTTP(reply, r)
 
-			if reply.status >= 200 && reply.status < 300 {
-				endpoints.registry.events.emit(LevelInfo, EventEndpointDeleted, Event{EndpointID: id, ProfileID: profileID})
+			deleted := Event{EndpointID: id, ProfileID: profileID}
+
+			switch {
+			case reply.status >= 200 && reply.status < 300:
+				endpoints.registry.events.emit(LevelInfo, EventEndpointDeleted, deleted)
+			case reply.errorCode() == control.CodeStateUnsynced:
+				// In force, not confirmed on disk: a crash could bring the endpoint back.
+				deleted.ErrorCode = control.CodeStateUnsynced
+				endpoints.registry.events.emit(LevelWarning, EventEndpointDeleted, deleted)
 			}
 		}) {
 			fail(w, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first"))
@@ -279,7 +292,7 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 	})
 
 	mux.HandleFunc("GET /api/v1/routes", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, manager.Snapshot().View())
+		respond(w, http.StatusOK, endpoints.current(manager.Snapshot()).View())
 	})
 
 	mux.HandleFunc("GET /api/v1/operations", func(w http.ResponseWriter, r *http.Request) {
@@ -415,11 +428,14 @@ func shellPartOf(reply *httptest.ResponseRecorder) (shellPart, bool) {
 	return shellPart{Status: reply.Code, Body: body}, true
 }
 
-// statusWriter keeps the status a wrapped handler answered with.
+// statusWriter keeps the status a wrapped handler answered with and the start of an error reply.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	failed []byte
 }
+
+const errorReplyPeek = 4 << 10
 
 func (w *statusWriter) WriteHeader(status int) {
 	if w.status == 0 {
@@ -434,7 +450,26 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 		w.status = http.StatusOK
 	}
 
+	if w.status >= 400 {
+		w.failed = append(w.failed, b[:max(0, min(len(b), errorReplyPeek-len(w.failed)))]...)
+	}
+
 	return w.ResponseWriter.Write(b)
+}
+
+// errorCode is an error reply's code, "" for any other reply or an unreadable one.
+func (w *statusWriter) errorCode() string {
+	var reply struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+
+	if w.status < 400 || json.Unmarshal(w.failed, &reply) != nil {
+		return ""
+	}
+
+	return reply.Error.Code
 }
 
 func respond(w http.ResponseWriter, status int, value any) {
@@ -504,6 +539,21 @@ func (a endpointAccess) view(snapshot Snapshot) EndpointView {
 	}
 
 	return a.registry.view(stored, storeCode, snapshot)
+}
+
+// current reads snapshot against the profiles held now, which a rename or a reload may have changed
+// since its round.
+func (a endpointAccess) current(snapshot Snapshot) Snapshot {
+	if a.profiles == nil {
+		return snapshot
+	}
+
+	topologies := map[string]string{}
+	for _, profile := range a.profiles.Profiles() {
+		topologies[profile.ID] = profile.Topology()
+	}
+
+	return snapshot.against(topologies)
 }
 
 func (a endpointAccess) profileNames() []profileName {

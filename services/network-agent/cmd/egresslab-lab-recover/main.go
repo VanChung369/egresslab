@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -102,27 +103,18 @@ func run(remove bool) error {
 	return cleanErr
 }
 
-// Recovery never removes underlay tables itself; the hint is for removing one by hand once the
-// tunnel is proven gone.
+// Recovery never removes underlay tables: no scan here proves the tunnel a table confines gone.
 func printUnderlayHint(items []agent.LabRecoveryItem) {
-	var orphans []string
-	for _, item := range items {
-		if item.Kind == "underlay_table" && item.State == agent.LabStateOrphanTable {
-			orphans = append(orphans, item.Name)
-		}
-	}
-
-	if len(orphans) == 0 {
+	if !slices.ContainsFunc(items, func(item agent.LabRecoveryItem) bool {
+		return item.Kind == "underlay_table" && item.State == agent.LabStateOrphanTable
+	}) {
 		return
 	}
 
-	fmt.Println("\nRoot underlay tables are not deleted automatically: a namespace without its name can")
-	fmt.Println("still hold a WireGuard interface whose encrypted socket that table confines.")
-	fmt.Println("Remove one by hand only after confirming no WireGuard interface with its fwmark remains:")
-	fmt.Println("  sudo nft list table inet <table>      # note the 'meta mark' value")
-	fmt.Println("  sudo sh -c 'for n in $(ip netns list | cut -d\" \" -f1); do ip netns exec $n wg show all fwmark; done;")
-	fmt.Println("    for p in /proc/[0-9]*; do nsenter -t ${p#/proc/} -n wg show all fwmark; done 2>/dev/null' | sort -u")
-	fmt.Println("  sudo nft delete table inet <table>    # only if that mark is not listed")
+	fmt.Println("\nKeep these underlay tables. A namespace without its name lives on while any process or file")
+	fmt.Println("descriptor holds it, and so does the WireGuard socket its table confines; nothing listed here")
+	fmt.Println("proves that socket gone. Restarting the Linux kernel removes namespaces, markers and tables")
+	fmt.Println("together (on WSL: wsl --shutdown, which stops every distribution).")
 }
 
 func printItems(items []agent.LabRecoveryItem) {

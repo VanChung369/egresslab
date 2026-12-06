@@ -18,14 +18,25 @@ import (
 // a namespace, so a later run can tell one left by a crashed session from one still in use.
 const defaultLabMarkerDir = "/run/egresslab/netns"
 
-const labMarkerVersion = 1
+// Version 2 adds the namespace's identity, written once it is recorded; version 1 is read as legacy.
+const (
+	labMarkerVersion       = 2
+	legacyLabMarkerVersion = 1
+)
 
 type labMarker struct {
-	Version   int       `json:"version"`
-	Name      string    `json:"name"`
-	PID       int       `json:"pid"`
-	PIDStart  string    `json:"pid_start"`
-	CreatedAt time.Time `json:"created_at"`
+	Version   int            `json:"version"`
+	Name      string         `json:"name"`
+	PID       int            `json:"pid"`
+	PIDStart  string         `json:"pid_start"`
+	CreatedAt time.Time      `json:"created_at"`
+	Identity  *netnsIdentity `json:"identity,omitempty"`
+}
+
+// sameRecord: the same owner recorded the same namespace.
+func (m labMarker) sameRecord(o labMarker) bool {
+	return m.PID == o.PID && m.PIDStart == o.PIDStart && m.CreatedAt.Equal(o.CreatedAt) &&
+		m.Identity != nil && o.Identity != nil && *m.Identity == *o.Identity
 }
 
 type labMarkers struct {
@@ -50,19 +61,30 @@ func (m *labMarkers) path(name string) string {
 	return filepath.Join(m.dir, name+".json")
 }
 
-func (m *labMarkers) write(name string) error {
+// writeNew writes a marker before its namespace exists, never replacing anything at its path.
+func (m *labMarkers) writeNew(name string) error {
+	return m.publish(name, nil, createPrivateFile)
+}
+
+// write rewrites this process's marker, with the namespace's identity once recorded.
+func (m *labMarkers) write(name string, id *netnsIdentity) error {
+	return m.publish(name, id, writePrivateFile)
+}
+
+func (m *labMarkers) publish(name string, id *netnsIdentity, publish func(string, []byte) error) error {
 	data, err := json.Marshal(labMarker{
 		Version:   labMarkerVersion,
 		Name:      name,
 		PID:       m.pid,
 		PIDStart:  m.start,
 		CreatedAt: m.now().UTC(),
+		Identity:  id,
 	})
 	if err != nil {
 		return err
 	}
 
-	if err := writePrivateFile(m.path(name), append(data, '\n')); err != nil {
+	if err := publish(m.path(name), append(data, '\n')); err != nil {
 		return fmt.Errorf("write ownership marker for %s: %w", name, err)
 	}
 
@@ -101,7 +123,10 @@ func (m *labMarkers) read(name string) (labMarker, bool, error) {
 		return labMarker{}, false, fmt.Errorf("parse marker for %s: trailing data", name)
 	}
 
-	if marker.Version != labMarkerVersion || marker.Name != name || marker.PID <= 0 || marker.PIDStart == "" {
+	legacy := marker.Version == legacyLabMarkerVersion && marker.Identity == nil
+	current := marker.Version == labMarkerVersion && (marker.Identity == nil || marker.Identity.valid())
+
+	if !legacy && !current || marker.Name != name || marker.PID <= 0 || marker.PIDStart == "" {
 		return labMarker{}, false, fmt.Errorf("marker for %s is malformed", name)
 	}
 
@@ -111,6 +136,16 @@ func (m *labMarkers) read(name string) (labMarker, bool, error) {
 func (m *labMarkers) names() ([]string, error) {
 	entries, err := os.ReadDir(m.dir)
 	if errors.Is(err, os.ErrNotExist) {
+		// A dangling link is unreadable, never an absent directory.
+		_, lerr := os.Lstat(m.dir)
+		if lerr == nil {
+			return nil, fmt.Errorf("marker directory %s is a dangling link", m.dir)
+		}
+
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return nil, lerr
+		}
+
 		return nil, nil
 	}
 
@@ -120,8 +155,9 @@ func (m *labMarkers) names() ([]string, error) {
 
 	var names []string
 	for _, entry := range entries {
+		// Any type: a link or directory here is unreadable, never an absent marker.
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
-		if ok && entry.Type().IsRegular() && managedNamespace(name) {
+		if ok && managedNamespace(name) {
 			names = append(names, name)
 		}
 	}

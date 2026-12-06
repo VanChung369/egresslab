@@ -63,7 +63,7 @@ func (f *fakeNetNS) exists(name string) (bool, error) {
 }
 
 func (f *fakeNetNS) manager() *NetNSLabManager {
-	return newNetNSLabManager(f.run, func() (string, error) { return sampleLabName, nil }, f.exists)
+	return newTestLabManager(f.run, func() (string, error) { return sampleLabName, nil }, f.exists)
 }
 
 func TestNetNSLabLifecycle(t *testing.T) {
@@ -120,7 +120,7 @@ func TestNetNSLabRejectsMalformedDeleteName(t *testing.T) {
 
 func TestNetNSLabValidatesGeneratedName(t *testing.T) {
 	fake := newFakeNetNS()
-	manager := newNetNSLabManager(fake.run, func() (string, error) { return "../default", nil }, fake.exists)
+	manager := newTestLabManager(fake.run, func() (string, error) { return "../default", nil }, fake.exists)
 
 	if _, err := manager.Create(context.Background()); err == nil {
 		t.Fatal("expected invalid name rejection")
@@ -158,7 +158,7 @@ func TestNetNSLabRejectsRunningProcesses(t *testing.T) {
 
 func TestNetNSLabDoesNotClaimFailedCreation(t *testing.T) {
 	fake := newFakeNetNS()
-	manager := newNetNSLabManager(
+	manager := newTestLabManager(
 		func(_ context.Context, args ...string) ([]byte, error) {
 			fake.calls = append(fake.calls, args)
 			return nil, errors.New("operation not permitted")
@@ -255,7 +255,7 @@ func TestNetNSLabReportsUnknownStateAfterFailedCreation(t *testing.T) {
 		fake.existsErr = errors.New("permission denied")
 		return fake.run(ctx, args...)
 	}
-	manager := newNetNSLabManager(run, func() (string, error) { return sampleLabName, nil }, fake.exists)
+	manager := newTestLabManager(run, func() (string, error) { return sampleLabName, nil }, fake.exists)
 
 	_, err := manager.Create(context.Background())
 	if !errors.Is(err, ErrNetNSStateUncertain) || !strings.Contains(err.Error(), "permission denied") {

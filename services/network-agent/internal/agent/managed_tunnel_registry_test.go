@@ -96,7 +96,7 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 		ipv6.set(ns, ipv6DefaultKey, "1")
 		ipv6.set(ns, ipv6LoopbackKey, "1")
 
-		vpn.manager.owned[ns] = struct{}{}
+		ownForTest(t, vpn.manager, ns)
 		vpn.firewall.sealed[ns] = true
 		vpn.firewall.baseline[ns] = baseline
 		f.present[ns] = true

@@ -67,24 +67,27 @@ func dashboardView(profiles []profileName, endpoints EndpointView, snapshot Snap
 		out.Incidents = append(out.Incidents, Incident{Level: runtimeEventLevel(rt.Status), Code: "runtime." + rt.Status, RuntimeID: rt.ID})
 	}
 
-	routes := map[string]ProfileRoute{}
-	for _, r := range snapshot.Routes {
-		routes[r.ProfileID] = r
+	stored := map[string]bool{}
+	for _, profile := range profiles {
+		stored[profile.id] = true
 	}
 
-	for _, profile := range profiles {
-		out.Profiles.Total++
+	out.Profiles.Total = len(stored)
 
-		route, ok := routes[profile.id]
-		if !ok {
-			continue
-		}
+	// A route outlives a profile deleted under it: its tunnel and incident still count.
+	routes := map[string]ProfileRoute{}
+	for _, route := range snapshot.Routes {
+		routes[route.ProfileID] = route
 
 		switch route.State {
 		case RouteReady:
-			out.Profiles.Healthy++
+			if stored[route.ProfileID] {
+				out.Profiles.Healthy++
+			}
 		case RouteAttention, RouteUnknown:
-			out.Profiles.Problem++
+			if stored[route.ProfileID] {
+				out.Profiles.Problem++
+			}
 			out.Incidents = append(out.Incidents, Incident{Level: LevelWarning, Code: "route." + route.State, ProfileID: route.ProfileID,
 				RuntimeID: route.RuntimeID, ErrorCode: route.ErrorCode})
 		}

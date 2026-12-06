@@ -43,6 +43,7 @@ const (
 	CodeConflict                 = "CONFLICT"
 	CodeNotFound                 = "NOT_FOUND"
 	CodeInternalError            = "INTERNAL_ERROR"
+	CodeStateUnsynced            = "STATE_UNSYNCED" // the change is in force, its directory sync failed
 	CodeBadPage                  = "BAD_PAGE"
 	CodeProfileDeleteUnavailable = "PROFILE_DELETE_UNAVAILABLE"
 	CodeRouteNotVerified         = "ROUTE_NOT_VERIFIED"
@@ -106,7 +107,7 @@ func errorFor(w http.ResponseWriter, err error) {
 		fail(w, http.StatusNotFound, CodeNotFound, err.Error())
 
 	case errors.Is(err, ErrUnsynced):
-		fail(w, http.StatusInternalServerError, CodeInternalError, "The change was saved, but the disk did not confirm it")
+		fail(w, http.StatusInternalServerError, CodeStateUnsynced, "The change was saved, but the disk did not confirm it")
 
 	default:
 		fail(w, http.StatusInternalServerError, CodeInternalError, "Could not save the requested change")

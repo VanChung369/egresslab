@@ -159,6 +159,10 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		return ManagedProbeObservation{}, err
 	}
 
+	if err := b.requireExitCrossedEntryLocked(ctx, t); err != nil {
+		return ManagedProbeObservation{}, err
+	}
+
 	if err := ctx.Err(); err != nil {
 		return ManagedProbeObservation{}, err
 	}

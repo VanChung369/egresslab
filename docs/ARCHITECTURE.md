@@ -26,6 +26,13 @@ A desktop workstation for configuring and observing network routing resources. T
 - No credentials or VPN private keys are stored in control-plane state.
 - A local-only control API is *not* sufficient authorization for privileged network actions; those need authenticated IPC or a mutually authenticated transport.
 
+### Repeated JSON keys
+
+Two checks, one per trust boundary, kept apart on purpose. Change one only with the other in view.
+
+- Controller (`control/strict_json.go`): the state file and profile and endpoint request bodies. Keys compared as `encoding/json` matches field names (ASCII case and Unicode simple folding), at any depth.
+- Helper (`agent/json_unique_keys.go`): JSON from `ip` and `nft`. ASCII case-insensitive; refuses non-ASCII keys, nesting deeper than 64 and trailing data.
+
 ### Data model (v0.1)
 
 - `RoutingProfile`: `id`, `name`, `status=unconfigured`, `unique_ip_required=true`, `kill_switch_required=true`, and an optional `route` (`docs/ROUTE-TOPOLOGY.md`).
@@ -34,7 +41,12 @@ A desktop workstation for configuring and observing network routing resources. T
   - The helper builds single hops only. Create-lab, stage, connect, probe, reserve and an endpoint start refuse any other route with `ROUTE_TOPOLOGY_UNSUPPORTED` before a helper call (the desktop already at admission). The lab, stage, connect and probe signers refuse it too.
   - An unsupported route edited into the state under a running endpoint is not served again: each new stream's guard discards the signed capability, and a recovery stops (a new hold it already made stays, with its lab, for release). Teardown (disconnect, delete-lab, release, revocation, unbind) never checks the route.
 - `ProxyEndpoint`: `id`, `name`, `protocol`, `listen_host=127.0.0.1`, `port`, `profile_id`, `status=draft`.
-- JSON state in the OS config directory, or `EGRESSLAB_DATA_DIR`. Writes are serialized and atomic (temporary file, then rename on the same filesystem). Each write reloads the file first, so an edit saved before the write starts is kept (one saved during it can be lost) and an invalid file refuses the write. Once the file is replaced the store keeps the change; a failed directory sync after it is reported (`ErrUnsynced`, HTTP 500), not rolled back.
+- JSON state in the OS config directory, or `EGRESSLAB_DATA_DIR`. Writes are serialized and atomic (temporary file, then rename on the same filesystem). Each write reloads the file first, so an edit saved before the write starts is kept (one saved during it can be lost) and an invalid file refuses the write. Once the file is replaced the store keeps the change; a failed directory sync after it is reported, not rolled back.
+- Outcome of a synchronous profile or endpoint configuration reply (HTTP profile deletion included):
+  - committed: 2xx, saved with the platform's sync (Windows has no directory sync);
+  - not committed: any other refusal, the change was not made;
+  - uncertain durability: `500 STATE_UNSYNCED`, the change is in force and shown, but a crash could undo it. The app refreshes, shows a warning until dismissed, and never retries it; an endpoint deletion is still recorded, as a warning.
+  - A lost reply leaves the outcome unknown. Not covered yet: the desktop's `delete_profile` operation (same store, through the operation path), the operations store, recovery policies, runtime state and credential rotation, which keep their codes.
 - Windows: readers open state files with delete sharing and a save renames with POSIX semantics (`FileRenameInfoEx`), so a save can replace a file another process (`serve-endpoint`, on every CONNECT) is reading. A transient refusal (e.g. a scanner under `%APPDATA%`) is retried up to 5 s on a save; on a read 250 ms, or 25 ms for a missing file.
 
 ### Network API
@@ -188,7 +200,7 @@ The desktop controller runs the lab CLI's code to trust and untrust runtimes and
   - `GET /runtime-status`: the runtime observer's last snapshot.
   - `GET /runtime-targets`: `{provider, items: [{name, running, helper}], error_code}` for the trust form.
   - `GET /routes`: one reconcile as `{observed_at, tunnels, reservations, leases, error_code}`, so the lists never come from different reads.
-    - `tunnels`: per bound or held profile: runtime, namespace, lab state, tunnel generation, route state (`ready`, `disconnected`, `attention`, `unknown`), error code.
+    - `tunnels`: per bound or held profile: runtime, namespace, lab state, tunnel generation, route state (`ready`, `disconnected`, `attention`, `unknown`), error code; the topology the profile asks for (`desired_topology`, read from disk each round, absent when the profile or store cannot be read), the one the helper built (`observed_topology`, `single_hop` while it shows a lab) and, only while `ready`, `verified_topology`.
     - `reservations`: every journal hold: ID, owner (profile, runtime, namespace, generation), reserved IPv4, time.
     - `leases`: per held profile: whether the helper holds its prepared lease, and whether the monitor is healthy.
     - Empty lists before the first reconcile. `error_code` is the runtime state's, else the journal's.
@@ -203,7 +215,8 @@ The desktop controller runs the lab CLI's code to trust and untrust runtimes and
   - the helper is the trusted runtime's (`RequireSigningRuntime`: runtime ID and helper key pinned at trust-runtime) and speaks the app's interface level;
   - the hold names the bound runtime, the pinned key, the lab's namespace and the answering helper's epoch; the binding names the same namespace and epoch;
   - the lab is `tunnel_configured`, and the lease is prepared for the profile, that namespace, that reservation and the journal's authority ID;
-  - the monitor is healthy.
+  - the monitor is healthy;
+  - the profile asks for the topology the helper built. A profile edited to ask for another topology, or deleted, under its tunnel reads `attention`: at once in the routes, endpoint, dashboard, topology and IP views, which read the last round against the profiles held now, and in the app's profile, tunnel and endpoint screens, which check a ready route against the profile they show; from disk at the next round. Diagnostics shows the round as read. The dashboard still counts that tunnel.
 
 #### Runtime observer
 

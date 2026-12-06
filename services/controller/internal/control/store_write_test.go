@@ -142,34 +142,79 @@ func TestStoreKeepsAChangeWhoseSyncFailed(t *testing.T) {
 	requireStoreMatchesFile(t, store, "Office", "Unsynced")
 }
 
-func TestAPIReportsAnUnsyncedSave(t *testing.T) {
-	store, err := NewStore(writeState(t, validStateJSON))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	failDirectorySync(t)
+// apiReply sends one request to a fresh API over store and decodes its error.
+func apiReply(t *testing.T, store *Store, method, path, body string) (int, apiError) {
+	t.Helper()
 
 	ts := httptest.NewServer((&API{Store: store, Started: time.Now()}).Handler())
 	defer ts.Close()
 
-	resp, err := ts.Client().Post(ts.URL+"/api/v1/profiles", "application/json", strings.NewReader(`{"name": "Unsynced"}`))
+	req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := ts.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 
 	var reply struct{ Error apiError }
-	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
-		t.Fatal(err)
+	if resp.StatusCode != http.StatusNoContent {
+		if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if resp.StatusCode != http.StatusInternalServerError || reply.Error.Code != CodeInternalError ||
-		reply.Error.Message != "The change was saved, but the disk did not confirm it" {
-		t.Fatalf("%d %+v", resp.StatusCode, reply.Error)
+	return resp.StatusCode, reply.Error
+}
+
+// A change in force whose sync failed answers STATE_UNSYNCED; one refused before the replace does not.
+func TestAPIReportsAnUnsyncedSave(t *testing.T) {
+	for name, c := range map[string]struct{ method, path, body, kept string }{
+		"create profile":  {http.MethodPost, "/api/v1/profiles", `{"name": "Unsynced"}`, "Unsynced"},
+		"delete endpoint": {http.MethodDelete, "/api/v1/endpoints/proxy_0123456789abcdef", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, err := NewStore(writeState(t, validStateJSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			failDirectorySync(t)
+
+			status, reply := apiReply(t, store, c.method, c.path, c.body)
+			if status != http.StatusInternalServerError || reply.Code != CodeStateUnsynced ||
+				reply.Message != "The change was saved, but the disk did not confirm it" {
+				t.Fatalf("%d %+v", status, reply)
+			}
+
+			if c.kept != "" {
+				requireStoreMatchesFile(t, store, "Office", c.kept)
+			} else if len(store.Endpoints()) != 0 {
+				t.Fatalf("endpoint kept: %+v", store.Endpoints())
+			}
+		})
 	}
 
-	requireStoreMatchesFile(t, store, "Office", "Unsynced")
+	t.Run("failed before the replace", func(t *testing.T) {
+		store, err := NewStore(writeState(t, validStateJSON))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		saved := replaceState
+		replaceState = func(string, string) error { return errors.New("simulated replace failure") }
+		t.Cleanup(func() { replaceState = saved })
+
+		if status, reply := apiReply(t, store, http.MethodPost, "/api/v1/profiles", `{"name": "Second"}`); status != 500 ||
+			reply.Code != CodeInternalError {
+			t.Fatalf("%d %+v", status, reply)
+		}
+	})
 }
 
 // A save that fails before the replace leaves the store as the file is, with the edit it reloaded, and
