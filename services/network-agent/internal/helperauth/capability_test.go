@@ -63,6 +63,37 @@ func requireInvalid(t *testing.T, err error, what string) {
 	}
 }
 
+func TestRouteCapabilitiesBindStagesAndRole(t *testing.T) {
+	now := time.Unix(1795500000, 0)
+	connect := Intent{
+		Operation: OpConnectRoute, ProfileID: testProfile, Namespace: testLab,
+		EntryStageID: testStage, ExitStageID: "wgstage_ffffffffffffffffffffffffffffffff",
+	}
+	token, verifier, _ := testToken(t, connect, now)
+	swapped := connect
+	swapped.EntryStageID, swapped.ExitStageID = connect.ExitStageID, connect.EntryStageID
+	requireInvalid(t, verifier.VerifyAndConsume(token, swapped), "swapped stages")
+	reused := connect
+	reused.ExitStageID = reused.EntryStageID
+	_, err := NewClaims(reused, testHelper, now)
+	requireInvalid(t, err, "same stage twice")
+	if err := verifier.VerifyAndConsume(token, connect); err != nil {
+		t.Fatal(err)
+	}
+
+	stage := Intent{
+		Operation: OpStageRouteWireGuard, ProfileID: testProfile,
+		StageRole: StageRoleEntry, ConfigSHA256: strings.Repeat("a", 64),
+	}
+	token, verifier, _ = testToken(t, stage, now)
+	otherRole := stage
+	otherRole.StageRole = StageRoleExit
+	requireInvalid(t, verifier.VerifyAndConsume(token, otherRole), "stage used for other role")
+	if err := verifier.VerifyAndConsume(token, stage); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCapabilitySingleUseAndBinding(t *testing.T) {
 	now := time.Unix(1795500000, 0)
 

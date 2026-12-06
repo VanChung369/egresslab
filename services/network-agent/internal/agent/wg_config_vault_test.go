@@ -85,7 +85,7 @@ func TestWGVaultStageAndRevoke(t *testing.T) {
 		t.Fatalf("unexpected list: %v; %v", all, err)
 	}
 
-	saved := vault.entries[vaultProfileA].cfg
+	saved := vault.entries[wireGuardStageKey{profileID: vaultProfileA}].cfg
 
 	if err := vault.Revoke(vaultProfileA); err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestWGVaultReplacementKeepsOldOnInvalidImport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldPtr := vault.entries[vaultProfileA].cfg
+	oldPtr := vault.entries[wireGuardStageKey{profileID: vaultProfileA}].cfg
 
 	rejected := []string{
 		writeRawFixture(t, "invalid", 0o600),
@@ -194,7 +194,7 @@ func TestWGVaultClosedAndInvalidProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	saved := vault.entries[vaultProfileB].cfg
+	saved := vault.entries[wireGuardStageKey{profileID: vaultProfileB}].cfg
 
 	vault.Close()
 	vault.Close()

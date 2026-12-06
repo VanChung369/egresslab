@@ -77,6 +77,12 @@ type HelperTransport interface {
 	) (control.LabRevokedLeaseInfo, error)
 }
 
+type RouteTransport interface {
+	RouteStageInfo(ctx context.Context, profileID, role string) (control.LabStageInfo, error)
+	StageRouteConfig(ctx context.Context, profileID, role string, config []byte, capability control.LabCapability) (control.LabStageInfo, error)
+	ConnectRoute(ctx context.Context, profileID, namespace, entryID, exitID string, capability control.LabCapability) (control.LabInfo, error)
+}
+
 type Options struct {
 	WSLDistro    string // empty: the default WSL distribution
 	LimaInstance string // empty: "egresslab"

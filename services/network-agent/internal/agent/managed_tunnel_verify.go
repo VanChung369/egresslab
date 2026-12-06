@@ -27,7 +27,7 @@ func (b *ManagedTunnelBackend) verifyTunnelLocked(ctx context.Context, t *manage
 		return err
 	}
 
-	if err := b.sealed.verifyIPv6Locked(ctx, t.namespace, true); err != nil {
+	if err := b.verifyManagedIPv6Locked(ctx, t); err != nil {
 		return err
 	}
 
@@ -50,7 +50,7 @@ func (b *ManagedTunnelBackend) beforePeerLocked(ctx context.Context, t *managedT
 		return err
 	}
 
-	if err := b.sealed.verifyIPv6Locked(ctx, t.namespace, true); err != nil {
+	if err := b.verifyManagedIPv6Locked(ctx, t); err != nil {
 		return err
 	}
 

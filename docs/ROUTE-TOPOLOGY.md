@@ -1,6 +1,8 @@
 # Route topology: multi-hop design
 
-Status: *design* (plan step F02, 2026-12-06; the owner's go-ahead the same day). Each step below names the furthest status it reached: implemented, tested with fakes, kernel verified (on a disposable runtime), integrated (called by the operations that use it), installed (in a runtime), accepted (the owner's runs passed). No helper code is installed anywhere. It extends the network engine without replacing it, and changes no helper code, wire format, journal, vault, profile format or reservation semantics until the owner has reviewed it. Steps are named F, M, O and I so they do not collide with the repository's Steps and Batches.
+Status follows each batch. The controller and helper changes are in the source tree. Runtime
+installation and acceptance await the F01 runs and the remaining kernel checks. Plan steps F, M, O
+and I are distinct from the implementation batches D1 through K.
 
 ## Scope
 
@@ -124,7 +126,13 @@ When a namespace goes, the kernel closes what it held: deleting the hop namespac
   - `ss -uan` listing the exit's listen port in the hop namespace and in neither the VM namespace nor the lab (kernel WireGuard sockets are listed; seen, below);
   - the hop permit's counter advancing across the exit's first handshake;
   - the VM drop table for the exit's mark, so a misplaced socket reaches nothing even between checks.
-- *Owner:* an entry-side observation. A probe window in the hop namespace would read the entry's public address once at connect, and the route would be refused if it equals the exit's (the two hops would be one server). It adds a probe in a second namespace.
+- The proposed entry-side observation reads the entry's public address once per generation. The
+  helper would run its own short-lived probe worker in a dedicated hop window, with a fixed
+  destination verified through the entry interface. The window must preserve both exit permits.
+  Before opening and after closing, the helper must verify the hop policy and confirm the namespace
+  has no processes. An unconfirmed close faults the route. The helper would refuse an address
+  equal to the verified exit, and the controller would prepare a reservation only for a generation
+  with both observations. This window and its worker need separate helper review.
 - A handshake is never taken as proof of a working route; the egress check through both hops is.
 
 Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WSL2's distros; only throwaway namespaces and links inside them, the root namespace empty of test objects before and after): "Kernel checks for multi-hop" in `docs/DEV-LINUX-VM.md`.
@@ -139,11 +147,37 @@ Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WS
 - Each check verifies both namespaces and both hops, then probes through the lab as today. Any failure faults the route; health, windows and holds behave as for one hop.
 - Recovery rebuilds the configured topology only: create lab and hop namespace, connect both hops, probe, reserve, prepare. The SameIP policy compares the exit address. A route that cannot be rebuilt as configured stays blocked; there is no single-hop fallback.
 
-## Capacity
+## Capacity (P1.5)
 
-- A double-hop route takes two tunnel slots and two namespaces of the helper's eight (`maxManagedLabs`, `helperipc/lifecycle.go:22`), so at most four run on one helper.
-- Tunnel slots default to 1: a double-hop route needs at least 2 configured.
-- The stream limit (32 per helper) is measured with two hops, not raised. Streams reserved per slot (`proxy_capacity.go:35`) must count a route once, not per hop.
+Implemented in the helper's topology admission and profile registry for batch E.
+
+- **Tunnel slots.** Keep the configured limit of 1, 2, 4 or 8, with a default of 1. A single-hop route
+  claims one slot and a double-hop route claims two. The helper derives the cost from the authorized
+  topology. The request carries no capacity count. Each profile has one registry entry carrying its
+  immutable slot cost. Admission and published snapshot validation both sum those costs. Hitting the
+  slot limit returns `LAB_BUSY`.
+- **Namespaces.** Count each managed lab under the existing limit of eight, including labs without a
+  tunnel. A double-hop connect also reserves one namespace for its hop. Its lab is already counted,
+  and subsequent lab creates count the reserved hops. Hitting this limit returns `LAB_LIMIT`.
+  With eight tunnel slots, four double-hop routes fit when they have the eight namespaces to themselves.
+- **Admission and cleanup.** Check both limits while holding the exclusive lifecycle lock. Claim both
+  resources together after authorization and before the route backend creates kernel objects.
+  Capacity refusals leave both counts unchanged and the capability unused. Keep the claim through
+  setup, rollback and quarantine until route retirement has established that its resources are gone.
+  An uncertain cleanup keeps the claim. Cleanup retries release the same claim at most once.
+  The lab still counts until its own deletion. The existing recovery gate handles leftovers after a
+  helper restart.
+- **Streams.** Keep the helper-wide limit of 32 and the existing reserved-share and burst formula in
+  `proxyCapacityShares`, based on the configured tunnel slot limit. A profile draws one share
+  regardless of its route's hop count. Each admitted stream draws one slot until its handler returns,
+  including streams whose route has since been rebuilt. Shares stay fixed as routes come and go.
+  The control reserve is unchanged.
+
+Acceptance cases for the wire review include a mixed deployment at the slot limit, the namespace
+limit reached with unused tunnel slots, concurrent claims for the last available capacity, rollback
+with proven or uncertain cleanup, and a stream that stays charged to its profile during recovery.
+At two configured slots, one double-hop route uses both tunnel slots and gets the same 8 reserved
+streams plus up to 16 burst streams as a single-hop profile under that configuration.
 
 ## Changes by component
 
@@ -195,19 +229,69 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
   - Both hops' latest handshakes are read and judged at the same instant, each on its own; `HandshakeAt` is the older, so the helper's and controller's existing checks judge the weaker hop. Per-hop fields wait for slice D's wire.
   - The route verification run before the first window and after each one checks the hop namespace's processes and firewall; no separate check is added.
   - Tests: the older hop's handshake, a stale, future or foreign one on either hop, a busy or drifted hop before, between and after windows, no-answer with and without a busy hop, a clock step at the finish, the single-source probe, traffic windows, and probes and windows interleaved with cleanups of both labs under `-race`.
-- Namespace identity and retirement, D1 (2026-12-06; tested with fakes; the kernel side implemented, not kernel verified):
+- Namespace identity and retirement, D1 (2026-12-06; tested with fakes and on isolated WSL 6.6):
   - Identity: the namespace file's inode and the VM namespace's nsid, read through one handle (netlink in the helper's own namespace), plus a random token set as `lo`'s alias at creation. Recorded in memory and in the marker (version 2). Deletion, adoption, preflight and a single-hop disconnect compare all of it; readbacks compare the handle part.
-  - The alias is set and read by name while a handle keeps the namespace alive; the name must then still lead to that inode, and creation records only the token it generated. Not covered, against another root process changing names meanwhile: a replacement between `ip netns add` returning and the first open, and one between a check and the unlink, since link and process reads, markers and the unlink go by name. Closing them needs creation inside the helper (a new namespace on a locked thread, bind-mounted), reads by identity (links by nsid over netlink, processes by namespace inode) and a lock shared by EgressLab's processes: a helper change for separate review.
+  - The alias is set and read by name while a handle keeps the namespace alive. The name must still
+    lead to that inode, and creation records only the token it generated. D1 remains open because a
+    name can change before the first open or between a check and the unlink. Link and process reads,
+    marker operations and unlink still depend on the name. See [the separate D1 review](#d1-helper-review).
   - A namespace unlinked by the helper, or whose name went missing or now holds another namespace, retires: it is forgotten, and its marker removed, only once the kernel answers that no live namespace has its nsid (or another owned one holds it with another inode) and its name is free. A namespace never recorded is never deleted.
   - Route removal checks both names before any inventory. A link missing without our `link del`, or only because the namespace that delete ran in is no longer listed, stays unproven even with that namespace dead (the kernel drops the nsid before device teardown): the route stays quarantined with its root tables until a socket check can prove the link gone. A single-hop tunnel whose lab lost its name stays quarantined too.
   - Recovery reports retiring, unproven (no identity: legacy or incomplete markers) and replaced namespaces and never removes them; their tables are kept and a hop waits for its lab. An orphan is deleted only while its marker reads as when it was checked, and its identity is compared again right before the unlink. A later `Clean` settles only the retirements it started, matched by identity. The recovery CLI says to keep orphan underlay tables until a kernel restart. Marker entries of any file type count, and a marker directory that is a dangling link or not a directory is unreadable. The soak precheck refuses any marker entry; `leftovers` counts them.
   - Tests: unlink with the namespace held, a name lost or replaced (inode and nsid reused too), a lookup error, a cancellation after the unlink, nsid reuse, creation refusals (a foreign token too), a failed `link del` before the hop died, recovery retrying its own retirement and leaving others' (a reused name too), malformed netlink replies, a takeover during an orphan's checks; 26 mutations caught, then 19 more after review.
-- Route verification evidence, D2a (2026-12-06; tested with fakes): a probe's exit handshake must be matched by packets on the hop's output permit counter, read after the handshakes; none faults the route. Exit socket placement and entry-side observation are not done yet.
+- Route verification evidence, D2a (2026-12-06): a probe's exit handshake must be matched by packets
+  on the hop's output permit counter, read after the handshakes. The isolated WSL 6.6 test confirmed
+  both handshakes with local peers and the exit packet counter. Production socket placement and
+  entry-side public address observation remain open.
 - Tests (2026-12-06, after D1, D2a and the review fixes): Go on Windows, network-agent 1815 pass, 0 fail, 3 skip (Linux-only or symlink rights), controller 1142 pass, 0 fail, 1 skip (the symlink test); WSL `-race` network-agent 2125 pass, 0 fail, 1 skip (the real-kernel test), controller 1146 pass, 0 fail, 0 skip, no race, route tests 20 times; frontend 343 pass, `svelte-check` clean.
+- Isolated WSL 6.6 (2026-12-06): configured and verified a two-hop route, opened and closed its
+  traffic window with a synthetic pin, observed the exit's socket placement by its test listen port,
+  and verified cleanup. The low-MTU exit uses IPv6 configuration readback because Linux removes
+  the link's IPv6 sysctl below 1280. The peers lived entirely in the isolated kernel test network.
+  [Kernel run evidence](DEV-LINUX-VM.md#isolated-two-hop-backend-run-on-wsl-66-2026-12-06).
+- E implements helper interface 3. `ConnectRouteV1` signs the profile, lab and the two ordered
+  stage IDs. Each route stage signs its role and the config's SHA-256. Vault format 2 authenticates
+  the role with the profile and stage IDs. Existing single-hop stages retain their associated data
+  and load from either vault format. A route holds two tunnel slots and one extra namespace until
+  cleanup is confirmed. The existing proxy capacity remains charged by profile.
+  A helper from before interface 3 cannot reopen a vault that contains role-bound stages.
+- G adds explicit `create-route-lab`, `route-stage-info`, `route-stage-config` and `connect-route`
+  commands to the controller lab CLI. Route staging takes config on stdin. Connect answers
+  `tunnel_configured` and leaves public egress and reservation unverified. The helper reports its
+  built topology in lab, probe target and lease metadata. Desktop activation and the controller's
+  two-hop reservation, monitor and recovery flow are open.
+
+| Batch | Scope still open |
+|---|---|
+| D1 | Separate review of creation and reads by identity, shared locking and the trust boundary for root. |
+| D2 | Entry-side observation and production socket evidence for retirement. |
+| D3 | Measure lock and cleanup contention with a mixed route workload. |
+| D4 | WSL 5.15 and the remaining kernel acceptance cases under load. |
+| E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
+| F | Two-hop reservation, monitoring and full-route rebuild through the controller. |
+| G | Normal controller connect and recovery entry points. The explicit lab CLI reaches a configured route. |
+| H | Desktop topology, profile editor and diagnostics for the verified route. |
+| J | Acceptance with two simultaneous VPN configs, regression and soak. |
+| K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
+
+## D1 helper review
+
+Review a helper change that creates and pins the namespace on a locked thread before publishing its
+bind mount, ties the marker to the pinned identity, and reads namespace state by identity.
+The proposed link read uses the namespace ID over netlink. Process membership checks use the
+namespace identity. A lock shared by participating EgressLab processes must cover name and marker
+changes through the final unlink,
+including recovery. Review the ordering and failure paths together so that an unproven identity
+leaves the namespace and its containment in place.
+
+The lock coordinates EgressLab processes that take it. The review must state what the remaining
+name-based unlink can guarantee if an unrelated root process can change the namespace mounts.
+The current D1 implementation remains open under that condition.
 
 ## Gates before the route is wired (slice D)
 
-Kernel items need a disposable runtime with no helper running; the real-kernel test stays skipped until then and blocks any install.
+The WSL 6.6 run above covers part of the kernel validation for D4. Reconcile it with the remaining
+P1.4, P2.4 and D4/J acceptance cases. WSL 5.15, public egress and load measurements remain open.
 
 - Namespace identity on WSL's 5.15 and 6.x kernels: the nsfs magic and `NS_GET_NSTYPE`, nsid assignment and `EEXIST`, the targeted lookup's `ENOENT` after an unlink with and without a holder, how long death takes, nsid and inode reuse, and `ifalias` in `ip -j link show`.
 - M05: the exit socket's placement (`ss -uan`) and the permit counter across the first handshake.
@@ -216,7 +300,12 @@ Kernel items need a disposable runtime with no helper running; the real-kernel t
 - The hop permits' nft listing.
 - The monitor's 30 s budget and the traffic gate's admission headroom with both hops' readbacks, under load.
 - Costs, single hop against double hop, p50/p95/p99: topology preflight, route verification, the traffic window's wait and open, cleanup under concurrent load, a full recovery, proxy CONNECT. A slow result is answered with faster checks, never fewer checks or longer traffic windows without a security review.
-- Proof that a vanished link's socket is gone: record each tunnel's listen port (in memory and in its marker) and require no UDP socket on it in the namespace that holds the socket (`ss`), before a quarantined route or an orphan table is released.
+- Listen-port evidence for a vanished link is a helper and wire design item. The proposal records
+  each tunnel's kernel-assigned listen port with the generation and the socket namespace's identity
+  in memory and in the marker. A missing or unreadable namespace identity, an incomplete inventory
+  or an ambiguous port leaves the route quarantined. An empty scan by namespace name gives no proof
+  of socket retirement. Orphan underlay tables stay until a kernel restart under the
+  [current recovery rule](PRIVILEGED-HELPER.md#sealed-lab-lifecycle).
 - A failed firewall readback during preflight marks that namespace drifted, as for a single-hop tunnel; the hop namespace has no reconcile, so a transient read error ends the route. A read-only verifier for preflight changes drift semantics and needs its own review.
 
 ## Decisions for the owner

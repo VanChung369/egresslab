@@ -305,9 +305,11 @@ duplicate profile, a full helper (8 labs) or a busy helper leave it unused.
   lab it safely can. After a `SIGKILL` or crash, labs and markers remain; `egresslab-lab-recover`
   reports them as orphans and `-delete` removes those holding only `lo` (and a lab veth) whose recorded
   identity still matches. With a tunnel up, the namespace, its underlay
-  table and perhaps the link remain. Recovery never removes underlay tables, and neither should the
-  operator: nothing proves the socket a table confines gone, so it stays until a kernel restart (on WSL
-  `wsl --shutdown`, which stops every distribution). Recovery also lists the hop namespaces (`egresslab-hop-*`) and exit drop tables
+  table and perhaps the link remain. Keep orphan underlay tables until the kernel restarts.
+  A scan only shows the objects it can enumerate. An open file descriptor or a kernel socket can
+  still hold a network namespace after its name disappears. On WSL, use `wsl --shutdown` only when
+  every running WSL distribution and helper can be stopped. Recovery also lists the hop namespaces
+  (`egresslab-hop-*`) and exit drop tables
   (`egresslab_xd_*`) of double-hop routes (`docs/ROUTE-TOPOLOGY.md`): an orphan hop namespace is
   removed only with `lo` alone and once its lab is gone; an exit drop table never.
 - Ownership lives in memory only. If a `CreateLab` response is lost, `ListLabs` shows the namespace

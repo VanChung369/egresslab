@@ -116,10 +116,11 @@ type LabLeaseInfo struct {
 	AuthorityID   string `json:"authority_id"`
 	ReservationID string `json:"reservation_id"`
 	Healthy       bool   `json:"healthy"`
+	Topology      string `json:"topology,omitempty"`
 }
 
 func (l LabLeaseInfo) Valid() bool {
-	if !ValidProfileID(l.ProfileID) || !ValidLabNamespace(l.Namespace) {
+	if !ValidProfileID(l.ProfileID) || !ValidLabNamespace(l.Namespace) || !ValidLabTopology(l.Topology) {
 		return false
 	}
 

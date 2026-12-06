@@ -23,6 +23,9 @@ const (
 	OpConnectTunnel = "ConnectTunnel"
 	OpPermitProbe   = "PermitProbe"
 
+	OpConnectRoute        = "ConnectRouteV1"
+	OpStageRouteWireGuard = "StageRouteWireGuardConfigV1"
+
 	// OpPermitMultiProbe names the fixed V1 multi-source policy; ProbeIPv4 binds its ident.me pin.
 	// A change of sources, endpoints or semantics needs a new operation, not a new meaning for this one.
 	OpPermitMultiProbe = "PermitMultiProbeV1"
@@ -104,6 +107,11 @@ type Intent struct {
 
 	// StageWireGuardConfigV1 only: the lowercase hex SHA-256 of the config bytes.
 	ConfigSHA256 string `json:"config_sha256,omitempty"`
+
+	// ConnectRouteV1 binds both slots. StageRouteWireGuardConfigV1 binds the role of the config.
+	EntryStageID string `json:"entry_stage_id,omitempty"`
+	ExitStageID  string `json:"exit_stage_id,omitempty"`
+	StageRole    string `json:"stage_role,omitempty"`
 }
 
 type Claims struct {
@@ -145,7 +153,25 @@ func ValidConfigSHA256(digest string) bool {
 }
 
 func ValidStageConfigIntent(intent Intent) bool {
-	return intent.Operation == OpStageWireGuardConfig && validateIntent(intent) == nil
+	return (intent.Operation == OpStageWireGuardConfig || intent.Operation == OpStageRouteWireGuard) &&
+		validateIntent(intent) == nil
+}
+
+func ValidRouteConnectIntent(intent Intent) bool {
+	return intent.Operation == OpConnectRoute && validateIntent(intent) == nil
+}
+
+const (
+	StageRoleEntry = "entry"
+	StageRoleExit  = "exit"
+)
+
+func ValidRouteStageRole(role string) bool {
+	return role == StageRoleEntry || role == StageRoleExit
+}
+
+func (in Intent) HasRouteStageFields() bool {
+	return in.EntryStageID != "" || in.ExitStageID != "" || in.StageRole != ""
 }
 
 func validateIntent(in Intent) error {
@@ -153,7 +179,11 @@ func validateIntent(in Intent) error {
 		return ErrInvalidCapability
 	}
 
-	if in.Operation != OpStageWireGuardConfig && in.ConfigSHA256 != "" {
+	if in.Operation != OpStageWireGuardConfig && in.Operation != OpStageRouteWireGuard && in.ConfigSHA256 != "" {
+		return ErrInvalidCapability
+	}
+	if in.Operation != OpConnectRoute && (in.EntryStageID != "" || in.ExitStageID != "") ||
+		in.Operation != OpStageRouteWireGuard && in.StageRole != "" {
 		return ErrInvalidCapability
 	}
 
@@ -221,8 +251,9 @@ func validateIntent(in Intent) error {
 		return nil
 	}
 
-	if in.Operation == OpStageWireGuardConfig {
-		if in.Namespace != "" || in.StageID != "" || in.ProbeIPv4 != "" || !ValidConfigSHA256(in.ConfigSHA256) {
+	if in.Operation == OpStageWireGuardConfig || in.Operation == OpStageRouteWireGuard {
+		if in.Namespace != "" || in.StageID != "" || in.ProbeIPv4 != "" || !ValidConfigSHA256(in.ConfigSHA256) ||
+			in.Operation == OpStageRouteWireGuard && !ValidRouteStageRole(in.StageRole) {
 			return ErrInvalidCapability
 		}
 
@@ -236,6 +267,12 @@ func validateIntent(in Intent) error {
 	switch in.Operation {
 	case OpConnectTunnel:
 		if !ValidStageID(in.StageID) || in.ProbeIPv4 != "" {
+			return ErrInvalidCapability
+		}
+
+	case OpConnectRoute:
+		if in.StageID != "" || in.ProbeIPv4 != "" ||
+			!ValidStageID(in.EntryStageID) || !ValidStageID(in.ExitStageID) || in.EntryStageID == in.ExitStageID {
 			return ErrInvalidCapability
 		}
 

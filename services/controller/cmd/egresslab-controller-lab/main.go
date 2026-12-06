@@ -24,6 +24,7 @@ type deps struct {
 	newRuntime func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error)
 	now        func() time.Time
 	stdout     io.Writer
+	stdin      io.Reader
 
 	// reservationRoot is injected for tests only; there is no flag for it.
 	reservationRoot func() (string, error)
@@ -32,6 +33,7 @@ type deps struct {
 var approvalRequired = map[string]bool{
 	"create-lab": true, "delete-lab": true, "trust-runtime": true, "untrust-runtime": true, "unbind-profile": true,
 	"connect-tunnel": true, "disconnect": true, "probe-egress": true, "probe-egress-multi": true,
+	"create-route-lab": true, "connect-route": true, "route-stage-config": true,
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
 	"serve-socks": true, "serve-endpoint": true,
 }
@@ -42,6 +44,7 @@ func main() {
 		newRuntime:      labruntime.New,
 		now:             time.Now,
 		stdout:          os.Stdout,
+		stdin:           os.Stdin,
 		reservationRoot: defaultReservationRoot,
 	}
 
@@ -182,12 +185,28 @@ func run(argv []string, d deps) error {
 		result, err = s.untrustRuntime(args[1])
 	case "create-lab":
 		result, err = s.createLab(args[1])
+	case "create-route-lab":
+		result, err = s.ops().CreateRouteLab(args[1])
 	case "verify-lab", "delete-lab", "disconnect":
 		result, err = s.existingLab(args[1], args[2], args[0])
 	case "stage-info":
 		result, err = s.stageInfo(args[1])
+	case "route-stage-info":
+		result, err = s.ops().RouteStageInfo(args[1], args[2])
+	case "route-stage-config":
+		if d.stdin == nil {
+			return fmt.Errorf("route-stage-config requires WireGuard config on stdin")
+		}
+		config, readErr := io.ReadAll(io.LimitReader(d.stdin, control.MaxWireGuardConfigBytes+1))
+		defer clear(config)
+		if readErr != nil {
+			return fmt.Errorf("read WireGuard config: %w", readErr)
+		}
+		result, err = s.ops().StageRouteConfig(args[1], args[2], config)
 	case "connect-tunnel":
 		result, err = s.connectTunnel(args[1], args[2], args[3])
+	case "connect-route":
+		result, err = s.ops().ConnectRoute(args[1], args[2], args[3], args[4])
 	case "unbind-profile":
 		result, err = s.unbindProfile(args[1])
 	case "probe-egress":
@@ -275,7 +294,7 @@ func checkArgs(args []string) error {
 		if len(args) == 1 {
 			return nil
 		}
-	case "create-lab", "unbind-profile", "stage-info":
+	case "create-lab", "create-route-lab", "unbind-profile", "stage-info":
 		if len(args) == 2 && control.ValidProfileID(args[1]) {
 			return nil
 		}
@@ -302,6 +321,15 @@ func checkArgs(args []string) error {
 		}
 	case "connect-tunnel":
 		if len(args) == 4 && control.ValidProfileID(args[1]) && control.ValidLabNamespace(args[2]) && control.ValidStageID(args[3]) {
+			return nil
+		}
+	case "route-stage-info", "route-stage-config":
+		if len(args) == 3 && control.ValidProfileID(args[1]) && control.ValidRouteStageRole(args[2]) {
+			return nil
+		}
+	case "connect-route":
+		if len(args) == 5 && control.ValidProfileID(args[1]) && control.ValidLabNamespace(args[2]) &&
+			control.ValidStageID(args[3]) && control.ValidStageID(args[4]) && args[3] != args[4] {
 			return nil
 		}
 	}
@@ -413,6 +441,8 @@ func usageError() error {
 		"  trust-runtime | untrust-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
 		"  create-lab PROFILE_ID | verify-lab PROFILE_ID NAMESPACE | delete-lab PROFILE_ID NAMESPACE\n" +
 		"  stage-info PROFILE_ID | connect-tunnel PROFILE_ID NAMESPACE STAGE_ID | disconnect PROFILE_ID NAMESPACE\n" +
+		"  route-stage-info PROFILE_ID entry|exit | route-stage-config PROFILE_ID entry|exit < config.conf\n" +
+		"  create-route-lab PROFILE_ID | connect-route PROFILE_ID NAMESPACE ENTRY_STAGE_ID EXIT_STAGE_ID\n" +
 		"  probe-egress PROFILE_ID NAMESPACE | probe-egress-multi PROFILE_ID NAMESPACE\n" +
 		"  multi-probe-target PROFILE_ID NAMESPACE | reserve-egress PROFILE_ID NAMESPACE\n" +
 		"  release-egress RESERVATION_ID | recover-egress RESERVATION_ID\n" +

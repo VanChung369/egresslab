@@ -7,6 +7,7 @@ type profileTunnelState struct {
 	// Immutable after registration: read without LabLifecycle.mu.
 	tunnelProfile string
 	namespace     string
+	doubleHop     bool
 
 	// The rest is guarded by the exclusive lifecycle coordinator, or by the shared one with the owning
 	// profile's guard. proxyPlane uses atomic publication and its own synchronization.

@@ -13,11 +13,14 @@ type LabStageInfo struct {
 	ProfileID  string `json:"profile_id"`
 	StageID    string `json:"stage_id"`
 	Compatible bool   `json:"vpn_lab_compatible"`
+	Role       string `json:"stage_role,omitempty"`
 }
 
 func ValidStageID(id string) bool { return labStageIDPattern.MatchString(id) }
 
-func (s LabStageInfo) Valid() bool { return ValidProfileID(s.ProfileID) && ValidStageID(s.StageID) }
+func (s LabStageInfo) Valid() bool {
+	return ValidProfileID(s.ProfileID) && ValidStageID(s.StageID) && (s.Role == "" || ValidRouteStageRole(s.Role))
+}
 
 // MintConnectTunnel authorizes no probe or proxy traffic.
 func MintConnectTunnel(
@@ -45,7 +48,7 @@ func MintConnectTunnel(
 		return LabCapability{}, errors.New("profile runtime binding is stale or mismatched")
 	}
 
-	if !stage.Valid() || stage.ProfileID != profile.ID || !stage.Compatible {
+	if !stage.Valid() || stage.ProfileID != profile.ID || !stage.Compatible || stage.Role != "" {
 		return LabCapability{}, errors.New("invalid or incompatible WireGuard stage")
 	}
 

@@ -61,6 +61,7 @@ func validProbeIntent(in *helperauth.Intent) bool {
 		in.TunnelGeneration == "" &&
 		in.EvidenceNonce == "" &&
 		in.ConfigSHA256 == "" &&
+		!in.HasRouteStageFields() &&
 		!in.HasLeaseFields() &&
 		in.ProbeIPv4 == ProbeDestinationIPv4
 }

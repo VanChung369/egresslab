@@ -20,7 +20,8 @@ import (
 //
 // No probe, lease or proxy stream runs, and the traffic gates are for UIDs with no process. It proves
 // kernel configuration, gates and retirement, not a handshake or distinct public egress addresses.
-func TestManagedTunnelRegistryRealKernel(t *testing.T) {
+func requireDisposableKernel(t *testing.T) {
+	t.Helper()
 	if os.Getenv("EGRESSLAB_TEST_REAL_KERNEL") != "1" {
 		t.Skip("requires an explicitly selected disposable Linux VM")
 	}
@@ -28,6 +29,10 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("real-kernel validation requires root in the disposable VM")
 	}
+}
+
+func TestManagedTunnelRegistryRealKernel(t *testing.T) {
+	requireDisposableKernel(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

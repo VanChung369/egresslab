@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"sync"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
 var stageIDPattern = regexp.MustCompile(`^wgstage_[0-9a-f]{32}$`)
@@ -28,6 +30,12 @@ type WireGuardStageStatus struct {
 	State        string                 `json:"state"`
 	Config       WireGuardImportSummary `json:"config"`
 	NetworkReady bool                   `json:"network_ready"`
+	Role         string                 `json:"role,omitempty"`
+}
+
+type wireGuardStageKey struct {
+	profileID string
+	role      string // empty for a legacy single-hop stage
 }
 
 type wireGuardStage struct {
@@ -39,12 +47,12 @@ type wireGuardStage struct {
 type WireGuardConfigVault struct {
 	mu      sync.RWMutex
 	closed  bool
-	entries map[string]wireGuardStage
+	entries map[wireGuardStageKey]wireGuardStage
 	store   *SealedWireGuardStore
 }
 
 func NewWireGuardConfigVault() *WireGuardConfigVault {
-	return &WireGuardConfigVault{entries: make(map[string]wireGuardStage)}
+	return &WireGuardConfigVault{entries: make(map[wireGuardStageKey]wireGuardStage)}
 }
 
 func OpenPersistentWireGuardConfigVault(store *SealedWireGuardStore) (*WireGuardConfigVault, error) {
@@ -61,7 +69,7 @@ func OpenPersistentWireGuardConfigVault(store *SealedWireGuardStore) (*WireGuard
 }
 
 // The in-memory map changes only after persistLocked succeeds, so memory and disk never disagree.
-func (v *WireGuardConfigVault) persistLocked(next map[string]wireGuardStage) error {
+func (v *WireGuardConfigVault) persistLocked(next map[wireGuardStageKey]wireGuardStage) error {
 	if v.store == nil {
 		return nil
 	}
@@ -71,21 +79,6 @@ func (v *WireGuardConfigVault) persistLocked(next map[string]wireGuardStage) err
 	}
 
 	return nil
-}
-
-func (v *WireGuardConfigVault) withEntry(profileID string, record *wireGuardStage) map[string]wireGuardStage {
-	next := make(map[string]wireGuardStage, len(v.entries)+1)
-	for id, entry := range v.entries {
-		next[id] = entry
-	}
-
-	if record == nil {
-		delete(next, profileID)
-	} else {
-		next[profileID] = *record
-	}
-
-	return next
 }
 
 func (*WireGuardConfigVault) String() string {
@@ -105,24 +98,49 @@ func (*WireGuardConfigVault) MarshalJSON() ([]byte, error) {
 }
 
 func (v *WireGuardConfigVault) StageFile(profileID, path string) (WireGuardStageStatus, error) {
-	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) { return LoadWireGuardConfig(path) }, nil)
+	return v.stage(wireGuardStageKey{profileID: profileID}, func() (*ImportedWireGuardConfig, error) {
+		return LoadWireGuardConfig(path)
+	}, nil)
 }
 
 // StageManagedFile checks compatibility first: an incompatible file never replaces the current stage.
 func (v *WireGuardConfigVault) StageManagedFile(profileID, path string) (WireGuardStageStatus, error) {
-	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) { return LoadWireGuardConfig(path) }, checkManaged)
+	return v.stage(wireGuardStageKey{profileID: profileID}, func() (*ImportedWireGuardConfig, error) {
+		return LoadWireGuardConfig(path)
+	}, checkManaged)
 }
 
 // StageManagedConfig neither keeps nor clears data; the caller clears it.
 func (v *WireGuardConfigVault) StageManagedConfig(profileID string, data []byte) (WireGuardStageStatus, error) {
-	return v.stage(profileID, func() (*ImportedWireGuardConfig, error) {
+	return v.stageManagedConfig(wireGuardStageKey{profileID: profileID}, data)
+}
+
+func (v *WireGuardConfigVault) StageRouteConfig(profileID, role string, data []byte) (WireGuardStageStatus, error) {
+	if !helperauth.ValidRouteStageRole(role) {
+		return WireGuardStageStatus{}, ErrWGConfigRefused
+	}
+	return v.stageManagedConfig(wireGuardStageKey{profileID: profileID, role: role}, data)
+}
+
+func (v *WireGuardConfigVault) stageManagedConfig(key wireGuardStageKey, data []byte) (WireGuardStageStatus, error) {
+	return v.stage(key, func() (*ImportedWireGuardConfig, error) {
 		cfg, err := ParseWireGuardConfig(bytes.NewReader(data))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrWGConfigRefused, err)
 		}
 
 		return cfg, nil
-	}, checkManaged)
+	}, func(cfg *ImportedWireGuardConfig) error {
+		if err := checkManaged(cfg); err != nil {
+			return err
+		}
+		if key.role == helperauth.StageRoleExit {
+			if _, err := exitEndpoint(cfg); err != nil {
+				return fmt.Errorf("%w: %w", ErrWGConfigRefused, err)
+			}
+		}
+		return nil
+	})
 }
 
 func checkManaged(cfg *ImportedWireGuardConfig) error {
@@ -133,13 +151,13 @@ func checkManaged(cfg *ImportedWireGuardConfig) error {
 	return nil
 }
 
-func (v *WireGuardConfigVault) stage(profileID string, load func() (*ImportedWireGuardConfig, error),
+func (v *WireGuardConfigVault) stage(key wireGuardStageKey, load func() (*ImportedWireGuardConfig, error),
 	check func(*ImportedWireGuardConfig) error) (WireGuardStageStatus, error) {
 	if v == nil {
 		return WireGuardStageStatus{}, errors.New("nil WireGuard vault")
 	}
 
-	if !profileIDPattern.MatchString(profileID) {
+	if !profileIDPattern.MatchString(key.profileID) {
 		return WireGuardStageStatus{}, errors.New("invalid profile ID")
 	}
 
@@ -179,21 +197,26 @@ func (v *WireGuardConfigVault) stage(profileID string, load func() (*ImportedWir
 		return WireGuardStageStatus{}, ErrWGVaultClosed
 	}
 
-	if err := v.persistLocked(v.withEntry(profileID, &record)); err != nil {
+	next := make(map[wireGuardStageKey]wireGuardStage, len(v.entries)+1)
+	for id, current := range v.entries {
+		next[id] = current
+	}
+	next[key] = record
+	if err := v.persistLocked(next); err != nil {
 		releaseWireGuardConfig(cfg)
 		return WireGuardStageStatus{}, err
 	}
 
-	if old, ok := v.entries[profileID]; ok {
+	if old, ok := v.entries[key]; ok {
 		releaseWireGuardConfig(old.cfg)
 	}
 
-	v.entries[profileID] = record
+	v.entries = next
 
-	return v.stageStatus(profileID, record), nil
+	return v.stageStatus(key, record), nil
 }
 
-func (v *WireGuardConfigVault) stageStatus(profileID string, record wireGuardStage) WireGuardStageStatus {
+func (v *WireGuardConfigVault) stageStatus(key wireGuardStageKey, record wireGuardStage) WireGuardStageStatus {
 	state := "staged_in_memory"
 	if v.store != nil {
 		state = "staged_encrypted_at_rest"
@@ -201,13 +224,25 @@ func (v *WireGuardConfigVault) stageStatus(profileID string, record wireGuardSta
 
 	return WireGuardStageStatus{
 		StageID:   record.id,
-		ProfileID: profileID,
+		ProfileID: key.profileID,
 		State:     state,
 		Config:    record.cfg.Summary(),
+		Role:      key.role,
 	}
 }
 
 func (v *WireGuardConfigVault) Status(profileID string) (WireGuardStageStatus, error) {
+	return v.status(wireGuardStageKey{profileID: profileID})
+}
+
+func (v *WireGuardConfigVault) RouteStageStatus(profileID, role string) (WireGuardStageStatus, error) {
+	if !helperauth.ValidRouteStageRole(role) {
+		return WireGuardStageStatus{}, ErrWGStageNotFound
+	}
+	return v.status(wireGuardStageKey{profileID: profileID, role: role})
+}
+
+func (v *WireGuardConfigVault) status(key wireGuardStageKey) (WireGuardStageStatus, error) {
 	if v == nil {
 		return WireGuardStageStatus{}, errors.New("nil WireGuard vault")
 	}
@@ -219,12 +254,12 @@ func (v *WireGuardConfigVault) Status(profileID string) (WireGuardStageStatus, e
 		return WireGuardStageStatus{}, ErrWGVaultClosed
 	}
 
-	entry, ok := v.entries[profileID]
+	entry, ok := v.entries[key]
 	if !ok {
 		return WireGuardStageStatus{}, ErrWGStageNotFound
 	}
 
-	return v.stageStatus(profileID, entry), nil
+	return v.stageStatus(key, entry), nil
 }
 
 func (v *WireGuardConfigVault) List() ([]WireGuardStageStatus, error) {
@@ -240,11 +275,16 @@ func (v *WireGuardConfigVault) List() ([]WireGuardStageStatus, error) {
 	}
 
 	out := make([]WireGuardStageStatus, 0, len(v.entries))
-	for profileID, entry := range v.entries {
-		out = append(out, v.stageStatus(profileID, entry))
+	for key, entry := range v.entries {
+		out = append(out, v.stageStatus(key, entry))
 	}
 
-	sort.Slice(out, func(i, j int) bool { return out[i].ProfileID < out[j].ProfileID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProfileID != out[j].ProfileID {
+			return out[i].ProfileID < out[j].ProfileID
+		}
+		return out[i].Role < out[j].Role
+	})
 
 	return out, nil
 }
@@ -261,17 +301,26 @@ func (v *WireGuardConfigVault) Revoke(profileID string) error {
 		return ErrWGVaultClosed
 	}
 
-	old, ok := v.entries[profileID]
-	if !ok {
+	next := make(map[wireGuardStageKey]wireGuardStage, len(v.entries))
+	for key, entry := range v.entries {
+		if key.profileID != profileID {
+			next[key] = entry
+		}
+	}
+	if len(next) == len(v.entries) {
 		return ErrWGStageNotFound
 	}
 
-	if err := v.persistLocked(v.withEntry(profileID, nil)); err != nil {
+	if err := v.persistLocked(next); err != nil {
 		return err
 	}
 
-	delete(v.entries, profileID)
-	releaseWireGuardConfig(old.cfg)
+	for key, entry := range v.entries {
+		if key.profileID == profileID {
+			releaseWireGuardConfig(entry.cfg)
+		}
+	}
+	v.entries = next
 
 	return nil
 }
@@ -331,7 +380,7 @@ func (v *WireGuardConfigVault) useVPNStage(profileID, stageID string, use func(*
 		return ErrWGVaultClosed
 	}
 
-	entry, ok := v.entries[profileID]
+	entry, ok := v.entries[wireGuardStageKey{profileID: profileID}]
 	if !ok || entry.id != stageID {
 		return ErrWGStageNotFound
 	}
@@ -341,4 +390,30 @@ func (v *WireGuardConfigVault) useVPNStage(profileID, stageID string, use func(*
 	}
 
 	return use(entry.cfg)
+}
+
+// Both stage IDs are checked under the same read lock, so a connect cannot borrow a mixed pair
+// while the profile's stages change.
+func (v *WireGuardConfigVault) useRouteStages(profileID, entryID, exitID string,
+	use func(*ImportedWireGuardConfig, *ImportedWireGuardConfig) error) error {
+	if v == nil || use == nil {
+		return errors.New("invalid vault operation")
+	}
+	if !profileIDPattern.MatchString(profileID) || !stageIDPattern.MatchString(entryID) ||
+		!stageIDPattern.MatchString(exitID) || entryID == exitID {
+		return ErrWGStageNotFound
+	}
+
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed {
+		return ErrWGVaultClosed
+	}
+
+	entry, entryOK := v.entries[wireGuardStageKey{profileID: profileID, role: helperauth.StageRoleEntry}]
+	exit, exitOK := v.entries[wireGuardStageKey{profileID: profileID, role: helperauth.StageRoleExit}]
+	if !entryOK || !exitOK || entry.id != entryID || exit.id != exitID {
+		return ErrWGStageNotFound
+	}
+	return use(entry.cfg, exit.cfg)
 }

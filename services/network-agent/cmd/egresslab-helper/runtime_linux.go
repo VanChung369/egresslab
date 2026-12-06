@@ -240,6 +240,10 @@ func (b tunnelBackend) ConnectStage(ctx context.Context, profileID, namespace, s
 	return adaptConnectError(b.ManagedTunnelBackend.ConnectStage(ctx, profileID, namespace, stageID))
 }
 
+func (b tunnelBackend) ConnectRouteStage(ctx context.Context, profileID, namespace, entryID, exitID string) error {
+	return adaptConnectError(b.ManagedTunnelBackend.ConnectRouteStage(ctx, profileID, namespace, entryID, exitID))
+}
+
 func adaptConnectError(err error) error {
 	if errors.Is(err, agent.ErrWGStageNotFound) {
 		return fmt.Errorf("%w: %w", helperipc.ErrStageNotFound, err)

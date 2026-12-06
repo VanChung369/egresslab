@@ -107,7 +107,8 @@ func validateProbeTarget(profile RoutingProfile, binding RuntimeBinding, info La
 		return errors.New("stale or mismatched runtime binding")
 	}
 
-	if lab.ProfileID != profile.ID || lab.Namespace != binding.Namespace || lab.State != LabTunnelConfigured {
+	if lab.ProfileID != profile.ID || lab.Namespace != binding.Namespace || lab.State != LabTunnelConfigured ||
+		!profile.MatchesLabTopology(lab.Topology) {
 		return errors.New("probe requires the profile's configured tunnel")
 	}
 

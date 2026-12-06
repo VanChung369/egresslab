@@ -39,6 +39,9 @@ type ServerOptions struct {
 	ReadStage   StageReader
 	StageConfig ConfigStager
 
+	ReadRouteStage   RouteStageReader
+	StageRouteConfig RouteConfigStager
+
 	ReadEpochRecovery EpochRecoveryReader
 
 	// The proxy data plane: the dedicated proxy user and its dial worker, from trusted startup flags.
@@ -82,6 +85,10 @@ func ServeWith(ctx context.Context, listener *net.UnixListener, allowedUID uint3
 
 	if opts.StageConfig != nil && opts.ReadStage == nil {
 		return errors.New("config staging requires the managed vault")
+	}
+	if (opts.ReadRouteStage != nil || opts.StageRouteConfig != nil) &&
+		(opts.ReadStage == nil || opts.StageConfig == nil || opts.ReadRouteStage == nil || opts.StageRouteConfig == nil) {
+		return errors.New("route staging requires the managed vault and both route stage callbacks")
 	}
 
 	if opts.RuntimeID != "" && !ValidRuntimeID(opts.RuntimeID) {
@@ -317,7 +324,7 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		return refuse(CodeInvalidRequest, "unsupported protocol version")
 	}
 
-	if len(req.Config) != 0 && req.Operation != helperauth.OpStageWireGuardConfig {
+	if len(req.Config) != 0 && req.Operation != helperauth.OpStageWireGuardConfig && req.Operation != helperauth.OpStageRouteWireGuard {
 		return refuse(CodeInvalidRequest, "unexpected config")
 	}
 
@@ -438,21 +445,32 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		// Dry-run only: nothing is executed for an accepted capability.
 		resp.OK = true
 
-	case OpStageInfo:
-		if req.Capability != nil || !validStageIntent(req.Intent) {
+	case OpStageInfo, OpRouteStageInfo:
+		readStage := opts.ReadStage
+		valid := validStageIntent(req.Intent)
+		if req.Operation == OpRouteStageInfo {
+			valid = validRouteStageIntent(req.Intent)
+			readStage = nil
+			if opts.ReadRouteStage != nil {
+				readStage = func(profileID string) (StageInfo, error) {
+					return opts.ReadRouteStage(profileID, req.Intent.StageRole)
+				}
+			}
+		}
+		if req.Capability != nil || !valid {
 			return refuse(CodeInvalidRequest, "invalid stage request")
 		}
 
-		if opts.ReadStage == nil {
+		if readStage == nil {
 			return refuse(CodeOperationDisabled, "managed vault not enabled")
 		}
 
-		stage, err := opts.ReadStage(req.Intent.ProfileID)
+		stage, err := readStage(req.Intent.ProfileID)
 		if errors.Is(err, ErrStageNotFound) {
 			return refuse(CodeStageNotFound, "WireGuard stage not found")
 		}
 
-		if err != nil || !validStageInfo(&stage, req.Intent.ProfileID) {
+		if err != nil || !validStageInfo(&stage, req.Intent.ProfileID) || stage.Role != req.Intent.StageRole {
 			log.Printf("stage info: %v", err)
 			return refuse(CodeInternal, "stage metadata unavailable")
 		}
@@ -460,8 +478,17 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		resp.OK = true
 		resp.Stage = &stage
 
-	case helperauth.OpStageWireGuardConfig:
-		if opts.StageConfig == nil || labs == nil || v == nil {
+	case helperauth.OpStageWireGuardConfig, helperauth.OpStageRouteWireGuard:
+		stager := opts.StageConfig
+		if req.Operation == helperauth.OpStageRouteWireGuard {
+			stager = nil
+			if opts.StageRouteConfig != nil {
+				stager = func(profileID string, config []byte) (StageInfo, error) {
+					return opts.StageRouteConfig(profileID, req.Intent.StageRole, config)
+				}
+			}
+		}
+		if stager == nil || labs == nil || v == nil {
 			return refuse(CodeOperationDisabled, "operation not enabled")
 		}
 
@@ -469,7 +496,7 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 			return refuse(CodeRuntimeUnavailable, "helper is shutting down")
 		}
 
-		stage, err := labs.stageConfig(req, v, opts.StageConfig)
+		stage, err := labs.stageConfig(req, v, stager)
 		clear(req.Config)
 
 		if err != nil {
@@ -646,9 +673,14 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		resp.OK = true
 		resp.MultiProbe = &info
 
-	case helperauth.OpCreateLab, OpVerifyLab, OpDeleteLab, helperauth.OpConnectTunnel, OpDisconnect:
+	case helperauth.OpCreateLab, OpVerifyLab, OpDeleteLab, helperauth.OpConnectTunnel, helperauth.OpConnectRoute, OpDisconnect:
 		if labs == nil || (isTunnelOp(req.Operation) && labs.tunnels == nil) {
 			return refuse(CodeOperationDisabled, "operation not enabled")
+		}
+		if req.Operation == helperauth.OpConnectRoute {
+			if _, enabled := labs.tunnels.(RouteTunnelBackend); !enabled || labs.generationProbes == nil || opts.StageRouteConfig == nil {
+				return refuse(CodeOperationDisabled, "operation not enabled")
+			}
 		}
 
 		if ctx.Err() != nil {
@@ -682,5 +714,5 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 }
 
 func isTunnelOp(op string) bool {
-	return op == helperauth.OpConnectTunnel || op == OpDisconnect
+	return op == helperauth.OpConnectTunnel || op == helperauth.OpConnectRoute || op == OpDisconnect
 }

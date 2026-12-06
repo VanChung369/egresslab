@@ -19,6 +19,7 @@ var ErrConfigRefused = errors.New("WireGuard config refused")
 // ConfigStager replaces the profile's stage in the managed vault with config. It neither keeps nor
 // clears config.
 type ConfigStager func(profileID string, config []byte) (StageInfo, error)
+type RouteConfigStager func(profileID, role string, config []byte) (StageInfo, error)
 
 func ConfigSHA256(config []byte) string {
 	sum := sha256.Sum256(config)
@@ -27,8 +28,8 @@ func ConfigSHA256(config []byte) string {
 
 func validStageConfigRequest(req Request) bool {
 	return req.Version == Version &&
-		req.Operation == helperauth.OpStageWireGuardConfig &&
 		req.Intent != nil &&
+		req.Operation == req.Intent.Operation &&
 		helperauth.ValidStageConfigIntent(*req.Intent) &&
 		len(req.Config) > 0 &&
 		len(req.Config) <= MaxStagedConfigBytes &&
@@ -76,7 +77,7 @@ func (l *LabLifecycle) stageConfig(req Request, v *helperauth.Verifier, stage Co
 		return StageInfo{}, err
 	}
 
-	if !validStageInfo(&info, profileID) {
+	if !validStageInfo(&info, profileID) || info.Role != req.Intent.StageRole {
 		return StageInfo{}, errors.New("invalid stage metadata")
 	}
 
@@ -86,7 +87,8 @@ func (l *LabLifecycle) stageConfig(req Request, v *helperauth.Verifier, stage Co
 // olderHelperRefusedConfig: a helper before interface 2 cannot parse the config field, so it answers
 // an invalid frame without naming the operation.
 func olderHelperRefusedConfig(req Request, resp Response) bool {
-	return req.Operation == helperauth.OpStageWireGuardConfig &&
+	return (req.Operation == helperauth.OpStageWireGuardConfig || req.Operation == helperauth.OpStageRouteWireGuard ||
+		req.Operation == helperauth.OpConnectRoute || req.Operation == OpRouteStageInfo) &&
 		resp.Version == Version && !resp.OK && !resp.NetworkReady &&
 		resp.Operation == "" && resp.Code == CodeInvalidRequest && resp.Error == "invalid request frame" &&
 		len(resp.Items) == 0 && resp.Info == nil && resp.Lab == nil && len(resp.Labs) == 0 &&
@@ -109,6 +111,19 @@ func StageWireGuardConfig(
 		ConfigSHA256: ConfigSHA256(config),
 	}
 
+	return stageWireGuardConfig(ctx, socketPath, intent, config, capability)
+}
+
+func StageRouteWireGuardConfig(ctx context.Context, socketPath, profileID, role string, config []byte,
+	capability helperauth.SignedCapability) (Response, error) {
+	intent := helperauth.Intent{
+		Operation: helperauth.OpStageRouteWireGuard, ProfileID: profileID, StageRole: role, ConfigSHA256: ConfigSHA256(config),
+	}
+	return stageWireGuardConfig(ctx, socketPath, intent, config, capability)
+}
+
+func stageWireGuardConfig(ctx context.Context, socketPath string, intent helperauth.Intent, config []byte,
+	capability helperauth.SignedCapability) (Response, error) {
 	req := Request{Version: Version, Operation: intent.Operation, Intent: &intent, Capability: &capability, Config: config}
 
 	if !validStageConfigRequest(req) {

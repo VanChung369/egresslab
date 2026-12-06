@@ -12,6 +12,26 @@ type routeDraft struct {
 	entryPlan, exitPlan vpnTunnelPlan
 }
 
+// ConnectRouteStage configures the authorized profile's exact pair of staged hop configs.
+func (b *ManagedTunnelBackend) ConnectRouteStage(ctx context.Context, profileID, namespace, entryStageID, exitStageID string) error {
+	if !labNamePattern.MatchString(namespace) {
+		return errors.New("invalid lab namespace")
+	}
+
+	return b.vault.useRouteStages(profileID, entryStageID, exitStageID, func(entry, exit *ImportedWireGuardConfig) error {
+		b.sealed.manager.mu.Lock()
+		defer b.sealed.manager.mu.Unlock()
+
+		if err := b.preflightLocked(ctx); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return b.connectRouteLocked(ctx, namespace, entry, exit)
+	})
+}
+
 // connectRouteLocked builds lab's two-hop route in the order of docs/ROUTE-TOPOLOGY.md, or nothing: a
 // failure removes every object it created, else leaves the route tracked and faulted for CleanupStage.
 // Only a failure before the route is tracked can mean ErrManagedUnderlayUnavailable.

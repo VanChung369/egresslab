@@ -11,6 +11,7 @@ import (
 const (
 	OpDisconnect        = "Disconnect"
 	LabTunnelConfigured = "tunnel_configured"
+	LabDoubleHop        = "double_hop"
 )
 
 // TunnelBackend deliberately exposes no probe, proxy, command or raw configuration.
@@ -19,6 +20,10 @@ type TunnelBackend interface {
 	ConnectStage(ctx context.Context, profileID, namespace, stageID string) error
 	VerifyConfigured(ctx context.Context, namespace string) error
 	CleanupStage(ctx context.Context, namespace string) error
+}
+
+type RouteTunnelBackend interface {
+	ConnectRouteStage(ctx context.Context, profileID, namespace, entryStageID, exitStageID string) error
 }
 
 // NewTunnelLifecycle shares one mutex and ownership registry between labs and the tunnel.
@@ -43,6 +48,11 @@ func (l *LabLifecycle) connectTunnelLocked(
 	if l.tunnels == nil {
 		return LabInfo{}, errLabUnavailable
 	}
+	isDoubleHop := intent.Operation == helperauth.OpConnectRoute
+	route, routeEnabled := l.tunnels.(RouteTunnelBackend)
+	if isDoubleHop && (!routeEnabled || l.generationProbes == nil) {
+		return LabInfo{}, errLabUnavailable
+	}
 
 	if capability == nil || v == nil {
 		return LabInfo{}, errLabAuthorization
@@ -60,8 +70,15 @@ func (l *LabLifecycle) connectTunnelLocked(
 		return LabInfo{}, errLabFaulted
 	}
 
+	sealed := lab
+	if isDoubleHop {
+		lab.Topology = LabDoubleHop
+	}
 	if err := l.tunnelStates.canClaimLabLocked(lab); err != nil {
 		return LabInfo{}, err
+	}
+	if isDoubleHop && l.labs.count()+l.tunnelStates.doubleHopCountLocked() >= maxManagedLabs {
+		return LabInfo{}, errLabLimit
 	}
 
 	if err := v.VerifyAndConsume(*capability, intent); err != nil {
@@ -75,11 +92,15 @@ func (l *LabLifecycle) connectTunnelLocked(
 		return LabInfo{}, err
 	}
 
-	sealed := lab
 	lab.State = LabFaulted
 	l.labs.set(lab.ProfileID, lab)
 
-	if err := l.tunnels.ConnectStage(ctx, lab.ProfileID, lab.Namespace, intent.StageID); err != nil {
+	if isDoubleHop {
+		err = route.ConnectRouteStage(ctx, lab.ProfileID, lab.Namespace, intent.EntryStageID, intent.ExitStageID)
+	} else {
+		err = l.tunnels.ConnectStage(ctx, lab.ProfileID, lab.Namespace, intent.StageID)
+	}
+	if err != nil {
 		// The vault refused the stage, or the backend the underlay, before anything ran: the lab is
 		// untouched.
 		if errors.Is(err, ErrStageNotFound) || errors.Is(err, ErrUnderlayUnavailable) {
@@ -164,9 +185,14 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 
 	if !proofAllowed {
 		lab.State = LabFaulted
+		lab.Topology = ""
 		l.labs.set(lab.ProfileID, lab)
 
 		return fmt.Errorf("%w: contradictory tunnel generation", errLabUncertain)
+	}
+	if lab.State == LabFaulted && lab.Topology != "" {
+		lab.Topology = ""
+		l.labs.set(lab.ProfileID, lab)
 	}
 
 	return nil
@@ -193,6 +219,7 @@ func (l *LabLifecycle) disconnectTunnelLocked(ctx context.Context, lab LabInfo) 
 		return LabInfo{}, err
 	}
 
+	lab.Topology = ""
 	if lab.State == LabFaulted {
 		return lab, nil
 	}
@@ -257,6 +284,20 @@ func ConnectTunnel(
 		Operation:  intent.Operation,
 		Intent:     &intent,
 		Capability: &capability,
+	})
+}
+
+func ConnectRoute(ctx context.Context, socketPath, profileID, namespace, entryStageID, exitStageID string,
+	capability helperauth.SignedCapability) (Response, error) {
+	intent := helperauth.Intent{
+		Operation: helperauth.OpConnectRoute, ProfileID: profileID, Namespace: namespace,
+		EntryStageID: entryStageID, ExitStageID: exitStageID,
+	}
+	if !helperauth.ValidRouteConnectIntent(intent) {
+		return Response{}, &Error{Code: CodeInvalidRequest, Message: "invalid route connect request"}
+	}
+	return callRequest(ctx, socketPath, Request{
+		Version: Version, Operation: intent.Operation, Intent: &intent, Capability: &capability,
 	})
 }
 

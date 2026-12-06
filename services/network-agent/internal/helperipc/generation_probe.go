@@ -76,6 +76,7 @@ type MultiProbeTargetInfo struct {
 	ProfileID        string `json:"profile_id"`
 	Namespace        string `json:"namespace"`
 	TunnelGeneration string `json:"tunnel_generation"`
+	Topology         string `json:"topology,omitempty"`
 
 	MultiProbePolicyInfo
 }
@@ -85,6 +86,7 @@ func (p *MultiProbeTargetInfo) valid() bool {
 		helperauth.ValidProfileID(p.ProfileID) &&
 		helperauth.ValidLabNamespace(p.Namespace) &&
 		helperauth.ValidTunnelGeneration(p.TunnelGeneration) &&
+		validLabTopology(p.Topology) &&
 		p.Policy == helperauth.OpPermitMultiProbeV2 &&
 		p.MultiProbePolicyInfo.valid()
 }
@@ -179,6 +181,7 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		ProfileID:            lab.ProfileID,
 		Namespace:            lab.Namespace,
 		TunnelGeneration:     generation,
+		Topology:             lab.Topology,
 		MultiProbePolicyInfo: policy,
 	}
 

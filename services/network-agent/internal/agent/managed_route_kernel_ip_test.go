@@ -66,6 +66,8 @@ func (k *routeKernel) runIP(ctx context.Context, args ...string) ([]byte, error)
 		return k.routeGet(ns, args[4])
 	case strings.HasPrefix(command, "-json link show dev "):
 		return k.device(ns, args[4])
+	case command == "-json -6 netconf show":
+		return []byte(`[{"family":"inet6","interface":"lo"},{"family":"inet6","interface":"all"},{"family":"inet6","interface":"default"}]`), nil
 	}
 
 	if fixture, exists := managedNetworkReadbacks[command]; exists {

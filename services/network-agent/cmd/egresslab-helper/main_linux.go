@@ -288,6 +288,8 @@ func run(
 
 	var readStage helperipc.StageReader
 	var stageConfig helperipc.ConfigStager
+	var readRouteStage helperipc.RouteStageReader
+	var stageRouteConfig helperipc.RouteConfigStager
 
 	if enableVault {
 		if !enableLifecycle || verifier == nil {
@@ -303,6 +305,9 @@ func run(
 
 		readStage = vault.readStage
 		stageConfig = vault.stageConfig
+		if enableMultiProbe {
+			readRouteStage, stageRouteConfig = vault.readRouteStage, vault.stageRouteConfig
+		}
 
 		if enableTunnel {
 			var tunnels *agent.ManagedTunnelBackend
@@ -451,6 +456,8 @@ func run(
 		RuntimeID:         runtimeID,
 		ReadStage:         readStage,
 		StageConfig:       stageConfig,
+		ReadRouteStage:    readRouteStage,
+		StageRouteConfig:  stageRouteConfig,
 		ReadEpochRecovery: readEpochRecovery,
 		ProxyUID:          proxyUID(proxy),
 		ProxyDial:         proxyDial,

@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
 type storePaths struct {
@@ -43,6 +45,77 @@ func openStore(t *testing.T, paths storePaths) *SealedWireGuardStore {
 	}
 
 	return store
+}
+
+func TestPersistentVaultBindsRouteStageRoles(t *testing.T) {
+	paths := newStorePaths(t)
+	store := openStore(t, paths)
+	vault, err := OpenPersistentWireGuardConfigVault(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vault.Close()
+
+	config := []byte(replaced("vpn.example.com:51820", "1.0.0.9:51820"))
+	defer clear(config)
+	single, err := vault.StageManagedConfig(vaultProfileA, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := vault.StageRouteConfig(vaultProfileA, helperauth.StageRoleEntry, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, err := vault.StageRouteConfig(vaultProfileA, helperauth.StageRoleExit, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault.Close()
+
+	reopened, err := OpenPersistentWireGuardConfigVault(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if status, err := reopened.Status(vaultProfileA); err != nil || status.StageID != single.StageID {
+		t.Fatalf("legacy stage after reopening: %v", err)
+	}
+	use := func(*ImportedWireGuardConfig, *ImportedWireGuardConfig) error { return nil }
+	if err := reopened.useRouteStages(vaultProfileA, entry.StageID, exit.StageID, use); err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][2]string{{exit.StageID, entry.StageID}, {single.StageID, exit.StageID}} {
+		if err := reopened.useRouteStages(vaultProfileA, ids[0], ids[1], use); !errors.Is(err, ErrWGStageNotFound) {
+			t.Fatalf("wrong role passed lookup: %v", err)
+		}
+	}
+
+	data, err := os.ReadFile(paths.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contents sealedStoreFile
+	if err := json.Unmarshal(data, &contents); err != nil {
+		t.Fatal(err)
+	}
+	for i := range contents.Entries {
+		switch contents.Entries[i].Role {
+		case helperauth.StageRoleEntry:
+			contents.Entries[i].Role = helperauth.StageRoleExit
+		case helperauth.StageRoleExit:
+			contents.Entries[i].Role = helperauth.StageRoleEntry
+		}
+	}
+	data, err = json.Marshal(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(paths.data, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.load(); !errors.Is(err, ErrSealedStoreCorrupt) {
+		t.Fatalf("swapped role metadata passed decryption: %v", err)
+	}
 }
 
 func TestRenderWireGuardConfigRoundTrips(t *testing.T) {
@@ -301,7 +374,7 @@ func TestSealedStoreRefusesOversizedWrite(t *testing.T) {
 	cfg := vpnTestConfig(t)
 	stage := "wgstage_" + strings.Repeat("a", 32)
 
-	if err := store.save(map[string]wireGuardStage{vaultProfileA: {id: stage, cfg: cfg}}); err != nil {
+	if err := store.save(map[wireGuardStageKey]wireGuardStage{{profileID: vaultProfileA}: {id: stage, cfg: cfg}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -311,9 +384,9 @@ func TestSealedStoreRefusesOversizedWrite(t *testing.T) {
 	}
 
 	// An entry takes about 540 bytes, so 10000 of them pass the 4 MiB that load accepts.
-	large := make(map[string]wireGuardStage, 10000)
+	large := make(map[wireGuardStageKey]wireGuardStage, 10000)
 	for i := range 10000 {
-		large[fmt.Sprintf("profile_%016x", i)] = wireGuardStage{id: stage, cfg: cfg}
+		large[wireGuardStageKey{profileID: fmt.Sprintf("profile_%016x", i)}] = wireGuardStage{id: stage, cfg: cfg}
 	}
 
 	if err := store.save(large); err == nil || !strings.Contains(err.Error(), "exceed") {

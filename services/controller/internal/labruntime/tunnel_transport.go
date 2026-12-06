@@ -26,6 +26,20 @@ func (t *commandTransport) StageInfo(ctx context.Context, profileID string) (con
 	return *resp.Stage, nil
 }
 
+func (t *commandTransport) RouteStageInfo(ctx context.Context, profileID, role string) (control.LabStageInfo, error) {
+	if !control.ValidProfileID(profileID) || !control.ValidRouteStageRole(role) {
+		return control.LabStageInfo{}, Errorf(CodeInvalidRequest, "invalid route stage request")
+	}
+	resp, err := t.run(ctx, control.LabRouteStageInfo, nil, "route-stage-info", profileID, role)
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+	if resp.Stage.ProfileID != profileID || resp.Stage.Role != role {
+		return control.LabStageInfo{}, errors.New("helper returned a mismatched route stage")
+	}
+	return *resp.Stage, nil
+}
+
 // StageConfig sends the capability and the config on stdin only, never in argv. It never retries.
 func (t *commandTransport) StageConfig(
 	ctx context.Context,
@@ -39,6 +53,23 @@ func (t *commandTransport) StageConfig(
 		ConfigSHA256: control.WireGuardConfigSHA256(config),
 	}
 
+	return t.stageConfig(ctx, expected, config, capability, "stage-config", profileID)
+}
+
+func (t *commandTransport) StageRouteConfig(ctx context.Context, profileID, role string, config []byte,
+	capability control.LabCapability) (control.LabStageInfo, error) {
+	if !control.ValidRouteStageRole(role) {
+		return control.LabStageInfo{}, Errorf(CodeInvalidRequest, "invalid route stage role")
+	}
+	expected := control.LabIntent{
+		Operation: control.LabRouteStageOp, ProfileID: profileID, ConfigSHA256: control.WireGuardConfigSHA256(config), StageRole: role,
+	}
+	return t.stageConfig(ctx, expected, config, capability, "route-stage-config", profileID, role)
+}
+
+func (t *commandTransport) stageConfig(ctx context.Context, expected control.LabIntent, config []byte,
+	capability control.LabCapability, args ...string) (control.LabStageInfo, error) {
+	profileID := expected.ProfileID
 	if !control.ValidProfileID(profileID) || len(config) == 0 || len(config) > control.MaxWireGuardConfigBytes ||
 		capability.Claims.Intent != expected {
 		return control.LabStageInfo{}, Errorf(CodeInvalidRequest, "invalid WireGuard config request")
@@ -53,7 +84,7 @@ func (t *commandTransport) StageConfig(
 	}
 	defer clear(payload)
 
-	resp, err := t.run(ctx, control.LabStageConfigOp, payload, "stage-config", profileID)
+	resp, err := t.run(ctx, expected.Operation, payload, args...)
 
 	// A helperctl before interface 2 has no stage-config and answers with its usage.
 	var refusal *Error
@@ -65,7 +96,7 @@ func (t *commandTransport) StageConfig(
 		return control.LabStageInfo{}, err
 	}
 
-	if resp.Stage.ProfileID != profileID {
+	if resp.Stage.ProfileID != profileID || resp.Stage.Role != expected.StageRole {
 		return control.LabStageInfo{}, errors.New("helper returned a mismatched stage")
 	}
 
@@ -114,7 +145,37 @@ func (t *commandTransport) ConnectTunnel(
 		return control.LabInfo{}, err
 	}
 
-	return checkLab(resp.Lab, profileID, namespace, control.LabTunnelConfigured)
+	lab, err := checkLab(resp.Lab, profileID, namespace, control.LabTunnelConfigured)
+	if err == nil && lab.Topology != "" {
+		return control.LabInfo{}, errors.New("ConnectTunnel returned a double-hop route")
+	}
+	return lab, err
+}
+
+func (t *commandTransport) ConnectRoute(ctx context.Context, profileID, namespace, entryID, exitID string,
+	capability control.LabCapability) (control.LabInfo, error) {
+	expected := control.LabIntent{
+		Operation: control.LabConnectRouteOp, ProfileID: profileID, Namespace: namespace, EntryStageID: entryID, ExitStageID: exitID,
+	}
+	if !control.ValidProfileID(profileID) || !control.ValidLabNamespace(namespace) || !control.ValidStageID(entryID) ||
+		!control.ValidStageID(exitID) || entryID == exitID || capability.Claims.Intent != expected {
+		return control.LabInfo{}, Errorf(CodeInvalidRequest, "invalid route connect request")
+	}
+	payload, err := json.Marshal(capability)
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	defer clear(payload)
+
+	resp, err := t.run(ctx, expected.Operation, payload, "connect-route", profileID, namespace, entryID, exitID)
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	lab, err := checkLab(resp.Lab, profileID, namespace, control.LabTunnelConfigured)
+	if err == nil && lab.Topology != control.TopologyDoubleHop {
+		return control.LabInfo{}, errors.New("ConnectRoute returned a different topology")
+	}
+	return lab, err
 }
 
 // Disconnect keeps the namespace. A faulted answer means the tunnel is gone but the lab must be

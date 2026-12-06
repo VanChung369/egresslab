@@ -64,8 +64,27 @@ func validateTunnelMembership(states map[string]*profileTunnelState, limit int) 
 
 		namespaces[state.namespace] = struct{}{}
 	}
+	if len(states)+doubleHopCount(states) > limit {
+		return errLabUncertain
+	}
 
 	return nil
+}
+
+func doubleHopCount(states map[string]*profileTunnelState) int {
+	count := 0
+	for _, state := range states {
+		if state != nil && state.doubleHop {
+			count++
+		}
+	}
+	return count
+}
+
+func (r *profileTunnelRegistry) doubleHopCountLocked() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return doubleHopCount(r.byProfile)
 }
 
 // publishLocked requires the write lock.
@@ -140,7 +159,7 @@ func (r *profileTunnelRegistry) requireRegistryLocked(lab LabInfo) (*profileTunn
 	}
 
 	state, exists := r.byProfile[lab.ProfileID]
-	if !exists || state.namespace != lab.Namespace {
+	if !exists || state.namespace != lab.Namespace || state.doubleHop != (lab.Topology == LabDoubleHop) {
 		return nil, errLabUncertain
 	}
 
@@ -157,7 +176,7 @@ func (r *profileTunnelRegistry) cleanupStateLocked(lab LabInfo) (*profileTunnelS
 	}
 
 	if state, exists := r.byProfile[lab.ProfileID]; exists {
-		if state.namespace != lab.Namespace {
+		if state.namespace != lab.Namespace || state.doubleHop != (lab.Topology == LabDoubleHop) {
 			return nil, errLabUncertain
 		}
 
@@ -182,7 +201,7 @@ func (r *profileTunnelRegistry) canClaimRegistryLocked() error {
 		return err
 	}
 
-	if len(r.byProfile) >= r.slotLimit() {
+	if len(r.byProfile)+doubleHopCount(r.byProfile) >= r.slotLimit() {
 		return errTunnelSlotBusy
 	}
 
@@ -208,7 +227,11 @@ func (r *profileTunnelRegistry) canClaimLabRegistryLocked(lab LabInfo) error {
 		}
 	}
 
-	if len(r.byProfile) >= r.slotLimit() {
+	slots := 1
+	if lab.Topology == LabDoubleHop {
+		slots = 2
+	}
+	if len(r.byProfile)+doubleHopCount(r.byProfile)+slots > r.slotLimit() {
 		return errTunnelSlotBusy
 	}
 
@@ -230,7 +253,7 @@ func (r *profileTunnelRegistry) canCreateLabLocked() error {
 		return err
 	}
 
-	if len(r.byProfile) >= r.slotLimit() {
+	if len(r.byProfile)+doubleHopCount(r.byProfile) >= r.slotLimit() {
 		return errTunnelSlotBusy
 	}
 
@@ -312,7 +335,9 @@ func (r *profileTunnelRegistry) claimLocked(lab LabInfo) (*profileTunnelState, e
 		return nil, err
 	}
 
-	state := &profileTunnelState{tunnelProfile: lab.ProfileID, namespace: lab.Namespace}
+	state := &profileTunnelState{
+		tunnelProfile: lab.ProfileID, namespace: lab.Namespace, doubleHop: lab.Topology == LabDoubleHop,
+	}
 
 	if r.byProfile == nil {
 		r.byProfile = make(map[string]*profileTunnelState)

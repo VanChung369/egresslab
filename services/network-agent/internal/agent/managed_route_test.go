@@ -96,6 +96,26 @@ func TestRouteConnectAndRemove(t *testing.T) {
 	}
 }
 
+func TestRouteRefusesIPv6ConfigurationOnLowMTUTunnel(t *testing.T) {
+	b, k := newRouteFixture(t)
+	ctx := context.Background()
+	if err := k.connect(b, vpnTestConfig(t), routeExitConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := b.sealed.manager
+	run := manager.run
+	manager.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "-n "+routeLab+" -json -6 netconf show" {
+			return []byte(`[{"family":"inet6","interface":"all"},{"family":"inet6","interface":"default"},{"family":"inet6","interface":"lo"},{"family":"inet6","interface":"wg0"}]`), nil
+		}
+		return run(ctx, args...)
+	}
+	if err := b.VerifyConfigured(ctx, routeLab); !errors.Is(err, ErrIPv6Isolation) {
+		t.Fatalf("unexpected IPv6 configuration: %v", err)
+	}
+}
+
 // Every exported method names a lab; none touches a hop namespace.
 func TestRouteHopNamesRefused(t *testing.T) {
 	b, k := newRouteFixture(t)

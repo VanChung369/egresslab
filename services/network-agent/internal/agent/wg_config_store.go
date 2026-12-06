@@ -15,13 +15,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
 
 // SealedWireGuardStore encrypts each staged config with AES-256-GCM under a 32-byte key from a separate
-// 0600 key file, with the profile and stage IDs as associated data so entries cannot be swapped between
-// profiles. It protects configs at rest, not against root on the VM, which can read the key file.
+// 0600 key file, with the profile, stage ID and any route role as associated data. Root on the VM can
+// read the key file.
 const (
-	sealedStoreVersion  = 1
+	sealedStoreVersion  = 1 // legacy stage format
+	sealedRouteVersion  = 2
 	vaultKeyBytes       = 32
 	maxSealedStoreBytes = 4 << 20
 	sealedStoreAADLabel = "egresslab/wg-vault/v1"
@@ -45,6 +48,7 @@ type sealedStoreEntry struct {
 	StageID    string `json:"stage_id"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
+	Role       string `json:"role,omitempty"`
 }
 
 func (*SealedWireGuardStore) String() string { return "<sealed WireGuard store>" }
@@ -117,9 +121,18 @@ func sealedAAD(profileID, stageID string) []byte {
 	return []byte(sealedStoreAADLabel + "\x00" + profileID + "\x00" + stageID)
 }
 
+func (key wireGuardStageKey) associatedData(stageID string) []byte {
+	aad := sealedAAD(key.profileID, stageID)
+	if key.role != "" {
+		aad = append(aad, 0)
+		aad = append(aad, key.role...)
+	}
+	return aad
+}
+
 // Any malformed or undecryptable entry fails the whole load.
-func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
-	entries := make(map[string]wireGuardStage)
+func (s *SealedWireGuardStore) load() (map[wireGuardStageKey]wireGuardStage, error) {
+	entries := make(map[wireGuardStageKey]wireGuardStage)
 
 	data, err := readPrivateFile(s.path, maxSealedStoreBytes)
 	if errors.Is(err, os.ErrNotExist) {
@@ -143,11 +156,11 @@ func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
 		return nil, fmt.Errorf("%w: trailing data", ErrSealedStoreCorrupt)
 	}
 
-	if file.Version != sealedStoreVersion {
+	if file.Version != sealedStoreVersion && file.Version != sealedRouteVersion {
 		return nil, fmt.Errorf("%w: unsupported version %d", ErrSealedStoreCorrupt, file.Version)
 	}
 
-	fail := func(format string, args ...any) (map[string]wireGuardStage, error) {
+	fail := func(format string, args ...any) (map[wireGuardStageKey]wireGuardStage, error) {
 		for _, stage := range entries {
 			releaseWireGuardConfig(stage.cfg)
 		}
@@ -155,13 +168,19 @@ func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
 		return nil, fmt.Errorf("%w: "+format, append([]any{ErrSealedStoreCorrupt}, args...)...)
 	}
 
+	hasRouteStage := false
 	for i, entry := range file.Entries {
 		if !profileIDPattern.MatchString(entry.ProfileID) || !stageIDPattern.MatchString(entry.StageID) {
 			return fail("entry %d has invalid IDs", i)
 		}
+		if entry.Role != "" && (file.Version != sealedRouteVersion || !helperauth.ValidRouteStageRole(entry.Role)) {
+			return fail("entry %d has an invalid route role", i)
+		}
+		hasRouteStage = hasRouteStage || entry.Role != ""
+		key := wireGuardStageKey{profileID: entry.ProfileID, role: entry.Role}
 
-		if _, dup := entries[entry.ProfileID]; dup {
-			return fail("entry %d duplicates a profile", i)
+		if _, dup := entries[key]; dup {
+			return fail("entry %d duplicates a profile stage", i)
 		}
 
 		nonce, err := base64.StdEncoding.DecodeString(entry.Nonce)
@@ -174,7 +193,7 @@ func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
 			return fail("entry %d has invalid ciphertext encoding", i)
 		}
 
-		plain, err := s.aead.Open(nil, nonce, ciphertext, sealedAAD(entry.ProfileID, entry.StageID))
+		plain, err := s.aead.Open(nil, nonce, ciphertext, key.associatedData(entry.StageID))
 		if err != nil {
 			return fail("entry %d does not decrypt with this key", i)
 		}
@@ -186,34 +205,46 @@ func (s *SealedWireGuardStore) load() (map[string]wireGuardStage, error) {
 			return fail("entry %d: %v", i, err)
 		}
 
-		entries[entry.ProfileID] = wireGuardStage{id: entry.StageID, cfg: cfg}
+		entries[key] = wireGuardStage{id: entry.StageID, cfg: cfg}
+	}
+	if file.Version == sealedRouteVersion && !hasRouteStage {
+		return fail("route store has no route stages")
 	}
 
 	return entries, nil
 }
 
-func (s *SealedWireGuardStore) save(entries map[string]wireGuardStage) error {
+func (s *SealedWireGuardStore) save(entries map[wireGuardStageKey]wireGuardStage) error {
 	file := sealedStoreFile{Version: sealedStoreVersion, Entries: []sealedStoreEntry{}}
 
-	for profileID, stage := range entries {
+	for key, stage := range entries {
 		nonce := make([]byte, s.aead.NonceSize())
 		if _, err := rand.Read(nonce); err != nil {
 			return fmt.Errorf("generate nonce: %w", err)
 		}
 
 		plain := renderWireGuardConfig(stage.cfg)
-		ciphertext := s.aead.Seal(nil, nonce, plain, sealedAAD(profileID, stage.id))
+		ciphertext := s.aead.Seal(nil, nonce, plain, key.associatedData(stage.id))
 		clear(plain)
 
+		if key.role != "" {
+			file.Version = sealedRouteVersion
+		}
 		file.Entries = append(file.Entries, sealedStoreEntry{
-			ProfileID:  profileID,
+			ProfileID:  key.profileID,
 			StageID:    stage.id,
 			Nonce:      base64.StdEncoding.EncodeToString(nonce),
 			Ciphertext: base64.StdEncoding.EncodeToString(ciphertext),
+			Role:       key.role,
 		})
 	}
 
-	sort.Slice(file.Entries, func(i, j int) bool { return file.Entries[i].ProfileID < file.Entries[j].ProfileID })
+	sort.Slice(file.Entries, func(i, j int) bool {
+		if file.Entries[i].ProfileID != file.Entries[j].ProfileID {
+			return file.Entries[i].ProfileID < file.Entries[j].ProfileID
+		}
+		return file.Entries[i].Role < file.Entries[j].Role
+	})
 
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {

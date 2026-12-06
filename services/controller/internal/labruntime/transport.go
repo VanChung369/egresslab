@@ -221,8 +221,9 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 		return helperResponse{}, errors.New("unexpected helper identity metadata")
 	}
 
-	stage := expected == "StageInfo" || expected == control.LabStageConfigOp
-	if stage != (resp.Stage != nil) || (resp.Stage != nil && !resp.Stage.Valid()) {
+	routeStage := expected == control.LabRouteStageInfo || expected == control.LabRouteStageOp
+	stage := expected == "StageInfo" || expected == control.LabStageConfigOp || routeStage
+	if stage != (resp.Stage != nil) || (resp.Stage != nil && (!resp.Stage.Valid() || routeStage != (resp.Stage.Role != ""))) {
 		return helperResponse{}, errors.New("unexpected WireGuard stage metadata")
 	}
 
@@ -286,7 +287,8 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 	}
 
 	switch expected {
-	case "HelperInfo", "Ping", "StageInfo", control.LabStageConfigOp, "PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
+	case "HelperInfo", "Ping", "StageInfo", control.LabStageConfigOp, control.LabRouteStageInfo, control.LabRouteStageOp,
+		"PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
 		control.LabMultiProbeV2Op, control.LabMultiProbeTargetOp, control.LabReserveEgressCandidateOp, "LeaseInfo",
 		control.LabPrepareEgressLeaseOp, control.LabRevokeEgressLeaseOp, control.LabRecoverRetiredGenerationOp:
 		if resp.Lab != nil || resp.Labs != nil {
@@ -318,6 +320,7 @@ func validLabList(labs []control.LabInfo) bool {
 	for _, lab := range labs {
 		if !control.ValidProfileID(lab.ProfileID) ||
 			!control.ValidLabNamespace(lab.Namespace) ||
+			!control.ValidLabTopology(lab.Topology) || (lab.State == control.LabSealed && lab.Topology != "") ||
 			(lab.State != control.LabSealed && lab.State != control.LabFaulted && lab.State != control.LabTunnelConfigured) ||
 			profiles[lab.ProfileID] ||
 			namespaces[lab.Namespace] {
@@ -335,6 +338,7 @@ func checkLab(lab *control.LabInfo, profileID, namespace string, states ...strin
 	if lab == nil ||
 		lab.ProfileID != profileID ||
 		!control.ValidLabNamespace(lab.Namespace) ||
+		!control.ValidLabTopology(lab.Topology) || ((lab.State == control.LabSealed || lab.State == control.LabDeleted) && lab.Topology != "") ||
 		!slices.Contains(states, lab.State) ||
 		(namespace != "" && lab.Namespace != namespace) {
 		return control.LabInfo{}, errors.New("helper returned a mismatched lab")

@@ -8,8 +8,25 @@ import (
 )
 
 func (s *Session) StageInfo(profileID string) (control.LabStageInfo, error) {
-	if _, err := LoadProfile(s.DataDir, profileID); err != nil {
+	return s.stageInfo(profileID, "")
+}
+
+func (s *Session) RouteStageInfo(profileID, role string) (control.LabStageInfo, error) {
+	if !control.ValidRouteStageRole(role) {
+		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid route stage role")
+	}
+	return s.stageInfo(profileID, role)
+}
+
+func (s *Session) stageInfo(profileID, role string) (control.LabStageInfo, error) {
+	profile, err := LoadProfile(s.DataDir, profileID)
+	if err != nil {
 		return control.LabStageInfo{}, err
+	}
+	if role != "" {
+		if err := requireRequestedTopology(profile, true); err != nil {
+			return control.LabStageInfo{}, err
+		}
 	}
 
 	state, err := control.LoadRuntimeState(s.DataDir)
@@ -30,18 +47,37 @@ func (s *Session) StageInfo(profileID string) (control.LabStageInfo, error) {
 		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch, "profile belongs to another runtime")
 	}
 
-	return s.Provider.Transport().StageInfo(s.Ctx, profileID)
+	transport := s.Provider.Transport()
+	if role == "" {
+		return transport.StageInfo(s.Ctx, profileID)
+	}
+	route, err := routeTransport(transport, info)
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+	return route.RouteStageInfo(s.Ctx, profileID, role)
 }
 
 // StageConfig refuses while the profile has a lab there or is bound to another runtime. The helper
 // checks the config; nothing here reads it. It never retries.
 func (s *Session) StageConfig(profileID string, config []byte) (control.LabStageInfo, error) {
+	return s.stageConfig(profileID, "", config)
+}
+
+func (s *Session) StageRouteConfig(profileID, role string, config []byte) (control.LabStageInfo, error) {
+	if !control.ValidRouteStageRole(role) {
+		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid route stage role")
+	}
+	return s.stageConfig(profileID, role, config)
+}
+
+func (s *Session) stageConfig(profileID, role string, config []byte) (control.LabStageInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
 		return control.LabStageInfo{}, err
 	}
 
-	if err := RequireSingleHop(profile); err != nil {
+	if err := requireRequestedTopology(profile, role != ""); err != nil {
 		return control.LabStageInfo{}, err
 	}
 
@@ -91,6 +127,17 @@ func (s *Session) StageConfig(profileID string, config []byte) (control.LabStage
 	if err != nil {
 		return control.LabStageInfo{}, err
 	}
+	if role != "" {
+		route, err := routeTransport(s.Provider.Transport(), info)
+		if err != nil {
+			return control.LabStageInfo{}, err
+		}
+		capability, err := control.MintRouteStageConfig(keys, profile, role, config, info, s.Now())
+		if err != nil {
+			return control.LabStageInfo{}, err
+		}
+		return route.StageRouteConfig(s.Ctx, profile.ID, role, config, capability)
+	}
 
 	capability, err := control.MintStageConfig(keys, profile, config, info, s.Now())
 	if err != nil {
@@ -103,12 +150,23 @@ func (s *Session) StageConfig(profileID string, config []byte) (control.LabStage
 // ConnectTunnel signs a ConnectTunnel only for the profile's own lab in the current helper
 // process, and only for the vault's current, compatible stage. It never retries.
 func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.LabInfo, error) {
+	return s.connectTunnel(profileID, namespace, stageID, "")
+}
+
+func (s *Session) ConnectRoute(profileID, namespace, entryID, exitID string) (control.LabInfo, error) {
+	if !control.ValidStageID(entryID) || !control.ValidStageID(exitID) || entryID == exitID {
+		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid route stage pair")
+	}
+	return s.connectTunnel(profileID, namespace, entryID, exitID)
+}
+
+func (s *Session) connectTunnel(profileID, namespace, stageID, exitID string) (control.LabInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
 		return control.LabInfo{}, err
 	}
 
-	if err := RequireSingleHop(profile); err != nil {
+	if err := requireRequestedTopology(profile, exitID != ""); err != nil {
 		return control.LabInfo{}, err
 	}
 
@@ -133,6 +191,13 @@ func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.L
 	}
 
 	transport := s.Provider.Transport()
+	if exitID != "" {
+		route, err := routeTransport(transport, info)
+		if err != nil {
+			return control.LabInfo{}, err
+		}
+		return s.connectRoute(transport, route, profile, binding, info, stageID, exitID)
+	}
 
 	// The operator names the stage, and it must still be the current one.
 	stage, err := transport.StageInfo(s.Ctx, profileID)
@@ -172,11 +237,47 @@ func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.L
 	}
 
 	connected, err := transport.ConnectTunnel(s.Ctx, profileID, namespace, stageID, capability)
+	return checkedConnectResult(connected, err, "ConnectTunnel")
+}
+
+func (s *Session) connectRoute(transport labruntime.HelperTransport, route labruntime.RouteTransport,
+	profile control.RoutingProfile, binding control.RuntimeBinding, info control.LabHelperInfo, entryID, exitID string) (control.LabInfo, error) {
+	entry, err := route.RouteStageInfo(s.Ctx, profile.ID, control.RouteStageRoleEntry)
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	exit, err := route.RouteStageInfo(s.Ctx, profile.ID, control.RouteStageRoleExit)
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	if entry.StageID != entryID || exit.StageID != exitID {
+		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeStageNotFound, "selected route stages are no longer current")
+	}
+	lab, err := transport.VerifyLab(s.Ctx, profile.ID, binding.Namespace)
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	if lab.State != control.LabSealed {
+		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeLabBusy, "lab already has a tunnel")
+	}
+	keys, err := s.OpenKeys(s.DataDir)
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	capability, err := control.MintConnectRoute(keys, profile, binding, info, entry, exit, s.Now())
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	connected, err := route.ConnectRoute(s.Ctx, profile.ID, binding.Namespace, entryID, exitID, capability)
+	return checkedConnectResult(connected, err, control.LabConnectRouteOp)
+}
+
+func checkedConnectResult(connected control.LabInfo, err error, operation string) (control.LabInfo, error) {
 	if err != nil {
 		switch labruntime.ErrorCode(err) {
 		case labruntime.CodeRuntimeUnavailable, labruntime.CodeInternal, labruntime.CodeStateUncertain:
 			return control.LabInfo{}, labruntime.Errorf(labruntime.CodeStateUncertain,
-				fmt.Sprintf("ConnectTunnel result uncertain; inspect list-labs before retrying: %v", err))
+				fmt.Sprintf("%s result uncertain; inspect list-labs before retrying: %v", operation, err))
 		}
 
 		return control.LabInfo{}, err
@@ -184,4 +285,22 @@ func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.L
 
 	// runtimes.json keeps ownership only; the tunnel state stays with the helper.
 	return connected, nil
+}
+
+func requireRequestedTopology(profile control.RoutingProfile, doubleHop bool) error {
+	if !doubleHop {
+		return RequireSingleHop(profile)
+	}
+	if !profile.DirectDoubleHop() {
+		return labruntime.Errorf(CodeRouteUnsupported, "operation requires a direct double-hop profile")
+	}
+	return nil
+}
+
+func routeTransport(transport labruntime.HelperTransport, info control.LabHelperInfo) (labruntime.RouteTransport, error) {
+	route, ok := transport.(labruntime.RouteTransport)
+	if !ok || info.Interface < control.LabRouteInterface {
+		return nil, labruntime.Errorf(labruntime.CodeOperationDisabled, "the runtime does not support double-hop routes")
+	}
+	return route, nil
 }

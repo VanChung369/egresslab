@@ -179,5 +179,8 @@ func (l *LabLifecycle) precheckTopologyBuild(op string, intent helperauth.Intent
 		return errTunnelSlotBusy
 	}
 
+	if op == helperauth.OpConnectRoute {
+		lab.Topology = LabDoubleHop
+	}
 	return l.tunnelStates.canClaimLabLocked(lab)
 }

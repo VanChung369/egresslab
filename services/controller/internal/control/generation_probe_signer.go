@@ -25,6 +25,7 @@ type LabMultiProbeTarget struct {
 	ProfileID        string `json:"profile_id"`
 	Namespace        string `json:"namespace"`
 	TunnelGeneration string `json:"tunnel_generation"`
+	Topology         string `json:"topology,omitempty"`
 
 	LabMultiProbePolicy
 }
@@ -33,6 +34,7 @@ func (t LabMultiProbeTarget) Valid() bool {
 	return ValidProfileID(t.ProfileID) &&
 		ValidLabNamespace(t.Namespace) &&
 		ValidLabTunnelGeneration(t.TunnelGeneration) &&
+		ValidLabTopology(t.Topology) &&
 		t.Policy == LabMultiProbeV2Op &&
 		t.LabMultiProbePolicy.Valid()
 }
@@ -76,7 +78,7 @@ func MintPermitMultiProbeV2(
 		return LabCapability{}, err
 	}
 
-	if !target.Matches(info, binding) {
+	if !target.Matches(info, binding) || !profile.MatchesLabTopology(target.Topology) {
 		return LabCapability{}, errors.New("generation-bound target identity mismatch")
 	}
 

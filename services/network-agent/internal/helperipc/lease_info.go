@@ -18,10 +18,12 @@ type LeaseInfo struct {
 	AuthorityID   string `json:"authority_id"`
 	ReservationID string `json:"reservation_id"`
 	Healthy       bool   `json:"healthy"`
+	Topology      string `json:"topology,omitempty"`
 }
 
 func (p *LeaseInfo) valid() bool {
-	if p == nil || !helperauth.ValidProfileID(p.ProfileID) || !helperauth.ValidLabNamespace(p.Namespace) {
+	if p == nil || !helperauth.ValidProfileID(p.ProfileID) || !helperauth.ValidLabNamespace(p.Namespace) ||
+		!validLabTopology(p.Topology) {
 		return false
 	}
 
@@ -99,7 +101,7 @@ func (l *LabLifecycle) readLeaseInfo(ctx context.Context, intent *helperauth.Int
 		return LeaseInfo{}, errLabOwnership
 	}
 
-	result := LeaseInfo{ProfileID: lab.ProfileID, Namespace: lab.Namespace}
+	result := LeaseInfo{ProfileID: lab.ProfileID, Namespace: lab.Namespace, Topology: lab.Topology}
 
 	switch lab.State {
 	case LabTunnelConfigured:

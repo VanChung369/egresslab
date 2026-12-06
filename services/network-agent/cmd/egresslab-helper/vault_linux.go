@@ -178,7 +178,14 @@ func (v *managedVault) Close() {
 }
 
 func (v *managedVault) readStage(profileID string) (helperipc.StageInfo, error) {
-	status, err := v.Status(profileID)
+	return stageMetadata(v.Status(profileID))
+}
+
+func (v *managedVault) readRouteStage(profileID, role string) (helperipc.StageInfo, error) {
+	return stageMetadata(v.RouteStageStatus(profileID, role))
+}
+
+func stageMetadata(status agent.WireGuardStageStatus, err error) (helperipc.StageInfo, error) {
 	if errors.Is(err, agent.ErrWGStageNotFound) {
 		return helperipc.StageInfo{}, helperipc.ErrStageNotFound
 	}
@@ -195,21 +202,25 @@ func (v *managedVault) readStage(profileID string) (helperipc.StageInfo, error) 
 		ProfileID:  status.ProfileID,
 		StageID:    status.StageID,
 		Compatible: status.Config.ManagedVPNCompatible,
+		Role:       status.Role,
 	}, nil
 }
 
 // stageConfig answers only that a config was refused, never why: the importer's reasons stay with the
 // offline vault-stage.
 func (v *managedVault) stageConfig(profileID string, config []byte) (helperipc.StageInfo, error) {
-	if _, err := v.StageManagedConfig(profileID, config); err != nil {
-		if errors.Is(err, agent.ErrWGConfigRefused) {
-			return helperipc.StageInfo{}, helperipc.ErrConfigRefused
-		}
+	return stagedConfigMetadata(v.StageManagedConfig(profileID, config))
+}
 
-		return helperipc.StageInfo{}, err
+func (v *managedVault) stageRouteConfig(profileID, role string, config []byte) (helperipc.StageInfo, error) {
+	return stagedConfigMetadata(v.StageRouteConfig(profileID, role, config))
+}
+
+func stagedConfigMetadata(status agent.WireGuardStageStatus, err error) (helperipc.StageInfo, error) {
+	if errors.Is(err, agent.ErrWGConfigRefused) {
+		return helperipc.StageInfo{}, helperipc.ErrConfigRefused
 	}
-
-	return v.readStage(profileID)
+	return stageMetadata(status, err)
 }
 
 // The vault commands are never reachable through the helper socket.

@@ -137,6 +137,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 
 		result, err = helperipc.ConnectTunnel(ctx, socketPath, args[1], args[2], args[3], capability)
 
+	case "connect-route":
+		if len(args) != 5 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) ||
+			!helperauth.ValidStageID(args[3]) || !helperauth.ValidStageID(args[4]) || args[3] == args[4] {
+			return usageError()
+		}
+		capability, readErr := readCapability(stdin)
+		if readErr != nil {
+			return readErr
+		}
+		result, err = helperipc.ConnectRoute(ctx, socketPath, args[1], args[2], args[3], args[4], capability)
+
 	case "probe-egress":
 		// No destination, URL or port argument: the helper probes only its fixed endpoint.
 		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) {
@@ -223,6 +234,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 
 		result, err = helperipc.ReadStageInfo(ctx, socketPath, args[1])
 
+	case "route-stage-info":
+		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidRouteStageRole(args[2]) {
+			return usageError()
+		}
+		result, err = helperipc.ReadRouteStageInfo(ctx, socketPath, args[1], args[2])
+
 	case "stage-config":
 		if len(args) != 2 || !helperauth.ValidProfileID(args[1]) {
 			return usageError()
@@ -234,6 +251,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 
 		result, err = helperipc.StageWireGuardConfig(ctx, socketPath, args[1], input.Config, input.Capability)
+		clear(input.Config)
+
+	case "route-stage-config":
+		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidRouteStageRole(args[2]) {
+			return usageError()
+		}
+		input, readErr := readStageInput(stdin)
+		if readErr != nil {
+			return readErr
+		}
+		result, err = helperipc.StageRouteWireGuardConfig(ctx, socketPath, args[1], args[2], input.Config, input.Capability)
 		clear(input.Config)
 
 	case "lease-info":
@@ -335,10 +363,13 @@ func usageError() error {
 	return invalid("usage: egresslab-helperctl ping|helper-info|helper-interface|recover-scan|list-labs|multi-probe-policy\n" +
 		"       egresslab-helperctl create-lab PROFILE_ID < capability.json\n" +
 		"       egresslab-helperctl stage-info PROFILE_ID\n" +
+		"       egresslab-helperctl route-stage-info PROFILE_ID entry|exit\n" +
 		"       egresslab-helperctl stage-config PROFILE_ID < {\"capability\":...,\"config\":\"<base64>\"}\n" +
 		"       egresslab-helperctl verify-lab PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl delete-lab PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl connect-tunnel PROFILE_ID NAMESPACE STAGE_ID < capability.json\n" +
+		"       egresslab-helperctl route-stage-config PROFILE_ID entry|exit < stage-request.json\n" +
+		"       egresslab-helperctl connect-route PROFILE_ID NAMESPACE ENTRY_STAGE_ID EXIT_STAGE_ID < capability.json\n" +
 		"       egresslab-helperctl disconnect PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl multi-probe-target PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl lease-info PROFILE_ID NAMESPACE\n" +

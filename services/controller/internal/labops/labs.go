@@ -13,16 +13,20 @@ func (s *Session) ListLabs() ([]control.LabInfo, error) {
 }
 
 func (s *Session) CreateLab(profileID string) (control.LabInfo, error) {
-	return s.newLab(profileID, false)
+	return s.newLab(profileID, false, false)
+}
+
+func (s *Session) CreateRouteLab(profileID string) (control.LabInfo, error) {
+	return s.newLab(profileID, false, true)
 }
 
 // CreateLabForRecovery is CreateLab for an automatic recovery, which already holds the profile's
 // binding lock for its whole attempt and requires the profile still bound: it never binds it again.
 func (s *Session) CreateLabForRecovery(profileID string) (control.LabInfo, error) {
-	return s.newLab(profileID, true)
+	return s.newLab(profileID, true, false)
 }
 
-func (s *Session) newLab(profileID string, recovering bool) (control.LabInfo, error) {
+func (s *Session) newLab(profileID string, recovering, doubleHop bool) (control.LabInfo, error) {
 	// Held from the first binding update to the record: an unbind-profile or another create-lab of
 	// this profile in between would be undone, or would leave a lab on two runtimes. The profile is
 	// read under it, so a profile deleted meanwhile is never bound.
@@ -39,7 +43,7 @@ func (s *Session) newLab(profileID string, recovering bool) (control.LabInfo, er
 		return control.LabInfo{}, err
 	}
 
-	if err := RequireSingleHop(profile); err != nil {
+	if err := requireRequestedTopology(profile, doubleHop); err != nil {
 		return control.LabInfo{}, err
 	}
 
@@ -76,7 +80,11 @@ func (s *Session) newLab(profileID string, recovering bool) (control.LabInfo, er
 		return control.LabInfo{}, err
 	}
 
-	capability, err := control.MintCreateLab(keys, profile, info, s.Now())
+	mint := control.MintCreateLab
+	if doubleHop {
+		mint = control.MintCreateRouteLab
+	}
+	capability, err := mint(keys, profile, info, s.Now())
 	if err != nil {
 		return control.LabInfo{}, err
 	}

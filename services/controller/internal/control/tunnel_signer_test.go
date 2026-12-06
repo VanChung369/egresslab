@@ -8,6 +8,39 @@ import (
 	"time"
 )
 
+func TestMintConnectRoute(t *testing.T) {
+	signer, profile, info := labTestFixture()
+	info.RuntimeID, info.Interface = "runtime_0123456789abcdef0123456789abcdef", LabRouteInterface
+	profile.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
+	now := time.Unix(1795500000, 0)
+	binding := RuntimeBinding{ProfileID: profile.ID, RuntimeID: info.RuntimeID, HelperEpoch: info.HelperID,
+		Namespace: "egresslab-lab-0123456789abcdef"}
+	entry := LabStageInfo{ProfileID: profile.ID, Compatible: true, Role: RouteStageRoleEntry,
+		StageID: "wgstage_0123456789abcdef0123456789abcdef"}
+	exit := LabStageInfo{ProfileID: profile.ID, Compatible: true, Role: RouteStageRoleExit,
+		StageID: "wgstage_ffffffffffffffffffffffffffffffff"}
+	token, err := MintConnectRoute(signer, profile, binding, info, entry, exit, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := LabIntent{Operation: LabConnectRouteOp, ProfileID: profile.ID, Namespace: binding.Namespace,
+		EntryStageID: entry.StageID, ExitStageID: exit.StageID}
+	if token.Claims.Intent != want {
+		t.Fatalf("route capability: %+v", token.Claims.Intent)
+	}
+	before := signer.signs
+	if _, err := MintConnectRoute(signer, profile, binding, info, exit, entry, now); err == nil {
+		t.Fatal("signed stages in the wrong order")
+	}
+	info.Interface--
+	if _, err := MintConnectRoute(signer, profile, binding, info, entry, exit, now); err == nil {
+		t.Fatal("signed for a legacy helper")
+	}
+	if signer.signs != before {
+		t.Fatal("signer called for a refused request")
+	}
+}
+
 func TestMintConnectTunnel(t *testing.T) {
 	signer, profile, info := labTestFixture()
 	info.RuntimeID = "runtime_0123456789abcdef0123456789abcdef"

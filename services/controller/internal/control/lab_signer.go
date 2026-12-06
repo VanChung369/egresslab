@@ -57,6 +57,11 @@ type LabInfo struct {
 	ProfileID string `json:"profile_id"`
 	Namespace string `json:"namespace"`
 	State     string `json:"state"`
+	Topology  string `json:"topology,omitempty"`
+}
+
+func ValidLabTopology(topology string) bool {
+	return topology == "" || topology == TopologyDoubleHop
 }
 
 // Field order matters: it is the signed JSON. Namespace has no omitempty, so CreateLab signs
@@ -85,8 +90,12 @@ type LabIntent struct {
 	DestinationIPv4 string `json:"destination_ipv4,omitempty"`
 	DestinationPort uint16 `json:"destination_port,omitempty"`
 
-	// StageWireGuardConfigV1 only, last as in helperauth.Intent.
+	// StageWireGuardConfigV1 or StageRouteWireGuardConfigV1, in helperauth.Intent's order.
 	ConfigSHA256 string `json:"config_sha256,omitempty"`
+
+	EntryStageID string `json:"entry_stage_id,omitempty"`
+	ExitStageID  string `json:"exit_stage_id,omitempty"`
+	StageRole    string `json:"stage_role,omitempty"`
 }
 
 type LabClaims struct {

@@ -121,6 +121,11 @@ type LabInfo struct {
 	ProfileID string `json:"profile_id"`
 	Namespace string `json:"namespace"`
 	State     string `json:"state"`
+	Topology  string `json:"topology,omitempty"`
+}
+
+func validLabTopology(topology string) bool {
+	return topology == "" || topology == LabDoubleHop
 }
 
 // LabLifecycle keeps ownership in memory only; after a crash the labs are orphans for
@@ -299,7 +304,7 @@ func NewLabLifecycle(backend LabBackend) *LabLifecycle {
 
 func isLifecycleOp(op string) bool {
 	switch op {
-	case helperauth.OpCreateLab, OpVerifyLab, OpDeleteLab, helperauth.OpConnectTunnel, OpDisconnect:
+	case helperauth.OpCreateLab, OpVerifyLab, OpDeleteLab, helperauth.OpConnectTunnel, helperauth.OpConnectRoute, OpDisconnect:
 		return true
 	default:
 		return false
@@ -315,6 +320,13 @@ func validLifecycleIntent(op string, in *helperauth.Intent) bool {
 		in.EvidenceNonce != "" ||
 		in.ConfigSHA256 != "" ||
 		in.HasLeaseFields() {
+		return false
+	}
+
+	if op == helperauth.OpConnectRoute {
+		return helperauth.ValidRouteConnectIntent(*in)
+	}
+	if in.HasRouteStageFields() {
 		return false
 	}
 
@@ -401,7 +413,7 @@ func (l *LabLifecycle) executeWithAdmission(
 		return l.createLocked(ctx, intent, req.Capability, v)
 	}
 
-	if req.Operation != helperauth.OpConnectTunnel && req.Capability != nil {
+	if req.Operation != helperauth.OpConnectTunnel && req.Operation != helperauth.OpConnectRoute && req.Capability != nil {
 		return LabInfo{}, errLabAuthorization
 	}
 
@@ -415,7 +427,7 @@ func (l *LabLifecycle) executeWithAdmission(
 	}
 
 	switch req.Operation {
-	case helperauth.OpConnectTunnel:
+	case helperauth.OpConnectTunnel, helperauth.OpConnectRoute:
 		return l.connectTunnelLocked(ctx, lab, intent, req.Capability, v)
 
 	case OpVerifyLab:
@@ -450,7 +462,7 @@ func (l *LabLifecycle) createLocked(
 		return LabInfo{}, errLabUncertain
 	}
 
-	if l.labs.count() >= maxManagedLabs {
+	if l.labs.count()+l.tunnelStates.doubleHopCountLocked() >= maxManagedLabs {
 		return LabInfo{}, errLabLimit
 	}
 
@@ -550,6 +562,7 @@ func (l *LabLifecycle) deleteLocked(ctx context.Context, lab LabInfo) (LabInfo, 
 	if err := l.clearTunnelLocked(ctx, lab); err != nil {
 		return LabInfo{}, err
 	}
+	lab.Topology = ""
 
 	if err := l.backend.Delete(ctx, lab.Namespace); err != nil {
 		lab.State = LabFaulted
@@ -624,7 +637,9 @@ func validLabResponse(req Request, resp Response) bool {
 	if resp.Lab == nil ||
 		req.Intent == nil ||
 		resp.Lab.ProfileID != req.Intent.ProfileID ||
-		!helperauth.ValidLabNamespace(resp.Lab.Namespace) {
+		!helperauth.ValidLabNamespace(resp.Lab.Namespace) ||
+		!validLabTopology(resp.Lab.Topology) ||
+		((resp.Lab.State == LabSealed || resp.Lab.State == LabDeleted) && resp.Lab.Topology != "") {
 		return false
 	}
 
@@ -636,7 +651,9 @@ func validLabResponse(req Request, resp Response) bool {
 	case OpDeleteLab:
 		return resp.Lab.State == LabDeleted
 	case helperauth.OpConnectTunnel:
-		return resp.Lab.State == LabTunnelConfigured
+		return resp.Lab.State == LabTunnelConfigured && resp.Lab.Topology == ""
+	case helperauth.OpConnectRoute:
+		return resp.Lab.State == LabTunnelConfigured && resp.Lab.Topology == LabDoubleHop
 	case OpVerifyLab:
 		return resp.Lab.State == LabSealed || resp.Lab.State == LabTunnelConfigured
 	case OpDisconnect:

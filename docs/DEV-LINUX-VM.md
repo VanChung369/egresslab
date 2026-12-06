@@ -284,7 +284,11 @@ Then add `-enable-vault` to the helper (with `-enable-lab-lifecycle` and the pub
 - A hostname endpoint is resolved once by `connect-tunnel` and pinned (Step 27C.3); `stage-info` never resolves.
 - `verify-lab` re-checks the IPv6 switches (Step 28A), the peer, the IPv4 addresses, MTU, rules and routes (Step 27C.2); any drift faults the lab and removes the tunnel.
 - One tunnel per helper: while it exists, `create-lab` gets `LAB_BUSY`.
-- Stop the helper normally (Ctrl+C, `SIGTERM`) so it removes the tunnel before the namespace; after a crash, keep the underlay table: nothing proves the WireGuard socket it confines gone, so it stays until a kernel restart (on WSL `wsl --shutdown`, which stops every distribution).
+- Stop the helper normally (Ctrl+C or `SIGTERM`) so it removes the tunnel before the namespace.
+  After a crash, keep the underlay table until the kernel restarts. An empty recovery scan cannot
+  establish that the WireGuard socket and all namespace references are gone. On WSL,
+  `wsl --shutdown` stops all running distributions and their helpers. See
+  [helper crash recovery](PRIVILEGED-HELPER.md#sealed-lab-lifecycle).
 
 ### Managed probe worker (Step 29B.1)
 
@@ -881,6 +885,31 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
 - `ip -n mhk-h link add mhkB netns mhk-l type wireguard`: the link in `mhk-l`, its sockets in `mhk-h`.
 - With a peer at `192.0.2.1:51820` and fwmark `0x5199`, the handshake left through `mhk-h`'s output hook carrying the mark (an nft counter on mark, address and port).
 - Deleting `mhk-h` first left the link in `mhk-l` with no socket.
+
+### Isolated two-hop backend run on WSL 6.6 (2026-12-06)
+
+- Kernel `6.6.87.2-microsoft-standard-WSL2` in `egresslab-kernel`. The test binary ran as root under
+  `unshare --mount --net --pid --fork --mount-proc --propagation private`, with private tmpfs mounts
+  for `/run` and `/tmp` and a dummy uplink. The existing helper on `Ubuntu-22.04` kept running.
+- `TestManagedRouteRealKernel` configured and verified both hops with the real kernel. It checked the
+  nftables readbacks and the route traffic window, found the exit's test UDP listen port in the hop
+  namespace only, and finished with a clean recovery inventory. Both local WireGuard peers completed
+  a handshake and the hop's output permit counted exit packets. The peer configs and the traffic
+  window's pin were synthetic. Public egress and lease behavior remain open.
+- The first run failed at a derived exit MTU of 1200. Linux removes the link's IPv6 configuration
+  below 1280, including its per-link sysctl. The route verifier now checks the actual MTU and an
+  IPv6 interface inventory for this case. It still requires `default.disable_ipv6` and
+  `lo.disable_ipv6` and refuses IPv6 configuration on `wg0`. See [Linux 6.6 address configuration](https://github.com/torvalds/linux/blob/v6.6/net/ipv6/addrconf.c).
+- `TestNetNSRetirementRealKernel` checked the recorded identity, repeated nsid assignment, and
+  unlinking while an open file descriptor still held the namespace. The marker stayed until the
+  descriptor closed and the kernel lookup could establish retirement. The two independent tunnels
+  and their concurrent traffic windows and cleanup passed `TestManagedTunnelRegistryRealKernel`.
+- Across three isolated runs before adding the local peers, configured-route verification took
+  88 to 137 ms. Opening and closing its traffic window took 342 to 455 ms, including both
+  verification passes. The first run with both local handshakes took 118 ms and 505 ms respectively.
+- Route cleanup and concurrent verification with a fake kernel passed 20 repeats under `-race`,
+  including interleavings with a single-hop tunnel.
+- WSL 5.15, a complete two-hop recovery and performance under load still need real runs.
 
 ### Concurrent desktop IPC on Windows (2026-12-05)
 
