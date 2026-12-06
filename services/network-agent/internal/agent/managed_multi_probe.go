@@ -155,7 +155,7 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, ErrNoManagedTunnel
 	}
 
-	if t.faulted || t.linkRemoved {
+	if t.unusable() {
 		return ManagedMultiProbeObservation{}, ErrManagedTunnelUncertain
 	}
 

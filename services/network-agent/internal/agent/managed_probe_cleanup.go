@@ -13,6 +13,12 @@ func (b *ManagedTunnelBackend) cleanupFailedProbe(t *managedTunnel) error {
 		return ErrManagedTunnelUncertain
 	}
 
+	// Deleting a route's hop namespace needs the write lock, which the caller's read lock excludes.
+	if t.route != nil {
+		t.route.fault()
+		return errors.Join(ErrManagedTunnelUncertain, errRouteCleanupDeferred)
+	}
+
 	current := b.trackedTunnel(t.namespace)
 	if current == nil {
 		return nil

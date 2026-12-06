@@ -74,18 +74,24 @@ type endpointAccess struct {
 }
 
 // profileOf is "" for an endpoint the store does not have.
-func (a endpointAccess) profileOf(endpointID string) string {
+// profileOf reads the file, as the deletion after it does: an endpoint added or reassigned by hand
+// reports its own profile.
+func (a endpointAccess) profileOf(endpointID string) (string, error) {
 	if a.profiles == nil {
-		return ""
+		return "", nil
+	}
+
+	if err := a.profiles.Reload(); err != nil {
+		return "", labruntime.Errorf(CodeStateStore, "the endpoint store could not be read: "+err.Error())
 	}
 
 	for _, endpoint := range a.profiles.Endpoints() {
 		if endpoint.ID == endpointID {
-			return endpoint.ProfileID
+			return endpoint.ProfileID, nil
 		}
 	}
 
-	return ""
+	return "", nil
 }
 
 func (a endpointAccess) profileIDs() []string {
@@ -194,7 +200,13 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 		id := r.PathValue("id")
 
 		if !endpoints.registry.whileIdle(id, func() {
-			profileID := endpoints.profileOf(id)
+			profileID, err := endpoints.profileOf(id)
+			if err != nil {
+				log.Printf("delete endpoint %q: %v", id, err)
+				fail(w, err)
+				return
+			}
+
 			reply := &statusWriter{ResponseWriter: w}
 			base.ServeHTTP(reply, r)
 
@@ -443,7 +455,7 @@ func fail(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case CodeOperationUnknown, CodeProfileNotFound, CodeEndpointNotFound:
 		status = http.StatusNotFound
-	case CodeOperationStore, CodeKeysUnavailable, CodeRecoveryPolicyUnavailable, labruntime.CodeInternal:
+	case CodeOperationStore, CodeStateStore, CodeKeysUnavailable, CodeRecoveryPolicyUnavailable, labruntime.CodeInternal:
 		status = http.StatusServiceUnavailable
 	}
 
@@ -458,6 +470,8 @@ func message(code string) string {
 		return "Another operation is queued or running"
 	case CodeOperationStore:
 		return "Operations are unavailable: their record could not be read or written"
+	case CodeStateStore:
+		return "Profiles and endpoints are unavailable: their file could not be read or written"
 	case CodeOperationUnknown:
 		return "Operation not found"
 	case CodeProfileNotFound:

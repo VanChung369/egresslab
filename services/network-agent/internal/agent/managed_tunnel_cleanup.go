@@ -29,6 +29,14 @@ func (b *ManagedTunnelBackend) removeManagedTunnel(ctx context.Context, namespac
 		}
 	}
 
+	// A route's removal deletes its hop namespace, which needs the write lock.
+	if r := b.trackedRoute(namespace); r != nil {
+		r.fault()
+		release()
+
+		return b.cleanupRouteAttempt(ctx, r)
+	}
+
 	t := b.trackedTunnel(namespace)
 	if t == nil {
 		if missingOK {
@@ -54,23 +62,11 @@ func (b *ManagedTunnelBackend) removeManagedTunnel(ctx context.Context, namespac
 // cleanupRootAttempt removes expected, whose link is in the root namespace, under the write lock,
 // unless another cleanup already did or it was replaced.
 func (b *ManagedTunnelBackend) cleanupRootAttempt(ctx context.Context, expected *managedTunnel) error {
-	m := b.sealed.manager
-
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-
-	for !m.mu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return errors.Join(ErrManagedTunnelUncertain, ctx.Err())
-		case <-tick.C:
-		}
+	unlock, err := b.lockTopology(ctx)
+	if err != nil {
+		return err
 	}
-	defer m.mu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return errors.Join(ErrManagedTunnelUncertain, err)
-	}
+	defer unlock()
 
 	current := b.trackedTunnel(expected.namespace)
 	if current == nil {
@@ -82,4 +78,27 @@ func (b *ManagedTunnelBackend) cleanupRootAttempt(ctx context.Context, expected 
 	}
 
 	return b.disconnectLocked(ctx, current)
+}
+
+// lockTopology takes manager.mu's write lock for a cleanup, until ctx ends.
+func (b *ManagedTunnelBackend) lockTopology(ctx context.Context) (func(), error) {
+	m := b.sealed.manager
+
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+
+	for !m.mu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ErrManagedTunnelUncertain, ctx.Err())
+		case <-tick.C:
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return nil, errors.Join(ErrManagedTunnelUncertain, err)
+	}
+
+	return m.mu.Unlock, nil
 }

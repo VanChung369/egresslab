@@ -621,6 +621,110 @@ func TestEndpointDeleteIsRecorded(t *testing.T) {
 	}
 }
 
+// An endpoint reassigned by hand is reported with the profile the file names, as the delete reads it.
+func TestEndpointDeleteReportsTheProfileInTheFile(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	access := testEndpointAccess(t)
+	access.registry.events = newEventLog(time.Now)
+	path := filepath.Join(access.dataDir, "state.json")
+
+	store, err := control.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	access.profiles = store
+
+	var ids []string
+	for _, name := range []string{"First", "Second"} {
+		profile, err := store.CreateProfile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ids = append(ids, profile.ID)
+	}
+
+	endpoint, err := store.CreateEndpoint("Local", "socks5", ids[0], 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	moved := strings.Replace(string(data), `"profile_id": "`+ids[0]+`"`, `"profile_id": "`+ids[1]+`"`, 1)
+	if err := os.WriteFile(path, []byte(moved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil,
+		(&control.API{Store: store}).Handler())
+
+	if rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+
+	events := access.registry.events.since(0).Items
+	if !slices.ContainsFunc(events, func(e Event) bool { return e.Code == EventEndpointDeleted && e.ProfileID == ids[1] }) {
+		t.Fatalf("events: %+v", events)
+	}
+}
+
+func TestEndpointDeleteRefusesAnUnreadableFile(t *testing.T) {
+	gate := &sync.Mutex{}
+	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	access := testEndpointAccess(t)
+	access.registry.events = newEventLog(time.Now)
+	path := filepath.Join(access.dataDir, "state.json")
+
+	store, err := control.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	access.profiles = store
+
+	profile, err := store.CreateProfile("First")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint, err := store.CreateEndpoint("Local", "socks5", profile.ID, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const corrupt = `{"version": 9}`
+	if err := os.WriteFile(path, []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil,
+		(&control.API{Store: store}).Handler())
+
+	rec := serve(t, h, http.MethodDelete, "/endpoints/"+endpoint.ID, "")
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), CodeStateStore) {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+
+	if data, err := os.ReadFile(path); err != nil || string(data) != corrupt {
+		t.Fatalf("the file changed: %q %v", data, err)
+	}
+
+	if events := access.registry.events.since(0).Items; slices.ContainsFunc(events,
+		func(e Event) bool { return e.Code == EventEndpointDeleted }) {
+		t.Fatalf("events: %+v", events)
+	}
+}
+
 func TestCredentialsReadIsBounded(t *testing.T) {
 	gate := &sync.Mutex{}
 	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)

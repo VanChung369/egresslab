@@ -69,10 +69,7 @@ func (f *LabFirewall) requireSealedPolicyLocked(ctx context.Context, name string
 		return errors.New("kernel firewall readback unavailable")
 	}
 
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
-
-	data, err := f.list(commandCtx, name)
+	data, err := f.readRulesetLocked(ctx, name)
 	if err == nil {
 		err = verifySealedPolicy(data)
 	}

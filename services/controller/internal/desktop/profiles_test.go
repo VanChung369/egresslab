@@ -2,6 +2,9 @@ package desktop
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -100,9 +103,39 @@ func TestDeleteProfileSupervisedOrUnstored(t *testing.T) {
 		t.Fatalf("with its endpoint: %v", err)
 	}
 
+	servedProfiles, servedEndpoints := f.store.Snapshot()
+
+	statePath := filepath.Join(f.dataDir, "state.json")
+	if err := os.WriteFile(statePath, []byte(`{"version": 9}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.engine.Admit(OperationRequest{Kind: OpDeleteProfile, ProfileID: f.profileID}); code(err) != CodeStateStore {
+		t.Fatalf("with an unreadable file: %v", err)
+	}
+
+	if profiles, endpoints := f.store.Snapshot(); !reflect.DeepEqual(profiles, servedProfiles) ||
+		!reflect.DeepEqual(endpoints, servedEndpoints) {
+		t.Fatalf("the served state changed: %v %v", profiles, endpoints)
+	}
+
 	f.engine.profiles = nil
 
-	if _, err := f.engine.Admit(OperationRequest{Kind: OpDeleteProfile, ProfileID: f.profileID}); code(err) != CodeOperationStore {
+	if _, err := f.engine.Admit(OperationRequest{Kind: OpDeleteProfile, ProfileID: f.profileID}); code(err) != CodeStateStore {
 		t.Fatalf("without a store: %v", err)
+	}
+}
+
+// A profile removed from the file by hand is gone for admission, though the store still served it.
+func TestDeleteProfileReadsTheFile(t *testing.T) {
+	f := newEngineFixture(t, "")
+	statePath := filepath.Join(f.dataDir, "state.json")
+
+	if err := os.WriteFile(statePath, []byte(`{"version": 1, "profiles": [], "endpoints": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.engine.Admit(OperationRequest{Kind: OpDeleteProfile, ProfileID: f.profileID}); code(err) != CodeProfileNotFound {
+		t.Fatalf("a profile removed by hand: %v", err)
 	}
 }

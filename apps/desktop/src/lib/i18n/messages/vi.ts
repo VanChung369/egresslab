@@ -64,6 +64,8 @@ export const vi: Record<MessageKey, string> = {
   'errors.OPERATION_ACTIVE': 'Đang có một thao tác chờ hoặc đang chạy. Hãy đợi nó xong.',
   'errors.OPERATION_STORE_UNAVAILABLE':
     'Không thể chạy thao tác: không đọc hoặc ghi được lịch sử thao tác.',
+  'errors.STATE_STORE_UNAVAILABLE':
+    'Không dùng được hồ sơ và endpoint: không đọc hoặc ghi được tệp lưu trữ.',
   'errors.OPERATION_NOT_FOUND': 'Không tìm thấy thao tác.',
   'errors.ENDPOINT_ACTIVE':
     'Một proxy endpoint của profile này đang bắt đầu hoặc đang lắng nghe. Hãy dừng nó trước.',

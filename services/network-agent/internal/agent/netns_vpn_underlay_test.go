@@ -167,6 +167,10 @@ func TestVerifyUnderlayRuleset(t *testing.T) {
 		"policy drop":    underlayListing(t, "198.51.100.7:51820", 0xabcd, "drop"),
 		"extra rule":     underlayListing(t, "198.51.100.7:51820", 0xabcd, "accept", extraRule),
 		"garbage":        []byte("{"),
+		"string mark": []byte(strings.Replace(string(underlayListing(t, "198.51.100.7:51820", 0xabcd, "accept")),
+			`"right": 43981`, `"right": "43981"`, 1)),
+		"repeated key": []byte(strings.Replace(string(underlayListing(t, "198.51.100.7:51820", 0xabcd, "accept")),
+			`"chain": "output"`, `"chain": "input", "chain": "output"`, 1)),
 	}
 
 	for name, data := range bad {
@@ -178,12 +182,13 @@ func TestVerifyUnderlayRuleset(t *testing.T) {
 	// Implicit dependencies are accepted only when they restate udp over IPv4.
 	markMatch := `{"match": {"op": "==", "left": {"meta": {"key": "mark"}}`
 	withDependency := func(key, value string) []byte {
-		match := fmt.Sprintf(`{"match": {"op": "==", "left": {"meta": {"key": %q}}, "right": %q}}, `, key, value)
+		match := fmt.Sprintf(`{"match": {"op": "==", "left": {"meta": {"key": %q}}, "right": %s}}, `, key, value)
 		return []byte(strings.Replace(string(underlayListing(t, "198.51.100.7:51820", 0xabcd, "accept")), markMatch, match+markMatch, 1))
 	}
 
 	for _, dep := range [][3]string{
-		{"l4proto", "udp", "ok"}, {"nfproto", "ipv4", "ok"}, {"l4proto", "tcp", ""}, {"nfproto", "ipv6", ""},
+		{"l4proto", `"udp"`, "ok"}, {"nfproto", `"ipv4"`, "ok"}, {"l4proto", "17", "ok"}, {"nfproto", "2", "ok"},
+		{"l4proto", `"tcp"`, ""}, {"nfproto", `"ipv6"`, ""}, {"l4proto", `"17"`, ""}, {"nfproto", `"2"`, ""},
 	} {
 		err := verifyUnderlayRuleset(withDependency(dep[0], dep[1]), want)
 		if (err == nil) != (dep[2] == "ok") {
@@ -223,6 +228,13 @@ func TestRuleMatchesIsStrict(t *testing.T) {
 		"other operator":    `[{"match": {"op": "!=", "left": {"meta": {"key": "mark"}}, "right": 1}}, {"drop": null}]`,
 		"non-object match":  `[{"match": 1}, {"drop": null}]`,
 		"other statement":   `[{"counter": null}, {"drop": null}]`,
+		"extra match key":   `[{"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": 1, "x": 1}}, {"drop": null}]`,
+		"meta and payload": `[{"match": {"op": "==", "left": {"meta": {"key": "mark"}, "payload": {"protocol": "ip", "field": "daddr"}},
+		  "right": 1}}, {"drop": null}]`,
+		"meta extra key": `[{"match": {"op": "==", "left": {"meta": {"key": "mark", "x": 1}}, "right": 1}}, {"drop": null}]`,
+		"non-string key": `[{"match": {"op": "==", "left": {"meta": {"key": 1}}, "right": 1}}, {"drop": null}]`,
+		"set operand":    `[{"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": {"set": [1]}}}, {"drop": null}]`,
+		"bool operand":   `[{"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": true}}, {"drop": null}]`,
 	} {
 		if matches, verdict := ruleMatches(parse(src)); matches != nil || verdict != "" {
 			t.Errorf("%s: accepted as %v %q", name, matches, verdict)

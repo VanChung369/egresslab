@@ -105,6 +105,9 @@ func errorFor(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotFound):
 		fail(w, http.StatusNotFound, CodeNotFound, err.Error())
 
+	case errors.Is(err, ErrUnsynced):
+		fail(w, http.StatusInternalServerError, CodeInternalError, "The change was saved, but the disk did not confirm it")
+
 	default:
 		fail(w, http.StatusInternalServerError, CodeInternalError, "Could not save the requested change")
 	}
@@ -161,9 +164,10 @@ func (a *API) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("GET /api/v1/overview", func(w http.ResponseWriter, r *http.Request) {
+		profiles, endpoints := a.Store.Snapshot()
 		respond(w, 200, map[string]any{
-			"profiles":                  len(a.Store.Profiles()),
-			"proxy_endpoints":           len(a.Store.Endpoints()),
+			"profiles":                  len(profiles),
+			"proxy_endpoints":           len(endpoints),
 			"active_proxies":            0,
 			"connected_vpns":            0,
 			"verified_exit_ips":         0,

@@ -1,6 +1,6 @@
 # Route topology: multi-hop design
 
-Status: *design* (plan step F02, 2026-12-06; the owner's go-ahead the same day). Nothing in the helper is implemented. It extends the network engine without replacing it, and changes no helper code, wire format, journal, vault, profile format or reservation semantics until the owner has reviewed it. Steps are named F, M, O and I so they do not collide with the repository's Steps and Batches.
+Status: *design* (plan step F02, 2026-12-06; the owner's go-ahead the same day). Helper code is in progress ("Done"), tested with fakes only and installed nowhere. It extends the network engine without replacing it, and changes no helper code, wire format, journal, vault, profile format or reservation semantics until the owner has reviewed it. Steps are named F, M, O and I so they do not collide with the repository's Steps and Batches.
 
 ## Scope
 
@@ -51,7 +51,7 @@ Multi-tunnel today runs independent profiles, one tunnel each. It is not multi-h
 
 ```text
 VM namespace      entry socket ── egresslab_ul_* (entry mark → entry endpoint only)
-                  egresslab_ul_* for the exit mark: drop everything
+                  egresslab_xd_* for the exit mark: drop everything
                        │
 hop namespace     lo, wg0 = entry link; exit socket (created here) ── default via wg0
                        │   firewall: out only the exit mark → exit endpoint:port via wg0
@@ -77,14 +77,14 @@ What changes in the backend (each is helper code under separate review):
 - Link location (`managed_tunnel_links.go:153-165`) finds the exit in the lab as today; the stuck-link scans (`managed_tunnel_backend.go:170-178`; `managed_tunnel_preflight.go:144-153`) and the hop namespace's "only `lo` and `wg0`" check must refuse any other link there, which the direct creation makes an anomaly rather than a failure mode.
 - The entry's firewall check becomes a hop verifier: the sealed policy plus exactly the two permits (`requireSealedPolicyLocked` compares exactly, `sealed_policy.go:14-28`, `:52-64`).
 - The exit's MTU derivation and route reads run with `ip -n <hop>` (`managed_tunnel_backend.go:183`, `:192`; `managed_tunnel_mtu.go:52`, `:72`).
-- Naming: the hop namespace either matches `labNamePattern` (`netns_lifecycle.go:25`) with its role in the marker, so `ListLabs`, recovery and `DeleteLab` must tell it apart, or gets its own pattern that every check accepts. Chosen in F04.
+- Naming (F04): `egresslab-hop-<16 hex>`, the hex of its lab. Every check that names a lab (probes, traffic gate, proxy dial, IPC, the controller's signer, `SealedLabBackend`'s public methods) refuses it by pattern; creation, sealing, IPv6, markers and recovery accept both (`hop_namespace.go`).
 
 ## Invariants with two hops
 
 | Invariant (`docs/PRIVILEGED-HELPER.md`, "Invariants the helper keeps"; `docs/ARCHITECTURE.md`) | How it holds | Entry hop fails | Exit hop fails |
 |---|---|---|---|
 | Firewall read back before any opening operation | both namespaces' firewalls are read back before a probe, window or stream | drift in the hop namespace faults the route | as today |
-| Underlay installed before the link, removed after it | entry: as today. Exit: the VM drop table and the hop permits are installed before the exit link exists and removed after it is confirmed gone | — | — |
+| Underlay installed before the link, removed after it | entry: as today. Exit: the VM drop table and the hop permits are installed before the exit link exists; once it is confirmed gone the drop table is removed, and deleting the hop namespace takes the permits | — | — |
 | No shared fwmark or underlay table | each hop draws its own mark, checked against every tracked tunnel of the helper | — | — |
 | Kill switch, no direct fallback | the hop namespace's only route is the entry tunnel and the lab's only route is the exit tunnel; neither reaches the VM namespace, and the VM namespace drops the exit's mark | the exit's UDP has no route; nothing leaves; the next check faults the route | as today |
 | No downgrade to one hop | the helper builds the topology it was signed for, or nothing; a failed hop never leaves the other serving | the route is torn down, never rebuilt without the entry | same |
@@ -113,8 +113,8 @@ When a namespace goes, the kernel closes what it held: deleting the hop namespac
 
 - The route gets one generation before its first kernel change, held by the route record. A hop is never replaced alone: recovery rebuilds the whole route under a new generation. So the signed protocol's `tunnel_generation` keeps its meaning (one route lifetime), and candidates, prepared leases, revocation, the monitor and the traffic gate keep their bindings.
 - Evidence, the candidate and the lease bind the lab and that generation, as today. The reservation authority sees an exit address; no journal field changes.
-- Retirement: today a record retires when `CleanupStage` on the lab succeeds, and that returns nil when nothing is tracked (`managed_tunnel_cleanup.go:33-36`). For a route, cleanup succeeds only once both hops' links are confirmed gone, the hop permits and both underlay tables removed, and the hop namespace deleted. A missing hop record never counts as retired.
-- The route cleanup run by `Disconnect`, `RevokeEgressLeaseV1` and the monitor's fault deletes the hop namespace, which disconnects never did before; the lab stays for `DeleteLab`, as today. Order: exit link, exit permits and drop table, entry link, entry underlay table, hop namespace, each confirmed by a fresh inventory before the next.
+- Retirement: today a record retires when `CleanupStage` on the lab succeeds, and that returns nil when nothing is tracked (`managed_tunnel_cleanup.go:33-36`). For a route, cleanup succeeds only once both hops' links are confirmed gone, the drop table and the entry's underlay table removed, and the hop namespace deleted. A missing hop record never counts as retired.
+- The route cleanup run by `Disconnect`, `RevokeEgressLeaseV1` and the monitor's fault deletes the hop namespace, which disconnects never did before; the lab stays for `DeleteLab`, as today. Order: exit link, drop table, entry link, entry underlay table, hop namespace, each confirmed by a fresh inventory before the next. The permits are not removed on their own: with the exit link gone no socket carries the exit's mark, and the hop namespace's deletion removes its ruleset.
 
 ## Per-hop verification
 
@@ -176,7 +176,36 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 ## Done
 
 - F03, controller side (2026-12-06): `RoutingProfile.route` and state version 2 (`docs/ARCHITECTURE.md`, "Data model"); `double_hop` is stored and refused at create-lab, stage, connect, probe, reserve and an endpoint start (`ROUTE_TOPOLOGY_UNSUPPORTED`, before any helper call), at each new stream's guard, and by every signer that builds a route; teardown never checks it; `provider_multi_hop` connects as a single hop. The app decodes the route. One stage per hop (the vault) waits for the helper work.
-- F03 tests (2026-12-06): Go on Windows 1115 pass, 0 fail, 1 skip (the symlink test; it passes in WSL); WSL `-race` 1119 pass, 0 fail, 0 skip, no race; frontend 314.
+- F04: hop namespace naming decided (above). F04 and F05 are otherwise open: the route record and generation come with the route backend.
+- Helper groundwork for M02 and M04 (2026-12-06; fake tests only, not built into any runtime, called by no operation yet):
+  - Hop namespace: create and seal, read-back before the entry tunnel, delete (`hop_namespace.go`). Markers and recovery list hop namespaces; recovery deletes an orphan one only with `lo` alone and once its lab is gone.
+  - Exit drop table `egresslab_xd_<16 hex>`: install and read-back (`exit_underlay.go`); recovery reports it and never removes it.
+  - Hop permits: install and read-back with the output counter (`hop_permits.go`). Their nft listing is written out and not yet confirmed on a kernel.
+  - The next helper build's recovery scan, preflight and startup gate see hop namespaces and exit drop tables, with no double-hop route. The soak inventory counts both.
+
+- Route backend, slice C (2026-12-06; fake tests only, not built into any runtime, no caller yet; `managed_route*.go`):
+  - A route record keyed by the lab holds both tunnels, one generation and the permits; its fault is derived from either hop. Both tunnels are tracked before their kernel objects, so a failed rollback stays visible to `CleanupStage`, preflight and `DeleteLab`, which refuses while a route is tracked.
+  - Connect order: hop namespace, entry, exit lookup in the hop namespace (through `wg0`, from an entry address, which the input permit then names), drop table read back, permits, the lab's inventory, exit link. Exit endpoint: a public IPv4 literal, port not 53 or 853, not the entry's server. Explicit MTUs above the derived ones are refused.
+  - A route tunnel's link is attributed by its ifindex, under its own name, between `link add` and its alias, read with its own timeout so a cancelled request still records it; a link `link add` reported created counts as seen even if the inventory misses it. If that inventory fails, the rollback reads it again under the same write lock; if that fails too, the unaliased link is left and the route stays tracked, as for a single-hop tunnel, which keeps the stricter rule throughout.
+  - Removal in the order above, each object proven gone by a fresh inventory. A table is removed only if the route ran its creation and it still holds the route's rules; one it never tried to create is left for the recovery gate. A link that vanished without our delete, a device nothing attributes, a colliding table, or a hop namespace present but not owned leaves the route tracked and faulted.
+  - A failed probe faults the route and leaves its removal to `CleanupStage`, which takes the write lock. Every exported method refuses a hop namespace name.
+  - Tests: a rollback at each kernel change, failing before and after it takes effect; resumed removal; link and table identity; preflight drift and inconsistent records; a route beside a single-hop tunnel.
+- Tests (2026-12-06, after slice C): Go on Windows, network-agent 1715 pass, 0 fail, 2 skip (Linux-only), controller 1131 pass, 0 fail, 1 skip (the symlink test); WSL `-race` network-agent 2023 pass, 0 fail, 1 skip (the real-kernel test), controller 1135 pass, 0 fail, 0 skip, no race; frontend 314 pass, `svelte-check` clean.
+
+## Gates before the route is wired (slice D)
+
+Each needs a kernel check on a disposable runtime with no helper running; the real-kernel test stays skipped until then and blocks any install.
+
+- Namespace identity for retirement: a name missing from `/run/netns` does not prove the namespace gone.
+- Both hops' handshake ages in the evidence (`managed_multi_probe.go:365`).
+- No process in the hop namespace.
+- M05: the exit socket's placement (`ss -uan`) and the permit counter across the first handshake.
+- Route verification within the traffic gate's 2 s close budget.
+- `link add ... netns` followed by the alias in the lab, as the backend issues it.
+- The hop permits' nft listing.
+- Route cleanup takes the write lock by polling `TryLock`, as the single-hop root cleanup does: under steady readers in other labs it can time out and stay faulted. The monitor and revocation will call it, so this needs a bounded handoff first.
+- The route tests run on one goroutine: a `-race` test of a route's removal beside other labs' probes and windows.
+- A failed firewall readback during preflight marks that namespace drifted, as for a single-hop tunnel; the hop namespace has no reconcile, so a transient read error ends the route. A read-only verifier for preflight changes drift semantics and needs its own review.
 
 ## Decisions for the owner
 

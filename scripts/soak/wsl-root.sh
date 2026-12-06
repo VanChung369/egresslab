@@ -23,12 +23,12 @@ require_lock() {
   [ "$(lock_holder)" = "$1" ] || { echo "refused: run $1 does not hold the runner lock"; exit 1; }
 }
 
-# Fails, with no output, when the command fails.
+# Counts lines matching an extended regex; fails, with no output, when the command fails.
 count_matching() {
   local pattern=$1 out
   shift
   out=$("$@") || return 1
-  printf '%s\n' "$out" | grep -c -- "$pattern"
+  printf '%s\n' "$out" | grep -E -c -- "$pattern"
   return 0
 }
 
@@ -168,7 +168,7 @@ stage)
   if [ -e "$IMPORT" ]; then rm -f "$IMPORT"; echo "import.conf was left; removed"; fi ;;
 
 inventory)
-  netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
+  netns=$(count_matching '^egresslab-(lab|hop)-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
   tables=$(count_matching egresslab nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
   wg=$(count_matching . ip -o link show type wireguard) || { echo "unreadable: ip link"; exit 1; }
   echo "netns $netns tables $tables wg $wg helpers $(pidof egresslab-helper | wc -w)" \
@@ -263,13 +263,13 @@ precheck)
   tables=$(nft list tables) || exit 1
 
   if printf '%s\n' "$namespaces" |
-     grep -q '^egresslab-lab-'; then
+     grep -Eq '^egresslab-(lab|hop)-'; then
     echo "refused: existing lab namespace"
     exit 1
   fi
 
   if printf '%s\n' "$tables" |
-     grep -q 'egresslab_ul_'; then
+     grep -Eq 'egresslab_(ul|xd)_'; then
     echo "refused: existing underlay table"
     exit 1
   fi
@@ -279,15 +279,15 @@ precheck)
 
 leftovers)
   # Fails, printing what it could not read, rather than count an unreadable list as none.
-  netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
-  tables=$(count_matching egresslab_ul_ nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
+  netns=$(count_matching '^egresslab-(lab|hop)-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
+  tables=$(count_matching 'egresslab_(ul|xd)_' nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
   probes=$(count_processes egresslab-probe) || { echo "unreadable: pgrep egresslab-probe"; exit 1; }
   proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
   echo "namespaces=$netns tables=$tables probe_processes=$probes proxy_processes=$proxies socket=$([ -e $SOCK ] && echo 1 || echo 0)" ;;
 
 sample)
   # helpers,rss_kb,fds,threads,namespaces,proxy_processes: the resources are those of the only helper.
-  netns=$(count_matching '^egresslab-lab-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
+  netns=$(count_matching '^egresslab-(lab|hop)-' ip netns list) || { echo "unreadable: ip netns list"; exit 1; }
   proxies=$(count_processes egresslab-proxy) || { echo "unreadable: pgrep egresslab-proxy"; exit 1; }
   pid=$(pidof egresslab-helper)
   if [ "$pid" != "${pid% *}" ]; then
@@ -306,7 +306,7 @@ soak-sample)
   # sample's six fields, the underlay tables, then the helper's PID:STARTTIME, "none" or "multiple"
   # (dual-tunnel-soak.py).
   s=$(bash "$0" sample) || { echo "$s"; exit 1; }
-  tables=$(count_matching egresslab_ul_ nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
+  tables=$(count_matching 'egresslab_(ul|xd)_' nft list tables) || { echo "unreadable: nft list tables"; exit 1; }
   pids=$(pidof egresslab-helper)
   case $pids in
     "") echo "$s,$tables,none" ;;

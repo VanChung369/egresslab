@@ -16,7 +16,7 @@ const (
 var ErrProbeCleanup = errors.New("managed probe cleanup not confirmed")
 
 // The caller must hold manager.mu.
-func (f *LabFirewall) readProbeRulesetLocked(ctx context.Context, namespace string) ([]byte, error) {
+func (f *LabFirewall) readRulesetLocked(ctx context.Context, namespace string) ([]byte, error) {
 	if f.list == nil {
 		return nil, ErrProbePolicyDrift
 	}
@@ -24,7 +24,12 @@ func (f *LabFirewall) readProbeRulesetLocked(ctx context.Context, namespace stri
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
-	return f.list(commandCtx, namespace)
+	data, err := f.list(commandCtx, namespace)
+	if err == nil {
+		err = requireUniqueKeys(data)
+	}
+
+	return data, err
 }
 
 // closeProbeWindowForLocked removes, in one transaction, only destination's verified window and, when
@@ -36,7 +41,7 @@ func (f *LabFirewall) closeProbeWindowForLocked(ctx context.Context, namespace s
 		return ErrProbePolicyDrift
 	}
 
-	data, err := f.readProbeRulesetLocked(ctx, namespace)
+	data, err := f.readRulesetLocked(ctx, namespace)
 	if err != nil {
 		return err
 	}
@@ -178,7 +183,7 @@ func (f *LabFirewall) withMonitoredProbeWindowLocked(
 		return err
 	}
 
-	before, err := f.readProbeRulesetLocked(openCtx, namespace)
+	before, err := f.readRulesetLocked(openCtx, namespace)
 	if err != nil {
 		return err
 	}
@@ -201,7 +206,7 @@ func (f *LabFirewall) withMonitoredProbeWindowLocked(
 
 	// The probe window must still be exactly as opened, with time left, when the probe returns; the
 	// overlay's element may have expired.
-	after, err := f.readProbeRulesetLocked(ctx, namespace)
+	after, err := f.readRulesetLocked(ctx, namespace)
 	if err != nil {
 		return errors.Join(probeErr, err)
 	}

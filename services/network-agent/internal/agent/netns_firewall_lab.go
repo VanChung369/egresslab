@@ -139,6 +139,11 @@ func (f *LabFirewall) seal(ctx context.Context, name string, allowSealed bool) e
 	f.manager.mu.Lock()
 	defer f.manager.mu.Unlock()
 
+	return f.sealLocked(ctx, name, allowSealed)
+}
+
+// sealLocked seals an owned lab or hop namespace. The caller must hold manager.mu exclusively.
+func (f *LabFirewall) sealLocked(ctx context.Context, name string, allowSealed bool) error {
 	if _, ok := f.manager.owned[name]; !ok {
 		return fmt.Errorf("namespace %s not owned by this session", name)
 	}

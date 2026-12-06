@@ -43,8 +43,60 @@ type managedTunnel struct {
 	peer    managedPeerPolicy
 	network managedNetworkPolicy
 
+	// The ifindex read right after "link add", in the namespace it created the link in: it attributes
+	// the link, still under its own name, until its alias is set. 0 otherwise.
+	index int
+
+	// nil for a single-hop tunnel. A route's tunnels share its generation and the lab's guard.
+	route *managedRoute
+
+	// linkSeen: the link was found or reported created. deleteIssued: a removal ran "link del" for it,
+	// so a link gone afterwards was removed, not lost. tableIssued: its underlay table's creation ran.
+	// indexUnread: the inventory after "link add" failed.
+	linkSeen     bool
+	deleteIssued bool
+	tableIssued  bool
+	indexUnread  bool
+
 	linkRemoved bool
 	faulted     bool
+}
+
+// isExit: the exit tunnel of a route, whose link is created from the hop namespace into the lab.
+func (t *managedTunnel) isExit() bool {
+	return t.route != nil && t.route.exit == t
+}
+
+// createdIn is the namespace "link add" creates t's link in: the VM namespace, or the lab for an exit.
+func (t *managedTunnel) createdIn() string {
+	if t.isExit() {
+		return t.namespace
+	}
+
+	return ""
+}
+
+// unusable: faulted or removed, or part of a route that is incomplete or has a hop faulted or removed.
+func (t *managedTunnel) unusable() bool {
+	if t.faulted || t.linkRemoved {
+		return true
+	}
+
+	r := t.route
+
+	return r != nil && (!r.complete || r.entry == nil || r.exit == nil ||
+		r.entry.faulted || r.entry.linkRemoved || r.exit.faulted || r.exit.linkRemoved)
+}
+
+// owns: a WireGuard link under t's name or wg0 carrying t's alias or, under t's name in the namespace
+// it was created in, no alias and the ifindex read right after its creation.
+func (t *managedTunnel) owns(link managedLink, namespace string) bool {
+	if link.LinkInfo.Kind != "wireguard" || link.Name != t.rootName && link.Name != labWGInterface {
+		return false
+	}
+
+	return link.Alias == t.alias || link.Alias == "" && t.index != 0 && link.Index == t.index &&
+		link.Name == t.rootName && namespace == t.createdIn()
 }
 
 type managedLinkLocation struct {
@@ -97,7 +149,7 @@ func locateManagedTunnel(outside, inside []managedLink, t *managedTunnel) (*mana
 	var found *managedLinkLocation
 
 	record := func(link managedLink, namespace string) error {
-		if link.Alias != t.alias || link.LinkInfo.Kind != "wireguard" || found != nil {
+		if !t.owns(link, namespace) || found != nil {
 			return errors.New("cannot establish tunnel ownership")
 		}
 

@@ -9,12 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -78,6 +75,7 @@ type snapshot struct {
 	Endpoints []ProxyEndpoint  `json:"endpoints"`
 }
 
+// Store serves reads from the state last loaded or saved; every write reloads the file first.
 type Store struct {
 	mu       sync.RWMutex
 	path     string
@@ -86,18 +84,24 @@ type Store struct {
 }
 
 func NewStore(path string) (*Store, error) {
-	s := &Store{
-		path:     path,
-		profiles: []RoutingProfile{},
-		proxies:  []ProxyEndpoint{},
+	profiles, proxies, err := loadState(path)
+	if err != nil {
+		return nil, err
 	}
+
+	return &Store{path: path, profiles: profiles, proxies: proxies}, nil
+}
+
+// loadState reads and validates the state file; a missing file is an empty state.
+func loadState(path string) ([]RoutingProfile, []ProxyEndpoint, error) {
+	profiles, proxies := []RoutingProfile{}, []ProxyEndpoint{}
 
 	data, err := readStateFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
+		return profiles, proxies, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var state snapshot
@@ -105,35 +109,88 @@ func NewStore(path string) (*Store, error) {
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&state); err != nil {
-		return nil, fmt.Errorf("read state: %w", err)
+		return nil, nil, fmt.Errorf("read state: %w", err)
 	}
 
 	var extra json.RawMessage
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("read state: %w: trailing data after the state object", ErrInvalidState)
+		return nil, nil, fmt.Errorf("read state: %w: trailing data after the state object", ErrInvalidState)
 	}
 
 	if err := rejectRepeatedKeys(data); err != nil {
-		return nil, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
+		return nil, nil, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
 	}
 
 	if state.Version != 1 && state.Version != routedStateVersion {
-		return nil, fmt.Errorf("unsupported state version %d", state.Version)
+		return nil, nil, fmt.Errorf("unsupported state version %d", state.Version)
 	}
 
 	if err := validateSnapshot(state); err != nil {
-		return nil, fmt.Errorf("read state %s: %w", path, err)
+		return nil, nil, fmt.Errorf("read state %s: %w", path, err)
 	}
 
 	if state.Profiles != nil {
-		s.profiles = state.Profiles
+		profiles = state.Profiles
 	}
 
 	if state.Endpoints != nil {
-		s.proxies = state.Endpoints
+		proxies = state.Endpoints
 	}
 
-	return s, nil
+	return profiles, proxies, nil
+}
+
+// mutate applies change to the state as the file holds it when the write starts, so an edit saved
+// before then is kept (an invalid one refuses the write), and saves the result. A refused change, or a
+// save that failed before the file was replaced, leaves the store as the file was read; after the
+// replace the store keeps the change even if the directory sync fails (ErrUnsynced).
+func (s *Store) mutate(change func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	profiles, proxies, err := loadState(s.path)
+	if err != nil {
+		return err
+	}
+
+	s.profiles, s.proxies = slices.Clone(profiles), slices.Clone(proxies)
+
+	err = change()
+	if err == nil {
+		err = s.saveLocked()
+	}
+
+	if err != nil && !errors.Is(err, ErrUnsynced) {
+		s.profiles, s.proxies = profiles, proxies
+	}
+
+	return err
+}
+
+// visibleResult returns value when its change is in the file (saved, or ErrUnsynced), else the zero value.
+func visibleResult[T any](value T, err error) (T, error) {
+	if err != nil && !errors.Is(err, ErrUnsynced) {
+		var zero T
+		return zero, err
+	}
+
+	return value, err
+}
+
+// Reload replaces the served state with the file's, for a decision that must see edits made since the
+// last load or save. On an error the served state stays.
+func (s *Store) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	profiles, proxies, err := loadState(s.path)
+	if err != nil {
+		return err
+	}
+
+	s.profiles, s.proxies = profiles, proxies
+
+	return nil
 }
 
 func newID(prefix string) string {
@@ -158,6 +215,14 @@ func validateName(name string) (string, error) {
 	return name, nil
 }
 
+// Snapshot returns profiles and endpoints from one state, for a decision that reads both.
+func (s *Store) Snapshot() ([]RoutingProfile, []ProxyEndpoint) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return slices.Clone(s.profiles), slices.Clone(s.proxies)
+}
+
 func (s *Store) Profiles() []RoutingProfile {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -170,296 +235,4 @@ func (s *Store) Endpoints() []ProxyEndpoint {
 	defer s.mu.RUnlock()
 
 	return append([]ProxyEndpoint{}, s.proxies...)
-}
-
-func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
-	return s.CreateProfileWithRoute(name, RouteDefinition{})
-}
-
-func (s *Store) CreateProfileWithRoute(name string, route RouteDefinition) (RoutingProfile, error) {
-	name, err := validateName(name)
-	if err != nil {
-		return RoutingProfile{}, err
-	}
-
-	route, err = canonicalRoute(route)
-	if err != nil {
-		return RoutingProfile{}, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, p := range s.profiles {
-		if nameKey(p.Name) == nameKey(name) {
-			return RoutingProfile{}, fmt.Errorf("%w: profile name already exists", ErrConflict)
-		}
-	}
-
-	profile := RoutingProfile{
-		ID:                 newID("profile"),
-		Name:               name,
-		Status:             ProfileUnconfigured,
-		UniqueIPRequired:   true,
-		KillSwitchRequired: true,
-		Route:              route,
-		CreatedAt:          time.Now().UTC(),
-	}
-
-	s.profiles = append(s.profiles, profile)
-
-	if err := s.saveLocked(); err != nil {
-		s.profiles = s.profiles[:len(s.profiles)-1]
-		return RoutingProfile{}, err
-	}
-
-	return profile, nil
-}
-
-// RenameProfile changes the name only: the ID, which bindings, stages and holds name, stays.
-func (s *Store) RenameProfile(id, name string) (RoutingProfile, error) {
-	name, err := validateName(name)
-	if err != nil {
-		return RoutingProfile{}, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	index := slices.IndexFunc(s.profiles, func(p RoutingProfile) bool { return p.ID == id })
-	if index < 0 {
-		return RoutingProfile{}, ErrNotFound
-	}
-
-	for i, p := range s.profiles {
-		if i != index && nameKey(p.Name) == nameKey(name) {
-			return RoutingProfile{}, fmt.Errorf("%w: profile name already exists", ErrConflict)
-		}
-	}
-
-	previous := s.profiles[index]
-	s.profiles[index].Name = name
-
-	if err := s.saveLocked(); err != nil {
-		s.profiles[index] = previous
-		return RoutingProfile{}, err
-	}
-
-	return s.profiles[index], nil
-}
-
-func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (ProxyEndpoint, error) {
-	name, err := validateName(name)
-	if err != nil {
-		return ProxyEndpoint{}, err
-	}
-
-	if !ValidProxyProtocol(protocol) {
-		return ProxyEndpoint{}, fmt.Errorf("%w: protocol must be %s or %s", ErrValidation, ProxyProtocolSOCKS5,
-			ProxyProtocolHTTPConnect)
-	}
-
-	if port < MinProxyPort || port > MaxProxyPort {
-		return ProxyEndpoint{}, fmt.Errorf("%w: port must be %d-%d", ErrValidation, MinProxyPort, MaxProxyPort)
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	found := false
-	for _, p := range s.profiles {
-		if p.ID == profileID {
-			found = true
-			break
-		}
-	}
-
-	if !found {
-		return ProxyEndpoint{}, fmt.Errorf("%w: select a valid routing profile", ErrValidation)
-	}
-
-	for _, p := range s.proxies {
-		if p.Port == port {
-			return ProxyEndpoint{}, fmt.Errorf("%w: local port already assigned", ErrConflict)
-		}
-
-		if nameKey(p.Name) == nameKey(name) {
-			return ProxyEndpoint{}, fmt.Errorf("%w: endpoint name already exists", ErrConflict)
-		}
-	}
-
-	endpoint := ProxyEndpoint{
-		ID:         newID("proxy"),
-		Name:       name,
-		Protocol:   protocol,
-		ListenHost: EndpointListenHost,
-		Port:       port,
-		ProfileID:  profileID,
-		Status:     EndpointDraft,
-		CreatedAt:  time.Now().UTC(),
-	}
-
-	s.proxies = append(s.proxies, endpoint)
-
-	if err := s.saveLocked(); err != nil {
-		s.proxies = s.proxies[:len(s.proxies)-1]
-		return ProxyEndpoint{}, err
-	}
-
-	return endpoint, nil
-}
-
-// DeleteEndpoint is refused while any process serves the endpoint: its listener keeps the port and the
-// credentials it checks. The serving lock is taken before the store's own, and held until the nonce is gone.
-func (s *Store) DeleteEndpoint(id string) error {
-	s.mu.RLock()
-	known := slices.ContainsFunc(s.proxies, func(endpoint ProxyEndpoint) bool { return endpoint.ID == id })
-	s.mu.RUnlock()
-
-	if !known || !ValidEndpointID(id) {
-		return ErrNotFound
-	}
-
-	serving, err := lockEndpointServing(filepath.Dir(s.path), id)
-	if errors.Is(err, ErrEndpointServed) {
-		return fmt.Errorf("%w: %w", ErrConflict, ErrEndpointServed)
-	}
-
-	if err != nil {
-		return err
-	}
-	defer serving.Close()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for i, endpoint := range s.proxies {
-		if endpoint.ID != id {
-			continue
-		}
-
-		s.proxies = append(s.proxies[:i], s.proxies[i+1:]...)
-
-		if err := s.saveLocked(); err != nil {
-			s.proxies = append(s.proxies[:i], append([]ProxyEndpoint{endpoint}, s.proxies[i:]...)...)
-			return err
-		}
-
-		removeEndpointCredentials(filepath.Dir(s.path), id)
-
-		return nil
-	}
-
-	return ErrNotFound
-}
-
-func (s *Store) DeleteProfile(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, endpoint := range s.proxies {
-		if endpoint.ProfileID == id {
-			return fmt.Errorf("%w: profile has attached proxy endpoints", ErrConflict)
-		}
-	}
-
-	for i, profile := range s.profiles {
-		if profile.ID != id {
-			continue
-		}
-
-		s.profiles = append(s.profiles[:i], s.profiles[i+1:]...)
-
-		if err := s.saveLocked(); err != nil {
-			s.profiles = append(s.profiles[:i], append([]RoutingProfile{profile}, s.profiles[i:]...)...)
-			return err
-		}
-
-		return nil
-	}
-
-	return ErrNotFound
-}
-
-// routedStateVersion marks a state with a profile whose route is not the default. Without one the
-// state stays version 1, byte for byte, and a controller from before routes still reads it; with one,
-// such a controller refuses the version rather than drop the route.
-const routedStateVersion = 2
-
-func stateVersion(profiles []RoutingProfile) int {
-	for _, p := range profiles {
-		if p.Route != (RouteDefinition{}) {
-			return routedStateVersion
-		}
-	}
-
-	return 1
-}
-
-func (s *Store) saveLocked() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
-		return err
-	}
-
-	state := snapshot{
-		Version:   stateVersion(s.profiles),
-		Profiles:  s.profiles,
-		Endpoints: s.proxies,
-	}
-
-	contents, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".egresslab-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-
-	if err = tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return err
-	}
-
-	if _, err = tmp.Write(contents); err != nil {
-		tmp.Close()
-		return err
-	}
-
-	if err = tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-
-	if err = replaceStateFile(tmp.Name(), s.path); err != nil {
-		return err
-	}
-
-	return syncDir(filepath.Dir(s.path))
-}
-
-// syncDir makes a rename in dir survive a crash. Windows has no directory fsync, and a filesystem
-// that cannot sync a directory is left as it is.
-func syncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-
-	err = d.Sync()
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
-		err = nil
-	}
-
-	return errors.Join(err, d.Close())
 }

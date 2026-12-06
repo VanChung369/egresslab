@@ -21,8 +21,9 @@ BINARIES = {
 }
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
-LAB_NAMESPACE_PREFIX = "egresslab-lab-"
-UNDERLAY_TABLE_PREFIX = "table inet egresslab_ul_"
+# Labs and the hop namespaces of double-hop routes; underlay and exit drop tables.
+LAB_NAMESPACE_PREFIXES = ("egresslab-lab-", "egresslab-hop-")
+UNDERLAY_TABLE_PREFIXES = ("table inet egresslab_ul_", "table inet egresslab_xd_")
 DELETED = " (deleted)"
 
 
@@ -78,11 +79,11 @@ def count_lab_namespaces(run_netns=Path("/run/netns")):
     except FileNotFoundError:
         return 0
 
-    return sum(1 for name in names if name.startswith(LAB_NAMESPACE_PREFIX))
+    return sum(1 for name in names if name.startswith(LAB_NAMESPACE_PREFIXES))
 
 
 def count_underlay_tables(listing):
-    return sum(1 for line in listing.splitlines() if line.strip().startswith(UNDERLAY_TABLE_PREFIX))
+    return sum(1 for line in listing.splitlines() if line.strip().startswith(UNDERLAY_TABLE_PREFIXES))
 
 
 def snapshot():

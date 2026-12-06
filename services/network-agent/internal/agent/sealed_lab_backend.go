@@ -16,6 +16,9 @@ type SealedLabBackend struct {
 	recovery    *LabRecovery
 	kernelCheck func() error
 	sysctlPath  string
+
+	// routeHeld, set by the managed tunnel backend, reports a lab whose route is still tracked.
+	routeHeld func(lab string) bool
 }
 
 func NewSealedLabBackend() (*SealedLabBackend, error) {
@@ -54,6 +57,10 @@ func (b *SealedLabBackend) Create(ctx context.Context) (string, error) {
 }
 
 func (b *SealedLabBackend) Seal(ctx context.Context, name string) error {
+	if !labNamePattern.MatchString(name) {
+		return errors.New("invalid lab namespace")
+	}
+
 	if err := b.requireOnlyLoopback(ctx, name); err != nil {
 		return err
 	}
@@ -79,6 +86,10 @@ func (b *SealedLabBackend) Seal(ctx context.Context, name string) error {
 
 // Verify only reads. It holds name's guard with the read lock, so other namespaces' operations go on.
 func (b *SealedLabBackend) Verify(ctx context.Context, name string) error {
+	if !labNamePattern.MatchString(name) {
+		return errors.New("invalid lab namespace")
+	}
+
 	release, err := b.manager.lockProbeNamespace(ctx, name)
 	if err != nil {
 		return err
@@ -103,9 +114,10 @@ func (b *SealedLabBackend) requireOnlyLoopback(ctx context.Context, name string)
 	return b.requireOnlyLoopbackLocked(ctx, name)
 }
 
+// requireOnlyLoopbackLocked accepts a lab or a hop namespace; the public methods name labs only.
 // The caller must hold manager.mu.
 func (b *SealedLabBackend) requireOnlyLoopbackLocked(ctx context.Context, name string) error {
-	if !labNamePattern.MatchString(name) {
+	if !managedNamespace(name) {
 		return errors.New("invalid lab namespace")
 	}
 
@@ -144,9 +156,22 @@ func validateLoopbackOnly(data []byte) error {
 
 // Delete refuses a namespace holding any device besides lo, leaving it for recovery.
 func (b *SealedLabBackend) Delete(ctx context.Context, name string) error {
+	if !labNamePattern.MatchString(name) {
+		return errors.New("invalid lab namespace")
+	}
+
 	b.manager.mu.Lock()
 	defer b.manager.mu.Unlock()
 
+	if b.routeHeld != nil && b.routeHeld(name) {
+		return fmt.Errorf("lab %s still has a route; clean it up first", name)
+	}
+
+	return b.deleteSealedLocked(ctx, name)
+}
+
+// deleteSealedLocked deletes an owned lab or hop namespace holding only lo. The caller must hold manager.mu.
+func (b *SealedLabBackend) deleteSealedLocked(ctx context.Context, name string) error {
 	if err := b.requireOnlyLoopbackLocked(ctx, name); err != nil {
 		// "ip -n" also fails when the namespace was removed outside the helper; forget it then.
 		if _, owned := b.manager.owned[name]; !owned {

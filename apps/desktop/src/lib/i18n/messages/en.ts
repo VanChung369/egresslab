@@ -61,6 +61,8 @@ export const en = {
   'errors.OPERATION_ACTIVE': 'Another operation is queued or running. Wait for it to finish.',
   'errors.OPERATION_STORE_UNAVAILABLE':
     'Operations are unavailable: their history could not be read or written.',
+  'errors.STATE_STORE_UNAVAILABLE':
+    'Profiles and endpoints are unavailable: their file could not be read or written.',
   'errors.OPERATION_NOT_FOUND': 'Operation not found.',
   'errors.ENDPOINT_ACTIVE':
     'A proxy endpoint of this profile is starting or listening. Stop it first.',

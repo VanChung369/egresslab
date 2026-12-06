@@ -2,15 +2,18 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
+
+var errNotLabNamespace = errors.New("not a lab namespace")
 
 // tryLockTrafficNamespace takes the read lock and namespace's guard, without waiting: a topology
 // writer, holding or waiting for the lock, goes first. The holder may remove its own namespace's
 // tunnel, never another's. The release runs once.
 func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), bool) {
-	if !m.mu.TryRLock() {
+	if !labNamePattern.MatchString(namespace) || !m.mu.TryRLock() {
 		return nil, false
 	}
 
@@ -46,6 +49,11 @@ func (m *NetNSLabManager) tryLockTrafficNamespace(namespace string) (func(), boo
 // lockProbeNamespace waits for namespace's guard, which traffic windows, probes and cleanups share,
 // until ctx ends.
 func (m *NetNSLabManager) lockProbeNamespace(ctx context.Context, namespace string) (func(), error) {
+	// Only a lab has a guard: a route's hop namespace is reached through its lab.
+	if !labNamePattern.MatchString(namespace) {
+		return nil, errNotLabNamespace
+	}
+
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 

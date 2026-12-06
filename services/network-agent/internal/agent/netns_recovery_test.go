@@ -284,7 +284,41 @@ func TestUnderlayTablesFromJSON(t *testing.T) {
 		t.Fatalf("unexpected tables %v %v", tables, err)
 	}
 
-	if _, err := underlayTablesFromJSON([]byte("nope")); err == nil || !strings.Contains(err.Error(), "parse") {
-		t.Fatal("garbage accepted")
+	for _, bad := range []string{
+		"nope",
+		`{}`,
+		`{"nftables": null}`,
+		`{"nftables": [{"table": {"family": "inet"}}]}`,
+		`{"nftables": [{"table": {"family": "inet", "name": "a", "name": "egresslab_ul_00000000000000a1"}}]}`,
+		`{"nftables": [{"table": {"family": "inet", "Name": "x", "name": "egresslab_ul_00000000000000a1"}}]}`,
+	} {
+		if _, err := underlayTablesFromJSON([]byte(bad)); err == nil || !strings.Contains(err.Error(), "parse") {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}
+
+func TestRequireUniqueKeys(t *testing.T) {
+	for _, good := range []string{`{"a": {"b": [1, {"b": 2}]}, "c": "a"}`, `[]`, `"x"`} {
+		if err := requireUniqueKeys([]byte(good)); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+
+	for _, bad := range []string{
+		`{"a": 1, "a": 2}`, `[{"x": {"k": 1, "K": 2}}]`, `{"kK": 1}`, `{"a": 1} {}`, `{"a": `,
+		strings.Repeat("[", maxJSONDepth+2) + strings.Repeat("]", maxJSONDepth+2),
+	} {
+		if err := requireUniqueKeys([]byte(bad)); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+
+	f := &LabFirewall{list: func(context.Context, string) ([]byte, error) {
+		return []byte(`{"nftables": [], "nftables": [{"table": {"family": "inet", "name": "egresslab_lab"}}]}`), nil
+	}}
+
+	if _, err := f.readRulesetLocked(context.Background(), "egresslab-lab-0123456789abcdef"); err == nil {
+		t.Fatal("a ruleset with a repeated key was read")
 	}
 }

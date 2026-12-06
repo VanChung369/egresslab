@@ -13,7 +13,7 @@ var (
 	ErrRecoveryMarkerNotStale = errors.New("marker is not provably stale")
 )
 
-// requireRecoverableLinksLocked accepts only loopback and the known lab veth ends (ev-a, ev-b). Any
+// requireRecoverableLinksLocked accepts only loopback and, in a lab, the known veth ends (ev-a, ev-b). Any
 // WireGuard interface, even down, blocks automatic deletion: its encrypted socket may live in the root
 // namespace, so a dead owner process is not enough to call it safe.
 // The caller must hold r.manager.mu.
@@ -57,7 +57,7 @@ func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespa
 			loopback = true
 
 		case labVethA, labVethB:
-			if link.LinkInfo.Kind != "veth" {
+			if link.LinkInfo.Kind != "veth" || hopNamePattern.MatchString(namespace) {
 				return fmt.Errorf("%w: %s is not a veth", ErrRecoveryUnsafeLinks, link.Name)
 			}
 
@@ -75,7 +75,7 @@ func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespa
 
 // removeStaleMarker re-checks staleness under the manager lock; the caller must not hold r.manager.mu.
 func (r *LabRecovery) removeStaleMarker(name string) error {
-	if !labNamePattern.MatchString(name) {
+	if !managedNamespace(name) {
 		return fmt.Errorf("%w: invalid name", ErrRecoveryMarkerNotStale)
 	}
 

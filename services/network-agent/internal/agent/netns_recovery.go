@@ -96,7 +96,7 @@ func listLabNamespaces() ([]string, error) {
 
 	var names []string
 	for _, entry := range entries {
-		if labNamePattern.MatchString(entry.Name()) {
+		if managedNamespace(entry.Name()) {
 			names = append(names, entry.Name())
 		}
 	}
@@ -114,13 +114,30 @@ func underlayTablesFromJSON(data []byte) ([]string, error) {
 		} `json:"nftables"`
 	}
 
+	if err := requireUniqueKeys(data); err != nil {
+		return nil, fmt.Errorf("parse nft tables: %w", err)
+	}
+
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse nft tables: %w", err)
 	}
 
+	// No list at all is no inventory, not an empty one.
+	if doc.Nftables == nil {
+		return nil, errors.New("parse nft tables: no nftables list")
+	}
+
 	var tables []string
 	for _, object := range doc.Nftables {
-		if object.Table != nil && object.Table.Family == "inet" && underlayTablePattern(object.Table.Name) {
+		if object.Table != nil && (object.Table.Family == "" || object.Table.Name == "") {
+			return nil, errors.New("parse nft tables: malformed table entry")
+		}
+
+		if object.Table == nil || object.Table.Family != "inet" {
+			continue
+		}
+
+		if _, ours := rootTableID(object.Table.Name); ours {
 			tables = append(tables, object.Table.Name)
 		}
 	}
@@ -128,9 +145,15 @@ func underlayTablesFromJSON(data []byte) ([]string, error) {
 	return tables, nil
 }
 
-func underlayTablePattern(name string) bool {
-	id, ok := strings.CutPrefix(name, underlayTablePrefix)
-	return ok && labNamePattern.MatchString("egresslab-lab-"+id)
+// rootTableID returns the hex a VM-namespace table shares with its lab: an underlay or an exit drop table.
+func rootTableID(name string) (string, bool) {
+	for _, prefix := range []string{underlayTablePrefix, exitDropTablePrefix} {
+		if id, ok := strings.CutPrefix(name, prefix); ok && labNamePattern.MatchString(labNamespacePrefix+id) {
+			return id, true
+		}
+	}
+
+	return "", false
 }
 
 func (r *LabRecovery) Scan(ctx context.Context) ([]LabRecoveryItem, error) {
@@ -184,11 +207,14 @@ func (r *LabRecovery) scanLocked(ctx context.Context) ([]LabRecoveryItem, error)
 	}
 
 	for _, table := range tables {
-		namespace := "egresslab-lab-" + strings.TrimPrefix(table, underlayTablePrefix)
+		id, _ := rootTableID(table)
 		item := LabRecoveryItem{Kind: "underlay_table", Name: table, State: LabStateOrphanTable}
 
-		if present[namespace] {
-			item.State, item.Detail = LabStateKeptTable, "namespace "+namespace+" still exists"
+		// Kept while the lab or its hop namespace exists: either may hold the tunnel the table confines.
+		for _, namespace := range []string{labNamespacePrefix + id, hopNamespacePrefix + id} {
+			if present[namespace] {
+				item.State, item.Detail = LabStateKeptTable, "namespace "+namespace+" still exists"
+			}
 		}
 
 		items = append(items, item)
@@ -241,17 +267,20 @@ func (r *LabRecovery) Clean(ctx context.Context) ([]LabRecoveryItem, error) {
 	var errs []error
 	var removed []LabRecoveryItem
 
-	for _, item := range items {
-		if item.Kind != "namespace" || item.State != LabStateOrphan {
-			continue
-		}
+	// Labs first: an orphan hop namespace is deleted only once its lab is gone.
+	for _, hops := range []bool{false, true} {
+		for _, item := range items {
+			if item.Kind != "namespace" || item.State != LabStateOrphan || hopNamePattern.MatchString(item.Name) != hops {
+				continue
+			}
 
-		if err := r.deleteOrphanNamespace(ctx, item.Name); err != nil {
-			errs = append(errs, err)
-			continue
-		}
+			if err := r.deleteOrphanNamespace(ctx, item.Name); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 
-		removed = append(removed, item)
+			removed = append(removed, item)
+		}
 	}
 
 	for _, item := range items {
@@ -285,6 +314,18 @@ func (r *LabRecovery) deleteOrphanNamespace(ctx context.Context, name string) er
 	// unexpected device. Refuse unless the kernel's own link listing is safe.
 	if err := r.requireRecoverableLinksLocked(ctx, name); err != nil {
 		return fmt.Errorf("refuse orphan cleanup for %s: %w", name, err)
+	}
+
+	// A hop namespace with only lo may still hold the socket of its lab's exit tunnel.
+	if lab, isHop := labOfHop(name); isHop {
+		exists, err := r.manager.exists(lab)
+		if err != nil {
+			return fmt.Errorf("refuse orphan cleanup for %s: check its lab: %w", name, err)
+		}
+
+		if exists {
+			return fmt.Errorf("refuse orphan cleanup for %s: its lab %s still exists", name, lab)
+		}
 	}
 
 	r.manager.owned[name] = struct{}{}

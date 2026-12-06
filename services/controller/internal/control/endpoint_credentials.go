@@ -277,8 +277,8 @@ func writeEndpointNonce(dataDir, dir, path, nonce string) error {
 	return nil
 }
 
-// endpointCredentialRemoveWait bounds how long a deletion, which holds the store's own lock, waits
-// for a credentials command.
+// endpointCredentialRemoveWait bounds how long a deletion, which holds the endpoint's serving lock,
+// waits for a credentials command.
 var endpointCredentialRemoveWait = 2 * time.Second
 
 // removeEndpointCredentials forgets a deleted endpoint's nonce, best effort: a nonce left behind

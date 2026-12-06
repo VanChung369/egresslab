@@ -133,24 +133,34 @@ func (m *NetNSLabManager) Create(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.createLocked(ctx, name); err != nil {
+		return "", err
+	}
+
+	return name, nil
+}
+
+// createLocked creates and owns a lab or hop namespace that does not exist yet.
+// The caller must hold mu exclusively.
+func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 	if _, owned := m.owned[name]; owned {
-		return "", errors.New("lab namespace name already registered")
+		return errors.New("lab namespace name already registered")
 	}
 
 	exists, err := m.exists(name)
 	if err != nil {
-		return "", fmt.Errorf("inspect namespace %s: %w", name, err)
+		return fmt.Errorf("inspect namespace %s: %w", name, err)
 	}
 
 	if exists {
-		return "", fmt.Errorf("lab namespace %s already exists", name)
+		return fmt.Errorf("lab namespace %s already exists", name)
 	}
 
 	// The marker is written first: a crash right after "netns add" still leaves a record of
 	// which process owned the namespace, so recovery can find it.
 	if m.markers != nil {
 		if err := m.markers.write(name); err != nil {
-			return "", err
+			return err
 		}
 	}
 
@@ -160,27 +170,22 @@ func (m *NetNSLabManager) Create(ctx context.Context) (string, error) {
 	_, err = m.run(commandCtx, "netns", "add", name)
 	if err == nil {
 		m.owned[name] = struct{}{}
-		return name, nil
+		return nil
 	}
 
 	createErr := fmt.Errorf("create lab namespace %s: %w", name, err)
 
 	exists, err = m.exists(name)
 	if err != nil {
-		return "", errors.Join(
-			createErr,
-			fmt.Errorf("%w: cannot check whether %s exists: %w", ErrNetNSStateUncertain, name, err),
-		)
+		return errors.Join(createErr, fmt.Errorf("%w: cannot check whether %s exists: %w", ErrNetNSStateUncertain, name, err))
 	}
 
 	if exists {
-		return "", errors.Join(
-			createErr,
-			fmt.Errorf("%w: %s exists but is not owned; inspect it before removing it manually", ErrNetNSStateUncertain, name),
-		)
+		return errors.Join(createErr,
+			fmt.Errorf("%w: %s exists but is not owned; inspect it before removing it manually", ErrNetNSStateUncertain, name))
 	}
 
-	return "", errors.Join(createErr, m.removeMarker(name))
+	return errors.Join(createErr, m.removeMarker(name))
 }
 
 func (m *NetNSLabManager) removeMarker(name string) error {

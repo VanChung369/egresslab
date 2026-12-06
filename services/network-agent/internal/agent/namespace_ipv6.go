@@ -18,10 +18,10 @@ const (
 	ipv6WireGuardKey = "net.ipv6.conf.wg0.disable_ipv6"
 )
 
-// runIPv6SysctlLocked runs sysctl only inside an owned lab namespace, never in the VM namespace.
+// runIPv6SysctlLocked runs sysctl only inside an owned lab or hop namespace, never in the VM namespace.
 // The caller must hold manager.mu.
 func (b *SealedLabBackend) runIPv6SysctlLocked(ctx context.Context, namespace string, args ...string) ([]byte, error) {
-	if !labNamePattern.MatchString(namespace) || b.sysctlPath == "" {
+	if !managedNamespace(namespace) || b.sysctlPath == "" {
 		return nil, ErrIPv6Isolation
 	}
 

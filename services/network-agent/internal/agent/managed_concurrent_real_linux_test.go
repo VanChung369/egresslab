@@ -76,7 +76,7 @@ func testRealConcurrentWindows(t *testing.T, parent context.Context, b *ManagedT
 		w := &window{entered: make(chan struct{}), finish: make(chan struct{}), done: make(chan error, 1)}
 
 		checkGate := func(ctx context.Context) error {
-			data, err := b.sealed.firewall.readProbeRulesetLocked(ctx, ns)
+			data, err := b.sealed.firewall.readRulesetLocked(ctx, ns)
 			if err != nil {
 				return err
 			}

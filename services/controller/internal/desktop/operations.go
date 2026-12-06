@@ -170,6 +170,7 @@ const (
 	CodeInvalidRequest      = labruntime.CodeInvalidRequest
 	CodeOperationActive     = "OPERATION_ACTIVE"
 	CodeOperationStore      = "OPERATION_STORE_UNAVAILABLE"
+	CodeStateStore          = "STATE_STORE_UNAVAILABLE"
 	CodeOperationUnknown    = "OPERATION_NOT_FOUND"
 	CodeEndpointActive      = "ENDPOINT_ACTIVE"
 	CodeMonitorUnhealthy    = "MONITOR_UNHEALTHY"
@@ -205,7 +206,7 @@ var definite = map[string]bool{
 	labops.CodeProfileBound: true, labops.CodeProfileSupervised: true, labops.CodeProfileHasEndpoints: true,
 	labops.CodeRouteUnsupported: true,
 
-	CodeOperationStore: true, CodeEndpointActive: true, CodeMonitorUnhealthy: true, CodeProfileNotFound: true,
+	CodeOperationStore: true, CodeStateStore: true, CodeEndpointActive: true, CodeMonitorUnhealthy: true, CodeProfileNotFound: true,
 	CodeProfileNotBound: true, CodeHelperIncompatible: true, CodeEndpointNotFound: true, CodeCredentialsBusy: true,
 	CodeProfileRecovering: true, CodeRecoveryExhausted: true, CodeRecoveryPolicyUnavailable: true,
 	CodeEndpointNotServed: true, CodeCheckFailed: true, CodeEgressMismatch: true,

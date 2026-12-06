@@ -149,15 +149,15 @@ func TestManagedTunnelLaterFailureIsNotUnderlay(t *testing.T) {
 func TestManagedUnderlayLookupRefusesInvalidInput(t *testing.T) {
 	b, kernel := newManagedTunnelFixture(t)
 
-	for name, call := range map[string]func() (int, error){
-		"IPv6 endpoint": func() (int, error) {
-			return b.underlayMTULocked(context.Background(), netip.MustParseAddrPort("[2001:db8::7]:51820"), 0xabcd)
+	for name, call := range map[string]func() (underlayRoute, error){
+		"IPv6 endpoint": func() (underlayRoute, error) {
+			return b.lookupUnderlayLocked(context.Background(), "", netip.MustParseAddrPort("[2001:db8::7]:51820"), 0xabcd)
 		},
-		"no port": func() (int, error) {
-			return b.underlayMTULocked(context.Background(), netip.MustParseAddrPort("198.51.100.7:0"), 0xabcd)
+		"no port": func() (underlayRoute, error) {
+			return b.lookupUnderlayLocked(context.Background(), "", netip.MustParseAddrPort("198.51.100.7:0"), 0xabcd)
 		},
-		"no mark": func() (int, error) {
-			return b.underlayMTULocked(context.Background(), registryEndpoint, 0)
+		"no mark": func() (underlayRoute, error) {
+			return b.lookupUnderlayLocked(context.Background(), "", registryEndpoint, 0)
 		},
 	} {
 		if _, err := call(); err == nil {

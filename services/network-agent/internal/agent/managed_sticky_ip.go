@@ -44,7 +44,7 @@ func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string
 		return "", ErrNoManagedTunnel
 	}
 
-	if _, owned := b.sealed.manager.owned[namespace]; !owned || t.faulted || t.linkRemoved || t.generation == "" {
+	if _, owned := b.sealed.manager.owned[namespace]; !owned || t.unusable() || t.generation == "" {
 		return "", ErrManagedTunnelUncertain
 	}
 
@@ -55,7 +55,7 @@ func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string
 // and never replaces it; it activates nothing. The caller must hold manager.mu, or its read lock with
 // the namespace's window guard.
 func (b *ManagedTunnelBackend) acceptStickyConsensusLocked(t *managedTunnel, consensus managedProbeConsensus) error {
-	if t == nil || b.trackedTunnel(t.namespace) != t || t.generation == "" || t.faulted || t.linkRemoved {
+	if t == nil || b.trackedTunnel(t.namespace) != t || t.generation == "" || t.unusable() {
 		return ErrManagedTunnelUncertain
 	}
 

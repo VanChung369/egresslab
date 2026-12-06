@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
@@ -12,6 +13,8 @@ import (
 
 // profileStore is the HTTP handlers' own, so a deletion here is never undone by their next save.
 type profileStore interface {
+	Reload() error
+	Snapshot() ([]control.RoutingProfile, []control.ProxyEndpoint)
 	Profiles() []control.RoutingProfile
 	Endpoints() []control.ProxyEndpoint
 	DeleteProfile(id string) error
@@ -19,25 +22,22 @@ type profileStore interface {
 
 func (e *labEngine) admitProfileDelete(profileID string) error {
 	if e.profiles == nil {
-		return labruntime.Errorf(CodeOperationStore, "the profile store is unavailable")
+		return labruntime.Errorf(CodeStateStore, "the profile store is unavailable")
 	}
 
-	found := false
-
-	for _, profile := range e.profiles.Profiles() {
-		if profile.ID == profileID {
-			found = true
-		}
+	if err := e.profiles.Reload(); err != nil {
+		log.Printf("delete profile %q: %v", profileID, err)
+		return labruntime.Errorf(CodeStateStore, "the profile store could not be read: "+err.Error())
 	}
 
-	if !found {
+	profiles, endpoints := e.profiles.Snapshot()
+
+	if !slices.ContainsFunc(profiles, func(p control.RoutingProfile) bool { return p.ID == profileID }) {
 		return labruntime.Errorf(CodeProfileNotFound, "profile not found")
 	}
 
-	for _, endpoint := range e.profiles.Endpoints() {
-		if endpoint.ProfileID == profileID {
-			return labruntime.Errorf(labops.CodeProfileHasEndpoints, "the profile has endpoints; delete them first")
-		}
+	if slices.ContainsFunc(endpoints, func(ep control.ProxyEndpoint) bool { return ep.ProfileID == profileID }) {
+		return labruntime.Errorf(labops.CodeProfileHasEndpoints, "the profile has endpoints; delete them first")
 	}
 
 	if id, ok := e.endpoints.activeFor(profileID); ok {
@@ -64,7 +64,7 @@ func (e *labEngine) DeleteProfile(ctx context.Context, profileID string, step St
 	}
 
 	if e.profiles == nil {
-		return labruntime.Errorf(CodeOperationStore, "the profile store is unavailable")
+		return labruntime.Errorf(CodeStateStore, "the profile store is unavailable")
 	}
 
 	if id, ok := e.endpoints.activeFor(profileID); ok {

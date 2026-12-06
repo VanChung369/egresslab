@@ -175,10 +175,7 @@ func canonicalJSON(raw json.RawMessage) (string, error) {
 }
 
 func (f *LabFirewall) readbackLocked(ctx context.Context, name string) (string, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
-
-	data, err := f.list(commandCtx, name)
+	data, err := f.readRulesetLocked(ctx, name)
 	if err != nil {
 		return "", fmt.Errorf("read back lab firewall in %s: %w", name, err)
 	}

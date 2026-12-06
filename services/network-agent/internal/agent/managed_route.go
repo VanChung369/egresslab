@@ -1,0 +1,77 @@
+package agent
+
+import (
+	"context"
+	"errors"
+)
+
+var (
+	errRouteRolledBack      = errors.New("managed route failed and was rolled back")
+	errRouteCleanupDeferred = errors.New("the route's cleanup needs the topology lock: CleanupStage removes it")
+)
+
+// managedRoute is a lab's two-hop route (docs/ROUTE-TOPOLOGY.md): the entry tunnel in the hop namespace,
+// tracked under the hop's name, and the exit tunnel in the lab, tracked under the lab's. Both share the
+// route's generation and are faulted together.
+//
+// Locking: the route's tunnels' faulted, linkRemoved and deleteIssued are guarded by the LAB's guard with
+// manager.mu's read lock, or by the write lock; nothing takes the hop namespace's guard, since every
+// public method refuses a name that is not a lab's. Membership in routes and tunnels changes only under
+// the write lock.
+type managedRoute struct {
+	lab, hop   string
+	generation string
+
+	// The entry is tracked from the start; the exit from before the drop table, so both marks stay
+	// reserved until the removal proves every object gone.
+	entry, exit *managedTunnel
+
+	dropTable  string
+	dropIssued bool       // its creation ran
+	permits    hopPermits // set just before they are installed
+
+	// complete: the connect returned nil. Only a complete route serves.
+	complete bool
+}
+
+func (r *managedRoute) fault() {
+	for _, t := range []*managedTunnel{r.entry, r.exit} {
+		if t != nil {
+			t.faulted = true
+		}
+	}
+}
+
+// The caller must hold manager.mu, either exclusively or with the lab's guard.
+func (b *ManagedTunnelBackend) trackedRoute(lab string) *managedRoute {
+	m := b.sealed.manager
+
+	m.managedRecordsMu.RLock()
+	defer m.managedRecordsMu.RUnlock()
+
+	return b.routes[lab]
+}
+
+// routeHeld keeps the sealed backend from deleting a lab whose route is still tracked: its hop namespace
+// or VM-namespace tables may remain. The caller holds manager.mu exclusively.
+func (b *ManagedTunnelBackend) routeHeld(lab string) bool {
+	return b.trackedRoute(lab) != nil
+}
+
+// verifyRouteLocked reads back both hops and the exit server's path through the entry. The caller must
+// hold manager.mu, either exclusively or with the lab's guard.
+func (b *ManagedTunnelBackend) verifyRouteLocked(ctx context.Context, r *managedRoute) error {
+	if r.entry == nil || r.exit == nil {
+		return ErrManagedTunnelUncertain
+	}
+
+	if err := b.verifyTunnelLocked(ctx, r.entry); err != nil {
+		return err
+	}
+
+	if err := b.verifyExitPathLocked(ctx, r); err != nil {
+		return err
+	}
+
+	return b.verifyTunnelLocked(ctx, r.exit)
+}

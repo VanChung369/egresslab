@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -25,9 +23,10 @@ const (
 	managedTunnelNameAttempts = 8
 )
 
-// ManagedTunnelBackend keeps at most one tunnel per lab namespace. The lab firewall stays sealed,
-// except during an authorized probe window. Operations on one tunnel hold its namespace's guard with
-// manager.mu's read lock, so different tunnels' operations overlap; a connect and other topology
+// ManagedTunnelBackend keeps at most one tunnel per lab namespace, or one route: an entry tunnel in the
+// lab's hop namespace and an exit tunnel in the lab (docs/ROUTE-TOPOLOGY.md). The lab firewall stays
+// sealed, except during an authorized probe window. Operations on one lab hold its namespace's guard
+// with manager.mu's read lock, so different labs' operations overlap; a connect and other topology
 // changes take the write lock. No egress observation activates a lease or a proxy.
 type ManagedTunnelBackend struct {
 	sealed *SealedLabBackend
@@ -38,9 +37,13 @@ type ManagedTunnelBackend struct {
 
 	lookupEndpoint endpointLookup
 
-	// By lab namespace. A tunnel is tracked from before its first kernel change until a confirmed
-	// removal, faulted or not.
+	// By namespace: a lab's single tunnel or its route's exit, and a route's entry under its hop
+	// namespace. A tunnel is tracked from before its first kernel change until a confirmed removal,
+	// faulted or not.
 	tunnels map[string]*managedTunnel
+
+	// By lab, from before a route's first kernel change until every object of it is proven gone.
+	routes map[string]*managedRoute
 }
 
 func NewManagedTunnelBackend(sealed *SealedLabBackend, vault *WireGuardConfigVault) (*ManagedTunnelBackend, error) {
@@ -60,8 +63,10 @@ func NewManagedTunnelBackend(sealed *SealedLabBackend, vault *WireGuardConfigVau
 	}
 
 	vpn := newVPNEgressLab(sealed.manager, sealed.firewall, runWG, nil, randomTunnelLinkName, rootNFT)
+	backend := &ManagedTunnelBackend{sealed: sealed, vault: vault, vpn: vpn, lookupEndpoint: newEndpointLookup()}
+	sealed.routeHeld = backend.routeHeld
 
-	return &ManagedTunnelBackend{sealed: sealed, vault: vault, vpn: vpn, lookupEndpoint: newEndpointLookup()}, nil
+	return backend, nil
 }
 
 // ConnectStage configures the profile's current vault stage in namespace. It does not check any
@@ -122,242 +127,6 @@ func (b *ManagedTunnelBackend) markTrackedLocked(mark uint32) bool {
 	return false
 }
 
-// connectConfig is connectConfigLocked for the low-level tests, without the preflight.
-func (b *ManagedTunnelBackend) connectConfig(ctx context.Context, namespace string, cfg *ImportedWireGuardConfig) error {
-	b.sealed.manager.mu.Lock()
-	defer b.sealed.manager.mu.Unlock()
-
-	return b.connectConfigLocked(ctx, namespace, cfg)
-}
-
-// The caller holds manager.mu exclusively.
-func (b *ManagedTunnelBackend) connectConfigLocked(ctx context.Context, namespace string, cfg *ImportedWireGuardConfig) error {
-	plan, err := planManagedVPNTunnel(cfg)
-	if err != nil {
-		return err
-	}
-
-	// Before anything is created: the expected addresses and MTU, from the vault config; an MTU it does
-	// not name comes from the underlay below.
-	network, err := newManagedNetworkPolicy(cfg, plan)
-	if err != nil {
-		return err
-	}
-
-	if existing := b.tunnels[namespace]; existing != nil {
-		if existing.faulted {
-			return ErrManagedTunnelUncertain
-		}
-
-		return ErrManagedTunnelBusy
-	}
-
-	if err := b.sealed.requireOnlyLoopbackLocked(ctx, namespace); err != nil {
-		return err
-	}
-
-	if err := b.sealed.firewall.requireSealedPolicyLocked(ctx, namespace); err != nil {
-		return err
-	}
-
-	if err := b.sealed.verifyIPv6Locked(ctx, namespace, false); err != nil {
-		return err
-	}
-
-	// Recovery does not inventory root WireGuard links yet, so refuse while any could be ours. That
-	// includes a tracked tunnel's link stuck there: after a failed "link add" it has the name but no
-	// alias, so nothing proves whose it is.
-	outside, err := b.listLinksLocked(ctx, "")
-	if err != nil {
-		return err
-	}
-
-	for _, link := range outside {
-		if tunnelLinkPattern.MatchString(link.Name) || strings.HasPrefix(link.Alias, managedTunnelAliasPrefix) {
-			return fmt.Errorf("%w: tunnel link %s in the VM namespace", ErrRecoveryRequired, link.Name)
-		}
-	}
-
-	// Resolved once, before any kernel change: the underlay, the peer and the expected peer state use
-	// this pinned address, and VerifyLab never resolves again.
-	if plan.endpoint, err = resolveManagedEndpoint(ctx, cfg.endpointHost, cfg.endpointPort, b.lookupEndpoint); err != nil {
-		return fmt.Errorf("%w: %w", ErrManagedUnderlayUnavailable, err)
-	}
-
-	link, mark, err := b.allocateLinkLocked()
-	if err != nil {
-		return err
-	}
-
-	if cfg.mtu == 0 {
-		if network.mtu, err = b.managedTunnelMTULocked(ctx, plan.endpoint, mark); err != nil {
-			return fmt.Errorf("%w: %w", ErrManagedUnderlayUnavailable, err)
-		}
-	}
-
-	table, err := underlayTableName(namespace)
-	if err != nil {
-		return err
-	}
-
-	// Before anything is created: the expected peer state, from the vault config alone.
-	peer, err := b.newPeerPolicyLocked(ctx, cfg, plan)
-	if err != nil {
-		return err
-	}
-
-	generation, err := newManagedTunnelGeneration()
-	if err != nil {
-		return err
-	}
-
-	// Last before the first kernel change: the preflight accepted the other tunnels' tables by name, but
-	// an unconfirmed install may have left a table it missed, and a table changed under a known name
-	// could drop this tunnel's packets.
-	for other, t := range b.tunnels {
-		if err := b.vpn.verifyUnderlayTableLocked(ctx, other); err != nil {
-			return fmt.Errorf("%w: underlay table %s: %w", ErrRecoveryRequired, t.table, err)
-		}
-	}
-
-	tunnel := &managedTunnel{
-		namespace:  namespace,
-		rootName:   link,
-		alias:      managedTunnelAliasPrefix + namespace + ":" + link,
-		mark:       mark,
-		table:      table,
-		generation: generation,
-		peer:       peer,
-		network:    network,
-	}
-
-	// Tracked before the first kernel change, so a failure can never forget what was created, and
-	// its mark stays reserved even if the underlay install is never confirmed.
-	if b.tunnels == nil {
-		b.tunnels = make(map[string]*managedTunnel)
-	}
-
-	b.tunnels[namespace] = tunnel
-
-	err = b.connectKernelLocked(ctx, tunnel, cfg, plan)
-	if err == nil {
-		return nil
-	}
-
-	tunnel.faulted = true
-
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), managedTunnelCleanupTimeout)
-	defer cancel()
-
-	if cleanupErr := b.disconnectLocked(cleanupCtx, tunnel); cleanupErr != nil {
-		return errors.Join(ErrManagedTunnelUncertain, err, cleanupErr)
-	}
-
-	return fmt.Errorf("managed tunnel failed and was rolled back: %w", err)
-}
-
-// The caller must hold manager.mu.
-func (b *ManagedTunnelBackend) connectKernelLocked(
-	ctx context.Context,
-	t *managedTunnel,
-	cfg *ImportedWireGuardConfig,
-	plan vpnTunnelPlan,
-) error {
-	l := b.vpn
-	ns := t.namespace
-
-	if err := l.installUnderlayLocked(ctx, ns, underlayTunnel{table: t.table, mark: t.mark, endpoint: plan.endpoint}); err != nil {
-		return fmt.Errorf("install underlay policy: %w", err)
-	}
-
-	for _, step := range [][]string{
-		{"link", "add", t.rootName, "type", "wireguard"},
-		{"link", "set", "dev", t.rootName, "alias", t.alias},
-		{"link", "set", t.rootName, "netns", ns},
-		{"-n", ns, "link", "set", t.rootName, "name", labWGInterface},
-	} {
-		if err := l.ip(ctx, step...); err != nil {
-			return fmt.Errorf("create tunnel link: %w", err)
-		}
-	}
-
-	if err := b.requireInPlaceLocked(ctx, t); err != nil {
-		return err
-	}
-
-	// Only now is the link wg0 inside the lab: it is still down and has no peer.
-	if err := b.sealed.disableIPv6Locked(ctx, ns, true); err != nil {
-		return err
-	}
-
-	if err := b.applyDefaultMTULocked(ctx, t, cfg); err != nil {
-		return fmt.Errorf("configure default MTU: %w", err)
-	}
-
-	// The peer, and with it the first handshake, comes only after the lab firewall, the root
-	// underlay policy (table and fwmark), the interface key and an empty peer list are read back.
-	beforePeer := func(ctx context.Context) error {
-		if err := b.sealed.firewall.requireSealedPolicyLocked(ctx, ns); err != nil {
-			return err
-		}
-
-		if err := b.sealed.verifyIPv6Locked(ctx, ns, true); err != nil {
-			return err
-		}
-
-		if err := l.verifyUnderlayLocked(ctx, ns); err != nil {
-			return err
-		}
-
-		return b.verifyBeforePeerLocked(ctx, t)
-	}
-
-	if err := l.configureVPNLinkLocked(ctx, ns, cfg, plan, t.mark, beforePeer); err != nil {
-		return err
-	}
-
-	return b.verifyConfiguredLocked(ctx, t)
-}
-
-// The caller must hold manager.mu.
-func (b *ManagedTunnelBackend) requireInPlaceLocked(ctx context.Context, t *managedTunnel) error {
-	location, err := b.locateLocked(ctx, t)
-	if err != nil {
-		return err
-	}
-
-	if location == nil || location.namespace != t.namespace || location.name != labWGInterface {
-		return fmt.Errorf("%w: tunnel link is not wg0 in %s", ErrManagedTunnelUncertain, t.namespace)
-	}
-
-	return nil
-}
-
-// The caller must hold manager.mu.
-func (b *ManagedTunnelBackend) verifyConfiguredLocked(ctx context.Context, t *managedTunnel) error {
-	if err := b.requireInPlaceLocked(ctx, t); err != nil {
-		return err
-	}
-
-	if err := b.sealed.firewall.requireSealedPolicyLocked(ctx, t.namespace); err != nil {
-		return err
-	}
-
-	if err := b.sealed.verifyIPv6Locked(ctx, t.namespace, true); err != nil {
-		return err
-	}
-
-	if err := b.vpn.verifyUnderlayLocked(ctx, t.namespace); err != nil {
-		return err
-	}
-
-	if err := b.verifyPeerLocked(ctx, t); err != nil {
-		return err
-	}
-
-	return b.verifyNetworkLocked(ctx, t)
-}
-
 // VerifyConfigured proves neither a handshake nor the egress address. A failed check faults the tunnel
 // until Disconnect; waiting for the namespace's guard until ctx ends faults nothing.
 func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace string) error {
@@ -372,7 +141,7 @@ func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace s
 		return ErrNoManagedTunnel
 	}
 
-	if t.faulted || t.linkRemoved {
+	if t.unusable() {
 		return ErrManagedTunnelUncertain
 	}
 
@@ -382,102 +151,4 @@ func (b *ManagedTunnelBackend) VerifyConfigured(ctx context.Context, namespace s
 	}
 
 	return nil
-}
-
-// On failure the tunnel stays tracked and faulted, and Disconnect can be retried.
-func (b *ManagedTunnelBackend) Disconnect(ctx context.Context, namespace string) error {
-	return b.removeManagedTunnel(ctx, namespace, false)
-}
-
-// disconnectLocked is for a connect's rollback and a tunnel link left in the root namespace.
-// The caller must hold manager.mu.
-func (b *ManagedTunnelBackend) disconnectLocked(ctx context.Context, t *managedTunnel) error {
-	return b.disconnectManagedLocked(ctx, t, true)
-}
-
-// disconnectManagedLocked releases the underlay table only once a fresh inventory no longer finds the
-// link it deleted: a link that vanished on its own is no proof of a clean removal. The caller holds
-// manager.mu, or its read lock with t's namespace guard; a root link needs the write lock (allowRoot).
-func (b *ManagedTunnelBackend) disconnectManagedLocked(ctx context.Context, t *managedTunnel, allowRoot bool) error {
-	l := b.vpn
-
-	if t == nil || b.trackedTunnel(t.namespace) != t || !t.faulted {
-		return ErrManagedTunnelUncertain
-	}
-
-	if _, owned := b.sealed.manager.owned[t.namespace]; !owned {
-		return fmt.Errorf("%w: namespace no longer owned", ErrManagedTunnelUncertain)
-	}
-
-	// Missing after a failed install: the nft command may still have created the table.
-	underlay, exists := l.trackedUnderlay(t.namespace)
-	if !exists || underlay.table != t.table || underlay.mark != t.mark {
-		return fmt.Errorf("%w: underlay policy not confirmed", ErrManagedTunnelUncertain)
-	}
-
-	location, err := b.locateLocked(ctx, t)
-	if err != nil {
-		return err
-	}
-
-	if !t.linkRemoved {
-		if location == nil {
-			return fmt.Errorf("%w: tunnel link not found", ErrManagedTunnelUncertain)
-		}
-
-		if location.namespace == "" && !allowRoot {
-			return errManagedRootCleanup
-		}
-
-		args := []string{"link", "del", "dev", location.name}
-		if location.namespace != "" {
-			args = append([]string{"-n", location.namespace}, args...)
-		}
-
-		if err := l.ip(ctx, args...); err != nil {
-			return fmt.Errorf("remove tunnel link: %w", err)
-		}
-
-		if location, err = b.locateLocked(ctx, t); err != nil {
-			return err
-		}
-
-		if location != nil {
-			return fmt.Errorf("%w: tunnel link still present", ErrManagedTunnelUncertain)
-		}
-
-		t.linkRemoved = true
-	}
-
-	if location != nil {
-		return fmt.Errorf("%w: removed tunnel link reappeared", ErrManagedTunnelUncertain)
-	}
-
-	if err := b.removeUnderlayTable(ctx, underlay.table); err != nil {
-		return err
-	}
-
-	return b.retireManagedRecords(t, underlay)
-}
-
-func (b *ManagedTunnelBackend) removeUnderlayTable(ctx context.Context, table string) error {
-	l := b.vpn
-
-	l.manager.rootPolicyMu.Lock()
-	defer l.manager.rootPolicyMu.Unlock()
-
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
-
-	if err := l.rootNFT.run(commandCtx, fmt.Sprintf("delete table inet %s\n", table), false); err != nil {
-		return fmt.Errorf("remove underlay policy %s: %w", table, err)
-	}
-
-	return nil
-}
-
-// CleanupStage returns nil when nothing is tracked for namespace; it does not prove the namespace
-// clean. A failure keeps the tunnel tracked.
-func (b *ManagedTunnelBackend) CleanupStage(ctx context.Context, namespace string) error {
-	return b.removeManagedTunnel(ctx, namespace, true)
 }

@@ -121,7 +121,7 @@ func (m *labMarkers) names() ([]string, error) {
 	var names []string
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
-		if ok && entry.Type().IsRegular() && labNamePattern.MatchString(name) {
+		if ok && entry.Type().IsRegular() && managedNamespace(name) {
 			names = append(names, name)
 		}
 	}

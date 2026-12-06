@@ -1,0 +1,108 @@
+package control
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (ProxyEndpoint, error) {
+	name, err := validateName(name)
+	if err != nil {
+		return ProxyEndpoint{}, err
+	}
+
+	if !ValidProxyProtocol(protocol) {
+		return ProxyEndpoint{}, fmt.Errorf("%w: protocol must be %s or %s", ErrValidation, ProxyProtocolSOCKS5,
+			ProxyProtocolHTTPConnect)
+	}
+
+	if port < MinProxyPort || port > MaxProxyPort {
+		return ProxyEndpoint{}, fmt.Errorf("%w: port must be %d-%d", ErrValidation, MinProxyPort, MaxProxyPort)
+	}
+
+	endpoint := ProxyEndpoint{
+		ID:         newID("proxy"),
+		Name:       name,
+		Protocol:   protocol,
+		ListenHost: EndpointListenHost,
+		Port:       port,
+		ProfileID:  profileID,
+		Status:     EndpointDraft,
+		CreatedAt:  time.Now().UTC(),
+	}
+
+	err = s.mutate(func() error {
+		if !slices.ContainsFunc(s.profiles, func(p RoutingProfile) bool { return p.ID == profileID }) {
+			return fmt.Errorf("%w: select a valid routing profile", ErrValidation)
+		}
+
+		for _, p := range s.proxies {
+			if p.Port == port {
+				return fmt.Errorf("%w: local port already assigned", ErrConflict)
+			}
+
+			if nameKey(p.Name) == nameKey(name) {
+				return fmt.Errorf("%w: endpoint name already exists", ErrConflict)
+			}
+		}
+
+		s.proxies = append(s.proxies, endpoint)
+
+		return nil
+	})
+
+	return visibleResult(endpoint, err)
+}
+
+// DeleteEndpoint is refused while any process serves the endpoint: its listener keeps the port and the
+// credentials it checks. The serving lock is taken before the store's own, and held through the
+// best-effort nonce removal that follows a confirmed save.
+func (s *Store) DeleteEndpoint(id string) error {
+	if !ValidEndpointID(id) {
+		return ErrNotFound
+	}
+
+	// Checked against the file, not the served state, before a serving lock is made for the ID.
+	if err := s.Reload(); err != nil {
+		return err
+	}
+
+	s.mu.RLock()
+	known := slices.ContainsFunc(s.proxies, func(endpoint ProxyEndpoint) bool { return endpoint.ID == id })
+	s.mu.RUnlock()
+
+	if !known {
+		return ErrNotFound
+	}
+
+	serving, err := lockEndpointServing(filepath.Dir(s.path), id)
+	if errors.Is(err, ErrEndpointServed) {
+		return fmt.Errorf("%w: %w", ErrConflict, ErrEndpointServed)
+	}
+
+	if err != nil {
+		return err
+	}
+	defer serving.Close()
+
+	err = s.mutate(func() error {
+		index := slices.IndexFunc(s.proxies, func(endpoint ProxyEndpoint) bool { return endpoint.ID == id })
+		if index < 0 {
+			return ErrNotFound
+		}
+
+		s.proxies = slices.Delete(s.proxies, index, index+1)
+
+		return nil
+	})
+
+	// Kept on ErrUnsynced: a crash could bring the endpoint back, and its credentials must still work.
+	if err == nil {
+		removeEndpointCredentials(filepath.Dir(s.path), id)
+	}
+
+	return err
+}

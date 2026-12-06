@@ -93,16 +93,16 @@ class CollectorTest(unittest.TestCase):
                 collector["read_processes"](self.proc)
 
     def test_counts_lab_namespaces(self):
-        for name in ("egresslab-lab-a", "egresslab-lab-b", "other"):
+        for name in ("egresslab-lab-a", "egresslab-lab-b", "egresslab-hop-a", "other"):
             (self.proc / name).touch()
 
-        self.assertEqual(collector["count_lab_namespaces"](self.proc), 2)
+        self.assertEqual(collector["count_lab_namespaces"](self.proc), 3)
         self.assertEqual(collector["count_lab_namespaces"](self.proc / "missing"), 0)
 
     def test_counts_underlay_tables(self):
         listing = "table ip nat\ntable inet egresslab_ul_egresslab-lab-a\n  table inet egresslab_ul_b\n" \
-                  "table inet egresslab_lab_c\n"
-        self.assertEqual(collector["count_underlay_tables"](listing), 2)
+                  "table inet egresslab_lab_c\ntable inet egresslab_xd_d\n"
+        self.assertEqual(collector["count_underlay_tables"](listing), 3)
 
     def test_snapshot(self):
         nft = subprocess.CompletedProcess([], 0, stdout="table inet egresslab_ul_x\n")

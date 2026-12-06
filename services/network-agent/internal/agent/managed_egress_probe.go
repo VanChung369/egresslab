@@ -110,7 +110,7 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 		return ManagedProbeObservation{}, ErrNoManagedTunnel
 	}
 
-	if t.faulted || t.linkRemoved {
+	if t.unusable() {
 		return ManagedProbeObservation{}, ErrManagedTunnelUncertain
 	}
 

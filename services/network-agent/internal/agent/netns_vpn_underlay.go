@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -74,7 +73,17 @@ func underlayTableName(namespace string) (string, error) {
 		return "", errors.New("invalid lab namespace name")
 	}
 
-	return underlayTablePrefix + strings.TrimPrefix(namespace, "egresslab-lab-"), nil
+	return underlayTablePrefix + strings.TrimPrefix(namespace, labNamespacePrefix), nil
+}
+
+// tunnelTableName names the underlay table of the tunnel in namespace: a single-hop tunnel's in its lab,
+// or a route's entry in its hop namespace, which shares its lab's hex.
+func tunnelTableName(namespace string) (string, error) {
+	if lab, isHop := labOfHop(namespace); isHop {
+		return underlayTableName(lab)
+	}
+
+	return underlayTableName(namespace)
 }
 
 // tunnelMark derives the fwmark from the random tunnel link name (egwg + 8 hex digits).
@@ -125,63 +134,12 @@ type underlayTunnel struct {
 
 // verifyUnderlayRuleset checks `nft -j list table inet <table>` output against the policy.
 func verifyUnderlayRuleset(data []byte, want underlayTunnel) error {
-	var doc struct {
-		Nftables []map[string]json.RawMessage `json:"nftables"`
+	rules, err := rootTableRules(data, want.table)
+	if err != nil {
+		return err
 	}
 
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return fmt.Errorf("parse nft JSON: %w", err)
-	}
-
-	tables, chains := 0, 0
-	var rules [][]any
-
-	for _, raw := range doc.Nftables {
-		encoded, _ := json.Marshal(raw)
-
-		var obj nftObject
-		if err := json.Unmarshal(encoded, &obj); err != nil {
-			return err
-		}
-
-		switch {
-		case raw["metainfo"] != nil:
-
-		case obj.Table != nil:
-			if obj.Table.Family != "inet" || obj.Table.Name != want.table || len(obj.Table.Flags) != 0 {
-				return fmt.Errorf("unexpected table %s", obj.Table.Name)
-			}
-			tables++
-
-		case obj.Chain != nil:
-			c := obj.Chain
-			if c.Table != want.table || c.Name != "output" || c.Type != "filter" || c.Hook != "output" ||
-				c.Prio == nil || *c.Prio != 0 || c.Policy != "accept" {
-				return fmt.Errorf("unexpected chain %s in %s", c.Name, want.table)
-			}
-			chains++
-
-		case obj.Rule != nil:
-			if obj.Rule.Table != want.table || obj.Rule.Chain != "output" {
-				return fmt.Errorf("unexpected rule in %s chain %s", obj.Rule.Table, obj.Rule.Chain)
-			}
-
-			decoder := json.NewDecoder(bytes.NewReader(obj.Rule.Expr))
-			decoder.UseNumber()
-
-			var expr []any
-			if err := decoder.Decode(&expr); err != nil {
-				return err
-			}
-
-			rules = append(rules, expr)
-
-		default:
-			return errors.New("unexpected object in underlay table")
-		}
-	}
-
-	if tables != 1 || chains != 1 || len(rules) != 2 {
+	if len(rules) != 2 {
 		return fmt.Errorf("underlay table %s must hold one chain with two rules", want.table)
 	}
 
@@ -190,11 +148,11 @@ func verifyUnderlayRuleset(data []byte, want underlayTunnel) error {
 	allow, verdict := ruleMatches(rules[0])
 
 	// Implicit dependencies nft may list for inet tables; they may only restate udp over IPv4.
-	if value, exists := allow["meta:l4proto"]; exists && value != "udp" && value != "17" {
+	if value, exists := allow["meta:l4proto"]; exists && value != `"udp"` && value != "17" {
 		return errors.New("unexpected underlay transport protocol")
 	}
 
-	if value, exists := allow["meta:nfproto"]; exists && value != "ipv4" && value != "2" {
+	if value, exists := allow["meta:nfproto"]; exists && value != `"ipv4"` && value != "2" {
 		return errors.New("unexpected underlay address family")
 	}
 
@@ -202,7 +160,7 @@ func verifyUnderlayRuleset(data []byte, want underlayTunnel) error {
 	delete(allow, "meta:nfproto")
 
 	if verdict != "accept" || len(allow) != 3 || allow["meta:mark"] != mark ||
-		allow["payload:ip.daddr"] != want.endpoint.Addr().String() ||
+		allow["payload:ip.daddr"] != jsonText(want.endpoint.Addr().String()) ||
 		allow["payload:udp.dport"] != strconv.Itoa(int(want.endpoint.Port())) {
 		return errors.New("underlay allow rule does not match the tunnel endpoint")
 	}
@@ -213,76 +171,6 @@ func verifyUnderlayRuleset(data []byte, want underlayTunnel) error {
 	}
 
 	return nil
-}
-
-// ruleMatches flattens the "==" matches of a rule into key -> value, plus its verdict, which must
-// be the last statement. Duplicate keys or anything else make the rule unreadable (nil, "").
-func ruleMatches(expr []any) (map[string]string, string) {
-	matches := map[string]string{}
-	verdict := ""
-
-	for i, element := range expr {
-		statement, ok := element.(map[string]any)
-		if !ok || len(statement) != 1 {
-			return nil, ""
-		}
-
-		for kind, body := range statement {
-			switch kind {
-			case "accept", "drop":
-				if i != len(expr)-1 || body != nil {
-					return nil, ""
-				}
-
-				verdict = kind
-
-			case "match":
-				m, ok := body.(map[string]any)
-				if !ok || m["op"] != "==" {
-					return nil, ""
-				}
-
-				key := matchKey(m["left"])
-				if key == "" {
-					return nil, ""
-				}
-
-				if _, duplicate := matches[key]; duplicate {
-					return nil, ""
-				}
-
-				value, exists := m["right"]
-				if !exists || value == nil {
-					return nil, ""
-				}
-
-				matches[key] = fmt.Sprint(value)
-
-			default:
-				return nil, ""
-			}
-		}
-	}
-
-	if verdict == "" {
-		return nil, ""
-	}
-
-	return matches, verdict
-}
-
-func matchKey(left any) string {
-	l, _ := left.(map[string]any)
-
-	if meta, ok := l["meta"].(map[string]any); ok {
-		return fmt.Sprintf("meta:%v", meta["key"])
-	}
-
-	if payload, ok := l["payload"].(map[string]any); ok {
-		return fmt.Sprintf("payload:%v.%v", payload["protocol"], payload["field"])
-	}
-
-	return ""
 }
 
 // Two tunnels sharing a mark would each be dropped by the other's table.
@@ -349,14 +237,19 @@ func (l *VPNEgressLab) verifyUnderlayLocked(ctx context.Context, name string) er
 		return ErrManagedTunnelUncertain
 	}
 
-	output, err := l.runWG(ctx, name, nil, "show", labWGInterface, "fwmark")
+	return l.requireTunnelMarkLocked(ctx, name, tunnel.mark)
+}
+
+// requireTunnelMarkLocked reads back the fwmark of wg0 in namespace. The caller must hold manager.mu.
+func (l *VPNEgressLab) requireTunnelMarkLocked(ctx context.Context, namespace string, expected uint32) error {
+	output, err := l.runWG(ctx, namespace, nil, "show", labWGInterface, "fwmark")
 	if err != nil {
 		return fmt.Errorf("read back tunnel fwmark: %w", err)
 	}
 
 	mark, err := strconv.ParseUint(strings.TrimSpace(output), 0, 32)
-	if err != nil || uint32(mark) != tunnel.mark {
-		return fmt.Errorf("tunnel fwmark is %q, expected 0x%x", strings.TrimSpace(output), tunnel.mark)
+	if err != nil || uint32(mark) != expected {
+		return fmt.Errorf("tunnel fwmark is %q, expected 0x%x", strings.TrimSpace(output), expected)
 	}
 
 	return nil
@@ -370,6 +263,11 @@ func (l *VPNEgressLab) verifyUnderlayTableLocked(ctx context.Context, name strin
 		return fmt.Errorf("namespace %s has no underlay policy", name)
 	}
 
+	return l.verifyUnderlayRulesLocked(ctx, tunnel)
+}
+
+// The caller must hold manager.mu.
+func (l *VPNEgressLab) verifyUnderlayRulesLocked(ctx context.Context, tunnel underlayTunnel) error {
 	// Not during another namespace's deletion of its root table.
 	l.manager.rootPolicyMu.Lock()
 	defer l.manager.rootPolicyMu.Unlock()

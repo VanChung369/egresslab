@@ -122,7 +122,7 @@ func verifyTrafficGatePolicy(data []byte, uid uint32, requireActive bool) (probe
 
 // The caller must hold manager.mu.
 func (f *LabFirewall) closeTrafficGateLocked(ctx context.Context, namespace string, uid uint32) error {
-	data, err := f.readProbeRulesetLocked(ctx, namespace)
+	data, err := f.readRulesetLocked(ctx, namespace)
 	if err != nil {
 		return err
 	}
@@ -200,7 +200,7 @@ func (f *LabFirewall) withTrafficGateLocked(
 		return err
 	}
 
-	data, err := f.readProbeRulesetLocked(openCtx, namespace)
+	data, err := f.readRulesetLocked(openCtx, namespace)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (b *ManagedTunnelBackend) WithTrafficWindow(
 
 	t := b.trackedTunnel(namespace)
 
-	if t == nil || t.generation != generation || t.faulted || t.linkRemoved ||
+	if t == nil || t.generation != generation || t.unusable() ||
 		!expectedIP.IsValid() || t.expectedIPv4 != expectedIP {
 		return ErrManagedTunnelUncertain
 	}

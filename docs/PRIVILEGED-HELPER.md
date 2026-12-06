@@ -305,7 +305,9 @@ duplicate profile, a full helper (8 labs) or a busy helper leave it unused.
   lab it safely can. After a `SIGKILL` or crash, labs and markers remain; `egresslab-lab-recover`
   reports them as orphans and `-delete` removes them. With a tunnel up, the namespace, its underlay
   table and perhaps the link remain; recovery never removes underlay tables, so they are cleaned by
-  hand.
+  hand. Recovery also lists the hop namespaces (`egresslab-hop-*`) and exit drop tables
+  (`egresslab_xd_*`) of double-hop routes (`docs/ROUTE-TOPOLOGY.md`): an orphan hop namespace is
+  removed only with `lo` alone and once its lab is gone; an exit drop table never.
 - Ownership lives in memory only. If a `CreateLab` response is lost, `ListLabs` shows the namespace
   and `DeleteLab` removes it.
 - `ListLabs` is the helper's profile-to-namespace registry (bookkeeping; `VerifyLab` checks the
