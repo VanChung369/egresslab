@@ -94,6 +94,8 @@ export const en = {
   'errors.LAB_BUSY': 'The lab is busy with another change.',
   'errors.LAB_NOT_FOUND': 'The helper has no such lab.',
   'errors.LAB_EXISTS': 'A lab already exists for this profile.',
+  'errors.ROUTE_TOPOLOGY_UNSUPPORTED':
+    'This runtime builds single-hop routes only; this profile asks for another route.',
   'errors.LAB_LIMIT': 'The helper runs as many labs as it allows.',
   'errors.LAB_FAULTED': 'The lab is faulted and needs recovery.',
   'errors.OWNERSHIP_MISMATCH': 'The resource belongs to another owner.',

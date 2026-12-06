@@ -613,6 +613,50 @@ func TestConnectAndImportRefuseASupervisedProfile(t *testing.T) {
 	}
 }
 
+// A route the helper cannot build is refused before any helper call, as a definite outcome.
+func TestConnectAndImportRefuseAnUnsupportedRoute(t *testing.T) {
+	f := newEngineFixture(t, "")
+
+	chain, err := f.store.CreateProfileWithRoute("Chain",
+		control.RouteDefinition{Topology: control.TopologyDoubleHop, Transport: control.TransportDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.profileID = chain.ID
+
+	_, err = f.connect(testStage)
+	if status, c := classify(err, true); status != OpFailed || c != labops.CodeRouteUnsupported {
+		t.Fatalf("connect: %v (%s)", err, status)
+	}
+
+	if _, err := f.importConfig([]byte("[Interface]\n")); code(err) != labops.CodeRouteUnsupported {
+		t.Fatalf("import: %v", err)
+	}
+
+	mutating := func(step string) bool { return strings.HasSuffix(step, "!") }
+	if len(f.ops.calls) != 0 || slices.ContainsFunc(f.steps, mutating) {
+		t.Fatalf("calls %v, steps %v", f.ops.calls, f.steps)
+	}
+
+	// Admission refuses first, before an unbound profile would read as PROFILE_NOT_BOUND.
+	endpoint, err := f.store.CreateEndpoint("Chained", "socks5", chain.ID, 1081)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range []OperationRequest{
+		{Kind: OpConnect, ProfileID: chain.ID, RuntimeID: testRuntime},
+		{Kind: OpImportConfig, ProfileID: chain.ID, RuntimeID: testRuntime},
+		{Kind: OpStartProxy, EndpointID: endpoint.ID},
+		{Kind: OpStartProfile, ProfileID: chain.ID},
+	} {
+		if _, err := f.engine.Admit(r); code(err) != labops.CodeRouteUnsupported {
+			t.Errorf("admit %s: %v", r.Kind, err)
+		}
+	}
+}
+
 func TestConnectKeepsTheRecoveryLock(t *testing.T) {
 	f := newEngineFixture(t, "")
 

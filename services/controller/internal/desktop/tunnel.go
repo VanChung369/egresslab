@@ -197,8 +197,13 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 		return r.RuntimeID, nil
 
 	case OpConnect:
-		if _, err := labops.LoadProfile(e.dataDir, r.ProfileID); err != nil {
+		profile, err := labops.LoadProfile(e.dataDir, r.ProfileID)
+		if err != nil {
 			return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		if err := labops.RequireSingleHop(profile); err != nil {
+			return "", err
 		}
 
 		state, err := control.LoadRuntimeState(e.dataDir)
@@ -262,8 +267,13 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 		return "", nil
 
 	case OpImportConfig:
-		if _, err := labops.LoadProfile(e.dataDir, r.ProfileID); err != nil {
+		profile, err := labops.LoadProfile(e.dataDir, r.ProfileID)
+		if err != nil {
 			return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		if err := labops.RequireSingleHop(profile); err != nil {
+			return "", err
 		}
 
 		state, err := control.LoadRuntimeState(e.dataDir)
@@ -413,8 +423,13 @@ func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID strin
 	}
 
 	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
-		if _, err := labops.LoadProfile(e.dataDir, profileID); err != nil {
+		profile, err := labops.LoadProfile(e.dataDir, profileID)
+		if err != nil {
 			return labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		if err := labops.RequireSingleHop(profile); err != nil {
+			return err
 		}
 
 		current, info, err := s.CurrentRuntime(state)
@@ -527,8 +542,13 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 	// Before anything is created: a hold for the profile would refuse the reserve after the lab and
 	// tunnel exist.
 	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) error {
-		if _, err := labops.LoadProfile(e.dataDir, profileID); err != nil {
+		profile, err := labops.LoadProfile(e.dataDir, profileID)
+		if err != nil {
 			return labruntime.Errorf(CodeProfileNotFound, "profile not found")
+		}
+
+		if err := labops.RequireSingleHop(profile); err != nil {
+			return err
 		}
 
 		current, info, err := s.CurrentRuntime(state)

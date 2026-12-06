@@ -76,6 +76,11 @@ func TestMintPermitProbe(t *testing.T) {
 			p.KillSwitchRequired = false
 			return MintPermitProbe(signer, p, binding, info, lab, now)
 		},
+		"double-hop route": func() (LabCapability, error) {
+			p := profile
+			p.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
+			return MintPermitProbe(signer, p, binding, info, lab, now)
+		},
 	}
 
 	for name, mint := range refusals {

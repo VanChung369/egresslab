@@ -190,6 +190,10 @@ func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, err
 		return ReserveResult{}, err
 	}
 
+	if err := RequireSingleHop(profile); err != nil {
+		return ReserveResult{}, err
+	}
+
 	state, err := control.LoadRuntimeState(s.DataDir)
 	if err != nil {
 		return ReserveResult{}, err

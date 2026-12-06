@@ -874,13 +874,22 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
 - After (`state/visibility.ts`), 22 s minimised on Overview, run on the first build and again after the review fixes: no controller request (shown: `/metrics` every 2 s, dashboard and topology every 5 s, the shell every 15 s). On restore, `/health`, dashboard, topology and the six shell reads ran together within 1 ms of the app's `isMinimized` read (that read came about 0.7 s after the restore was requested, the same lag as on minimise, so mostly the PowerShell call). After the fixes the live counters read `/metrics/history?range=live` once on their next tick; no endpoint was served, so no chart was checked.
 - Endpoint delete: a never-started endpoint created on the CA profile, then deleted: 204, then 404 `NOT_FOUND`; one `endpoint.deleted` event (info, endpoint and profile IDs). `state.json` byte-identical to before.
 
+### Kernel checks for multi-hop (2026-12-06)
+
+- For `docs/ROUTE-TOPOLOGY.md`, as root in `egresslab-kernel` (no helper there), while the Ubuntu-22.04 helper ran with no tunnel. Only the namespaces `mhk-h` and `mhk-l` and links inside them, throwaway keys never printed; the shared root namespace had no nft table, no `egwg*` or test link and no test socket before or after.
+- A WireGuard link created in `mhk-h`, moved to `mhk-l` and brought up there: its two UDP sockets (IPv4, IPv6) listed by `ss -uan` in `mhk-h` only.
+- `ip -n mhk-h link add mhkB netns mhk-l type wireguard`: the link in `mhk-l`, its sockets in `mhk-h`.
+- With a peer at `192.0.2.1:51820` and fwmark `0x5199`, the handshake left through `mhk-h`'s output hook carrying the mark (an nft counter on mark, address and port).
+- Deleting `mhk-h` first left the link in `mhk-l` with no socket.
+
 ### Concurrent desktop IPC on Windows (2026-12-05)
 
 - Build: `77fa388` plus the tree after the review fixes; sidecar sha256 `eee6f9d3`, no acceptance hook; helper `aab5c96d`. Driven through the app's IPC over CDP, window shown. The first build (`4f797dee`, before the fixes) gave the same figures.
 - Head of line, 5 rounds each: `/runtime-targets` (375 to 550 ms with `Ubuntu-22.04` running), then 100 ms later `/health` and `/shell-snapshot` together. Before (sidecar `91843398`): `/health` 344 to 434 ms, the snapshot 350 to 441 ms. After: `/health` 4.6 to 5.3 ms, the snapshot 9.0 to 11.4 ms; `/health` alone 2.6 to 4.0 ms. The webview gets `{status, body}` only.
 - Shell snapshot, 10 interleaved rounds: 8.7 ms median, the six reads together 12.0 ms (now side by side). On Endpoints, one `/shell-snapshot` per 15 s.
-- Writes: a never-started endpoint created on the CA profile (201, on screen at the next read) and deleted (204, gone at the next poll); `state.json` byte-identical to the backup. Closing the window stopped the sidecar.
-- Tests: Rust 24 (Windows; the three tests that ran on Unix only now run everywhere); Go Windows 807 pass, 0 fail, 1 skip (symlink); WSL `-race` 804 pass, 0 fail, 0 skip and tagged 265, no race; frontend 303. Mutants caught: no Rust in-flight cap, retiring any session, the old retire order, no GET/change split in Go, a credentials read run as a plain GET, no wait at EOF, no Go cap.
+- Writes: a never-started endpoint created on the CA profile (201, on screen at the next read) and deleted (204, gone at the next poll); `state.json` byte-identical to the backup.
+- Closing the window (2026-12-06, `4eea57c`): both processes exited, with the window shown or minimised. With log lines added, `shutdown` stopped the sidecar, once with 8 `/runtime-targets` in flight. To close the app from a script, send `WM_CLOSE` to the window titled `EgressLab`: while it is minimised, `Process.CloseMainWindow()` picks the `Tao Thread Event Target` window, and once that is gone the app never exits.
+- Tests: Rust 24 on Windows, macOS not run (CI runs it); the three tests that were Unix-only are now cross-platform; Go Windows 807 pass, 0 fail, 1 skip (symlink); WSL `-race` 804 pass, 0 fail, 0 skip and tagged 265, no race; the overlap test with a running collector 20 times under `-race`, 120 pass; frontend 304. Mutants caught: no Rust in-flight cap, retiring any session, the old retire order, no GET/change split in Go, a credentials read run as a plain GET, no wait at EOF, no Go cap.
 
 ### Batch 4 section 9 run on Windows (2026-12-05)
 

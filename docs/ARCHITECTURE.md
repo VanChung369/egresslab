@@ -28,7 +28,11 @@ A desktop workstation for configuring and observing network routing resources. T
 
 ### Data model (v0.1)
 
-- `RoutingProfile`: `id`, `name`, `status=unconfigured`, `unique_ip_required=true`, `kill_switch_required=true`.
+- `RoutingProfile`: `id`, `name`, `status=unconfigured`, `unique_ip_required=true`, `kill_switch_required=true`, and an optional `route` (`docs/ROUTE-TOPOLOGY.md`).
+  - `route`: `topology` (`single_hop` or `double_hop`), `transport` (`direct`), `provider_multi_hop` (single hop only: the provider's chain, exit verified only). Set when the profile is created (`POST /api/v1/profiles` with `name` and `route`); no route means single hop, direct, and that default is never stored spelled out.
+  - The state is version 1 until a profile has a route, then version 2, so a controller from before routes refuses it rather than drop the route. A present `route` must be a whole object (no `null`, `{}` or empty field); no key may repeat anywhere in the state or in a profile or endpoint request body (`POST /api/v1/...`), compared case-insensitively as Go matches field names. Startup also refuses a route in version 1, a spelled-out default and any unknown value.
+  - The helper builds single hops only. Create-lab, stage, connect, probe, reserve and an endpoint start refuse any other route with `ROUTE_TOPOLOGY_UNSUPPORTED` before a helper call (the desktop already at admission). The lab, stage, connect and probe signers refuse it too.
+  - An unsupported route edited into the state under a running endpoint is not served again: each new stream's guard discards the signed capability, and a recovery stops (a new hold it already made stays, with its lab, for release). Teardown (disconnect, delete-lab, release, revocation, unbind) never checks the route. Teardown (disconnect, delete-lab, release, revocation, unbind) never checks the route.
 - `ProxyEndpoint`: `id`, `name`, `protocol`, `listen_host=127.0.0.1`, `port`, `profile_id`, `status=draft`.
 - JSON state in the OS config directory, or `EGRESSLAB_DATA_DIR`. Writes are serialized and atomic (temporary file, then rename on the same filesystem).
 - Windows: readers open state files with delete sharing and a save renames with POSIX semantics (`FileRenameInfoEx`), so a save can replace a file another process (`serve-endpoint`, on every CONNECT) is reading. A transient refusal (e.g. a scanner under `%APPDATA%`) is retried up to 5 s on a save; on a read 250 ms, or 25 ms for a missing file.

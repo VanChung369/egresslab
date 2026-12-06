@@ -115,6 +115,7 @@ export const replies = {
     unique_ip_required: true,
     kill_switch_required: false,
     tunnel_id: 't1',
+    route: { topology: 'single_hop', transport: 'direct', provider_multi_hop: true },
     created_at: at
   },
   routes: {

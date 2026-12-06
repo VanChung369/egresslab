@@ -41,27 +41,46 @@ type EndpointPlan struct {
 }
 
 func LookupEndpoint(dataDir, endpointID string) (control.ProxyEndpoint, error) {
+	endpoint, _, err := lookupEndpoint(dataDir, endpointID)
+	return endpoint, err
+}
+
+// lookupEndpoint reads the endpoint and its profile in one read of the store; the store refuses an
+// endpoint whose profile it does not hold.
+func lookupEndpoint(dataDir, endpointID string) (control.ProxyEndpoint, control.RoutingProfile, error) {
 	if !control.ValidEndpointID(endpointID) {
-		return control.ProxyEndpoint{}, control.ErrValidation
+		return control.ProxyEndpoint{}, control.RoutingProfile{}, control.ErrValidation
 	}
 
 	store, err := control.NewStore(filepath.Join(dataDir, "state.json"))
 	if err != nil {
-		return control.ProxyEndpoint{}, err
+		return control.ProxyEndpoint{}, control.RoutingProfile{}, err
 	}
 
 	for _, item := range store.Endpoints() {
-		if item.ID == endpointID {
-			return item, nil
+		if item.ID != endpointID {
+			continue
+		}
+
+		for _, profile := range store.Profiles() {
+			if profile.ID == item.ProfileID {
+				return item, profile, nil
+			}
 		}
 	}
 
-	return control.ProxyEndpoint{}, control.ErrNotFound
+	return control.ProxyEndpoint{}, control.RoutingProfile{}, control.ErrNotFound
 }
 
+// ReadEndpointRoute is read when an endpoint starts, before every stream and by a recovery: a profile
+// whose route the helper cannot build is never served.
 func ReadEndpointRoute(dataDir, endpointID string) (EndpointRoute, error) {
-	endpoint, err := LookupEndpoint(dataDir, endpointID)
+	endpoint, profile, err := lookupEndpoint(dataDir, endpointID)
 	if err != nil {
+		return EndpointRoute{}, err
+	}
+
+	if err := RequireSingleHop(profile); err != nil {
 		return EndpointRoute{}, err
 	}
 

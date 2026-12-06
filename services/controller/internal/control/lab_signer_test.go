@@ -186,6 +186,14 @@ func TestMintCreateLab(t *testing.T) {
 		t.Fatal("nonce reused")
 	}
 
+	// A provider's multi-hop server is one config: still a single hop the helper builds.
+	labelled := withProfile(profile, func(p *RoutingProfile) {
+		p.Route = RouteDefinition{Topology: TopologySingleHop, Transport: TransportDirect, ProviderMultiHop: true}
+	})
+	if _, err := MintCreateLab(signer, labelled, info, now); err != nil {
+		t.Fatalf("provider multi-hop refused: %v", err)
+	}
+
 	if first.Claims.Intent != (LabIntent{Operation: "CreateLab", ProfileID: profile.ID}) ||
 		first.Claims.HelperID != info.HelperID ||
 		first.Claims.IssuedAt != now.Unix() ||
@@ -236,9 +244,12 @@ func TestMintCreateLabRefusesWithoutSigning(t *testing.T) {
 		"no unique IP policy":   {withProfile(profile, func(p *RoutingProfile) { p.UniqueIPRequired = false }), info, now},
 		"no kill-switch policy": {withProfile(profile, func(p *RoutingProfile) { p.KillSwitchRequired = false }), info, now},
 		"profile has a tunnel":  {withProfile(profile, func(p *RoutingProfile) { p.TunnelID = "tunnel_1" }), info, now},
-		"profile status":        {withProfile(profile, func(p *RoutingProfile) { p.Status = "active" }), info, now},
-		"malformed profile ID":  {withProfile(profile, func(p *RoutingProfile) { p.ID = "profile_x" }), info, now},
-		"clock at epoch":        {profile, info, time.Unix(0, 0)},
+		"double-hop route": {withProfile(profile, func(p *RoutingProfile) {
+			p.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
+		}), info, now},
+		"profile status":       {withProfile(profile, func(p *RoutingProfile) { p.Status = "active" }), info, now},
+		"malformed profile ID": {withProfile(profile, func(p *RoutingProfile) { p.ID = "profile_x" }), info, now},
+		"clock at epoch":       {profile, info, time.Unix(0, 0)},
 	}
 
 	for name, tt := range cases {

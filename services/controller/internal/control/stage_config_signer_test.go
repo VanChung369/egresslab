@@ -55,6 +55,9 @@ func TestMintStageConfig(t *testing.T) {
 		"untrusted helper key":  {profile, config, wrongKey},
 		"no kill-switch policy": {withProfile(profile, func(p *RoutingProfile) { p.KillSwitchRequired = false }), config, info},
 		"profile has a tunnel":  {withProfile(profile, func(p *RoutingProfile) { p.TunnelID = "tunnel_1" }), config, info},
+		"double-hop route": {withProfile(profile, func(p *RoutingProfile) {
+			p.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
+		}), config, info},
 	} {
 		signs := signer.signs
 

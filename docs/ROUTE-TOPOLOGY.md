@@ -1,0 +1,190 @@
+# Route topology: multi-hop design
+
+Status: *design* (plan step F02, 2026-12-06; the owner's go-ahead the same day). Nothing in the helper is implemented. It extends the network engine without replacing it, and changes no helper code, wire format, journal, vault, profile format or reservation semantics until the owner has reviewed it. Steps are named F, M, O and I so they do not collide with the repository's Steps and Batches.
+
+## Scope
+
+- One route per profile, of one or two hops: entry and exit. WireGuard only, IPv4, TCP application traffic, SOCKS5 and HTTP CONNECT.
+- Topology and transport are separate settings. This document covers topology; a transport other than direct WireGuard gets its own document (`docs/TRANSPORT-EXTENSIONS.md`) after the multi-hop backend is stable.
+- Out of scope: three or more hops, dynamic hop choice, automatic transport switching, custom cryptography or VPN protocols, UDP and IPv6 application traffic.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Route | A profile's whole path to its egress: one or two hops plus the lab the proxy dials from. Exactly one per profile. |
+| Hop | One WireGuard tunnel of a route. The exit hop's public IPv4 is the route's egress. |
+| Lab | The sealed namespace the proxy dials in (`docs/PRIVILEGED-HELPER.md`, "Sealed lab lifecycle"). Its kernel state is unchanged: `lo` and one `wg0`. |
+| Hop namespace | *Design:* a sealed namespace holding only `lo` and the entry tunnel, between the VM namespace and the lab. |
+| Route generation | The existing tunnel generation (`tunnelgen_…`), extended to cover every hop of the route. |
+
+## Baseline gate (F01)
+
+The plan finishes the current engine's acceptance before the engine changes. What exists, as of `4eea57c`:
+
+| Item | Latest evidence | Counts for `4eea57c` | Open | Needs |
+|---|---|---|---|---|
+| SOCKS5 and HTTP CONNECT by name, wrong password refused | `215885a` plus tree, sidecar `eb2f808c`, helper `aab5c96d` ("Batch 4 section 9 run on Windows" in `docs/DEV-LINUX-VM.md`) | No: an older build is not evidence for a newer one | rerun on the current build | the owner's OK for a real `reserve-egress` |
+| Multi-source verification, sticky IP, distinct exits | same run | No | rerun | same |
+| Recovery after a fault, same exit, new hold | same run, on `egresslab-test` | No; that runtime was deleted 2026-12-05 | a new test runtime, then the fault run | the owner's OK for fault injection on it |
+| Stop during recovery | same run, on `egresslab-test` | No | same | same |
+| Cleanup: nothing left after disconnect (`list-labs`, `recover-scan`) | Batch 4 run, soak runs | No | rerun | real operations OK |
+| Kill switch (`wg0` down), DNS and IPv6 captures | kill switch on `727fc84` and the alpha runs; captures on one Windows runtime, never native Linux | No | rerun, captures included | `wg0` down only on a test runtime |
+| 24-hour soak | the 2026-12-03 run ended at 10 h 39 min (a `git pull` under it) | — | a full 24 h, no pull during it | the owner's OK and a quiet machine |
+| Four and eight real tunnels | fakes only | — | configs | VPN configs from the owner |
+| 24:8 and 16:16 churn | not strict passes | — | — | — |
+| Batch 3 acceptance | open; the owner's call | — | — | — |
+| CI for `4eea57c` | unknown (no GitHub access from here) | — | check | — |
+
+Not run in this step: PASS 0, FAIL 0, SKIP 0. The plan allows design work (F02 to F05) before this gate closes; no helper change reaches a runtime before it does.
+
+## The constraint today
+
+- One namespace, one `wg0`, one generation, one prepared lease, one reservation (`managed_tunnel_backend.go:28`, `:43`; "Tunnel registry" and "Signed lease preparation" in `docs/PRIVILEGED-HELPER.md`). The preflight refuses two tracked tunnels sharing a generation (`managed_tunnel_preflight.go:121`).
+- The link is created in the VM namespace, moved into the lab and renamed `wg0` (`managed_tunnel_backend.go:268-279`). WireGuard keeps its UDP socket in the namespace where the link was created, so the encrypted traffic leaves from the VM namespace. There each tunnel has an nft table (`egresslab_ul_*`) whose output chain, policy accept, passes packets with the tunnel's mark only to its endpoint and port and drops every other packet with that mark (`netns_vpn_underlay.go:93-104`). No route or rule is added.
+- The lab's firewall, network readback, probe window and traffic gate all assume that single `wg0` (`sealed_policy.go`, "Network verification", "Kernel-timed traffic gate").
+- The controller's connect and recovery are a fixed sequence: create lab, stage, connect, probe, reserve, prepare (`labops/recovery.go:436`). Everything after the connect names only the lab and the generation.
+
+Multi-tunnel today runs independent profiles, one tunnel each. It is not multi-hop.
+
+## Proposed layout: a hop namespace
+
+```text
+VM namespace      entry socket ── egresslab_ul_* (entry mark → entry endpoint only)
+                  egresslab_ul_* for the exit mark: drop everything
+                       │
+hop namespace     lo, wg0 = entry link; exit socket (created here) ── default via wg0
+                       │   firewall: out only the exit mark → exit endpoint:port via wg0
+                       │
+lab namespace     lo, wg0 = exit link; probe window and traffic gate, unchanged
+```
+
+1. Seal the hop namespace like a lab: generated name, marker, `lo` only, default-deny firewall, IPv6 off.
+2. Connect the entry hop into it as today: underlay table in the VM namespace, link created there, moved, renamed `wg0`, verified.
+3. In the VM namespace, install a table that drops every packet with the exit's mark. If the exit link were ever created in the wrong namespace, its traffic would go nowhere instead of straight to the exit server.
+4. In the hop namespace, add the exit's two permits after the sealed rules: out on `wg0` with the exit's mark, to its pinned address and UDP port, with a counter; in on `wg0` from that address and port to the entry tunnel's address. No `ct state` rule. ICMP errors stay dropped by policy, which costs nothing: the MTU is fixed. The permits are kept out of the session baseline, as the probe window and traffic gate are.
+5. Create the exit link from the hop namespace straight into the lab (`ip -n <hop> link add <name> netns <lab> type wireguard`), so its socket lives in the hop namespace and routes through the entry tunnel, and no link is ever left in the hop namespace. Rename it `wg0` and configure it as today.
+
+What this keeps:
+
+- The lab's kernel state is unchanged: `lo` and one `wg0`. Its firewall, network readback (`managed_tunnel_network.go:397-425`), probe window, traffic gate and proxy plane need no new rule.
+- No veth, no route to the VM namespace from either namespace, no process in either.
+
+What changes in the backend (each is helper code under separate review):
+
+- A route record keyed by the lab holds both hops, one generation and one fault flag. Every reader of the generation (`managed_sticky_ip.go:47`, `MultiProbeTarget`, probes, candidates, preparation, `WithTrafficWindow`) requires both hops verified. An IPC operation naming a hop namespace is refused.
+- The exit's underlay is the hop permits plus the VM drop table, not an accept table. The checks that assume an accept table change: the step-9 readback of other tunnels (`managed_tunnel_backend.go:218`), the fwmark readback (`:308`, `:350`; `netns_vpn_underlay.go:343-371`), disconnect and retirement (`managed_tunnel_backend.go:413-416`; `managed_kernel_records.go:29-31`) and the preflight's table ownership (`managed_tunnel_preflight.go:38-53`, `:91-135`).
+- Link location (`managed_tunnel_links.go:153-165`) finds the exit in the lab as today; the stuck-link scans (`managed_tunnel_backend.go:170-178`; `managed_tunnel_preflight.go:144-153`) and the hop namespace's "only `lo` and `wg0`" check must refuse any other link there, which the direct creation makes an anomaly rather than a failure mode.
+- The entry's firewall check becomes a hop verifier: the sealed policy plus exactly the two permits (`requireSealedPolicyLocked` compares exactly, `sealed_policy.go:14-28`, `:52-64`).
+- The exit's MTU derivation and route reads run with `ip -n <hop>` (`managed_tunnel_backend.go:183`, `:192`; `managed_tunnel_mtu.go:52`, `:72`).
+- Naming: the hop namespace either matches `labNamePattern` (`netns_lifecycle.go:25`) with its role in the marker, so `ListLabs`, recovery and `DeleteLab` must tell it apart, or gets its own pattern that every check accepts. Chosen in F04.
+
+## Invariants with two hops
+
+| Invariant (`docs/PRIVILEGED-HELPER.md`, "Invariants the helper keeps"; `docs/ARCHITECTURE.md`) | How it holds | Entry hop fails | Exit hop fails |
+|---|---|---|---|
+| Firewall read back before any opening operation | both namespaces' firewalls are read back before a probe, window or stream | drift in the hop namespace faults the route | as today |
+| Underlay installed before the link, removed after it | entry: as today. Exit: the VM drop table and the hop permits are installed before the exit link exists and removed after it is confirmed gone | — | — |
+| No shared fwmark or underlay table | each hop draws its own mark, checked against every tracked tunnel of the helper | — | — |
+| Kill switch, no direct fallback | the hop namespace's only route is the entry tunnel and the lab's only route is the exit tunnel; neither reaches the VM namespace, and the VM namespace drops the exit's mark | the exit's UDP has no route; nothing leaves; the next check faults the route | as today |
+| No downgrade to one hop | the helper builds the topology it was signed for, or nothing; a failed hop never leaves the other serving | the route is torn down, never rebuilt without the entry | same |
+| Sticky IP | the pin is on the exit's observed address, per route generation | the exit address cannot change without an observation | a changed address faults the route |
+| Unique egress IP | the reservation is on the exit address only; another route with a different entry and the same exit is refused | — | — |
+| `network_ready` false until a real egress check | unchanged; the probe runs in the lab through both hops | — | — |
+| No authorization outlives its generation | one route record and generation: built together, verified together, faulted together, retired together | the route's fault flag drops every authorization | same |
+| No release without proven retirement | see "Generation, evidence and reservation" | an unconfirmed cleanup of either hop keeps the hold | same |
+
+When a namespace goes, the kernel closes what it held: deleting the hop namespace closes the exit's sockets and leaves the exit link in the lab with none (seen, below); deleting the lab destroys the exit link rather than returning it to another namespace.
+
+## MTU
+
+- Each hop is given 80 bytes, as wg-quick does (60 with an IPv4 outer header, so this is conservative). On WSL2 (underlay 1360) the entry gets 1280 and the exit 1200; at the 1500 default, 1420 and 1340. The 576 floor holds while the entry is at least 656.
+- The entry's MTU is derived as today. The exit's is derived inside the hop namespace once the entry is connected and verified: an exception to "read once, before any kernel change" (`managed_tunnel_mtu.go:25`), still read once.
+- For both hops of a route, an explicit MTU above the derived one is refused. Today an explicit MTU is accepted unchecked (`managed_tunnel_backend.go:192`); for an entry that reproduces the WSL2 loss ("Managed tunnel backend", step 7) and raises the exit's derived value.
+
+## Endpoint resolution
+
+- The entry hop's endpoint resolves as today, in the VM namespace.
+- The exit's endpoint port may not be 53 or 853: the hop namespace's sealed DNS drops come before the permits, so no handshake would complete. Refused at staging.
+- A literal endpoint today may be any unicast IPv4 address Go calls global unicast, private ranges included (`managed_tunnel_endpoint.go:71`); only resolved names must be public. For an exit hop a private literal would route into the entry provider's network: refused.
+- *Owner:* the exit endpoint, recommended as a public IPv4 literal only. A name would be resolved by the VM's resolver on the underlay, telling it which exit the route uses. The alternative resolves it once in the VM namespace, as for one hop.
+
+## Generation, evidence and reservation
+
+- The route gets one generation before its first kernel change, held by the route record. A hop is never replaced alone: recovery rebuilds the whole route under a new generation. So the signed protocol's `tunnel_generation` keeps its meaning (one route lifetime), and candidates, prepared leases, revocation, the monitor and the traffic gate keep their bindings.
+- Evidence, the candidate and the lease bind the lab and that generation, as today. The reservation authority sees an exit address; no journal field changes.
+- Retirement: today a record retires when `CleanupStage` on the lab succeeds, and that returns nil when nothing is tracked (`managed_tunnel_cleanup.go:33-36`). For a route, cleanup succeeds only once both hops' links are confirmed gone, the hop permits and both underlay tables removed, and the hop namespace deleted. A missing hop record never counts as retired.
+- The route cleanup run by `Disconnect`, `RevokeEgressLeaseV1` and the monitor's fault deletes the hop namespace, which disconnects never did before; the lab stays for `DeleteLab`, as today. Order: exit link, exit permits and drop table, entry link, entry underlay table, hop namespace, each confirmed by a fresh inventory before the next.
+
+## Per-hop verification
+
+- Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).
+- Each hop: `wg show` checks as today (key, one peer, pinned endpoint, `0.0.0.0/0`, keepalive, fwmark), a handshake at most 180 s old on both, and the network readback in each namespace.
+- No `ip` or `wg` readback shows which namespace holds a WireGuard socket, so the path through the entry is shown by:
+  - `ss -uan` listing the exit's listen port in the hop namespace and in neither the VM namespace nor the lab (kernel WireGuard sockets are listed; seen, below);
+  - the hop permit's counter advancing across the exit's first handshake;
+  - the VM drop table for the exit's mark, so a misplaced socket reaches nothing even between checks.
+- *Owner:* an entry-side observation. A probe window in the hop namespace would read the entry's public address once at connect, and the route would be refused if it equals the exit's (the two hops would be one server). It adds a probe in a second namespace.
+- A handshake is never taken as proof of a working route; the egress check through both hops is.
+
+Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WSL2's distros; only throwaway namespaces and links inside them, the root namespace empty of test objects before and after): "Kernel checks for multi-hop" in `docs/DEV-LINUX-VM.md`.
+
+- A link created in namespace `h`, moved to `l` and brought up there keeps its sockets in `h`: `ss -uan` lists its port in `h` only.
+- `ip -n h link add X netns l type wireguard` creates the link in `l` with its sockets in `h`.
+- Its encapsulated packets cross `h`'s output hook with the link's fwmark.
+- Deleting `h` first leaves the link in `l`, with no socket.
+
+## Monitor and recovery
+
+- Each check verifies both namespaces and both hops, then probes through the lab as today. Any failure faults the route; health, windows and holds behave as for one hop.
+- Recovery rebuilds the configured topology only: create lab and hop namespace, connect both hops, probe, reserve, prepare. The SameIP policy compares the exit address. A route that cannot be rebuilt as configured stays blocked; there is no single-hop fallback.
+
+## Capacity
+
+- A double-hop route takes two tunnel slots and two namespaces of the helper's eight (`maxManagedLabs`, `helperipc/lifecycle.go:22`), so at most four run on one helper.
+- Tunnel slots default to 1: a double-hop route needs at least 2 configured.
+- The stream limit (32 per helper) is measured with two hops, not raised. Streams reserved per slot (`proxy_capacity.go:35`) must count a route once, not per hop.
+
+## Changes by component
+
+| Component | Change | Review |
+|---|---|---|
+| Helper backend (`agent`) | route record; hop namespace seal and verifier; exit link born in it; VM drop table and hop permits; verification, location and cleanup across three namespaces | separate (privileged helper) |
+| Helper lifecycle (`helperipc`) | a signed `ConnectRouteV1 {profile, namespace, entry_stage, exit_stage}`; the helper names the hop namespace; `ListLabs`, `LeaseInfo` and `MultiProbeTarget` report the topology; capacity counts both hops | separate (helper wire) |
+| Vault | one stage per hop: `(profile, role)` | separate (vault format) |
+| Recovery tooling | `egresslab-lab-recover` and the recovery gate know hop namespaces, their markers and the exit drop tables | separate (helper) |
+| Controller | `RoutingProfile.route {topology, transport}` (`control/store.go:29`); a missing field reads as single hop, direct; connect and recovery call the route connect; import per hop | profile format change |
+| Desktop | profile editor topology choice; Topology nodes `hop:<profile_id>:entry` and `hop:<profile_id>:exit`, with `tunnel:<profile_id>` kept for one hop (`desktop/topology.go:150`) | normal |
+| Scripts | `multi-hop-smoke.py`, recovery and soak runs | normal |
+
+No version negotiation and no fallback: an older helper refuses `ConnectRouteV1`, and helper, helperctl and controller upgrade together, as for Step 30B.2.
+
+## Provider-managed multi-hop
+
+- A provider's multi-hop server is one WireGuard config to EgressLab: a single-hop route. EgressLab verifies its exit only and never reports the hops inside the provider as verified.
+- It needs no helper change; at most a label on the profile.
+
+## Transport (later)
+
+Constraints a non-direct transport must meet, recorded now so the topology does not close them off:
+
+- A relay process cannot run in a lab or hop namespace, which must hold no process.
+- Its death must leave no path: WireGuard's UDP must have no route but the relay's.
+- The endpoint policy (a unicast IPv4 literal or a public name) would need a reviewed exception for a local relay address.
+- Readiness, health, cleanup and ownership must be verifiable like a hop's.
+
+## Done
+
+- F03, controller side (2026-12-06): `RoutingProfile.route` and state version 2 (`docs/ARCHITECTURE.md`, "Data model"); `double_hop` is stored and refused at create-lab, stage, connect, probe, reserve and an endpoint start (`ROUTE_TOPOLOGY_UNSUPPORTED`, before any helper call), at each new stream's guard, and by every signer that builds a route; teardown never checks it; `provider_multi_hop` connects as a single hop. The app decodes the route. One stage per hop (the vault) waits for the helper work.
+- F03 tests (2026-12-06): Go on Windows 1115 pass, 0 fail, 1 skip (the symlink test; it passes in WSL); WSL `-race` 1119 pass, 0 fail, 0 skip, no race; frontend 314.
+
+## Decisions for the owner
+
+The owner's go-ahead (2026-12-06) takes the recommendations of 1 to 3 and puts the format changes of 5 under review. Still open: 4 and 6.
+
+1. Multi-hop kind: EgressLab-managed (this design), provider-managed (a label only), or both. Recommended: both, the label first.
+2. Exit endpoint: a public IPv4 literal only (recommended) or a name resolved in the VM namespace.
+3. Entry-side observation and the entry-differs-from-exit check (recommended).
+4. Test servers and configs: a double-hop route needs two WireGuard configs that may be connected at the same time. The current free configs have connection limits, and one config must not serve two hops or two helpers at once.
+5. Profile and vault format changes (a `route` field, one stage per hop): approve for review.
+6. The F01 runs: a new test runtime for faults (also for the kernel checks above), real `reserve-egress` runs, the 24-hour soak, and which must pass before any helper change is installed.

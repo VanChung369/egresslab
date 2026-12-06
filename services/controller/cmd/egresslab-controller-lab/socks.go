@@ -41,10 +41,15 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 		return reservationCommandError(err)
 	}
 
-	// As serve-endpoint reads its endpoint: a profile deleted from the controller gets no new stream.
+	// As serve-endpoint reads its endpoint: a profile deleted from the controller, or one whose route
+	// the helper cannot build, gets no new stream.
 	guard := func() error {
-		_, err := loadProfile(s.dataDir, hold.Owner.ProfileID)
-		return err
+		profile, err := loadProfile(s.dataDir, hold.Owner.ProfileID)
+		if err != nil {
+			return err
+		}
+
+		return labops.RequireSingleHop(profile)
 	}
 
 	if err := guard(); err != nil {

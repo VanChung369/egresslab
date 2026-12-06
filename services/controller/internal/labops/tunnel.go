@@ -41,6 +41,10 @@ func (s *Session) StageConfig(profileID string, config []byte) (control.LabStage
 		return control.LabStageInfo{}, err
 	}
 
+	if err := RequireSingleHop(profile); err != nil {
+		return control.LabStageInfo{}, err
+	}
+
 	if len(config) == 0 || len(config) > control.MaxWireGuardConfigBytes {
 		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "WireGuard config missing or larger than 16 KiB")
 	}
@@ -101,6 +105,10 @@ func (s *Session) StageConfig(profileID string, config []byte) (control.LabStage
 func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.LabInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
+		return control.LabInfo{}, err
+	}
+
+	if err := RequireSingleHop(profile); err != nil {
 		return control.LabInfo{}, err
 	}
 

@@ -425,6 +425,15 @@ func (e *labEngine) admitEndpoint(endpointID string) (string, error) {
 		return "", err
 	}
 
+	profile, err := labops.LoadProfile(e.dataDir, endpoint.ProfileID)
+	if err != nil {
+		return "", err
+	}
+
+	if err := labops.RequireSingleHop(profile); err != nil {
+		return "", err
+	}
+
 	state, err := control.LoadRuntimeState(e.dataDir)
 	if err != nil {
 		return "", err

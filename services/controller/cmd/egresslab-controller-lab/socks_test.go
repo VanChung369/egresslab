@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
 func TestServeSocksArguments(t *testing.T) {
@@ -81,5 +87,76 @@ func TestServeSocksRefusesADeletedProfile(t *testing.T) {
 	err := serveSocks(&session{d: e.deps(), dataDir: e.dir, ctx: ended})
 	if err == nil || !strings.Contains(err.Error(), "profile not found") {
 		t.Fatalf("a listener started for a deleted profile: %v", err)
+	}
+}
+
+// A route edited into state.json while the listener runs: the next CONNECT is refused, and a new
+// listener does not start.
+func TestServeSocksRefusesAnUnsupportedRoute(t *testing.T) {
+	e := newEndpointHarness(t)
+	if err := e.store.DeleteEndpoint(e.endpoint.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	holds := heldReservations(t, e.harness)
+	if len(holds) != 1 {
+		t.Fatalf("%d holds", len(holds))
+	}
+
+	serveSocks := func(s *session) error {
+		s.provider = e.rt
+		return s.serveSocks(holds[0].ID, strconv.Itoa(freeLoopbackPort(t)))
+	}
+
+	running := e.serveWith(t, serveSocks)
+
+	if code := running.connect(t); code != 1 {
+		t.Fatalf("first CONNECT answered %d", code)
+	}
+
+	path := filepath.Join(e.dir, "state.json")
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+
+	state["version"] = 2
+	for _, p := range state["profiles"].([]any) {
+		if profile := p.(map[string]any); profile["id"] == e.profile.ID {
+			profile["route"] = map[string]any{"topology": "double_hop", "transport": "direct"}
+		}
+	}
+
+	if data, err = json.Marshal(state); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := running.connect(t); code != 2 {
+		t.Fatalf("CONNECT after the edit answered %d", code)
+	}
+
+	if err := running.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(e.rt.streamCalls) != 1 {
+		t.Fatalf("%d streams opened", len(e.rt.streamCalls))
+	}
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := serveSocks(&session{d: e.deps(), dataDir: e.dir, ctx: ended}); labruntime.ErrorCode(err) != labops.CodeRouteUnsupported {
+		t.Fatalf("a listener started for a double-hop profile: %v", err)
 	}
 }

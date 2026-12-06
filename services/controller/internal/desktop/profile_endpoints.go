@@ -29,8 +29,13 @@ func (e *labEngine) stoppedEndpoints(profileID string) ([]string, error) {
 }
 
 func (e *labEngine) admitProfileStart(profileID string) (string, error) {
-	if _, err := labops.LoadProfile(e.dataDir, profileID); err != nil {
+	profile, err := labops.LoadProfile(e.dataDir, profileID)
+	if err != nil {
 		return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
+	}
+
+	if err := labops.RequireSingleHop(profile); err != nil {
+		return "", err
 	}
 
 	ids, err := e.stoppedEndpoints(profileID)

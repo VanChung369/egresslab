@@ -39,6 +39,10 @@ func (s *Session) newLab(profileID string, recovering bool) (control.LabInfo, er
 		return control.LabInfo{}, err
 	}
 
+	if err := RequireSingleHop(profile); err != nil {
+		return control.LabInfo{}, err
+	}
+
 	state, err := control.LoadRuntimeState(s.DataDir)
 	if err != nil {
 		return control.LabInfo{}, err

@@ -96,6 +96,8 @@ export const vi: Record<MessageKey, string> = {
   'errors.LAB_BUSY': 'Lab đang bận với một thay đổi khác.',
   'errors.LAB_NOT_FOUND': 'Helper không có lab này.',
   'errors.LAB_EXISTS': 'Profile này đã có lab.',
+  'errors.ROUTE_TOPOLOGY_UNSUPPORTED':
+    'Runtime này chỉ dựng được route một hop; profile này yêu cầu route khác.',
   'errors.LAB_LIMIT': 'Helper đã chạy số lab tối đa cho phép.',
   'errors.LAB_FAULTED': 'Lab đang lỗi và cần phục hồi.',
   'errors.OWNERSHIP_MISMATCH': 'Tài nguyên thuộc về chủ sở hữu khác.',

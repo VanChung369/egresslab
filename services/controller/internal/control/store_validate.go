@@ -58,6 +58,14 @@ func validateSnapshot(state snapshot) error {
 			return invalidState(where, "unique IP and kill-switch policies must stay enabled")
 		}
 
+		if err := validateStoredRoute(p.Route); err != nil {
+			return invalidState(where, "route: "+err.Error())
+		}
+
+		if state.Version == 1 && p.Route != (RouteDefinition{}) {
+			return invalidState(where, "route needs state version 2")
+		}
+
 		if p.CreatedAt.IsZero() {
 			return invalidState(where, "missing created_at")
 		}

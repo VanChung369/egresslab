@@ -72,6 +72,7 @@ func TestMintConnectTunnel(t *testing.T) {
 		"incompatible config": func(r *request) { r.s.Compatible = false },
 		"no kill switch":      func(r *request) { r.p.KillSwitchRequired = false },
 		"active profile":      func(r *request) { r.p.Status = "active" },
+		"double-hop route":    func(r *request) { r.p.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect} },
 		"other helper key":    func(r *request) { r.i.PublicKeySHA256 = "00" + r.i.PublicKeySHA256[2:] },
 		"no authorization":    func(r *request) { r.i.AuthorizationConfigured = false },
 	}

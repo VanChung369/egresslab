@@ -27,13 +27,14 @@ var (
 
 // This is configuration state, not a claim that network resources are active.
 type RoutingProfile struct {
-	ID                 string    `json:"id"`
-	Name               string    `json:"name"`
-	TunnelID           string    `json:"tunnel_id,omitempty"`
-	Status             string    `json:"status"`
-	UniqueIPRequired   bool      `json:"unique_ip_required"`
-	KillSwitchRequired bool      `json:"kill_switch_required"`
-	CreatedAt          time.Time `json:"created_at"`
+	ID                 string          `json:"id"`
+	Name               string          `json:"name"`
+	TunnelID           string          `json:"tunnel_id,omitempty"`
+	Status             string          `json:"status"`
+	UniqueIPRequired   bool            `json:"unique_ip_required"`
+	KillSwitchRequired bool            `json:"kill_switch_required"`
+	Route              RouteDefinition `json:"route,omitzero"`
+	CreatedAt          time.Time       `json:"created_at"`
 }
 
 const (
@@ -112,7 +113,11 @@ func NewStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("read state: %w: trailing data after the state object", ErrInvalidState)
 	}
 
-	if state.Version != 1 {
+	if err := rejectRepeatedKeys(data); err != nil {
+		return nil, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
+	}
+
+	if state.Version != 1 && state.Version != routedStateVersion {
 		return nil, fmt.Errorf("unsupported state version %d", state.Version)
 	}
 
@@ -168,7 +173,16 @@ func (s *Store) Endpoints() []ProxyEndpoint {
 }
 
 func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
+	return s.CreateProfileWithRoute(name, RouteDefinition{})
+}
+
+func (s *Store) CreateProfileWithRoute(name string, route RouteDefinition) (RoutingProfile, error) {
 	name, err := validateName(name)
+	if err != nil {
+		return RoutingProfile{}, err
+	}
+
+	route, err = canonicalRoute(route)
 	if err != nil {
 		return RoutingProfile{}, err
 	}
@@ -188,6 +202,7 @@ func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
 		Status:             ProfileUnconfigured,
 		UniqueIPRequired:   true,
 		KillSwitchRequired: true,
+		Route:              route,
 		CreatedAt:          time.Now().UTC(),
 	}
 
@@ -366,13 +381,28 @@ func (s *Store) DeleteProfile(id string) error {
 	return ErrNotFound
 }
 
+// routedStateVersion marks a state with a profile whose route is not the default. Without one the
+// state stays version 1, byte for byte, and a controller from before routes still reads it; with one,
+// such a controller refuses the version rather than drop the route.
+const routedStateVersion = 2
+
+func stateVersion(profiles []RoutingProfile) int {
+	for _, p := range profiles {
+		if p.Route != (RouteDefinition{}) {
+			return routedStateVersion
+		}
+	}
+
+	return 1
+}
+
 func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err
 	}
 
 	state := snapshot{
-		Version:   1,
+		Version:   stateVersion(s.profiles),
 		Profiles:  s.profiles,
 		Endpoints: s.proxies,
 	}

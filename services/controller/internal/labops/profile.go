@@ -14,7 +14,19 @@ const (
 	CodeProfileSupervised   = "PROFILE_SUPERVISED"
 	CodeProfileHasEndpoints = "PROFILE_HAS_ENDPOINTS"
 	CodeProfileNotFound     = "PROFILE_NOT_FOUND"
+	CodeRouteUnsupported    = "ROUTE_TOPOLOGY_UNSUPPORTED"
 )
+
+// RequireSingleHop refuses a profile whose route the helper cannot build: it builds single-hop routes
+// only (docs/ROUTE-TOPOLOGY.md). Checked before a profile is bound, staged, connected, probed, reserved
+// or served; teardown never checks it. The signers refuse it too; this gives the refusal its code.
+func RequireSingleHop(profile control.RoutingProfile) error {
+	if profile.SingleHop() {
+		return nil
+	}
+
+	return labruntime.Errorf(CodeRouteUnsupported, "this runtime builds single-hop routes only")
+}
 
 // DeleteProfile runs remove only while nothing of the profile is left outside the store. create-lab
 // binds before it asks a helper for a lab, and unbind asks the helper before it unbinds, so a profile

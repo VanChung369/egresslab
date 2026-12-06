@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +74,12 @@ func requestJSON(r *http.Request, into any) error {
 		return fmt.Errorf("Content-Type must be application/json")
 	}
 
-	reader := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 32768))
+	data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 32768))
+	if err != nil {
+		return err
+	}
+
+	reader := json.NewDecoder(bytes.NewReader(data))
 	reader.DisallowUnknownFields()
 
 	if err := reader.Decode(into); err != nil {
@@ -81,11 +87,11 @@ func requestJSON(r *http.Request, into any) error {
 	}
 
 	var extra any
-	if err := reader.Decode(&extra); errors.Is(err, io.EOF) {
-		return nil
+	if err := reader.Decode(&extra); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("request body must contain exactly one JSON object")
 	}
 
-	return fmt.Errorf("request body must contain exactly one JSON object")
+	return rejectRepeatedKeys(data)
 }
 
 func errorFor(w http.ResponseWriter, err error) {
@@ -171,14 +177,15 @@ func (a *API) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/v1/profiles", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Name string `json:"name"`
+			Name  string          `json:"name"`
+			Route RouteDefinition `json:"route"`
 		}
 		if err := requestJSON(r, &input); err != nil {
 			fail(w, 400, CodeBadJSON, err.Error())
 			return
 		}
 
-		item, err := a.Store.CreateProfile(input.Name)
+		item, err := a.Store.CreateProfileWithRoute(input.Name, input.Route)
 		if err != nil {
 			errorFor(w, err)
 			return

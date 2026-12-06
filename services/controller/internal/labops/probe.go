@@ -16,6 +16,10 @@ func (s *Session) ProbeEgress(profileID, namespace string) (control.LabProbeInfo
 		return control.LabProbeInfo{}, err
 	}
 
+	if err := RequireSingleHop(profile); err != nil {
+		return control.LabProbeInfo{}, err
+	}
+
 	state, err := control.LoadRuntimeState(s.DataDir)
 	if err != nil {
 		return control.LabProbeInfo{}, err
@@ -96,6 +100,10 @@ func (s *Session) ProbeEgress(profileID, namespace string) (control.LabProbeInfo
 func (s *Session) ProbeEgressMulti(profileID, namespace string) (control.LabMultiProbeInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
+		return control.LabMultiProbeInfo{}, err
+	}
+
+	if err := RequireSingleHop(profile); err != nil {
 		return control.LabMultiProbeInfo{}, err
 	}
 

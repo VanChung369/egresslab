@@ -163,8 +163,11 @@ func TestCandidateAdmissionRejectsInvalid(t *testing.T) {
 	base := reservationTestBase
 
 	for name, mutate := range map[string]func(*candidateAdmission){
-		"non-strict profile":               func(a *candidateAdmission) { a.profile.UniqueIPRequired = false },
-		"kill-switch disabled":             func(a *candidateAdmission) { a.profile.KillSwitchRequired = false },
+		"non-strict profile":   func(a *candidateAdmission) { a.profile.UniqueIPRequired = false },
+		"kill-switch disabled": func(a *candidateAdmission) { a.profile.KillSwitchRequired = false },
+		"double-hop route": func(a *candidateAdmission) {
+			a.profile.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
+		},
 		"sealed lab":                       func(a *candidateAdmission) { a.lab.State = LabSealed },
 		"foreign runtime":                  func(a *candidateAdmission) { a.runtime.ID = "runtime_ffffffffffffffffffffffffffffffff" },
 		"runtime key not pinned":           func(a *candidateAdmission) { a.runtime.PublicKeySHA256 = strings.Repeat("0", 64) },

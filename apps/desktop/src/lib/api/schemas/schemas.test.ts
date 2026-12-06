@@ -4,6 +4,7 @@ import { incidentLevels } from '$lib/types/dashboard';
 import { ipEventKinds } from '$lib/types/ip-status';
 import { operationKinds, operationStatuses } from '$lib/types/operations';
 import { endpointStates, proxyProtocols } from '$lib/types/proxy-endpoints';
+import { routeTopologies, routeTransports } from '$lib/types/profile';
 import { runtimeProviders } from '$lib/types/runtime';
 import { observedStatuses } from '$lib/types/runtime-status';
 import { routeStates } from '$lib/types/routes';
@@ -110,6 +111,12 @@ describe('route decoders', () => {
     ['runtimeTargets', '$.items[0].helper', missing, 'boolean'],
     ['profile', '$.created_at', 'yesterday', 'timestamp'],
     ['profile', '$.tunnel_id', null, 'string'],
+    ['profile', '$.route', null, 'object'],
+    ['profile', '$.route.topology', 'triple_hop', any(routeTopologies)],
+    ['profile', '$.route.transport', 'obfuscated', any(routeTransports)],
+    ['profile', '$.route.provider_multi_hop', 'yes', 'true'],
+    ['profile', '$.route.provider_multi_hop', false, 'true'],
+    ['profile', '$.route.hops', [], 'no such field'],
     ['routes', '$.tunnels[0].state', 'up', any(routeStates)],
     ['routes', '$.reservations', missing, 'array'],
     ['routes', '$.leases[0].prepared', 'true', 'boolean'],
@@ -168,5 +175,35 @@ describe('route decoders', () => {
     const unknown = path.endsWith('.extra');
     const expected = unknown ? replies[route] : reply;
     expect(decoders[route](reply, '$')).toStrictEqual(expected);
+  });
+});
+
+describe('profile routes', () => {
+  const withRoute = (route: unknown) => {
+    const profile: Record<string, unknown> = JSON.parse(JSON.stringify(replies.profile));
+    if (route === missing) delete profile.route;
+    else profile.route = route;
+    return profile;
+  };
+
+  it('a profile without a route is the default single hop', () => {
+    const profile = withRoute(missing);
+    expect(decodeRoutingProfile(profile, '$')).toStrictEqual(profile);
+  });
+
+  it('a double hop decodes', () => {
+    const profile = withRoute({ topology: 'double_hop', transport: 'direct' });
+    expect(decodeRoutingProfile(profile, '$')).toStrictEqual(profile);
+  });
+
+  it.each([
+    [{ topology: 'single_hop', transport: 'direct' }, '$.route', 'no route for the default'],
+    [
+      { topology: 'double_hop', transport: 'direct', provider_multi_hop: true },
+      '$.route.provider_multi_hop',
+      'single_hop only'
+    ]
+  ])('%o is refused', (route, path, expected) => {
+    expect(refusal(decodeRoutingProfile, withRoute(route))).toEqual({ path, expected });
   });
 });
