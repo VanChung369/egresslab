@@ -30,6 +30,7 @@
   import { bytesParts, codeText } from '$lib/features/presentation';
   import { formatDateTime, locale, t } from '$lib/i18n/index.svelte';
   import { routesPending, routesReadFresh } from '$lib/state/freshness';
+  import { openAddWireGuard, openCreateProxy } from '$lib/state/modals.svelte';
   import { dashboard, topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
   import { mutationsLocked, submit, waitForOperation } from '$lib/state/operations.svelte';
@@ -184,10 +185,10 @@
       title={!eligible.length ? t('overview.verifyNeedsEndpoint') : undefined}
       onclick={() => void verifyWorkspace()}>{t('overview.verifyAll')}</Button
     >
-    <Button icon="shield-check" onclick={() => void goto('/tunnels?new=wireguard')}>
+    <Button icon="shield-check" onclick={openAddWireGuard}>
       {t('tunnels.addWireGuard')}
     </Button>
-    <Button icon="plus" variant="primary" onclick={() => void goto('/endpoints?new=1')}>
+    <Button icon="plus" variant="primary" onclick={() => openCreateProxy()}>
       {t('endpoints.create')}
     </Button>
   {/snippet}

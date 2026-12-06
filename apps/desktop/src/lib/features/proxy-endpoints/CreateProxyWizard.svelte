@@ -111,8 +111,7 @@
       wasOpen = true;
       const supported = profiles.profiles.filter((profile) => routeSupported(profile.route));
       const preferred =
-        supported.find((profile) => routeStateOf(profile.id) === routeState.ready) ??
-        supported[0];
+        supported.find((profile) => routeStateOf(profile.id) === routeState.ready) ?? supported[0];
       draft = {
         name: '',
         profileId: preferredProfileId ?? preferred?.id ?? profiles.profiles[0]?.id ?? '',
@@ -720,7 +719,6 @@
     {#if step !== 'basics' && step !== 'done'}
       <Button
         variant="ghost"
-        icon="chevron-right"
         disabled={saving || verifying}
         onclick={() => chooseStep(wizardSteps[stepIndex - 1])}
       >
@@ -772,7 +770,7 @@
       {:else}
         <Button
           variant="primary"
-          icon="arrow-right"
+          trailingIcon="arrow-right"
           disabled={verifying ||
             (step === 'basics' && !basicsValid) ||
             (step === 'routing' && !routeValid)}

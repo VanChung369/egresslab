@@ -21,15 +21,28 @@
   import MenuItem from '$lib/components/overlays/MenuItem.svelte';
   import MenuSeparator from '$lib/components/overlays/MenuSeparator.svelte';
   import Modal from '$lib/components/overlays/Modal.svelte';
+  import OverflowTooltip from '$lib/components/overlays/OverflowTooltip.svelte';
   import Popover from '$lib/components/overlays/Popover.svelte';
   import { pushLayer } from '$lib/components/overlays/layers';
   import Kbd from '$lib/components/status/Kbd.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import type { Tone } from '$lib/components/tone';
   import { incidentText, subjectText } from '$lib/features/observability';
+  import ProfileEditorModal from '$lib/features/profiles/ProfileEditorModal.svelte';
+  import CreateProxyWizard from '$lib/features/proxy-endpoints/CreateProxyWizard.svelte';
+  import OpenVpnImportModal from '$lib/features/tunnels/OpenVpnImportModal.svelte';
+  import WireGuardWizard from '$lib/features/tunnels/WireGuardWizard.svelte';
   import { t, type MessageKey } from '$lib/i18n/index.svelte';
   import { startClock } from '$lib/state/clock.svelte';
   import { eventsState } from '$lib/state/events.svelte';
+  import {
+    activeModal,
+    closeModal,
+    openAddWireGuard,
+    openCreateProxy,
+    openImportOpenVpn,
+    openProfileEditor
+  } from '$lib/state/modals.svelte';
   import { dashboard } from '$lib/state/observability.svelte';
   import {
     activeOperation,
@@ -62,6 +75,7 @@
   const events = eventsState();
   const dash = dashboard.state;
   const prefs = preferences();
+  const modal = $derived(activeModal());
 
   let commandOpen = $state(false);
   let commandSearch = $state('');
@@ -193,28 +207,28 @@
         label: t('endpoints.create'),
         shortcut: 'Alt N',
         icon: 'plus',
-        run: () => void goto('/endpoints?new=1')
+        run: () => openCreateProxy()
       },
       {
         id: 'act:wg',
         group: t('cmd.group.actions'),
         label: t('tunnels.addWireGuard'),
         icon: 'shield-check',
-        run: () => void goto('/tunnels?new=wireguard')
+        run: () => openAddWireGuard()
       },
       {
         id: 'act:ovpn',
         group: t('cmd.group.actions'),
         label: t('tunnels.importOpenVpn'),
         icon: 'upload',
-        run: () => void goto('/tunnels?new=openvpn')
+        run: () => openImportOpenVpn()
       },
       {
         id: 'act:profile',
         group: t('cmd.group.actions'),
         label: t('profiles.create'),
         icon: 'route',
-        run: () => void goto('/profiles?new=1')
+        run: () => openProfileEditor()
       },
       {
         id: 'act:theme',
@@ -315,7 +329,7 @@
       ];
       const match = /^Digit([1-8])$/.exec(event.code);
       if (match) void goto(pages[Number(match[1]) - 1]);
-      else if (event.code === 'KeyN') void goto('/endpoints?new=1');
+      else if (event.code === 'KeyN') openCreateProxy();
       else if (event.code === 'KeyT') toggleTheme();
       else return;
       event.preventDefault();
@@ -498,17 +512,17 @@
               <Icon name="chevron-down" size={14} />
             </Button>
           {/snippet}
-          <MenuItem icon="plug" onselect={() => void goto('/endpoints?new=1')}>
+          <MenuItem icon="plug" onselect={() => openCreateProxy()}>
             {t('endpoints.create')}
           </MenuItem>
-          <MenuItem icon="shield-check" onselect={() => void goto('/tunnels?new=wireguard')}>
+          <MenuItem icon="shield-check" onselect={openAddWireGuard}>
             {t('tunnels.addWireGuard')}
           </MenuItem>
-          <MenuItem icon="upload" onselect={() => void goto('/tunnels?new=openvpn')}>
+          <MenuItem icon="upload" onselect={openImportOpenVpn}>
             {t('tunnels.importOpenVpn')}
           </MenuItem>
           <MenuSeparator />
-          <MenuItem icon="route" onselect={() => void goto('/profiles?new=1')}>
+          <MenuItem icon="route" onselect={() => openProfileEditor()}>
             {t('profiles.create')}
           </MenuItem>
           <MenuItem icon="server" onselect={() => void goto('/runtimes')}>
@@ -642,7 +656,45 @@
   {/snippet}
 </Modal>
 
+<CreateProxyWizard
+  open={modal?.kind === 'proxy'}
+  preferredProfileId={modal?.kind === 'proxy' ? modal.preferredProfileId : undefined}
+  onclose={closeModal}
+  oncreated={(id, tab) => {
+    closeModal();
+    void goto(`/endpoints?endpoint=${encodeURIComponent(id)}&tab=${tab}`);
+  }}
+  ontest={(id) => {
+    closeModal();
+    void goto(`/endpoints?endpoint=${encodeURIComponent(id)}&test=1`);
+  }}
+/>
+
+{#if modal?.kind === 'wireguard'}
+  <WireGuardWizard
+    onclose={closeModal}
+    ondetails={(id) => {
+      closeModal();
+      void goto(`/tunnels?profile=${encodeURIComponent(id)}`);
+    }}
+  />
+{/if}
+
+<OpenVpnImportModal
+  open={modal?.kind === 'openvpn'}
+  onclose={closeModal}
+  onwireguard={openAddWireGuard}
+/>
+
+<ProfileEditorModal
+  open={modal?.kind === 'profile'}
+  profile={modal?.kind === 'profile' ? modal.profile : undefined}
+  initialStep={modal?.kind === 'profile' ? modal.step : undefined}
+  onclose={closeModal}
+/>
+
 <Toaster />
+<OverflowTooltip />
 
 <style>
   .app {

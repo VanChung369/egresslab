@@ -8,6 +8,7 @@
     variant?: 'secondary' | 'primary' | 'ghost' | 'danger';
     size?: 'lg' | 'md' | 'sm' | 'xs';
     icon?: IconName;
+    trailingIcon?: IconName;
     label?: string;
     busy?: boolean;
     children?: Snippet;
@@ -17,6 +18,7 @@
     variant = 'secondary',
     size = 'md',
     icon,
+    trailingIcon,
     label,
     busy = false,
     children,
@@ -43,6 +45,9 @@
     <Icon name={icon} size={iconSize} />
   {/if}
   {@render children?.()}
+  {#if !busy && trailingIcon}
+    <Icon name={trailingIcon} size={iconSize} />
+  {/if}
 </button>
 
 <style>

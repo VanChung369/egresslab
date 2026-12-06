@@ -42,6 +42,7 @@
     stepText
   } from '$lib/features/presentation';
   import { formatDateTime, locale, t } from '$lib/i18n/index.svelte';
+  import { openCreateProxy } from '$lib/state/modals.svelte';
   import {
     activeOperation,
     checkedAddress,
@@ -80,7 +81,6 @@
     type ProxyProtocol
   } from '$lib/types/proxy-endpoints';
   import { routeState } from '$lib/types/routes';
-  import CreateProxyWizard from './CreateProxyWizard.svelte';
 
   const endpoints = endpointsState();
   const profiles = profilesState();
@@ -104,8 +104,6 @@
   let handledUrl: URL | undefined;
   const inspected = $derived(items.find((item) => item.endpoint_id === inspectorId));
 
-  let creating = $state(false);
-  let preferredProfileId = $state<string>();
   let testingId = $state<string>();
   let checkTarget = $state(apiConfig.connectionCheckUrl);
   let checkBusy = $state(false);
@@ -113,18 +111,23 @@
   let checkResult = $state<string>();
   const testingEndpoint = $derived(items.find((item) => item.endpoint_id === testingId));
   const checkOptions = $derived(
-    items.filter((item) => item.endpoint_id === testingId || shownState(item) === endpointState.ready)
+    items
+      .filter((item) => item.endpoint_id === testingId || shownState(item) === endpointState.ready)
       .map((item) => ({ value: item.endpoint_id, label: item.name || listen(item) }))
   );
-  const canCheck = $derived(
-    testingEndpoint && shownState(testingEndpoint) === endpointState.ready
-  );
+  const canCheck = $derived(testingEndpoint && shownState(testingEndpoint) === endpointState.ready);
   const checkUrl = $derived.by(() => {
     const input = checkTarget.trim();
     try {
       const url = new URL(input);
-      if (url.protocol === 'https:' && !url.username && !url.password && !input.includes('#') &&
-        url.href.length <= 2048) return url.href;
+      if (
+        url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        !input.includes('#') &&
+        url.href.length <= 2048
+      )
+        return url.href;
     } catch {
       return undefined;
     }
@@ -208,22 +211,25 @@
     if (url === handledUrl) return;
     const params = url.searchParams;
     const endpoint = params.get('endpoint');
-    if (endpoint && items.some((item) => item.endpoint_id === endpoint)) {
+    const matched = endpoint ? items.find((item) => item.endpoint_id === endpoint) : undefined;
+    if (matched) {
+      const tabParam = params.get('tab');
+      const nextTab: DrawerTab =
+        tabParam === 'connection' || tabParam === 'traffic' || tabParam === 'diagnostics'
+          ? tabParam
+          : 'overview';
+      const shouldTest = params.get('test') === '1';
       handledUrl = url;
       replaceState('/endpoints', page.state);
-      inspectorId = endpoint;
-      inspectorTab = 'overview';
+      inspectorId = matched.endpoint_id;
+      inspectorTab = nextTab;
+      if (shouldTest) untrack(() => check(matched));
     } else if (params.get('new') === '1' && profiles.loaded && !profiles.profilesError) {
       handledUrl = url;
       replaceState('/endpoints', page.state);
-      untrack(() => openCreate(params.get('profile') ?? undefined));
+      untrack(() => openCreateProxy(params.get('profile') ?? undefined));
     }
   });
-
-  function openCreate(preferredId?: string): void {
-    preferredProfileId = preferredId;
-    creating = true;
-  }
 
   async function act(endpointId: string, run: () => Promise<unknown>): Promise<void> {
     actionError = null;
@@ -427,7 +433,7 @@
       icon="plus"
       variant="primary"
       disabled={!profiles.loaded || Boolean(profiles.profilesError)}
-      onclick={() => openCreate()}
+      onclick={() => openCreateProxy()}
     >
       {t('endpoints.create')}
     </Button>
@@ -573,7 +579,9 @@
                 onclick={() => inspect(item)}
               >
                 <strong>{item.name || shortId(item.endpoint_id)}</strong>
-                <span class="text-code-small text-muted">{shortId(item.endpoint_id)}</span>
+                <span class="text-code-small text-muted" title={item.endpoint_id}
+                  >{shortId(item.endpoint_id)}</span
+                >
               </button>
             </td>
             <td class="wrap" title={item.profile_id}>{profileName(item.profile_id)}</td>
@@ -981,23 +989,6 @@
   </Drawer>
 {/if}
 
-<CreateProxyWizard
-  open={creating}
-  {preferredProfileId}
-  onclose={() => (creating = false)}
-  oncreated={(id, tab) => {
-    creating = false;
-    inspectorId = id;
-    inspectorTab = tab;
-  }}
-  ontest={(id) => {
-    const item = items.find((endpoint) => endpoint.endpoint_id === id);
-    if (!item) return;
-    creating = false;
-    check(item);
-  }}
-/>
-
 <Modal
   open={testingId !== undefined}
   dismissible={!checkBusy}
@@ -1052,15 +1043,16 @@
     {/if}
   </form>
   {#snippet footer()}
-    <Button disabled={checkBusy} onclick={() => (testingId = undefined)}>{t('common.close')}</Button>
+    <Button disabled={checkBusy} onclick={() => (testingId = undefined)}>{t('common.close')}</Button
+    >
     <Button
       variant="primary"
       icon="activity"
       type="submit"
       form="endpoint-connection-check"
       busy={checkBusy}
-      disabled={!canCheck || !checkUrl || mutationsLocked()}
-    >{t('endpoints.check')}</Button>
+      disabled={!canCheck || !checkUrl || mutationsLocked()}>{t('endpoints.check')}</Button
+    >
   {/snippet}
 </Modal>
 

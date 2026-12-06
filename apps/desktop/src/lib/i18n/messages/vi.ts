@@ -466,7 +466,8 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.check': 'Kiểm tra kết nối',
   'endpoints.checkNeedsReady': 'Endpoint phải ở trạng thái sẵn sàng.',
   'endpoints.checkTarget': 'URL đích',
-  'endpoints.checkTargetHint': 'Chọn endpoint và một dịch vụ HTTPS trả về địa chỉ IPv4 dạng văn bản.',
+  'endpoints.checkTargetHint':
+    'Chọn endpoint và một dịch vụ HTTPS trả về địa chỉ IPv4 dạng văn bản.',
   'endpoints.checkTargetInvalid': 'Nhập URL HTTPS không có thông tin đăng nhập hoặc phần fragment.',
   'endpoints.checked': 'IP ra {ip}, kiểm tra qua endpoint này.',
   'endpoints.proxyUrl': 'Proxy URL',
@@ -511,13 +512,15 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.lifecycle': 'Vòng đời route',
   'tunnels.addWireGuard': 'Thêm WireGuard',
   'tunnels.importOpenVpn': 'Nhập OpenVPN',
-  'tunnels.openVpnUnavailable': 'Runtime hiện tại hỗ trợ nhập WireGuard. Để nhập OpenVPN, cần runtime hỗ trợ OpenVPN.',
+  'tunnels.openVpnUnavailable':
+    'Runtime hiện tại hỗ trợ nhập WireGuard. Để nhập OpenVPN, cần runtime hỗ trợ OpenVPN.',
   'tunnels.imported': 'Đã nhập',
   'tunnels.doubleHopUnavailable': 'Controller desktop hiện có thể kích hoạt tuyến một chặng.',
   'tunnels.checkHealth': 'Kiểm tra trạng thái',
   'tunnels.reconnect': 'Kết nối lại',
   'tunnels.reconnectTitle': 'Kết nối lại {name}?',
-  'tunnels.reconnectBody': 'Tunnel sẽ ngắt rồi kết nối lại bằng cấu hình đã nhập. IP thoát có thể thay đổi.',
+  'tunnels.reconnectBody':
+    'Tunnel sẽ ngắt rồi kết nối lại bằng cấu hình đã nhập. IP thoát có thể thay đổi.',
   'tunnels.exitIntelligence': 'Thông tin IP thoát',
   'tunnels.import.step.paste': 'Dán cấu hình',
   'tunnels.import.step.validate': 'Xác thực',
@@ -1115,13 +1118,13 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.import.makeProfile': 'Tạo profile định tuyến cô lập',
   'tunnels.import.privateKeyHidden': 'lưu trong bộ nhớ native — đã ẩn',
   'tunnels.import.check.privateKey': 'Đã kiểm tra định dạng khóa trong bộ nhớ native.',
-  'tunnels.import.check.privateKeyInvalid': 'Hãy nhập một khóa bí mật WireGuard hợp lệ trong [Interface].',
+  'tunnels.import.check.privateKeyInvalid':
+    'Hãy nhập một khóa bí mật WireGuard hợp lệ trong [Interface].',
   'tunnels.import.check.missing': 'Thiếu trường bắt buộc',
   'tunnels.import.check.allowedIpsWarn': 'Chưa thấy AllowedIPs trong bản xem trước',
   'tunnels.import.tag.keychain': 'Keychain',
   'tunnels.import.validationValid': 'Đã kiểm tra bản xem trước',
-  'tunnels.import.validationValidHint':
-    'Runtime sẽ kiểm tra toàn bộ cấu hình khi bạn nhập.',
+  'tunnels.import.validationValidHint': 'Runtime sẽ kiểm tra toàn bộ cấu hình khi bạn nhập.',
   'tunnels.import.validationErrors': 'Cần sửa {count} vấn đề trước khi nhập',
   'tunnels.import.validationErrorsHint':
     'Quay lại để nạp cấu hình hợp lệ và đảm bảo runtime đã chọn đang trực tuyến.',

@@ -138,8 +138,10 @@
       if (key === 'Home') show(first?.value);
       else if (key === 'End') show(last?.value);
       else if (!open)
-        show(available.find((option) => option.value === value)?.value ??
-          (key === 'ArrowDown' ? first?.value : last?.value));
+        show(
+          available.find((option) => option.value === value)?.value ??
+            (key === 'ArrowDown' ? first?.value : last?.value)
+        );
       else {
         const next =
           key === 'ArrowDown' ? Math.min(index + 1, available.length - 1) : Math.max(index - 1, 0);

@@ -468,7 +468,8 @@ export const en = {
   'endpoints.check': 'Check connection',
   'endpoints.checkNeedsReady': 'The endpoint must be ready.',
   'endpoints.checkTarget': 'Destination URL',
-  'endpoints.checkTargetHint': 'Choose an endpoint and an HTTPS service that returns a plain IPv4 address.',
+  'endpoints.checkTargetHint':
+    'Choose an endpoint and an HTTPS service that returns a plain IPv4 address.',
   'endpoints.checkTargetInvalid': 'Enter an HTTPS URL without credentials or a fragment.',
   'endpoints.checked': 'Exit IP {ip}, checked through this endpoint.',
   'endpoints.proxyUrl': 'Proxy URL',
@@ -513,13 +514,15 @@ export const en = {
   'tunnels.lifecycle': 'Route lifecycle',
   'tunnels.addWireGuard': 'Add WireGuard',
   'tunnels.importOpenVpn': 'Import OpenVPN',
-  'tunnels.openVpnUnavailable': 'This desktop runtime supports WireGuard import. OpenVPN import requires an OpenVPN-capable runtime.',
+  'tunnels.openVpnUnavailable':
+    'This desktop runtime supports WireGuard import. OpenVPN import requires an OpenVPN-capable runtime.',
   'tunnels.imported': 'Imported',
   'tunnels.doubleHopUnavailable': 'This desktop controller can activate single-hop routes.',
   'tunnels.checkHealth': 'Check health',
   'tunnels.reconnect': 'Reconnect',
   'tunnels.reconnectTitle': 'Reconnect {name}?',
-  'tunnels.reconnectBody': 'The tunnel will disconnect and reconnect with its imported configuration. Its exit IP may change.',
+  'tunnels.reconnectBody':
+    'The tunnel will disconnect and reconnect with its imported configuration. Its exit IP may change.',
   'tunnels.exitIntelligence': 'Exit IP intelligence',
   'tunnels.import.step.paste': 'Paste',
   'tunnels.import.step.validate': 'Validate',
@@ -1116,7 +1119,8 @@ export const en = {
   'tunnels.import.makeProfile': 'Create an isolated routing profile',
   'tunnels.import.privateKeyHidden': 'held in native memory — hidden',
   'tunnels.import.check.privateKey': 'Key format checked in native desktop memory.',
-  'tunnels.import.check.privateKeyInvalid': 'Provide one valid WireGuard private key under [Interface].',
+  'tunnels.import.check.privateKeyInvalid':
+    'Provide one valid WireGuard private key under [Interface].',
   'tunnels.import.check.missing': 'Missing required field',
   'tunnels.import.check.allowedIpsWarn': 'AllowedIPs not specified in preview',
   'tunnels.import.tag.keychain': 'Keychain',

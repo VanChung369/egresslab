@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { goto } from '$app/navigation';
   import Button from '$lib/components/buttons/Button.svelte';
   import CodeBlock from '$lib/components/data/CodeBlock.svelte';
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
@@ -27,6 +26,7 @@
   } from '$lib/api/transport/native';
   import { codeText, operationTone, stepText } from '$lib/features/presentation';
   import { t } from '$lib/i18n/index.svelte';
+  import { openCreateProxy } from '$lib/state/modals.svelte';
   import {
     mutationsLocked,
     operationsState,
@@ -156,9 +156,11 @@
       {
         status: summary.private_key_format_valid ? 'pass' : 'fail',
         title: 'PrivateKey',
-        desc: t(summary.private_key_format_valid
-          ? 'tunnels.import.check.privateKey'
-          : 'tunnels.import.check.privateKeyInvalid')
+        desc: t(
+          summary.private_key_format_valid
+            ? 'tunnels.import.check.privateKey'
+            : 'tunnels.import.check.privateKeyInvalid'
+        )
       },
       summary.address
         ? { status: 'pass', title: '[Interface] Address', desc: summary.address }
@@ -539,14 +541,7 @@
         <Button icon="lock" onclick={() => ondetails(id)}>
           {t('tunnels.import.openTunnel')}
         </Button>
-        <Button
-          variant="primary"
-          icon="plus"
-          onclick={() => {
-            onclose();
-            void goto(`/endpoints?new=1&profile=${encodeURIComponent(id)}`);
-          }}
-        >
+        <Button variant="primary" icon="plus" onclick={() => openCreateProxy(id)}>
           {t('tunnels.import.createProxyOnTunnel')}
         </Button>
       {:else if !connectOp || !isActive(connectOp)}

@@ -11,13 +11,6 @@
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Loading from '$lib/components/feedback/Loading.svelte';
   import Icon from '$lib/components/icons/Icon.svelte';
-  import Field from '$lib/components/inputs/Field.svelte';
-  import Fieldset from '$lib/components/inputs/Fieldset.svelte';
-  import OptionCard from '$lib/components/inputs/OptionCard.svelte';
-  import Select from '$lib/components/inputs/Select.svelte';
-  import Switch from '$lib/components/inputs/Switch.svelte';
-  import TextInput from '$lib/components/inputs/TextInput.svelte';
-  import FormSteps from '$lib/components/navigation/FormSteps.svelte';
   import Drawer from '$lib/components/overlays/Drawer.svelte';
   import Menu, { type MenuPoint } from '$lib/components/overlays/Menu.svelte';
   import MenuItem from '$lib/components/overlays/MenuItem.svelte';
@@ -25,7 +18,6 @@
   import Modal from '$lib/components/overlays/Modal.svelte';
   import CheckRow from '$lib/components/patterns/CheckRow.svelte';
   import Guarantees from '$lib/components/patterns/Guarantees.svelte';
-  import SettingRow from '$lib/components/patterns/SettingRow.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import Tag from '$lib/components/status/Tag.svelte';
   import type { Tone } from '$lib/components/tone';
@@ -41,12 +33,11 @@
     stepText
   } from '$lib/features/presentation';
   import { t } from '$lib/i18n/index.svelte';
+  import { openCreateProxy, openProfileEditor } from '$lib/state/modals.svelte';
   import { startPolling } from '$lib/state/polling';
   import {
     activeOperation,
-    importConfig,
     latestFor,
-    latestImportFor,
     latestStageFor,
     mutationsLocked,
     operationsState,
@@ -55,8 +46,6 @@
     submit
   } from '$lib/state/operations.svelte';
   import {
-    addProfile,
-    changeProfile,
     profileRoute,
     profilesState,
     refreshProfiles,
@@ -71,49 +60,21 @@
     servedFor,
     shownState
   } from '$lib/state/proxy-endpoints.svelte';
-  import {
-    policiesState,
-    policyFor,
-    refreshPolicies,
-    savePolicy
-  } from '$lib/state/recovery-policies.svelte';
-  import {
-    observation,
-    refreshRuntimes,
-    runtimeLabel,
-    runtimeState
-  } from '$lib/state/runtime.svelte';
+  import { policiesState, policyFor, refreshPolicies } from '$lib/state/recovery-policies.svelte';
+  import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
-  import {
-    nameLengthRange,
-    routeKind,
-    routeStageRoles,
-    routeSupported,
-    topologyOf,
-    type RouteDefinition,
-    type RouteKind,
-    type RouteStageRole,
-    type RoutingProfile
-  } from '$lib/types/profile';
-  import {
-    defaultRecoveryPolicy,
-    recoveryAttemptRange,
-    type RecoveryPolicy
-  } from '$lib/types/recovery-policies';
+  import { routeKind, routeSupported, topologyOf, type RoutingProfile } from '$lib/types/profile';
   import { routeState, topologyChanged, type RouteState } from '$lib/types/routes';
-  import { observedStatus } from '$lib/types/runtime-status';
 
   const profiles = profilesState();
   const runtimes = runtimeState();
   const policies = policiesState();
   const endpoints = endpointsState();
   type DetailsTab = 'overview' | 'routing' | 'firewall' | 'dns';
-  type EditorStep = 'basics' | 'routing' | 'recovery';
   let detailId = $state<string>();
   let context = $state<{ id: string; point: MenuPoint }>();
   let handledUrl: URL | undefined;
   let detailsTab = $state<DetailsTab>('overview');
-  let editorStep = $state<EditorStep>('basics');
   const details = $derived(profiles.profiles.find((profile) => profile.id === detailId));
   $effect(() => {
     const url = page.url;
@@ -121,7 +82,7 @@
     if (url.searchParams.get('new') === '1') {
       handledUrl = url;
       replaceState('/profiles', page.state);
-      untrack(() => openEditor());
+      untrack(() => openProfileEditor());
       return;
     }
     const id = url.searchParams.get('profile');
@@ -138,74 +99,17 @@
       label: t(`profiles.details.${value}`)
     }))
   );
-  const editorSteps = $derived(
-    (['basics', 'routing', 'recovery'] as const).map((value) => ({
-      value,
-      label: t(`profiles.editor.${value}`),
-      description: t(`profiles.editor.${value}.hint`),
-      disabled: saving
-    }))
-  );
 
   // Only this screen shows the policies: read here, not by the shell on every screen.
   onMount(() => startPolling(refreshPolicies));
 
-  let editing = $state<RoutingProfile | null>(null);
-  let creating = $state(false);
-  let name = $state('');
-  let routeType = $state<RouteKind>('single_hop');
-  let preferredRuntime = $state('');
-  let nameError = $state<ApiError | null>(null);
-  let saving = $state(false);
-
   let disconnecting = $state<RoutingProfile | null>(null);
   let unbinding = $state<RoutingProfile | null>(null);
   let deleting = $state<RoutingProfile | null>(null);
-  let recoveryDraft = $state({ enabled: false, sameIp: true, attempts: '' });
-  let originalRecovery = $state<RecoveryPolicy>();
   let actionError = $state<{ profileId: string; error: ApiError } | null>(null);
 
   const runtimeOptions = $derived(
     (runtimes.config?.runtimes ?? []).map((r) => ({ value: r.id, label: runtimeLabel(r.id) }))
-  );
-  const routeTypes: RouteKind[] = ['single_hop', 'double_hop', 'provider_multi_hop'];
-  const editorBinding = $derived(editing ? bindingOf(editing.id) : undefined);
-  const shownPreferredRuntime = $derived(editorBinding?.runtime_id ?? preferredRuntime);
-  const editorRuntimeOptions = $derived([
-    { value: '', label: t('profiles.runtimeAutomatic') },
-    ...runtimeOptions,
-    ...(shownPreferredRuntime && !trusted(shownPreferredRuntime)
-      ? [{ value: shownPreferredRuntime, label: runtimeLabel(shownPreferredRuntime) }]
-      : [])
-  ]);
-  const editorRuntime = $derived(
-    shownPreferredRuntime ? trusted(shownPreferredRuntime) : runtimeOptions[0]?.value
-  );
-  const editorRuntimeStatus = $derived(editorRuntime ? observation(editorRuntime) : undefined);
-  const editorRouteLocked = $derived(
-    Boolean(
-      editing &&
-      (editorBinding ||
-        profileRoute(editing.id).reservation ||
-        profileRecovering(editing.id) ||
-        servedFor(editing.id))
-    )
-  );
-  const editorImportLocked = $derived(
-    Boolean(
-      editing &&
-      (editorBinding?.namespace ||
-        profileRoute(editing.id).tunnel ||
-        profileRoute(editing.id).reservation ||
-        profileRecovering(editing.id) ||
-        servedFor(editing.id))
-    )
-  );
-  const editorImportAvailable = $derived(
-    editorRuntimeStatus?.status === observedStatus.online &&
-      (routeType === 'double_hop'
-        ? editorRuntimeStatus.route_config_import === true
-        : editorRuntimeStatus.config_import)
   );
   const running = $derived(activeOperation());
 
@@ -260,7 +164,7 @@
   }
 
   function openCreate(): void {
-    openEditor();
+    openProfileEditor();
   }
 
   function openDetails(profile: RoutingProfile, tab: DetailsTab = 'overview'): void {
@@ -273,107 +177,6 @@
     if (endpointId) query.set('endpoint', endpointId);
     else query.set('new', '1');
     return `/endpoints?${query}`;
-  }
-
-  function openEditor(profile?: RoutingProfile, step: EditorStep = 'basics'): void {
-    editorStep = step;
-    name = profile?.name ?? '';
-    routeType = routeKind(profile?.route);
-    preferredRuntime = profile?.preferred_runtime_id ?? '';
-    originalRecovery = profile ? policyFor(profile.id) : defaultRecoveryPolicy;
-    const policy = originalRecovery ?? defaultRecoveryPolicy;
-    recoveryDraft = {
-      enabled: policy.enabled,
-      sameIp: policy.same_ip,
-      attempts: String(policy.max_attempts)
-    };
-    nameError = null;
-    editing = profile ?? null;
-    creating = !profile;
-  }
-
-  function closeNameDialog(): void {
-    creating = false;
-    editing = null;
-  }
-
-  // As the controller compares names: trimmed, case ignored.
-  const nameTaken = $derived(
-    profiles.profiles.some(
-      (p) => p.id !== editing?.id && p.name.toLowerCase() === name.trim().toLowerCase()
-    )
-  );
-
-  function draftRoute(): RouteDefinition {
-    return {
-      topology: routeType === 'double_hop' ? 'double_hop' : 'single_hop',
-      transport: 'direct',
-      provider_multi_hop: routeType === 'provider_multi_hop' ? true : undefined
-    };
-  }
-
-  async function saveEditor(importFile = false, role?: RouteStageRole): Promise<void> {
-    if (
-      !formReady ||
-      (importFile &&
-        (!editorRuntime || !editorImportAvailable || editorImportLocked || mutationsLocked()))
-    )
-      return;
-
-    const previous = editing;
-    const runtimeId = editorRuntime;
-    const profileName = name.trim();
-    const route = routeType !== routeKind(previous?.route) ? draftRoute() : undefined;
-    const runtime =
-      preferredRuntime !== (previous?.preferred_runtime_id ?? '') ? preferredRuntime : undefined;
-    if ((route || runtime !== undefined) && editorRouteLocked) return;
-
-    saving = true;
-    nameError = null;
-    try {
-      let saved = previous;
-      if (!previous || profileName !== previous.name || route || runtime !== undefined) {
-        saved =
-          (previous
-            ? await changeProfile(previous.id, profileName, route, runtime)
-            : await addProfile(profileName, draftRoute(), runtime)) ??
-          profiles.profiles.find((item) =>
-            previous ? item.id === previous.id : item.name === profileName
-          ) ??
-          null;
-      }
-      if (!saved) {
-        closeNameDialog();
-        return;
-      }
-      // Saving the profile precedes the native picker and the separate recovery policy write.
-      // Keep its ID for retries and for importing the second hop in the same editor.
-      editing = saved;
-      creating = false;
-      if (originalRecovery && !recoveryLocked) {
-        const policy: RecoveryPolicy = {
-          enabled: recoveryDraft.enabled,
-          same_ip: recoveryDraft.sameIp,
-          max_attempts: attemptsValid ? attempts : originalRecovery.max_attempts
-        };
-        if (
-          policy.enabled !== originalRecovery.enabled ||
-          policy.same_ip !== originalRecovery.same_ip ||
-          policy.max_attempts !== originalRecovery.max_attempts
-        ) {
-          await savePolicy(saved.id, policy);
-          originalRecovery = policy;
-        } else if (!previous) {
-          void refreshPolicies();
-        }
-      }
-      if (importFile && runtimeId) await importConfig(saved.id, runtimeId, role);
-      else closeNameDialog();
-    } catch (error) {
-      nameError = toApiError(error);
-    } finally {
-      saving = false;
-    }
   }
 
   async function act(profileId: string, run: () => Promise<unknown>): Promise<void> {
@@ -440,36 +243,6 @@
       count: policy.max_attempts
     });
   }
-
-  const recoveryLocked = $derived(Boolean(editing && servedFor(editing.id)));
-  const attempts = $derived(Number(recoveryDraft.attempts));
-  const attemptsValid = $derived(
-    Number.isInteger(attempts) &&
-      attempts >= recoveryAttemptRange.min &&
-      attempts <= recoveryAttemptRange.max
-  );
-  // A disabled policy keeps the attempts it had when the field reads none.
-  const recoveryValid = $derived(attemptsValid || !recoveryDraft.enabled || recoveryLocked);
-  const blockedRoutingChange = $derived(
-    editorRouteLocked &&
-      (routeType !== routeKind(editing?.route) ||
-        preferredRuntime !== (editing?.preferred_runtime_id ?? ''))
-  );
-  const formReady = $derived(
-    name.trim().length >= nameLengthRange.min &&
-      !nameTaken &&
-      recoveryValid &&
-      !blockedRoutingChange &&
-      !saving
-  );
-  const attemptsError = $derived(
-    recoveryValid
-      ? undefined
-      : t('profiles.recovery.attemptsInvalid', {
-          min: recoveryAttemptRange.min,
-          max: recoveryAttemptRange.max
-        })
-  );
 
   function refresh(): void {
     void refreshProfiles();
@@ -591,7 +364,7 @@
           <span class="resource-icon"><Icon name="route" /></span>
           <button type="button" class="profile-title" onclick={() => openDetails(profile)}>
             <strong>{profile.name}</strong>
-            <span class="text-code-small text-muted"
+            <span class="text-code-small text-muted" title={route.tunnel?.namespace ?? profile.id}
               >{route.tunnel?.namespace ?? shortId(profile.id)}</span
             >
           </button>
@@ -616,7 +389,7 @@
             <MenuItem icon="route" onselect={() => openDetails(profile)}
               >{t('profiles.details')}</MenuItem
             >
-            <MenuItem icon="sliders" onselect={() => openEditor(profile)}
+            <MenuItem icon="sliders" onselect={() => openProfileEditor(profile)}
               >{t('profiles.edit')}</MenuItem
             >
             {#if state === routeState.disconnected && routeSupported(profile.route)}
@@ -634,7 +407,7 @@
                 onselect={() => (disconnecting = profile)}>{t('profiles.disconnect')}</MenuItem
               >
             {/if}
-            <MenuItem icon="plus" onselect={() => void goto(endpointLink(profile.id))}
+            <MenuItem icon="plus" onselect={() => openCreateProxy(profile.id)}
               >{t('endpoints.create')}</MenuItem
             >
             <MenuItem
@@ -680,10 +453,10 @@
               })}</span
             >
             {@render endpointLinks(profile, false)}
-            <a class="action-link" href={endpointLink(profile.id)}>
+            <button type="button" class="action-link" onclick={() => openCreateProxy(profile.id)}>
               <Icon name="plus" size={14} />
               {t('profiles.addEndpoint')}
-            </a>
+            </button>
           </div>
         {/snippet}
       </Card>
@@ -786,10 +559,10 @@
       <section class="detail-section">
         <div class="ep-head">
           <span class="text-overline">{t('profiles.endpoints')}</span>
-          <a class="action-link" href={endpointLink(profile.id)}>
+          <button type="button" class="action-link" onclick={() => openCreateProxy(profile.id)}>
             <Icon name="plus" size={14} />
             {t('profiles.addEndpoint')}
-          </a>
+          </button>
         </div>
         {#if owned.length === 0}
           <span class="text-caption">{t('endpoints.empty')}</span>
@@ -851,7 +624,7 @@
         <p class="text-secondary">{t('profiles.boundUntrusted')}</p>
       {/if}
       <div class="route-actions">
-        <Button icon="sliders" onclick={() => openEditor(profile, 'routing')}
+        <Button icon="sliders" onclick={() => openProfileEditor(profile, 'routing')}
           >{t('profiles.configureRoute')}</Button
         >
         {#if bound && state === routeState.disconnected}
@@ -920,7 +693,8 @@
           onclick={() => startEndpoints(profile)}>{t('profiles.startEndpoints')}</Button
         >
       {/if}
-      <Button icon="sliders" onclick={() => openEditor(profile)}>{t('profiles.edit')}</Button>
+      <Button icon="sliders" onclick={() => openProfileEditor(profile)}>{t('profiles.edit')}</Button
+      >
       <a
         class="action-link drawer-link"
         href={`/topology?profile=${encodeURIComponent(profile.id)}`}
@@ -931,187 +705,6 @@
     {/snippet}
   </Drawer>
 {/if}
-
-<Modal
-  open={creating || editing !== null}
-  title={editing ? t('profiles.editTitle') : t('profiles.createTitle')}
-  stepLabel={t('endpoints.wizard.stepOf', {
-    step: editorStep === 'basics' ? 1 : editorStep === 'routing' ? 2 : 3,
-    total: 3
-  })}
-  stepTitle={t(`profiles.editor.${editorStep}`)}
-  stepDescription={t(`profiles.editor.${editorStep}.hint`)}
-  dismissible={!saving}
-  onclose={closeNameDialog}
->
-  {#snippet side()}
-    <FormSteps
-      overline={t('profiles.title')}
-      label={editing ? t('profiles.editTitle') : t('profiles.createTitle')}
-      note={t('endpoints.wizard.lockNote')}
-      steps={editorSteps}
-      current={editorStep}
-      onchange={(step) => (editorStep = step)}
-    />
-  {/snippet}
-  <form
-    id="profile-editor"
-    class="form"
-    onsubmit={(event) => {
-      event.preventDefault();
-      void saveEditor();
-    }}
-  >
-    {#if editorStep === 'basics'}
-      <Field
-        label={t('profiles.name')}
-        for="profile-name"
-        hint={t('profiles.nameHint')}
-        error={nameTaken ? t('profiles.nameTaken') : undefined}
-      >
-        <TextInput
-          id="profile-name"
-          bind:value={name}
-          invalid={nameTaken}
-          disabled={saving}
-          maxlength={nameLengthRange.max}
-          autocomplete="off"
-        />
-      </Field>
-    {:else if editorStep === 'routing'}
-      <Fieldset legend={t('profiles.routeType')}>
-        <div class="options">
-          {#each routeTypes as kind (kind)}
-            <OptionCard
-              name="profile-topology"
-              value={kind}
-              title={t(`profiles.route.${kind}`)}
-              description={t(`profiles.routeHint.${kind}`)}
-              disabled={saving || editorRouteLocked}
-              bind:group={routeType}
-            />
-          {/each}
-          {#if editorRouteLocked}
-            <p class="note text-secondary">{t('profiles.editRouteLocked')}</p>
-          {/if}
-        </div>
-      </Fieldset>
-      <Field label={t('profiles.runtime')} for="profile-runtime" hint={t('profiles.runtimeHint')}>
-        <Select
-          id="profile-runtime"
-          options={editorRuntimeOptions}
-          value={shownPreferredRuntime}
-          disabled={saving || editorRouteLocked || !runtimes.config}
-          aria-describedby="profile-runtime-message"
-          onchange={(runtime) => (preferredRuntime = runtime)}
-        />
-      </Field>
-      <Fieldset legend={t('profiles.wireguardConfigs')}>
-        <div class="options">
-          {#if editorImportLocked}
-            <p class="note text-secondary">{t('profiles.editImportLocked')}</p>
-          {:else if !editorRuntime}
-            <p class="note text-secondary">{t('profiles.editImportNoRuntime')}</p>
-          {:else if !editorImportAvailable}
-            <p class="note text-secondary">
-              {editorRuntimeStatus?.status === observedStatus.online
-                ? t(
-                    routeType === 'double_hop'
-                      ? 'profiles.importHopNeedsUpdate'
-                      : 'profiles.importNeedsUpdate'
-                  )
-                : t('profiles.editImportOffline')}
-            </p>
-          {:else}
-            <p class="note text-secondary">{t('profiles.editImportSaves')}</p>
-          {/if}
-          {#each routeType === 'double_hop' ? routeStageRoles : [undefined] as role (role)}
-            {@const operation =
-              editing && editorRuntime
-                ? latestImportFor(editing.id, editorRuntime, role)
-                : undefined}
-            <div class="route-actions">
-              <Button
-                type="button"
-                icon="upload"
-                disabled={!formReady ||
-                  !editorImportAvailable ||
-                  editorImportLocked ||
-                  mutationsLocked()}
-                onclick={() => void saveEditor(true, role)}
-              >
-                {t(role ? `profiles.importHop.${role}` : 'profiles.importConfig')}
-              </Button>
-              {#if operation}
-                <Badge tone={operationTone(operation.status)}>
-                  {t('profiles.lastImport', { status: t(`operations.status.${operation.status}`) })}
-                </Badge>
-                {#if operation.error_code}
-                  <p class="note text-secondary">{codeText(operation.error_code)}</p>
-                {/if}
-              {/if}
-            </div>
-          {/each}
-        </div>
-      </Fieldset>
-    {:else if originalRecovery}
-      <SettingRow
-        boxed
-        title={t('profiles.killSwitch')}
-        description={t('endpoints.wizard.killSwitchHint')}
-        lockLabel={t('common.alwaysOn')}
-      >
-        {#snippet control()}
-          <Switch checked locked label={t('profiles.killSwitch')} />
-        {/snippet}
-      </SettingRow>
-      <SettingRow
-        boxed
-        title={t('profiles.uniqueIp')}
-        description={t('profiles.requirement.egress')}
-        lockLabel={t('common.enforced')}
-      />
-      {@render recoveryFields()}
-    {:else}
-      <p class="note text-secondary">{t('profiles.recovery.unavailable')}</p>
-    {/if}
-    {#if nameError}
-      <ErrorBanner error={nameError} />
-    {/if}
-  </form>
-  {#snippet footerStart()}
-    {#if editorStep !== 'basics'}
-      <Button
-        variant="ghost"
-        disabled={saving}
-        onclick={() => (editorStep = editorStep === 'recovery' ? 'routing' : 'basics')}
-      >
-        {t('common.back')}
-      </Button>
-    {/if}
-  {/snippet}
-  {#snippet footer()}
-    <Button disabled={saving} onclick={closeNameDialog}>{t('common.cancel')}</Button>
-    {#if editorStep !== 'recovery'}
-      <Button
-        disabled={saving}
-        icon="arrow-right"
-        onclick={() => (editorStep = editorStep === 'basics' ? 'routing' : 'recovery')}
-      >
-        {t('common.continue')}
-      </Button>
-    {/if}
-    <Button
-      type="submit"
-      form="profile-editor"
-      variant="primary"
-      busy={saving}
-      disabled={!formReady}
-    >
-      {editing ? t('common.save') : t('profiles.create')}
-    </Button>
-  {/snippet}
-</Modal>
 
 <Modal
   open={disconnecting !== null}
@@ -1163,55 +756,7 @@
   {/snippet}
 </Modal>
 
-{#snippet recoveryFields()}
-  <SettingRow title={t('profiles.recovery.enabled')}>
-    {#snippet control()}
-      <Switch
-        bind:checked={recoveryDraft.enabled}
-        disabled={saving || recoveryLocked}
-        label={t('profiles.recovery.enabled')}
-      />
-    {/snippet}
-  </SettingRow>
-  <SettingRow title={t('profiles.recovery.sameIp')} description={t('profiles.recovery.sameIpHint')}>
-    {#snippet control()}
-      <Switch
-        bind:checked={recoveryDraft.sameIp}
-        disabled={saving || recoveryLocked || !recoveryDraft.enabled}
-        label={t('profiles.recovery.sameIp')}
-      />
-    {/snippet}
-  </SettingRow>
-  <Field
-    label={t('profiles.recovery.attempts')}
-    for="recovery-attempts"
-    hint={t('profiles.recovery.attemptsHint', {
-      min: recoveryAttemptRange.min,
-      max: recoveryAttemptRange.max
-    })}
-    error={attemptsError}
-  >
-    <TextInput
-      id="recovery-attempts"
-      mono
-      invalid={Boolean(attemptsError)}
-      inputmode="numeric"
-      disabled={saving || recoveryLocked || !recoveryDraft.enabled}
-      bind:value={recoveryDraft.attempts}
-    />
-  </Field>
-  {#if recoveryLocked}
-    <p class="note text-secondary">{t('profiles.recovery.servedLocked')}</p>
-  {/if}
-{/snippet}
-
 <style>
-  .form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-
   .options {
     display: flex;
     flex-direction: column;
@@ -1369,10 +914,13 @@
     gap: 6px;
     min-height: 28px;
     padding: 0 8px;
+    border: 0;
     border-radius: var(--radius-control);
+    background: transparent;
     color: var(--color-text-secondary);
     font-size: 12px;
     text-decoration: none;
+    cursor: pointer;
   }
 
   .endpoint-chip,
@@ -1397,11 +945,6 @@
 
   .detail-section h3 {
     font: var(--type-card-title);
-  }
-
-  .note {
-    margin: 0;
-    font-size: 12px;
   }
 
   .route-actions {

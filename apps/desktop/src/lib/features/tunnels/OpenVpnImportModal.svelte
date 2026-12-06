@@ -3,7 +3,11 @@
   import Modal from '$lib/components/overlays/Modal.svelte';
   import { t } from '$lib/i18n/index.svelte';
 
-  let { open, onclose, onwireguard }: {
+  let {
+    open,
+    onclose,
+    onwireguard
+  }: {
     open: boolean;
     onclose: () => void;
     onwireguard: () => void;

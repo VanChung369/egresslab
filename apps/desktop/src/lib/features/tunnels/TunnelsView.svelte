@@ -24,11 +24,8 @@
   import RoutesNotice from '$lib/features/RoutesNotice.svelte';
   import { codeText, idLength, routeTone, shortId } from '$lib/features/presentation';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
-  import {
-    activeOperation,
-    mutationsLocked,
-    submit
-  } from '$lib/state/operations.svelte';
+  import { openAddWireGuard, openCreateProxy, openImportOpenVpn } from '$lib/state/modals.svelte';
+  import { activeOperation, mutationsLocked, submit } from '$lib/state/operations.svelte';
   import { preferences } from '$lib/state/preferences.svelte';
   import {
     profileName,
@@ -45,8 +42,6 @@
   import { routeKind, routeSupported } from '$lib/types/profile';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { labState, routeState, type ManagedTunnel } from '$lib/types/routes';
-  import OpenVpnImportModal from './OpenVpnImportModal.svelte';
-  import WireGuardWizard from './WireGuardWizard.svelte';
 
   const profiles = profilesState();
   const prefs = preferences();
@@ -86,17 +81,13 @@
   const attentionCount = $derived(
     tunnels.filter((tunnel) => routeStateOf(tunnel.profile_id) === routeState.attention).length
   );
-  const importedCount = $derived(
-    tunnels.filter((tunnel) => tunnel.imported).length
-  );
+  const importedCount = $derived(tunnels.filter((tunnel) => tunnel.imported).length);
 
   type TunnelTab = 'overview' | 'routing' | 'verification';
   let selectedProfile = $state<string>();
   let focusedId = $state<string>();
   let currentTab = $state<TunnelTab>('overview');
   let search = $state('');
-  let addingWireGuard = $state(false);
-  let importingOpenVpn = $state(false);
   let handledUrl: URL | undefined;
   let disconnecting = $state<TunnelRow>();
   let reconnecting = $state(false);
@@ -110,11 +101,11 @@
     if (newParam === 'wireguard') {
       handledUrl = url;
       replaceState('/tunnels', page.state);
-      addingWireGuard = true;
+      openAddWireGuard();
     } else if (newParam === 'openvpn') {
       handledUrl = url;
       replaceState('/tunnels', page.state);
-      importingOpenVpn = true;
+      openImportOpenVpn();
     } else {
       const profile = url.searchParams.get('profile');
       if (profile && tunnels.some((tunnel) => tunnel.profile_id === profile)) {
@@ -243,10 +234,10 @@
 <PageHeader title={t('tunnels.title')} description={t('tunnels.description')}>
   {#snippet actions()}
     <Button icon="refresh" onclick={() => void refreshProfiles()}>{t('common.refresh')}</Button>
-    <Button icon="upload" onclick={() => (importingOpenVpn = true)}>
+    <Button icon="upload" onclick={openImportOpenVpn}>
       {t('tunnels.importOpenVpn')}
     </Button>
-    <Button variant="primary" icon="plus" onclick={() => (addingWireGuard = true)}>
+    <Button variant="primary" icon="plus" onclick={openAddWireGuard}>
       {t('tunnels.addWireGuard')}
     </Button>
   {/snippet}
@@ -331,10 +322,10 @@
     <Card>
       <EmptyState icon="network" title={t('tunnels.empty')}>
         {#snippet actions()}
-          <Button variant="primary" icon="plus" onclick={() => (addingWireGuard = true)}>
+          <Button variant="primary" icon="plus" onclick={openAddWireGuard}>
             {t('tunnels.addWireGuard')}
           </Button>
-          <Button icon="upload" onclick={() => (importingOpenVpn = true)}>
+          <Button icon="upload" onclick={openImportOpenVpn}>
             {t('tunnels.importOpenVpn')}
           </Button>
         {/snippet}
@@ -384,7 +375,10 @@
                     onclick={() => inspect(tunnel.profile_id)}
                   >
                     <strong>{profileName(tunnel.profile_id)}</strong>
-                    <span class="text-code-small text-muted">
+                    <span
+                      class="text-code-small text-muted"
+                      title={tunnel.namespace ?? tunnel.profile_id}
+                    >
                       {tunnel.namespace ?? shortId(tunnel.profile_id)}
                     </span>
                   </button>
@@ -412,8 +406,12 @@
                         size="sm"
                         variant="primary"
                         icon="plug"
-                        disabled={mutationsLocked() || !tunnel.runtime_id || !supportsActivation(tunnel)}
-                        title={supportsActivation(tunnel) ? undefined : t('tunnels.doubleHopUnavailable')}
+                        disabled={mutationsLocked() ||
+                          !tunnel.runtime_id ||
+                          !supportsActivation(tunnel)}
+                        title={supportsActivation(tunnel)
+                          ? undefined
+                          : t('tunnels.doubleHopUnavailable')}
                         onclick={() => void connect(tunnel)}>{t('profiles.connect')}</Button
                       >
                     {:else if state === routeState.ready || state === routeState.attention}
@@ -421,7 +419,8 @@
                         size="sm"
                         icon="unplug"
                         disabled={mutationsLocked() || Boolean(servedFor(tunnel.profile_id))}
-                        onclick={() => confirmRouteAction(tunnel)}>{t('profiles.disconnect')}</Button
+                        onclick={() => confirmRouteAction(tunnel)}
+                        >{t('profiles.disconnect')}</Button
                       >
                     {/if}
                     <Menu
@@ -443,8 +442,12 @@
                       {#if tunnel.imported && state === routeState.disconnected}
                         <MenuItem
                           icon="plug"
-                          disabled={mutationsLocked() || !tunnel.runtime_id || !supportsActivation(tunnel)}
-                          title={supportsActivation(tunnel) ? undefined : t('tunnels.doubleHopUnavailable')}
+                          disabled={mutationsLocked() ||
+                            !tunnel.runtime_id ||
+                            !supportsActivation(tunnel)}
+                          title={supportsActivation(tunnel)
+                            ? undefined
+                            : t('tunnels.doubleHopUnavailable')}
                           onselect={() => void connect(tunnel)}
                           >{t('tunnels.import.connect')}</MenuItem
                         >
@@ -461,19 +464,21 @@
                           icon="refresh"
                           disabled={mutationsLocked() || Boolean(servedFor(tunnel.profile_id))}
                           onselect={() => confirmRouteAction(tunnel, true)}
-                        >{t('tunnels.reconnect')}</MenuItem>
+                          >{t('tunnels.reconnect')}</MenuItem
+                        >
                       {/if}
-                      <MenuItem
-                        icon="activity"
-                        onselect={() => checkHealth(tunnel.profile_id)}
+                      <MenuItem icon="activity" onselect={() => checkHealth(tunnel.profile_id)}
                         >{t('tunnels.checkHealth')}</MenuItem
                       >
                       {#if route.reservation}
                         {@const reservationId = route.reservation.id}
                         <MenuItem
                           icon="globe"
-                          onselect={() => void goto(`/ip-intelligence?reservation=${encodeURIComponent(reservationId)}`)}
-                        >{t('tunnels.exitIntelligence')}</MenuItem>
+                          onselect={() =>
+                            void goto(
+                              `/ip-intelligence?reservation=${encodeURIComponent(reservationId)}`
+                            )}>{t('tunnels.exitIntelligence')}</MenuItem
+                        >
                       {/if}
                       <MenuItem
                         icon="network"
@@ -549,7 +554,11 @@
   >
     {#snippet badge()}
       <Badge tone={routeTone[state]}>
-        {t(tunnel.imported && state === routeState.disconnected ? 'tunnels.imported' : `routes.state.${state}`)}
+        {t(
+          tunnel.imported && state === routeState.disconnected
+            ? 'tunnels.imported'
+            : `routes.state.${state}`
+        )}
       </Badge>
     {/snippet}
     {#snippet header()}
@@ -646,10 +655,12 @@
           <Button
             icon="refresh"
             disabled={mutationsLocked() || Boolean(servedFor(tunnel.profile_id))}
-            onclick={() => confirmRouteAction(tunnel, true)}
-          >{t('tunnels.reconnect')}</Button>
+            onclick={() => confirmRouteAction(tunnel, true)}>{t('tunnels.reconnect')}</Button
+          >
         {/if}
-        <Button icon="activity" onclick={() => checkHealth(tunnel.profile_id)}>{t('tunnels.checkHealth')}</Button>
+        <Button icon="activity" onclick={() => checkHealth(tunnel.profile_id)}
+          >{t('tunnels.checkHealth')}</Button
+        >
       </div>
       <div class="footer-links">
         <a
@@ -666,15 +677,19 @@
           <Icon name="network" size={14} />
           {t('topology.title')}
         </a>
-        <a
+        <button
+          type="button"
           class="resource-link"
-          href={`/endpoints?new=1&profile=${encodeURIComponent(tunnel.profile_id)}`}
+          onclick={() => openCreateProxy(tunnel.profile_id)}
         >
           <Icon name="plus" size={14} />
           {t('endpoints.create')}
-        </a>
+        </button>
         {#if route.reservation}
-          <a class="resource-link" href={`/ip-intelligence?reservation=${encodeURIComponent(route.reservation.id)}`}>
+          <a
+            class="resource-link"
+            href={`/ip-intelligence?reservation=${encodeURIComponent(route.reservation.id)}`}
+          >
             <Icon name="globe" size={14} />
             {t('tunnels.exitIntelligence')}
           </a>
@@ -683,25 +698,6 @@
     {/snippet}
   </Drawer>
 {/if}
-
-{#if addingWireGuard}
-  <WireGuardWizard
-    onclose={() => (addingWireGuard = false)}
-    ondetails={(id) => {
-      addingWireGuard = false;
-      inspect(id);
-    }}
-  />
-{/if}
-
-<OpenVpnImportModal
-  open={importingOpenVpn}
-  onclose={() => (importingOpenVpn = false)}
-  onwireguard={() => {
-    importingOpenVpn = false;
-    addingWireGuard = true;
-  }}
-/>
 
 <Modal
   open={disconnecting !== undefined}
@@ -818,6 +814,7 @@
     font-weight: 500;
     text-decoration: none;
     white-space: nowrap;
+    cursor: pointer;
   }
 
   .resource-link:hover {
