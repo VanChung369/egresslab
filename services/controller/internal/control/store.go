@@ -31,6 +31,7 @@ type RoutingProfile struct {
 	UniqueIPRequired   bool            `json:"unique_ip_required"`
 	KillSwitchRequired bool            `json:"kill_switch_required"`
 	Route              RouteDefinition `json:"route,omitzero"`
+	PreferredRuntimeID string          `json:"preferred_runtime_id,omitempty"`
 	CreatedAt          time.Time       `json:"created_at"`
 }
 

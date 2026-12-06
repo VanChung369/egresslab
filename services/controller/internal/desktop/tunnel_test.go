@@ -57,6 +57,7 @@ type fakeOps struct {
 	helperBehind int    // levels the helper's interface is below the app's
 	helperAhead  int    // levels above it
 	staged       []byte // the config StageConfig was given
+	stagedRole   string
 	reached      string // the runtime CurrentRuntime finds, when not testRuntime
 	helperID     string // when not testHelper
 	helperKey    string // when not testKey
@@ -111,6 +112,11 @@ func (f *fakeOps) StageInfo(string) (control.LabStageInfo, error) {
 func (f *fakeOps) StageConfig(profileID string, config []byte) (control.LabStageInfo, error) {
 	f.staged = bytes.Clone(config)
 	return control.LabStageInfo{ProfileID: profileID, StageID: testStage, Compatible: true}, f.call("StageConfig")
+}
+
+func (f *fakeOps) StageRouteConfig(profileID, role string, config []byte) (control.LabStageInfo, error) {
+	f.staged, f.stagedRole = bytes.Clone(config), role
+	return control.LabStageInfo{ProfileID: profileID, StageID: testStage, Compatible: true, Role: role}, f.call("StageRouteConfig")
 }
 
 func (f *fakeOps) CreateLab(profileID string) (control.LabInfo, error) {
@@ -1204,6 +1210,32 @@ func TestImportConfigStages(t *testing.T) {
 
 	if want := []string{"validate", "stage_config!"}; !slices.Equal(f.steps, want) {
 		t.Fatalf("steps %v", f.steps)
+	}
+}
+
+func TestDoubleHopImportChecksHelperAndPreservesRole(t *testing.T) {
+	f := newEngineFixture(t, "")
+	editState(t, f, func(state map[string]any) {
+		state["version"] = 2
+		state["profiles"].([]any)[0].(map[string]any)["route"] = map[string]any{
+			"topology": control.TopologyDoubleHop, "transport": control.TransportDirect,
+		}
+	})
+	role := control.RouteStageRoleExit
+	config := []byte("[Interface]\n")
+	request := OperationRequest{Kind: OpImportConfig, ProfileID: f.profileID, RuntimeID: testRuntime, StageRole: role, Config: config}
+	if _, err := f.engine.Admit(request); err != nil {
+		t.Fatal(err)
+	}
+	f.ops.helperAhead = control.LabStageConfigInterface - control.LabHelperInterface
+	if _, err := f.engine.ImportRouteConfig(context.Background(), f.profileID, testRuntime, role, config, f.step); labruntime.ErrorCode(err) != CodeHelperIncompatible {
+		t.Fatalf("legacy helper: %v", err)
+	}
+	f.ops.helperAhead = control.LabRouteInterface - control.LabHelperInterface
+	stage, err := f.engine.ImportRouteConfig(context.Background(), f.profileID, testRuntime, role, config, f.step)
+	if err != nil || stage != testStage || f.ops.stagedRole != role || !bytes.Equal(f.ops.staged, config) ||
+		f.ops.count("StageRouteConfig") != 1 || f.ops.count("StageConfig") != 0 {
+		t.Fatalf("route stage: %q, %s, %v", stage, f.ops.stagedRole, err)
 	}
 }
 

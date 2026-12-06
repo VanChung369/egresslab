@@ -74,17 +74,22 @@ fn read_config(path: &Path) -> Result<Vec<u8>, String> {
     Ok(config)
 }
 
-fn import_request(profile_id: &str, runtime_id: &str, config: &[u8]) -> DesktopRequest {
-    DesktopRequest::new(
-        IMPORT_METHOD,
-        IMPORT_PATH,
-        json!({
-            "kind": IMPORT_KIND,
-            "profile_id": profile_id,
-            "runtime_id": runtime_id,
-            "config": STANDARD.encode(config),
-        }),
-    )
+fn import_request(
+    profile_id: &str,
+    runtime_id: &str,
+    stage_role: Option<&str>,
+    config: &[u8],
+) -> DesktopRequest {
+    let mut body = json!({
+        "kind": IMPORT_KIND,
+        "profile_id": profile_id,
+        "runtime_id": runtime_id,
+        "config": STANDARD.encode(config),
+    });
+    if let Some(role) = stage_role {
+        body["stage_role"] = json!(role);
+    }
+    DesktopRequest::new(IMPORT_METHOD, IMPORT_PATH, body)
 }
 
 // The app picks and reads the file and sends it to the controller itself, so the config never
@@ -96,6 +101,7 @@ pub async fn import_wireguard_config(
     supervisor: State<'_, Arc<ControllerSupervisor>>,
     profile_id: String,
     runtime_id: String,
+    stage_role: Option<String>,
 ) -> Result<Option<Value>, String> {
     if window.label() != MAIN_WINDOW {
         return Err(WINDOW_NOT_AUTHORIZED.into());
@@ -103,6 +109,7 @@ pub async fn import_wireguard_config(
 
     if !valid_id(&profile_id, PROFILE_ID_PREFIX, PROFILE_ID_HEX)
         || !valid_id(&runtime_id, RUNTIME_ID_PREFIX, RUNTIME_ID_HEX)
+        || !matches!(stage_role.as_deref(), None | Some("entry" | "exit"))
     {
         return Err("Invalid import request".into());
     }
@@ -125,7 +132,7 @@ pub async fn import_wireguard_config(
             .map_err(|_| CONFIG_UNREADABLE.to_string())?;
 
         let mut config = read_config(&path)?;
-        let request = import_request(&profile_id, &runtime_id, &config);
+        let request = import_request(&profile_id, &runtime_id, stage_role.as_deref(), &config);
         config.fill(0);
 
         supervisor.request(&app, request).map(Some)
@@ -214,12 +221,14 @@ mod tests {
         let request = import_request(
             "profile_0123456789abcdef",
             "runtime_0123456789abcdef0123456789abcdef",
+            Some("exit"),
             b"[Interface]\n",
         );
 
         let encoded = serde_json::to_string(&request.into_body()).unwrap();
         assert!(encoded.contains(r#""config":"W0ludGVyZmFjZV0K""#));
         assert!(encoded.contains(r#""kind":"import_wireguard""#));
+        assert!(encoded.contains(r#""stage_role":"exit""#));
     }
 
     #[test]

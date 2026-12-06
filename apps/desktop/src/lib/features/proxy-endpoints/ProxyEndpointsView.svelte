@@ -48,7 +48,7 @@
     type EndpointStatus,
     type ProxyProtocol
   } from '$lib/types/proxy-endpoints';
-  import { nameLengthRange } from '$lib/types/profile';
+  import { nameLengthRange, routeSupported } from '$lib/types/profile';
   import { routeState } from '$lib/types/routes';
 
   const endpoints = endpointsState();
@@ -82,6 +82,9 @@
   let rotating = $state<EndpointStatus | null>(null);
 
   const port = $derived(Number(draft.port));
+  const draftProfile = $derived(
+    profiles.profiles.find((profile) => profile.id === draft.profileId)
+  );
   // As the controller compares them: names trimmed, case ignored.
   const nameTaken = $derived(
     items.some((e) => e.name.toLowerCase() === draft.name.trim().toLowerCase())
@@ -98,9 +101,12 @@
   );
 
   function openCreate(): void {
+    const supported = profiles.profiles.filter((profile) => routeSupported(profile.route));
+    const preferred =
+      supported.find((profile) => routeStateOf(profile.id) === routeState.ready) ?? supported[0];
     draft = {
       name: '',
-      profileId: profileOptions[0]?.value ?? '',
+      profileId: preferred?.id ?? profileOptions[0]?.value ?? '',
       protocol: proxyProtocol.socks5,
       port: ''
     };
@@ -433,7 +439,11 @@
         autocomplete="off"
       />
     </Field>
-    <Field label={t('endpoints.profile')} for="endpoint-profile">
+    <Field
+      label={t('endpoints.profile')}
+      for="endpoint-profile"
+      hint={routeSupported(draftProfile?.route) ? undefined : t('profiles.routeUnsupported')}
+    >
       <Select id="endpoint-profile" bind:value={draft.profileId} options={profileOptions} />
     </Field>
     <SegmentedControl

@@ -181,16 +181,13 @@ func (a *API) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/v1/profiles", func(w http.ResponseWriter, r *http.Request) {
-		var input struct {
-			Name  string          `json:"name"`
-			Route RouteDefinition `json:"route"`
-		}
+		var input profileSettings
 		if err := requestJSON(r, &input); err != nil {
 			fail(w, 400, CodeBadJSON, err.Error())
 			return
 		}
 
-		item, err := a.Store.CreateProfileWithRoute(input.Name, input.Route)
+		item, err := a.Store.createProfile(input)
 		if err != nil {
 			errorFor(w, err)
 			return

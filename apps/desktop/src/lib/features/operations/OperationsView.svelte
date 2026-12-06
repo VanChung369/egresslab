@@ -106,7 +106,11 @@
                across filters. -->
           {#each operations.items as op (op.id)}
             <tr class:collapsed={!matches[filter](op)} class:last-shown={op === shown.at(-1)}>
-              <td title={op.id}>{t(`operations.kind.${op.kind}`)}</td>
+              <td title={op.id}>
+                {op.stage_role
+                  ? t(`profiles.importHop.${op.stage_role}`)
+                  : t(`operations.kind.${op.kind}`)}
+              </td>
               <td title={op.endpoint_id ?? op.profile_id ?? op.runtime_id}>{subject(op)}</td>
               <td>
                 <Badge tone={operationTone(op.status)} busy={isActive(op)}>

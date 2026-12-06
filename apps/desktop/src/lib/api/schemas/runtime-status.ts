@@ -12,7 +12,8 @@ const decodeObservation = object<RuntimeObservation>({
   target: string,
   status: oneOf(observedStatuses),
   helper_epoch: optional(string),
-  config_import: optional(boolean)
+  config_import: optional(boolean),
+  route_config_import: optional(boolean)
 });
 
 export const decodeRuntimeStatus = object<RuntimeStatusSnapshot>({

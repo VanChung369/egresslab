@@ -4,13 +4,17 @@ import (
 	"cmp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
 )
 
 const (
 	NodeEndpoint = "endpoint"
 	NodeProfile  = "profile"
 	NodeRuntime  = "runtime"
+	NodeEntryHop = "entry_hop"
 	NodeTunnel   = "tunnel"
 	NodeExitIP   = "exit_ip"
 
@@ -32,6 +36,7 @@ type TopologyNode struct {
 	EndpointID    string `json:"endpoint_id,omitempty"`
 	ReservationID string `json:"reservation_id,omitempty"`
 	ErrorCode     string `json:"error_code,omitempty"` // the route's or the endpoint's own, as their reads give it
+	HopRole       string `json:"hop_role,omitempty"`
 }
 
 type TopologyEdge struct {
@@ -148,10 +153,22 @@ func topologyView(profiles []profileName, endpoints EndpointView, snapshot Snaps
 
 		if route.LabState != "" {
 			tunnelNode := "tunnel:" + profile.id
+			hopRole := ""
+			if route.ObservedTopology == control.TopologyDoubleHop {
+				entryID := "hop:" + profile.id + ":entry"
+				entryNamespace := strings.Replace(route.Namespace, "egresslab-lab-", "egresslab-hop-", 1)
+				node(TopologyNode{ID: entryID, Kind: NodeEntryHop, Label: entryNamespace, State: route.LabState,
+					Health: routeHealth(state), ProfileID: profile.id, RuntimeID: route.RuntimeID, ErrorCode: route.ErrorCode,
+					HopRole: control.RouteStageRoleEntry})
+				edge(next, entryID, routeHealth(state))
+				next = entryID
+				tunnelNode = "hop:" + profile.id + ":exit"
+				hopRole = control.RouteStageRoleExit
+			}
 			node(TopologyNode{ID: tunnelNode, Kind: NodeTunnel, Label: route.Namespace, Detail: route.Generation, State: route.LabState,
 				Health: routeHealth(state), ProfileID: profile.id, RuntimeID: route.RuntimeID, ReservationID: route.ReservationID,
-				ErrorCode: route.ErrorCode})
-			edge(runtimeNode, tunnelNode, routeHealth(state))
+				ErrorCode: route.ErrorCode, HopRole: hopRole})
+			edge(next, tunnelNode, routeHealth(state))
 
 			next = tunnelNode
 		}
@@ -176,7 +193,7 @@ func topologyView(profiles []profileName, endpoints EndpointView, snapshot Snaps
 		}
 	}
 
-	order := map[string]int{NodeEndpoint: 0, NodeProfile: 1, NodeRuntime: 2, NodeTunnel: 3, NodeExitIP: 4}
+	order := map[string]int{NodeEndpoint: 0, NodeProfile: 1, NodeRuntime: 2, NodeEntryHop: 3, NodeTunnel: 4, NodeExitIP: 5}
 	slices.SortStableFunc(out.Nodes, func(a, b TopologyNode) int {
 		return cmp.Or(cmp.Compare(order[a.Kind], order[b.Kind]), cmp.Compare(a.Label, b.Label))
 	})

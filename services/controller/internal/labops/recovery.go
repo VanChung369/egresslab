@@ -475,7 +475,7 @@ func (s *Session) recoveryAttempt(ctx context.Context, r *Recovery, faulted *End
 	}
 
 	if _, err := RetryRecoveryContention(op.Ctx, r.Timings, false, func() (control.LabInfo, error) {
-		return op.ConnectTunnel(profileID, namespace, stage.StageID)
+		return op.connectTunnel(profileID, namespace, stage.StageID, "")
 	}); err != nil {
 		return namespace, fmt.Errorf("connect tunnel: %w", err)
 	}

@@ -21,11 +21,10 @@ export type Graph = {
   up: Map<string, string[]>;
 };
 
-const columnOf: Record<NodeKind, number> = Object.fromEntries(
-  nodeKinds.map((kind, index) => [kind, index])
-) as Record<NodeKind, number>;
-
-export const columnKinds = nodeKinds;
+export function columnKinds(graph: Graph | null): NodeKind[] {
+  const hasEntry = graph?.nodes.some((node) => node.kind === nodeKind.entryHop);
+  return nodeKinds.filter((kind) => kind !== nodeKind.entryHop || hasEntry);
+}
 
 // With routes old or unread, only what does not come from them keeps its health: a runtime's (read
 // from the runtimes) and an endpoint's own state that is not ready or degraded, or that carries its
@@ -119,6 +118,7 @@ export function stateText(node: TopologyNode): string {
     [nodeKind.endpoint]: 'endpoints.state',
     [nodeKind.profile]: 'routes.state',
     [nodeKind.runtime]: 'runtimes.status',
+    [nodeKind.entryHop]: 'topology.labState',
     [nodeKind.tunnel]: 'topology.labState',
     [nodeKind.exitIp]: 'routes.state'
   }[node.kind];
@@ -162,14 +162,14 @@ export function layout(graph: Graph): Placed[] {
   }
 
   const placed: Placed[] = [];
-  for (const kind of nodeKinds) {
+  for (const [columnIndex, kind] of columnKinds(graph).entries()) {
     const members = column(kind)
       .map((node, index) => ({ node, want: wanted.get(node.id) ?? Infinity, index }))
       .sort((a, b) => a.want - b.want || a.index - b.index);
     let next = 0;
     for (const { node, want } of members) {
       const row = Math.max(Number.isFinite(want) ? want : next, next);
-      placed.push({ ...node, column: columnOf[kind], row });
+      placed.push({ ...node, column: columnIndex, row });
       next = row + 1;
     }
   }

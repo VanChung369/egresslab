@@ -3,6 +3,8 @@ export const nameLengthRange = { min: 2, max: 64 } as const;
 
 export const routeTopologies = ['single_hop', 'double_hop'] as const;
 export const routeTransports = ['direct'] as const;
+export const routeStageRoles = ['entry', 'exit'] as const;
+export type RouteStageRole = (typeof routeStageRoles)[number];
 
 // The controller sends its default, a single hop over direct WireGuard, as no route at all.
 export type RouteDefinition = {
@@ -19,7 +21,7 @@ export function routeKind(route?: RouteDefinition): RouteKind {
   return route?.provider_multi_hop ? 'provider_multi_hop' : 'single_hop';
 }
 
-// The helper builds single hops only; a provider's chain is one hop to it.
+// Desktop activation currently supports single-hop profiles and provider-managed chains.
 export function routeSupported(route?: RouteDefinition): boolean {
   return routeKind(route) !== 'double_hop';
 }
@@ -36,5 +38,6 @@ export type RoutingProfile = {
   kill_switch_required: boolean;
   tunnel_id?: string;
   route?: RouteDefinition;
+  preferred_runtime_id?: string;
   created_at: string;
 };

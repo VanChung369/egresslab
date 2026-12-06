@@ -6,17 +6,34 @@ import (
 	"time"
 )
 
+type profileSettings struct {
+	Name               string          `json:"name"`
+	Route              RouteDefinition `json:"route"`
+	PreferredRuntimeID *string         `json:"preferred_runtime_id"`
+}
+
+func (settings profileSettings) validate() (string, RouteDefinition, error) {
+	name, err := validateName(settings.Name)
+	if err != nil {
+		return "", RouteDefinition{}, err
+	}
+	if id := settings.PreferredRuntimeID; id != nil && *id != "" && !ValidRuntimeID(*id) {
+		return "", RouteDefinition{}, fmt.Errorf("%w: invalid preferred runtime id", ErrValidation)
+	}
+	route, err := canonicalRoute(settings.Route)
+	return name, route, err
+}
+
 func (s *Store) CreateProfile(name string) (RoutingProfile, error) {
 	return s.CreateProfileWithRoute(name, RouteDefinition{})
 }
 
 func (s *Store) CreateProfileWithRoute(name string, route RouteDefinition) (RoutingProfile, error) {
-	name, err := validateName(name)
-	if err != nil {
-		return RoutingProfile{}, err
-	}
+	return s.createProfile(profileSettings{Name: name, Route: route})
+}
 
-	route, err = canonicalRoute(route)
+func (s *Store) createProfile(settings profileSettings) (RoutingProfile, error) {
+	name, route, err := settings.validate()
 	if err != nil {
 		return RoutingProfile{}, err
 	}
@@ -29,6 +46,9 @@ func (s *Store) CreateProfileWithRoute(name string, route RouteDefinition) (Rout
 		KillSwitchRequired: true,
 		Route:              route,
 		CreatedAt:          time.Now().UTC(),
+	}
+	if settings.PreferredRuntimeID != nil {
+		profile.PreferredRuntimeID = *settings.PreferredRuntimeID
 	}
 
 	err = s.mutate(func() error {
@@ -46,7 +66,12 @@ func (s *Store) CreateProfileWithRoute(name string, route RouteDefinition) (Rout
 
 // RenameProfile changes the name only: the ID, which bindings, stages and holds name, stays.
 func (s *Store) RenameProfile(id, name string) (RoutingProfile, error) {
-	name, err := validateName(name)
+	return s.configureProfile(id, profileSettings{Name: name})
+}
+
+// The desktop handler holds the unbound-profile guard for routing changes.
+func (s *Store) configureProfile(id string, settings profileSettings) (RoutingProfile, error) {
+	name, route, err := settings.validate()
 	if err != nil {
 		return RoutingProfile{}, err
 	}
@@ -63,8 +88,15 @@ func (s *Store) RenameProfile(id, name string) (RoutingProfile, error) {
 			return fmt.Errorf("%w: profile name already exists", ErrConflict)
 		}
 
-		s.profiles[index].Name = name
-		renamed = s.profiles[index]
+		p := &s.profiles[index]
+		p.Name = name
+		if settings.Route != (RouteDefinition{}) {
+			p.Route = route
+		}
+		if settings.PreferredRuntimeID != nil {
+			p.PreferredRuntimeID = *settings.PreferredRuntimeID
+		}
+		renamed = *p
 
 		return nil
 	})

@@ -66,6 +66,10 @@ func validateSnapshot(state snapshot) error {
 			return invalidState(where, "route needs state version 2")
 		}
 
+		if p.PreferredRuntimeID != "" && (state.Version == 1 || !ValidRuntimeID(p.PreferredRuntimeID)) {
+			return invalidState(where, "invalid preferred runtime")
+		}
+
 		if p.CreatedAt.IsZero() {
 			return invalidState(where, "missing created_at")
 		}

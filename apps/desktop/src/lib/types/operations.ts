@@ -1,4 +1,5 @@
 import { runtimeProvider } from './runtime';
+import type { RouteStageRole } from './profile';
 
 export const operationKind = {
   trustRuntime: 'trust_runtime',
@@ -41,6 +42,7 @@ export type Operation = {
   profile_id?: string;
   runtime_id?: string;
   stage_id?: string;
+  stage_role?: RouteStageRole;
   endpoint_id?: string;
   egress_ip?: string;
   step: string;

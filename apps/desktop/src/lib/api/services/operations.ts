@@ -1,5 +1,6 @@
 import { httpMethod } from '../transport/types';
 import type { OperationRequest } from '$lib/types/operations';
+import type { RouteStageRole } from '$lib/types/profile';
 import { endpoints } from '../endpoints';
 import { request, requestOptional } from '../request';
 import { decodeOperation, decodeOperations } from '../schemas/operations';
@@ -13,5 +14,8 @@ export const getOperation = (id: string) => request(endpoints.operation(id), dec
 export const submitOperation = (body: OperationRequest) =>
   request(endpoints.operations, decodeOperation, { method: httpMethod.post, body });
 
-export const importWireGuardConfig = (profileId: string, runtimeId: string) =>
-  requestOptional(() => importConfigFile(profileId, runtimeId), decodeOperation);
+export const importWireGuardConfig = (
+  profileId: string,
+  runtimeId: string,
+  stageRole?: RouteStageRole
+) => requestOptional(() => importConfigFile(profileId, runtimeId, stageRole), decodeOperation);

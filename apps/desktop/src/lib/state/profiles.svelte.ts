@@ -1,9 +1,9 @@
 import { apiConfig } from '$lib/api/config';
 import { toApiError, type ApiError } from '$lib/api/errors';
-import { createProfile, getProfiles, renameProfile } from '$lib/api/services/profiles';
+import { createProfile, getProfiles, updateProfile } from '$lib/api/services/profiles';
 import { getRoutes } from '$lib/api/services/routes';
 import { createRefreshGate } from '$lib/refresh';
-import { topologyOf, type RoutingProfile } from '$lib/types/profile';
+import { topologyOf, type RouteDefinition, type RoutingProfile } from '$lib/types/profile';
 import {
   routeState,
   type LeaseStatus,
@@ -121,15 +121,27 @@ export function profileRoute(profileId: string): ProfileRoute {
   };
 }
 
-export async function addProfile(name: string): Promise<RoutingProfile | undefined> {
-  return settle(() => createProfile(name), refreshProfiles);
+export async function addProfile(
+  name: string,
+  route?: RouteDefinition,
+  preferredRuntimeId?: string
+): Promise<RoutingProfile | undefined> {
+  return settle(
+    () => createProfile({ name, route, preferred_runtime_id: preferredRuntimeId }),
+    refreshProfiles
+  );
 }
 
-export async function changeProfileName(
+export async function changeProfile(
   id: string,
-  name: string
+  name: string,
+  route?: RouteDefinition,
+  preferredRuntimeId?: string
 ): Promise<RoutingProfile | undefined> {
-  return settle(() => renameProfile(id, name), refreshProfiles);
+  return settle(
+    () => updateProfile(id, { name, route, preferred_runtime_id: preferredRuntimeId }),
+    refreshProfiles
+  );
 }
 
 export function profileName(id: string): string {

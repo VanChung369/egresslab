@@ -28,11 +28,9 @@ func RequireSingleHop(profile control.RoutingProfile) error {
 	return labruntime.Errorf(CodeRouteUnsupported, "this runtime builds single-hop routes only")
 }
 
-// DeleteProfile runs remove only while nothing of the profile is left outside the store. create-lab
-// binds before it asks a helper for a lab, and unbind asks the helper before it unbinds, so a profile
-// without a binding has no lab. The recovery and binding locks are held through remove, which checks
-// the stored endpoints under the store's own lock.
-func (s *Session) DeleteProfile(profileID string, remove func(profileID string) error) error {
+// withUnboundProfile holds the recovery and binding locks through change. A lab is bound before
+// it is created, and unbind asks the helper to confirm the lab is gone before clearing the binding.
+func (s *Session) withUnboundProfile(profileID string, change func() error) error {
 	if !control.ValidProfileID(profileID) {
 		return labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid profile id")
 	}
@@ -92,20 +90,32 @@ func (s *Session) DeleteProfile(profileID string, remove func(profileID string) 
 		}
 	}
 
-	return remove(profileID)
+	return change()
+}
+
+func (s *Session) DeleteProfile(profileID string, remove func(profileID string) error) error {
+	return s.withUnboundProfile(profileID, func() error { return remove(profileID) })
 }
 
 // ProfileDeleter is DeleteProfile for the HTTP API, which knows no engine codes: the guard's refusals
 // come back as control.ProfileRefusal, the store's own as they are.
 func ProfileDeleter(deps Deps, dataDir string, remove func(profileID string) error) func(context.Context, string) error {
+	guard := ProfileConfigurationGuard(deps, dataDir)
 	return func(ctx context.Context, profileID string) error {
+		return guard(ctx, profileID, func() error { return remove(profileID) })
+	}
+}
+
+// ProfileConfigurationGuard keeps a lab or recovery from starting during a routing settings write.
+func ProfileConfigurationGuard(deps Deps, dataDir string) func(context.Context, string, func() error) error {
+	return func(ctx context.Context, profileID string, change func() error) error {
 		if !control.ValidProfileID(profileID) {
 			return control.ErrNotFound
 		}
 
 		session := &Session{Deps: deps, DataDir: dataDir, Ctx: ctx}
 
-		err := session.DeleteProfile(profileID, remove)
+		err := session.withUnboundProfile(profileID, change)
 		if code := labruntime.ErrorCode(err); err != nil && code != labruntime.CodeInternal {
 			return &control.ProfileRefusal{Code: code, Message: err.Error()}
 		}

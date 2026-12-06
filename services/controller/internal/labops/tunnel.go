@@ -72,6 +72,13 @@ func (s *Session) StageRouteConfig(profileID, role string, config []byte) (contr
 }
 
 func (s *Session) stageConfig(profileID, role string, config []byte) (control.LabStageInfo, error) {
+	// Read the topology under the same lock as profile edits and creation of a lab.
+	unlock, err := s.LockBinding(s.Ctx, profileID, s.bindingWait())
+	if err != nil {
+		return control.LabStageInfo{}, err
+	}
+	defer unlock()
+
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
 		return control.LabStageInfo{}, err
@@ -84,13 +91,6 @@ func (s *Session) stageConfig(profileID, role string, config []byte) (control.La
 	if len(config) == 0 || len(config) > control.MaxWireGuardConfigBytes {
 		return control.LabStageInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "WireGuard config missing or larger than 16 KiB")
 	}
-
-	// A create-lab of this profile waits until the stage is written.
-	unlock, err := s.LockBinding(s.Ctx, profile.ID, s.bindingWait())
-	if err != nil {
-		return control.LabStageInfo{}, err
-	}
-	defer unlock()
 
 	state, err := control.LoadRuntimeState(s.DataDir)
 	if err != nil {
@@ -150,14 +150,23 @@ func (s *Session) stageConfig(profileID, role string, config []byte) (control.La
 // ConnectTunnel signs a ConnectTunnel only for the profile's own lab in the current helper
 // process, and only for the vault's current, compatible stage. It never retries.
 func (s *Session) ConnectTunnel(profileID, namespace, stageID string) (control.LabInfo, error) {
-	return s.connectTunnel(profileID, namespace, stageID, "")
+	return s.connectWithBindingLock(profileID, namespace, stageID, "")
 }
 
 func (s *Session) ConnectRoute(profileID, namespace, entryID, exitID string) (control.LabInfo, error) {
 	if !control.ValidStageID(entryID) || !control.ValidStageID(exitID) || entryID == exitID {
 		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "invalid route stage pair")
 	}
-	return s.connectTunnel(profileID, namespace, entryID, exitID)
+	return s.connectWithBindingLock(profileID, namespace, entryID, exitID)
+}
+
+func (s *Session) connectWithBindingLock(profileID, namespace, stageID, exitID string) (control.LabInfo, error) {
+	unlock, err := s.LockBinding(s.Ctx, profileID, s.bindingWait())
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	defer unlock()
+	return s.connectTunnel(profileID, namespace, stageID, exitID)
 }
 
 func (s *Session) connectTunnel(profileID, namespace, stageID, exitID string) (control.LabInfo, error) {

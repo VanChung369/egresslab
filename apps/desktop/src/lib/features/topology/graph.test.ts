@@ -23,6 +23,34 @@ const edge = (from: string, to: string, health: TopologyEdge['health']): Topolog
   health
 });
 
+it('places an observed entry hop before the exit tunnel', () => {
+  const graph = buildGraph(
+    {
+      nodes: [
+        node('profile:p', 'attention', 'warn', 'p'),
+        {
+          ...node('hop:p:entry', 'tunnel_configured', 'warn', 'p'),
+          kind: 'entry_hop',
+          hop_role: 'entry'
+        },
+        {
+          ...node('hop:p:exit', 'tunnel_configured', 'warn', 'p'),
+          kind: 'tunnel',
+          hop_role: 'exit'
+        }
+      ],
+      edges: [edge('profile:p', 'hop:p:entry', 'warn'), edge('hop:p:entry', 'hop:p:exit', 'warn')]
+    },
+    true
+  );
+  expect(
+    layout(graph)
+      .filter((node) => node.hop_role)
+      .map((node) => node.column)
+  ).toEqual([3, 4]);
+  expect([...pathOf(graph, 'profile:p')]).toEqual(['profile:p', 'hop:p:entry', 'hop:p:exit']);
+});
+
 // Two profiles on one runtime: p1 serves e1 (ready) and e2 (degraded, deleted while served), p2
 // serves e3 (faulted) and its route needs attention, its lease unread.
 const view: TopologyView = {

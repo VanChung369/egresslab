@@ -328,8 +328,10 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 					continue
 				}
 
-				// The helper builds single hops only; a per-route report comes with the double hop.
 				r.Namespace, r.LabState, r.ObservedTopology = lab.Namespace, lab.State, control.TopologySingleHop
+				if lab.Topology == control.TopologyDoubleHop {
+					r.ObservedTopology = lab.Topology
+				}
 
 				if lab.State != control.LabTunnelConfigured || r.ReservationID == "" {
 					break
@@ -342,7 +344,8 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 				}
 
 				r.LeasePrepared = lease.Prepared && lease.ProfileID == r.ProfileID && lease.Namespace == lab.Namespace &&
-					lease.ReservationID == r.ReservationID && authority != "" && lease.AuthorityID == authority
+					lease.Topology == lab.Topology && lease.ReservationID == r.ReservationID &&
+					authority != "" && lease.AuthorityID == authority
 				r.MonitorHealthy = r.LeasePrepared && lease.Healthy
 
 				// A reconnect in the same lab makes a new generation: the hold's is shown only while
@@ -399,7 +402,7 @@ func routeState(r *ProfileRoute, journalRead bool) string {
 	case r.LabState == "" && r.ReservationID == "":
 		return RouteDisconnected
 	case r.LabState == control.LabTunnelConfigured && r.owned() && r.LeasePrepared && r.MonitorHealthy &&
-		r.DesiredTopology != "" && r.DesiredTopology == r.ObservedTopology:
+		r.DesiredTopology == control.TopologySingleHop && r.DesiredTopology == r.ObservedTopology:
 		return RouteReady
 	default:
 		return RouteAttention

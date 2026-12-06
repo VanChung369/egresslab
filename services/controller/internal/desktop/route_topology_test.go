@@ -27,6 +27,32 @@ func readyRouteFixture(t *testing.T) *engineFixture {
 	return f
 }
 
+func TestDesktopObservesDoubleHopAndProjectsBothNodes(t *testing.T) {
+	f := readyRouteFixture(t)
+	editState(t, f, func(state map[string]any) {
+		state["version"] = 2
+		state["profiles"].([]any)[0].(map[string]any)["route"] = map[string]any{
+			"topology": control.TopologyDoubleHop, "transport": control.TransportDirect,
+		}
+	})
+	f.ops.labs[0].Topology = control.TopologyDoubleHop
+	f.ops.leases[0].Topology = control.TopologyDoubleHop
+	snapshot := f.engine.Reconcile(context.Background())
+	if len(snapshot.Routes) != 1 || snapshot.Routes[0].ObservedTopology != control.TopologyDoubleHop ||
+		snapshot.Routes[0].DesiredTopology != control.TopologyDoubleHop || snapshot.Routes[0].State != RouteAttention {
+		t.Fatalf("unverified desktop route: %+v", snapshot.Routes)
+	}
+	view := topologyView([]profileName{{id: f.profileID, name: "Two hops"}}, EndpointView{}, snapshot, RuntimeSnapshot{})
+	entry, exit := "hop:"+f.profileID+":entry", "hop:"+f.profileID+":exit"
+	found := false
+	for _, edge := range view.Edges {
+		found = found || edge.From == entry && edge.To == exit
+	}
+	if !found {
+		t.Fatalf("entry-to-exit edge not found: %+v", view)
+	}
+}
+
 // editState rewrites the profile store on disk, as another writer would.
 func editState(t *testing.T, f *engineFixture, change func(state map[string]any)) {
 	t.Helper()

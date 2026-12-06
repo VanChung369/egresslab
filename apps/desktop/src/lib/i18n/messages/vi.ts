@@ -108,7 +108,7 @@ export const vi: Record<MessageKey, string> = {
   'errors.KERNEL_INCOMPATIBLE': 'Kernel của runtime thiếu tính năng mà tunnel được quản lý cần.',
   'errors.STATE_UNCERTAIN': 'Không rõ kết quả: hãy kiểm tra tài nguyên trước khi thao tác lại.',
   'errors.STAGE_NOT_FOUND':
-    'Runtime đó chưa có cấu hình WireGuard được stage cho profile này. Hãy dùng Nhập cấu hình trước (helper cũ cần egresslab-helper vault-stage).',
+    'Profile này cần cấu hình WireGuard trên runtime đã chọn. Dùng nút Nhập cấu hình trên thẻ profile.',
   'errors.UNDERLAY_UNAVAILABLE': 'Mạng underlay của runtime không khả dụng.',
   'errors.EVIDENCE_UNAVAILABLE': 'Bước kiểm tra egress không thu được bằng chứng.',
   'errors.INTERNAL': 'Lỗi không mong đợi trong controller.',
@@ -226,8 +226,8 @@ export const vi: Record<MessageKey, string> = {
   'profiles.empty': 'Chưa có profile nào.',
   'profiles.create': 'Profile mới',
   'profiles.createTitle': 'Routing profile mới',
-  'profiles.rename': 'Đổi tên',
-  'profiles.renameTitle': 'Đổi tên profile',
+  'profiles.edit': 'Sửa',
+  'profiles.editTitle': 'Sửa routing profile',
   'profiles.name': 'Tên',
   'profiles.nameHint': 'Từ 2 đến 64 ký tự, không trùng.',
   'profiles.nameTaken': 'Đã có profile khác dùng tên này.',
@@ -252,6 +252,12 @@ export const vi: Record<MessageKey, string> = {
   'profiles.importBody':
     'Chọn một file .conf tối đa 16 KiB. Ứng dụng đọc file và gửi tới helper trên {runtime}; helper kiểm tra rồi thay cấu hình của profile này ở đó, được mã hoá khi lưu. Giao diện không thấy nội dung file và ứng dụng không giữ bản sao. Bị từ chối khi profile còn lab hoặc còn giữ IP.',
   'profiles.importChoose': 'Chọn file',
+  'profiles.importHop.entry': 'Nhập cấu hình chặng vào',
+  'profiles.importHop.exit': 'Nhập cấu hình chặng ra',
+  'profiles.importHopBody':
+    'Chọn file .conf tối đa 16 KiB cho {name}. Helper trên {runtime} kiểm tra rồi lưu cấu hình đã mã hoá cho chặng này.',
+  'profiles.importHopNeedsUpdate':
+    'Cần helper đang online với giao diện 3 trở lên để nhập cấu hình từng chặng.',
   'profiles.disconnect': 'Ngắt kết nối',
   'profiles.unbind': 'Gỡ runtime',
   'profiles.unbindTitle': 'Gỡ {name} khỏi runtime?',
@@ -261,8 +267,7 @@ export const vi: Record<MessageKey, string> = {
   'profiles.importNeedsUpdate':
     'Helper của runtime này quá cũ để nhập cấu hình; hãy cập nhật helper trước.',
   'profiles.disconnectTitle': 'Ngắt kết nối {name}?',
-  'profiles.disconnectBody':
-    'Nhả IP đang giữ, xác nhận thế hệ tunnel đã kết thúc rồi xóa lab. Thao tác dừng ở bước đầu tiên không được xác nhận và không dọn gì sau bước đó.',
+  'profiles.disconnectBody': 'Ứng dụng nhả IP nếu có, xác nhận tunnel đã dừng, rồi xóa lab.',
   'profiles.operationRunning': 'Đang chạy: {step}. Các thay đổi khác phải đợi thao tác này xong.',
   'profiles.lastUnfinished':
     'Thao tác dừng ở bước {step} mà không rõ kết quả. Hãy kiểm tra trang VPN tunnel trước khi thao tác lại; ứng dụng không bao giờ tự chạy lại.',
@@ -271,11 +276,29 @@ export const vi: Record<MessageKey, string> = {
   'profiles.stateUnknown': 'Không đọc được route; chưa cho phép thay đổi cho tới khi đọc được.',
   'profiles.routeReading': 'Đang đọc route…',
   'profiles.route': 'Route',
+  'profiles.routeType': 'Loại route',
+  'profiles.runtimeAutomatic': 'Tự động',
+  'profiles.runtimeHint': 'Chế độ tự động chọn runtime tin cậy đầu tiên.',
+  'profiles.wireguardConfigs': 'Cấu hình WireGuard',
+  'profiles.lastImport': 'Lần nhập gần nhất: {status}',
+  'profiles.editRouteLocked':
+    'Dừng các endpoint, ngắt kết nối và bỏ gắn runtime trước khi đổi loại route hoặc runtime.',
+  'profiles.editImportLocked': 'Dừng các endpoint và ngắt kết nối profile trước khi nhập cấu hình.',
+  'profiles.editImportNoRuntime':
+    'Thêm runtime tin cậy trong mục Runtime rồi chọn runtime đó tại đây để nhập cấu hình.',
+  'profiles.editImportOffline': 'Khởi động runtime đã chọn để nhập cấu hình.',
+  'profiles.editImportSaves': 'Nút Nhập sẽ lưu thiết lập profile rồi mở hộp chọn tệp.',
+  'profiles.routeHint.single_hop': 'Dùng một cấu hình WireGuard.',
+  'profiles.routeHint.provider_multi_hop':
+    'Dùng một cấu hình WireGuard cho chuỗi do nhà cung cấp vận hành.',
+  'profiles.routeHint.double_hop':
+    'Nhập riêng cấu hình WireGuard cho chặng vào và chặng ra. Kết nối từ desktop đang chờ xác minh.',
   'profiles.route.single_hop': 'Một chặng',
   'profiles.route.provider_multi_hop': 'Một chặng, chuỗi của nhà cung cấp',
   'profiles.route.double_hop': 'Hai chặng',
-  'profiles.routeUnsupported':
-    'Route này đã được lưu nhưng runtime này chỉ dựng route một chặng: kết nối và nhập cấu hình bị tắt.',
+  'profiles.hop.entry': 'Chặng vào',
+  'profiles.hop.exit': 'Chặng ra',
+  'profiles.routeUnsupported': 'Kích hoạt route hai chặng trên desktop đang chờ xác minh.',
   'profiles.topologyChanged':
     'Route của profile đã đổi trong khi tunnel đang chạy nên các luồng mới bị từ chối. Hãy ngắt kết nối để dừng tunnel.',
   'profiles.delete': 'Xóa',
@@ -687,11 +710,13 @@ export const vi: Record<MessageKey, string> = {
   'topology.column.endpoint': 'Proxy endpoint',
   'topology.column.profile': 'Routing profile',
   'topology.column.runtime': 'Runtime',
+  'topology.column.entry_hop': 'Chặng vào',
   'topology.column.tunnel': 'WireGuard tunnel',
   'topology.column.exit_ip': 'IP thoát',
   'topology.kind.endpoint': 'Proxy endpoint',
   'topology.kind.profile': 'Routing profile',
   'topology.kind.runtime': 'Runtime',
+  'topology.kind.entry_hop': 'Chặng vào WireGuard',
   'topology.kind.tunnel': 'WireGuard tunnel',
   'topology.kind.exit_ip': 'IP thoát',
   'topology.filter.label': 'Đường đi hiển thị',

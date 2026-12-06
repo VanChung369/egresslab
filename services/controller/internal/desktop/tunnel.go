@@ -272,7 +272,7 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 			return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
 		}
 
-		if err := labops.RequireSingleHop(profile); err != nil {
+		if err := requireImportTopology(profile, r.StageRole); err != nil {
 			return "", err
 		}
 
@@ -397,6 +397,31 @@ func (e *labEngine) Untrust(ctx context.Context, runtimeID string, step Step) er
 
 // ImportConfig's config never leaves memory on this side.
 func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID string, config []byte, step Step) (string, error) {
+	return e.importConfig(ctx, profileID, runtimeID, "", config, step)
+}
+
+func (e *labEngine) ImportRouteConfig(ctx context.Context, profileID, runtimeID, role string, config []byte, step Step) (string, error) {
+	if !control.ValidRouteStageRole(role) {
+		return "", errInvalidRequest
+	}
+	return e.importConfig(ctx, profileID, runtimeID, role, config, step)
+}
+
+func requireImportTopology(profile control.RoutingProfile, role string) error {
+	if role == "" {
+		return labops.RequireSingleHop(profile)
+	}
+	if !profile.DirectDoubleHop() {
+		return labruntime.Errorf(labops.CodeRouteUnsupported, "hop configs require a direct double-hop profile")
+	}
+	return nil
+}
+
+type routeStageOps interface {
+	StageRouteConfig(profileID, role string, config []byte) (control.LabStageInfo, error)
+}
+
+func (e *labEngine) importConfig(ctx context.Context, profileID, runtimeID, role string, config []byte, step Step) (string, error) {
 	if err := step("validate", false); err != nil {
 		return "", err
 	}
@@ -428,7 +453,7 @@ func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID strin
 			return labruntime.Errorf(CodeProfileNotFound, "profile not found")
 		}
 
-		if err := labops.RequireSingleHop(profile); err != nil {
+		if err := requireImportTopology(profile, role); err != nil {
 			return err
 		}
 
@@ -445,7 +470,14 @@ func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID strin
 			return err
 		}
 
-		if info.Interface < control.LabStageConfigInterface {
+		minimumInterface := control.LabStageConfigInterface
+		if role != "" {
+			minimumInterface = control.LabRouteInterface
+			if _, ok := s.(routeStageOps); !ok {
+				return labruntime.Errorf(labruntime.CodeOperationDisabled, "route import is unavailable")
+			}
+		}
+		if info.Interface < minimumInterface {
 			return labruntime.Errorf(CodeHelperIncompatible, "the runtime's helper predates WireGuard import; reinstall the runtime")
 		}
 
@@ -472,7 +504,13 @@ func (e *labEngine) ImportConfig(ctx context.Context, profileID, runtimeID strin
 	var stage control.LabStageInfo
 
 	err = e.within(ctx, provider, e.readTimeout, func(s labOps) (err error) {
-		stage, err = s.StageConfig(profileID, config)
+		if role == "" {
+			stage, err = s.StageConfig(profileID, config)
+		} else if route, ok := s.(routeStageOps); ok {
+			stage, err = route.StageRouteConfig(profileID, role, config)
+		} else {
+			err = labruntime.Errorf(labruntime.CodeOperationDisabled, "route import is unavailable")
+		}
 		return err
 	})
 

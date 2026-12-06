@@ -14,7 +14,7 @@ function mutate() {
 
 vi.mock('$lib/api/services/profiles', () => ({
   createProfile: async () => mutate(),
-  renameProfile: async () => mutate(),
+  updateProfile: async () => mutate(),
   getProfiles: async () => {
     calls.reads++;
     return [];
@@ -25,13 +25,13 @@ vi.mock('$lib/api/services/routes', () => ({
   getRoutes: async () => ({ tunnels: [], reservations: [], leases: [] })
 }));
 
-const { addProfile, changeProfileName } = await import('./profiles.svelte');
+const { addProfile, changeProfile } = await import('./profiles.svelte');
 const { dismissUnconfirmed, unconfirmed } = await import('./unconfirmed.svelte');
 
 describe('profile changes', () => {
   for (const [name, change] of [
     ['add', () => addProfile('Office')],
-    ['rename', () => changeProfileName(profile.id, 'Office')]
+    ['edit', () => changeProfile(profile.id, 'Office')]
   ] as const) {
     it(`${name}: a committed change returns the profile`, async () => {
       dismissUnconfirmed();

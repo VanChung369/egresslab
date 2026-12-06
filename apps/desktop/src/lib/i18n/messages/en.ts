@@ -106,7 +106,7 @@ export const en = {
   'errors.KERNEL_INCOMPATIBLE': 'The runtime kernel lacks what the managed tunnel needs.',
   'errors.STATE_UNCERTAIN': 'The result is unknown: check the resources before acting again.',
   'errors.STAGE_NOT_FOUND':
-    'No WireGuard config is staged for this profile on that runtime. Use Import config first (an older helper needs egresslab-helper vault-stage).',
+    'This profile needs a WireGuard config on the selected runtime. Use Import config on the profile card.',
   'errors.UNDERLAY_UNAVAILABLE': 'The runtime underlay network is not available.',
   'errors.EVIDENCE_UNAVAILABLE': 'The egress check could not collect evidence.',
   'errors.INTERNAL': 'Unexpected controller error.',
@@ -224,8 +224,8 @@ export const en = {
   'profiles.empty': 'No profile yet.',
   'profiles.create': 'New profile',
   'profiles.createTitle': 'New routing profile',
-  'profiles.rename': 'Rename',
-  'profiles.renameTitle': 'Rename profile',
+  'profiles.edit': 'Edit',
+  'profiles.editTitle': 'Edit routing profile',
   'profiles.name': 'Name',
   'profiles.nameHint': '2 to 64 characters, unique.',
   'profiles.nameTaken': 'Another profile already has this name.',
@@ -244,12 +244,30 @@ export const en = {
   'profiles.namespace': 'Lab namespace',
   'profiles.lastOperation': 'Last operation',
   'profiles.runtime': 'Runtime to connect on',
+  'profiles.runtimeAutomatic': 'Automatic',
+  'profiles.runtimeHint': 'Automatic uses the first trusted runtime.',
+  'profiles.wireguardConfigs': 'WireGuard configs',
+  'profiles.lastImport': 'Last import: {status}',
+  'profiles.editRouteLocked':
+    'Stop the endpoints, disconnect and unbind this profile before changing its route or runtime.',
+  'profiles.editImportLocked':
+    'Stop the endpoints and disconnect this profile before importing configs.',
+  'profiles.editImportNoRuntime':
+    'Trust a runtime in Runtimes and select it here to import configs.',
+  'profiles.editImportOffline': 'Bring the selected runtime online to import configs.',
+  'profiles.editImportSaves': 'Import saves the profile settings, then opens the file picker.',
   'profiles.connect': 'Connect',
   'profiles.importConfig': 'Import config',
   'profiles.importTitle': 'Import a WireGuard config for {name}?',
   'profiles.importBody':
     "Choose a .conf file of at most 16 KiB. The app reads it and sends it to the helper on {runtime}, which checks it and replaces this profile's config there, encrypted at rest. The page never sees the file and the app keeps no copy. Refused while the profile has a lab or holds an IP.",
   'profiles.importChoose': 'Choose file',
+  'profiles.importHop.entry': 'Import entry config',
+  'profiles.importHop.exit': 'Import exit config',
+  'profiles.importHopBody':
+    'Choose a .conf file up to 16 KiB for {name}. The helper on {runtime} validates and securely stores the config for this hop.',
+  'profiles.importHopNeedsUpdate':
+    'Hop imports require an online helper with interface 3 or newer.',
   'profiles.disconnect': 'Disconnect',
   'profiles.unbind': 'Unbind',
   'profiles.unbindTitle': 'Unbind {name}?',
@@ -260,7 +278,7 @@ export const en = {
     'The helper on this runtime is too old to import a config; update the helper first.',
   'profiles.disconnectTitle': 'Disconnect {name}?',
   'profiles.disconnectBody':
-    'Releases the reserved IP, confirms its tunnel generation retired, then deletes the lab. It stops at the first step that is not confirmed and cleans up nothing past it.',
+    'The app releases any reserved IP, confirms the tunnel has stopped, and removes the lab.',
   'profiles.operationRunning': 'Running: {step}. Other changes wait until it ends.',
   'profiles.lastUnfinished':
     'It stopped at {step} without a known result. Check the VPN tunnels page before acting again; the app never repeats it.',
@@ -269,11 +287,19 @@ export const en = {
   'profiles.stateUnknown': 'The route could not be read; no change is offered until it can.',
   'profiles.routeReading': 'Reading the route…',
   'profiles.route': 'Route',
+  'profiles.routeType': 'Route type',
+  'profiles.routeHint.single_hop': 'Uses one WireGuard config.',
+  'profiles.routeHint.provider_multi_hop':
+    'Uses one WireGuard config for a chain run by the provider.',
+  'profiles.routeHint.double_hop':
+    'Import separate entry and exit WireGuard configs. Connecting from desktop is pending verification.',
   'profiles.route.single_hop': 'Single hop',
   'profiles.route.provider_multi_hop': "Single hop, the provider's chain",
   'profiles.route.double_hop': 'Double hop',
+  'profiles.hop.entry': 'Entry hop',
+  'profiles.hop.exit': 'Exit hop',
   'profiles.routeUnsupported':
-    'This route is saved, but this runtime builds single hops only: connect and import stay off.',
+    'Desktop activation for double-hop profiles is pending verification.',
   'profiles.topologyChanged':
     "The profile's route changed while its tunnel runs, so new streams are refused. Disconnect to end the tunnel.",
   'profiles.delete': 'Delete',
@@ -685,11 +711,13 @@ export const en = {
   'topology.column.endpoint': 'Proxy endpoints',
   'topology.column.profile': 'Routing profiles',
   'topology.column.runtime': 'Runtimes',
+  'topology.column.entry_hop': 'Entry hops',
   'topology.column.tunnel': 'WireGuard tunnels',
   'topology.column.exit_ip': 'Exit IPs',
   'topology.kind.endpoint': 'Proxy endpoint',
   'topology.kind.profile': 'Routing profile',
   'topology.kind.runtime': 'Runtime',
+  'topology.kind.entry_hop': 'WireGuard entry hop',
   'topology.kind.tunnel': 'WireGuard tunnel',
   'topology.kind.exit_ip': 'Exit IP',
   'topology.filter.label': 'Paths shown',

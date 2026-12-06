@@ -14,14 +14,13 @@ import (
 // and a crash could still lose it.
 var ErrUnsynced = errors.New("state saved but not confirmed on disk")
 
-// routedStateVersion marks a state with a profile whose route is not the default. Without one the
-// state stays version 1, byte for byte, and a controller from before routes still reads it; with one,
-// such a controller refuses the version rather than drop the route.
+// routedStateVersion marks a state with non-default routing settings. Without them the state stays
+// version 1, which a controller from before routes can still read.
 const routedStateVersion = 2
 
 func stateVersion(profiles []RoutingProfile) int {
 	for _, p := range profiles {
-		if p.Route != (RouteDefinition{}) {
+		if p.Route != (RouteDefinition{}) || p.PreferredRuntimeID != "" {
 			return routedStateVersion
 		}
 	}

@@ -270,7 +270,7 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
 | F | Two-hop reservation, monitoring and full-route rebuild through the controller. |
 | G | Normal controller connect and recovery entry points. The explicit lab CLI reaches a configured route. |
-| H | Desktop topology, profile editor and diagnostics for the verified route. |
+| H | Hop-specific config import controls and observed topology are wired. Activation and diagnostics for verified traffic still need the F flow. [Desktop walkthrough](DEV-LINUX-VM.md#windows-desktop-two-hop-walkthrough-2026-12-06). |
 | J | Acceptance with two simultaneous VPN configs, regression and soak. |
 | K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 

@@ -226,7 +226,7 @@ func TestShellSnapshotThroughDesktopIPC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	base := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(access.dataDir, (&control.API{Store: store}).Handler()))
+	base := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(access.dataDir, (&control.API{Store: store}).Handler()), nil)
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, base)
 
 	request := func(method, path string) string {
@@ -360,7 +360,7 @@ func TestDesktopIPCRequestsTogether(t *testing.T) {
 	t.Cleanup(stop)
 	go obs.collector.Run(ctx)
 
-	base := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(access.dataDir, (&control.API{Store: store}).Handler()))
+	base := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(access.dataDir, (&control.API{Store: store}).Handler()), nil)
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), obs, base)
 
 	type call struct {

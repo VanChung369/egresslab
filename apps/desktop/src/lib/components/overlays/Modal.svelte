@@ -7,6 +7,7 @@
 
   let {
     open = $bindable(false),
+    dismissible = true,
     title,
     description,
     tone,
@@ -16,6 +17,7 @@
     onclose
   }: {
     open?: boolean;
+    dismissible?: boolean;
     title: string;
     description?: string;
     tone?: Tone;
@@ -30,6 +32,7 @@
   let dialog = $state<HTMLDialogElement>();
 
   function close(): void {
+    if (!dismissible) return;
     open = false;
     onclose?.();
   }

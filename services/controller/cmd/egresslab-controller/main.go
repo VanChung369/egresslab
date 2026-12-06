@@ -61,19 +61,22 @@ func main() {
 		}
 	}
 
+	deps := labops.Deps{
+		OpenKeys:        keystore.Open,
+		Now:             time.Now,
+		ReservationRoot: labops.DefaultReservationRoot,
+	}
 	api := &control.API{
-		Store:   store,
-		Started: time.Now(),
-		Agent:   agent,
-		ProfileDelete: labops.ProfileDeleter(labops.Deps{
-			OpenKeys:        keystore.Open,
-			Now:             time.Now,
-			ReservationRoot: labops.DefaultReservationRoot,
-		}, root, store.DeleteProfile),
+		Store:         store,
+		Started:       time.Now(),
+		Agent:         agent,
+		ProfileDelete: labops.ProfileDeleter(deps, root, store.DeleteProfile),
 	}
 
 	if *desktopIPC {
-		handler := desktop.Start(context.Background(), root, api.Store, control.DesktopProfileHandler(api.Store, control.DesktopRuntimeHandler(root, api.Handler())))
+		profiles := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(root, api.Handler()),
+			labops.ProfileConfigurationGuard(deps, root))
+		handler := desktop.Start(context.Background(), root, store, profiles)
 
 		if err := control.ServeDesktopIPC(os.Stdin, os.Stdout, handler); err != nil {
 			log.Fatal("Desktop IPC: ", err)

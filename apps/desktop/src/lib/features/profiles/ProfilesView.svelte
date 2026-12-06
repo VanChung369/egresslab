@@ -32,6 +32,7 @@
     activeOperation,
     importConfig,
     latestFor,
+    latestImportFor,
     latestStageFor,
     mutationsLocked,
     operationsState,
@@ -41,7 +42,7 @@
   } from '$lib/state/operations.svelte';
   import {
     addProfile,
-    changeProfileName,
+    changeProfile,
     profileRoute,
     profilesState,
     refreshProfiles,
@@ -71,11 +72,19 @@
   import {
     nameLengthRange,
     routeKind,
+    routeStageRoles,
     routeSupported,
     topologyOf,
+    type RouteDefinition,
+    type RouteKind,
+    type RouteStageRole,
     type RoutingProfile
   } from '$lib/types/profile';
-  import { defaultRecoveryPolicy, recoveryAttemptRange } from '$lib/types/recovery-policies';
+  import {
+    defaultRecoveryPolicy,
+    recoveryAttemptRange,
+    type RecoveryPolicy
+  } from '$lib/types/recovery-policies';
   import { routeState, topologyChanged } from '$lib/types/routes';
   import { observedStatus } from '$lib/types/runtime-status';
 
@@ -90,22 +99,66 @@
   let editing = $state<RoutingProfile | null>(null);
   let creating = $state(false);
   let name = $state('');
+  let routeType = $state<RouteKind>('single_hop');
+  let preferredRuntime = $state('');
   let nameError = $state<ApiError | null>(null);
   let saving = $state(false);
 
   let disconnecting = $state<RoutingProfile | null>(null);
   let unbinding = $state<RoutingProfile | null>(null);
-  let importing = $state<RoutingProfile | null>(null);
+  let importing = $state<{ profile: RoutingProfile; role?: RouteStageRole } | null>(null);
   let deleting = $state<RoutingProfile | null>(null);
-  let recoveryEditing = $state<RoutingProfile | null>(null);
   let recoveryDraft = $state({ enabled: false, sameIp: true, attempts: '' });
-  let recoveryError = $state<ApiError | null>(null);
-  let recoverySaving = $state(false);
+  let originalRecovery = $state<RecoveryPolicy>();
   let actionError = $state<{ profileId: string; error: ApiError } | null>(null);
-  let chosenRuntime = $state<Record<string, string>>({});
 
   const runtimeOptions = $derived(
     (runtimes.config?.runtimes ?? []).map((r) => ({ value: r.id, label: runtimeLabel(r.id) }))
+  );
+  const routeTypes: RouteKind[] = ['single_hop', 'double_hop', 'provider_multi_hop'];
+  const topologyOptions = $derived(
+    routeTypes.map((value) => ({
+      value,
+      label: t(`profiles.route.${value}`)
+    }))
+  );
+  const editorBinding = $derived(editing ? bindingOf(editing.id) : undefined);
+  const shownPreferredRuntime = $derived(editorBinding?.runtime_id ?? preferredRuntime);
+  const editorRuntimeOptions = $derived([
+    { value: '', label: t('profiles.runtimeAutomatic') },
+    ...runtimeOptions,
+    ...(shownPreferredRuntime && !trusted(shownPreferredRuntime)
+      ? [{ value: shownPreferredRuntime, label: runtimeLabel(shownPreferredRuntime) }]
+      : [])
+  ]);
+  const editorRuntime = $derived(
+    shownPreferredRuntime ? trusted(shownPreferredRuntime) : runtimeOptions[0]?.value
+  );
+  const editorRuntimeStatus = $derived(editorRuntime ? observation(editorRuntime) : undefined);
+  const editorRouteLocked = $derived(
+    Boolean(
+      editing &&
+      (editorBinding ||
+        profileRoute(editing.id).reservation ||
+        profileRecovering(editing.id) ||
+        servedFor(editing.id))
+    )
+  );
+  const editorImportLocked = $derived(
+    Boolean(
+      editing &&
+      (editorBinding?.namespace ||
+        profileRoute(editing.id).tunnel ||
+        profileRoute(editing.id).reservation ||
+        profileRecovering(editing.id) ||
+        servedFor(editing.id))
+    )
+  );
+  const editorImportAvailable = $derived(
+    editorRuntimeStatus?.status === observedStatus.online &&
+      (routeType === 'double_hop'
+        ? editorRuntimeStatus.route_config_import === true
+        : editorRuntimeStatus.config_import)
   );
   const running = $derived(activeOperation());
 
@@ -139,7 +192,8 @@
   function runtimeFor(profileId: string): string | undefined {
     const binding = bindingOf(profileId);
     if (binding) return trusted(binding.runtime_id);
-    return trusted(chosenRuntime[profileId]) ?? runtimeOptions[0]?.value;
+    const preferred = profiles.profiles.find((p) => p.id === profileId)?.preferred_runtime_id;
+    return preferred ? trusted(preferred) : runtimeOptions[0]?.value;
   }
 
   // From the end of the profile's connect or disconnect until the routes are read again, the route
@@ -165,16 +219,30 @@
     return seen?.status === observedStatus.online && !seen.config_import;
   }
 
-  function openCreate(): void {
-    name = '';
-    nameError = null;
-    creating = true;
+  function canImportHop(profileId: string): boolean {
+    const id = runtimeFor(profileId);
+    const seen = id ? observation(id) : undefined;
+    return seen?.status === observedStatus.online && seen.route_config_import === true;
   }
 
-  function openRename(profile: RoutingProfile): void {
-    name = profile.name;
+  function openCreate(): void {
+    openEditor();
+  }
+
+  function openEditor(profile?: RoutingProfile): void {
+    name = profile?.name ?? '';
+    routeType = routeKind(profile?.route);
+    preferredRuntime = profile?.preferred_runtime_id ?? '';
+    originalRecovery = profile ? policyFor(profile.id) : defaultRecoveryPolicy;
+    const policy = originalRecovery ?? defaultRecoveryPolicy;
+    recoveryDraft = {
+      enabled: policy.enabled,
+      sameIp: policy.same_ip,
+      attempts: String(policy.max_attempts)
+    };
     nameError = null;
-    editing = profile;
+    editing = profile ?? null;
+    creating = !profile;
   }
 
   function closeNameDialog(): void {
@@ -189,16 +257,71 @@
     )
   );
 
-  async function saveName(): Promise<void> {
+  function draftRoute(): RouteDefinition {
+    return {
+      topology: routeType === 'double_hop' ? 'double_hop' : 'single_hop',
+      transport: 'direct',
+      provider_multi_hop: routeType === 'provider_multi_hop' ? true : undefined
+    };
+  }
+
+  async function saveEditor(importFile = false, role?: RouteStageRole): Promise<void> {
+    if (
+      !formReady ||
+      (importFile &&
+        (!editorRuntime || !editorImportAvailable || editorImportLocked || mutationsLocked()))
+    )
+      return;
+
+    const previous = editing;
+    const runtimeId = editorRuntime;
+    const profileName = name.trim();
+    const route = routeType !== routeKind(previous?.route) ? draftRoute() : undefined;
+    const runtime =
+      preferredRuntime !== (previous?.preferred_runtime_id ?? '') ? preferredRuntime : undefined;
+    if ((route || runtime !== undefined) && editorRouteLocked) return;
+
     saving = true;
     nameError = null;
     try {
-      if (editing) await changeProfileName(editing.id, name.trim());
-      else {
-        await addProfile(name.trim());
-        void refreshPolicies();
+      let saved = previous;
+      if (!previous || profileName !== previous.name || route || runtime !== undefined) {
+        saved =
+          (previous
+            ? await changeProfile(previous.id, profileName, route, runtime)
+            : await addProfile(profileName, draftRoute(), runtime)) ??
+          profiles.profiles.find((item) =>
+            previous ? item.id === previous.id : item.name === profileName
+          ) ??
+          null;
       }
-      closeNameDialog();
+      if (!saved) {
+        closeNameDialog();
+        return;
+      }
+      // Saving the profile precedes the native picker and the separate recovery policy write.
+      // Keep its ID for retries and for importing the second hop in the same editor.
+      editing = saved;
+      creating = false;
+      if (originalRecovery && !recoveryLocked) {
+        const policy: RecoveryPolicy = {
+          enabled: recoveryDraft.enabled,
+          same_ip: recoveryDraft.sameIp,
+          max_attempts: attemptsValid ? attempts : originalRecovery.max_attempts
+        };
+        if (
+          policy.enabled !== originalRecovery.enabled ||
+          policy.same_ip !== originalRecovery.same_ip ||
+          policy.max_attempts !== originalRecovery.max_attempts
+        ) {
+          await savePolicy(saved.id, policy);
+          originalRecovery = policy;
+        } else if (!previous) {
+          void refreshPolicies();
+        }
+      }
+      if (importFile && runtimeId) await importConfig(saved.id, runtimeId, role);
+      else closeNameDialog();
     } catch (error) {
       nameError = toApiError(error);
     } finally {
@@ -242,14 +365,19 @@
   }
 
   function confirmImport(): void {
-    const id = importing?.id;
+    const request = importing;
     importing = null;
     // A refresh while the dialog was open may have changed the route.
-    const profile = profiles.profiles.find((p) => p.id === id);
-    if (!profile || !routeSupported(profile.route)) return;
+    const profile = profiles.profiles.find((p) => p.id === request?.profile.id);
+    if (!profile || !request) return;
+    if (request.role) {
+      if (routeKind(profile.route) !== 'double_hop' || !canImportHop(profile.id)) return;
+    } else if (!routeSupported(profile.route) || importUnsupported(profile.id)) {
+      return;
+    }
     const runtimeId = runtimeFor(profile.id);
     if (!runtimeId) return;
-    void act(profile.id, () => importConfig(profile.id, runtimeId));
+    void act(profile.id, () => importConfig(profile.id, runtimeId, request.role));
   }
 
   function confirmDelete(): void {
@@ -282,23 +410,7 @@
     });
   }
 
-  // Only a policy read from the controller is edited: a default shown after a failed read would be
-  // saved over the stored one.
-  function openRecovery(profile: RoutingProfile): void {
-    const policy = policyFor(profile.id);
-    if (!policy) return;
-    recoveryDraft = {
-      enabled: policy.enabled,
-      sameIp: policy.same_ip,
-      attempts: String(policy.max_attempts)
-    };
-    recoveryError = null;
-    recoveryEditing = profile;
-  }
-
-  const recoveryLocked = $derived(
-    recoveryEditing ? servedFor(recoveryEditing.id) !== undefined : false
-  );
+  const recoveryLocked = $derived(Boolean(editing && servedFor(editing.id)));
   const attempts = $derived(Number(recoveryDraft.attempts));
   const attemptsValid = $derived(
     Number.isInteger(attempts) &&
@@ -306,7 +418,19 @@
       attempts <= recoveryAttemptRange.max
   );
   // A disabled policy keeps the attempts it had when the field reads none.
-  const recoveryValid = $derived(attemptsValid || !recoveryDraft.enabled);
+  const recoveryValid = $derived(attemptsValid || !recoveryDraft.enabled || recoveryLocked);
+  const blockedRoutingChange = $derived(
+    editorRouteLocked &&
+      (routeType !== routeKind(editing?.route) ||
+        preferredRuntime !== (editing?.preferred_runtime_id ?? ''))
+  );
+  const formReady = $derived(
+    name.trim().length >= nameLengthRange.min &&
+      !nameTaken &&
+      recoveryValid &&
+      !blockedRoutingChange &&
+      !saving
+  );
   const attemptsError = $derived(
     recoveryValid
       ? undefined
@@ -315,27 +439,6 @@
           max: recoveryAttemptRange.max
         })
   );
-
-  async function saveRecovery(): Promise<void> {
-    const profile = recoveryEditing;
-    if (!profile) return;
-    recoverySaving = true;
-    recoveryError = null;
-    try {
-      await savePolicy(profile.id, {
-        enabled: recoveryDraft.enabled,
-        same_ip: recoveryDraft.sameIp,
-        max_attempts: attemptsValid
-          ? attempts
-          : (policyFor(profile.id) ?? defaultRecoveryPolicy).max_attempts
-      });
-      recoveryEditing = null;
-    } catch (error) {
-      recoveryError = toApiError(error);
-    } finally {
-      recoverySaving = false;
-    }
-  }
 
   function refresh(): void {
     void refreshProfiles();
@@ -415,6 +518,7 @@
     {#each profiles.profiles as profile (profile.id)}
       {@const route = profileRoute(profile.id)}
       {@const binding = bindingOf(profile.id)}
+      {@const runtime = binding?.runtime_id ?? runtimeFor(profile.id)}
       {@const settling = routeSettling(profile.id)}
       {@const shownRoute = settling ? routeState.unknown : routeStateOf(profile.id)}
       {@const last = latestFor(profile.id)}
@@ -432,8 +536,8 @@
           {:else}
             <Badge tone={routeTone[shownRoute]}>{t(`routes.state.${shownRoute}`)}</Badge>
           {/if}
-          <Button size="sm" variant="ghost" icon="sliders" onclick={() => openRename(profile)}>
-            {t('profiles.rename')}
+          <Button size="sm" variant="ghost" icon="sliders" onclick={() => openEditor(profile)}>
+            {t('profiles.edit')}
           </Button>
           <Button
             size="sm"
@@ -449,7 +553,7 @@
         <div class="profile">
           <p class="subtitle text-secondary">
             {t('profiles.wireguardOn', {
-              runtime: binding ? runtimeLabel(binding.runtime_id) : t('profiles.unbound')
+              runtime: runtime ? runtimeLabel(runtime) : t('profiles.unbound')
             })}
           </p>
 
@@ -529,21 +633,6 @@
 
           <div class="route-actions">
             {#if shownRoute === routeState.disconnected}
-              {#if !binding && !unsupported}
-                <div class="runtime-select">
-                  <Select
-                    compact
-                    aria-label={t('profiles.runtime')}
-                    value={runtimeFor(profile.id)}
-                    options={runtimeOptions}
-                    disabled={runtimeOptions.length === 0}
-                    onchange={(event) =>
-                      (chosenRuntime[profile.id] = (
-                        event.currentTarget as HTMLSelectElement
-                      ).value)}
-                  />
-                </div>
-              {/if}
               <Button
                 variant="primary"
                 icon="plug"
@@ -555,20 +644,35 @@
               >
                 {t('profiles.connect')}
               </Button>
-              <Button
-                variant="ghost"
-                icon="upload"
-                disabled={mutationsLocked() ||
-                  !runtimeFor(profile.id) ||
-                  proxy !== undefined ||
-                  importUnsupported(profile.id) ||
-                  unsupported}
-                onclick={() => (importing = profile)}
-              >
-                {t('profiles.importConfig')}
-              </Button>
-              {#if importUnsupported(profile.id) && !unsupported}
-                <p class="note text-secondary">{t('profiles.importNeedsUpdate')}</p>
+              {#if unsupported}
+                {#each routeStageRoles as role}
+                  <Button
+                    variant="ghost"
+                    icon="upload"
+                    disabled={mutationsLocked() || proxy !== undefined || !canImportHop(profile.id)}
+                    onclick={() => (importing = { profile, role })}
+                  >
+                    {t(`profiles.importHop.${role}`)}
+                  </Button>
+                {/each}
+                {#if runtimeFor(profile.id) && !canImportHop(profile.id)}
+                  <p class="note text-secondary">{t('profiles.importHopNeedsUpdate')}</p>
+                {/if}
+              {:else}
+                <Button
+                  variant="ghost"
+                  icon="upload"
+                  disabled={mutationsLocked() ||
+                    !runtimeFor(profile.id) ||
+                    proxy !== undefined ||
+                    importUnsupported(profile.id)}
+                  onclick={() => (importing = { profile })}
+                >
+                  {t('profiles.importConfig')}
+                </Button>
+                {#if importUnsupported(profile.id)}
+                  <p class="note text-secondary">{t('profiles.importNeedsUpdate')}</p>
+                {/if}
               {/if}
               {#if binding}
                 <Button
@@ -615,15 +719,6 @@
                 {t('profiles.stopEndpoints')}
               </Button>
             {/if}
-            <Button
-              variant="ghost"
-              icon="shield-check"
-              disabled={policyFor(profile.id) === undefined}
-              title={policies.error ? t('profiles.recovery.unavailable') : undefined}
-              onclick={() => openRecovery(profile)}
-            >
-              {t('profiles.recovery.edit')}
-            </Button>
             {#if proxy}
               <p class="note text-secondary">
                 {t('profiles.endpointServed', { name: proxy.name })}
@@ -638,14 +733,16 @@
 
 <Modal
   open={creating || editing !== null}
-  title={editing ? t('profiles.renameTitle') : t('profiles.createTitle')}
+  title={editing ? t('profiles.editTitle') : t('profiles.createTitle')}
+  dismissible={!saving}
   onclose={closeNameDialog}
 >
   <form
-    id="profile-name-form"
+    id="profile-editor"
+    class="form"
     onsubmit={(event) => {
       event.preventDefault();
-      if (name.trim().length >= nameLengthRange.min && !nameTaken && !saving) void saveName();
+      void saveEditor();
     }}
   >
     <Field
@@ -658,22 +755,99 @@
         id="profile-name"
         bind:value={name}
         invalid={nameTaken}
+        disabled={saving}
         maxlength={nameLengthRange.max}
         autocomplete="off"
       />
     </Field>
+    <Field
+      label={t('profiles.routeType')}
+      for="profile-topology"
+      hint={editorRouteLocked
+        ? t('profiles.editRouteLocked')
+        : t(`profiles.routeHint.${routeType}`)}
+    >
+      <Select
+        id="profile-topology"
+        bind:value={routeType}
+        options={topologyOptions}
+        disabled={saving || editorRouteLocked}
+        aria-describedby="profile-topology-message"
+      />
+    </Field>
+    <Field label={t('profiles.runtime')} for="profile-runtime" hint={t('profiles.runtimeHint')}>
+      <Select
+        id="profile-runtime"
+        options={editorRuntimeOptions}
+        value={shownPreferredRuntime}
+        disabled={saving || editorRouteLocked || !runtimes.config}
+        aria-describedby="profile-runtime-message"
+        onchange={(event) => (preferredRuntime = event.currentTarget.value)}
+      />
+    </Field>
+    <Fieldset legend={t('profiles.wireguardConfigs')}>
+      <div class="options">
+        {#if editorImportLocked}
+          <p class="note text-secondary">{t('profiles.editImportLocked')}</p>
+        {:else if !editorRuntime}
+          <p class="note text-secondary">{t('profiles.editImportNoRuntime')}</p>
+        {:else if !editorImportAvailable}
+          <p class="note text-secondary">
+            {editorRuntimeStatus?.status === observedStatus.online
+              ? t(
+                  routeType === 'double_hop'
+                    ? 'profiles.importHopNeedsUpdate'
+                    : 'profiles.importNeedsUpdate'
+                )
+              : t('profiles.editImportOffline')}
+          </p>
+        {:else}
+          <p class="note text-secondary">{t('profiles.editImportSaves')}</p>
+        {/if}
+        {#each routeType === 'double_hop' ? routeStageRoles : [undefined] as role (role)}
+          {@const operation =
+            editing && editorRuntime ? latestImportFor(editing.id, editorRuntime, role) : undefined}
+          <div class="route-actions">
+            <Button
+              type="button"
+              icon="upload"
+              disabled={!formReady ||
+                !editorImportAvailable ||
+                editorImportLocked ||
+                mutationsLocked()}
+              onclick={() => void saveEditor(true, role)}
+            >
+              {t(role ? `profiles.importHop.${role}` : 'profiles.importConfig')}
+            </Button>
+            {#if operation}
+              <Badge tone={operationTone(operation.status)}>
+                {t('profiles.lastImport', { status: t(`operations.status.${operation.status}`) })}
+              </Badge>
+              {#if operation.error_code}
+                <p class="note text-secondary">{codeText(operation.error_code)}</p>
+              {/if}
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </Fieldset>
+    {#if originalRecovery}
+      {@render recoveryFields()}
+    {:else}
+      <p class="note text-secondary">{t('profiles.recovery.unavailable')}</p>
+    {/if}
     {#if nameError}
       <ErrorBanner error={nameError} />
     {/if}
   </form>
   {#snippet footer()}
-    <Button onclick={closeNameDialog}>{t('common.cancel')}</Button>
+    <Button disabled={saving} onclick={closeNameDialog}>{t('common.cancel')}</Button>
     <Button
       type="submit"
-      form="profile-name-form"
+      form="profile-editor"
       variant="primary"
       busy={saving}
-      disabled={name.trim().length < nameLengthRange.min || nameTaken || saving}
+      disabled={!formReady}
     >
       {editing ? t('common.save') : t('profiles.create')}
     </Button>
@@ -718,9 +892,12 @@
   open={importing !== null}
   tone="warning"
   icon="upload"
-  title={t('profiles.importTitle', { name: importing?.name ?? '' })}
-  description={t('profiles.importBody', {
-    runtime: importing ? runtimeLabel(runtimeFor(importing.id) ?? '') : ''
+  title={t(importing?.role ? `profiles.importHop.${importing.role}` : 'profiles.importTitle', {
+    name: importing?.profile.name ?? ''
+  })}
+  description={t(importing?.role ? 'profiles.importHopBody' : 'profiles.importBody', {
+    name: importing?.profile.name ?? '',
+    runtime: importing ? runtimeLabel(runtimeFor(importing.profile.id) ?? '') : ''
   })}
   onclose={() => (importing = null)}
 >
@@ -748,78 +925,48 @@
   {/snippet}
 </Modal>
 
-<Modal
-  open={recoveryEditing !== null}
-  icon="shield-check"
-  title={t('profiles.recovery.title', { name: recoveryEditing?.name ?? '' })}
-  description={t('profiles.recovery.body')}
-  onclose={() => (recoveryEditing = null)}
->
-  <form
-    id="recovery-form"
-    class="form"
-    onsubmit={(event) => {
-      event.preventDefault();
-      if (recoveryValid && !recoverySaving && !recoveryLocked) void saveRecovery();
-    }}
+{#snippet recoveryFields()}
+  <Fieldset legend={t('profiles.recovery')}>
+    <div class="options">
+      <Checkbox bind:checked={recoveryDraft.enabled} disabled={saving || recoveryLocked}>
+        {t('profiles.recovery.enabled')}
+      </Checkbox>
+      <Checkbox
+        bind:checked={recoveryDraft.sameIp}
+        disabled={saving || recoveryLocked || !recoveryDraft.enabled}
+        aria-describedby="recovery-same-ip-hint"
+      >
+        {t('profiles.recovery.sameIp')}
+      </Checkbox>
+      <p id="recovery-same-ip-hint" class="note text-secondary">
+        {t('profiles.recovery.sameIpHint')}
+      </p>
+    </div>
+  </Fieldset>
+  <Field
+    label={t('profiles.recovery.attempts')}
+    for="recovery-attempts"
+    hint={t('profiles.recovery.attemptsHint', {
+      min: recoveryAttemptRange.min,
+      max: recoveryAttemptRange.max
+    })}
+    error={attemptsError}
   >
-    <Fieldset legend={t('profiles.recovery')} hideLegend>
-      <div class="options">
-        <Checkbox bind:checked={recoveryDraft.enabled} disabled={recoveryLocked}>
-          {t('profiles.recovery.enabled')}
-        </Checkbox>
-        <Checkbox
-          bind:checked={recoveryDraft.sameIp}
-          disabled={recoveryLocked || !recoveryDraft.enabled}
-          aria-describedby="recovery-same-ip-hint"
-        >
-          {t('profiles.recovery.sameIp')}
-        </Checkbox>
-        <p id="recovery-same-ip-hint" class="note text-secondary">
-          {t('profiles.recovery.sameIpHint')}
-        </p>
-      </div>
-    </Fieldset>
-    <Field
-      label={t('profiles.recovery.attempts')}
-      for="recovery-attempts"
-      hint={t('profiles.recovery.attemptsHint', {
-        min: recoveryAttemptRange.min,
-        max: recoveryAttemptRange.max
-      })}
-      error={attemptsError}
-    >
-      <TextInput
-        id="recovery-attempts"
-        invalid={Boolean(attemptsError)}
-        type="number"
-        inputmode="numeric"
-        min={recoveryAttemptRange.min}
-        max={recoveryAttemptRange.max}
-        disabled={recoveryLocked || !recoveryDraft.enabled}
-        bind:value={recoveryDraft.attempts}
-      />
-    </Field>
-    {#if recoveryLocked}
-      <p class="note text-secondary">{t('profiles.recovery.servedLocked')}</p>
-    {/if}
-    {#if recoveryError}
-      <ErrorBanner error={recoveryError} />
-    {/if}
-  </form>
-  {#snippet footer()}
-    <Button onclick={() => (recoveryEditing = null)}>{t('common.cancel')}</Button>
-    <Button
-      type="submit"
-      form="recovery-form"
-      variant="primary"
-      busy={recoverySaving}
-      disabled={!recoveryValid || recoverySaving || recoveryLocked}
-    >
-      {t('common.save')}
-    </Button>
-  {/snippet}
-</Modal>
+    <TextInput
+      id="recovery-attempts"
+      invalid={Boolean(attemptsError)}
+      type="number"
+      inputmode="numeric"
+      min={recoveryAttemptRange.min}
+      max={recoveryAttemptRange.max}
+      disabled={saving || recoveryLocked || !recoveryDraft.enabled}
+      bind:value={recoveryDraft.attempts}
+    />
+  </Field>
+  {#if recoveryLocked}
+    <p class="note text-secondary">{t('profiles.recovery.servedLocked')}</p>
+  {/if}
+{/snippet}
 
 <style>
   .form {
@@ -860,9 +1007,5 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-sm);
-  }
-
-  .runtime-select {
-    min-width: 200px;
   }
 </style>

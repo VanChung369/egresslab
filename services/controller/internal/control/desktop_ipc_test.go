@@ -205,7 +205,7 @@ func TestDesktopIPCRename(t *testing.T) {
 	}
 
 	path := `"path":"/profiles/` + profile.ID + `"`
-	replies := desktopExchange(t, DesktopProfileHandler(api.Store, api.Handler()),
+	replies := desktopExchange(t, DesktopProfileHandler(api.Store, api.Handler(), nil),
 		`{"method":"PATCH",`+path+`,"body":{"name":"Renamed"}}`,
 		`{"method":"PATCH",`+path+`,"body":{"name":"taken"}}`,
 		`{"method":"PATCH",`+path+`,"body":{"name":"Again","id":"profile_0123456789abcdef"}}`,

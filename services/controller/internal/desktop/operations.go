@@ -52,6 +52,7 @@ type Operation struct {
 	ProfileID   string          `json:"profile_id,omitempty"`
 	RuntimeID   string          `json:"runtime_id,omitempty"`
 	StageID     string          `json:"stage_id,omitempty"`
+	StageRole   string          `json:"stage_role,omitempty"`
 	EndpointID  string          `json:"endpoint_id,omitempty"`
 	EgressIP    string          `json:"egress_ip,omitempty"`
 	Step        string          `json:"step"`
@@ -74,6 +75,7 @@ type OperationRequest struct {
 	ProfileID  string        `json:"profile_id,omitempty"`
 	RuntimeID  string        `json:"runtime_id,omitempty"`
 	StageID    string        `json:"stage_id,omitempty"`
+	StageRole  string        `json:"stage_role,omitempty"`
 	EndpointID string        `json:"endpoint_id,omitempty"`
 	Provider   string        `json:"provider,omitempty"`
 	Target     string        `json:"target,omitempty"`
@@ -93,6 +95,9 @@ func (r OperationRequest) validate() error {
 	}
 
 	if len(r.Config) != 0 && r.Kind != OpImportConfig {
+		return errInvalidRequest
+	}
+	if r.StageRole != "" && (r.Kind != OpImportConfig || !control.ValidRouteStageRole(r.StageRole)) {
 		return errInvalidRequest
 	}
 
@@ -144,6 +149,10 @@ func (r OperationRequest) validate() error {
 }
 
 type Step func(name string, mutating bool) error
+
+type routeConfigImporter interface {
+	ImportRouteConfig(ctx context.Context, profileID, runtimeID, role string, config []byte, step Step) (stageID string, err error)
+}
 
 // Engine's Admit reads local files only, never a runtime.
 type Engine interface {
@@ -316,7 +325,7 @@ func (m *Manager) Submit(r OperationRequest) (Operation, error) {
 	op := storedOperation{
 		Operation: Operation{
 			ID: newOperationID(), Kind: r.Kind, Status: OpQueued, ProfileID: r.ProfileID, RuntimeID: runtimeID,
-			StageID: r.StageID, EndpointID: r.EndpointID, Step: "queued", CreatedAt: m.now().UTC(),
+			StageID: r.StageID, StageRole: r.StageRole, EndpointID: r.EndpointID, Step: "queued", CreatedAt: m.now().UTC(),
 		},
 		Provider: r.Provider,
 		Target:   r.Target,
@@ -467,9 +476,12 @@ func (m *Manager) run(op storedOperation, config []byte) {
 			op.EgressIP, err = m.engine.CheckConnection(ctx, op.EndpointID, op.CheckURL, step)
 
 		case OpImportConfig:
-			var stageID string
-			if stageID, err = m.engine.ImportConfig(ctx, op.ProfileID, op.RuntimeID, config, step); stageID != "" {
-				op.StageID = stageID
+			if op.StageRole == "" {
+				op.StageID, err = m.engine.ImportConfig(ctx, op.ProfileID, op.RuntimeID, config, step)
+			} else if importer, ok := m.engine.(routeConfigImporter); ok {
+				op.StageID, err = importer.ImportRouteConfig(ctx, op.ProfileID, op.RuntimeID, op.StageRole, config, step)
+			} else {
+				err = labruntime.Errorf(labruntime.CodeOperationDisabled, "route import is unavailable")
 			}
 
 		default:

@@ -16,7 +16,8 @@ type RuntimeObservation struct {
 	Status      string `json:"status"`
 	HelperEpoch string `json:"helper_epoch,omitempty"`
 	// ConfigImport: the trusted helper stages WireGuard configs, so the app may offer the import.
-	ConfigImport bool `json:"config_import,omitempty"`
+	ConfigImport      bool `json:"config_import,omitempty"`
+	RouteConfigImport bool `json:"route_config_import,omitempty"`
 }
 
 const (
@@ -75,6 +76,7 @@ func (out RuntimeObservation) withHelper(rt control.TrustedRuntime, info control
 	if out.Status = helperStatus(rt, info); out.Status != RuntimeUntrusted {
 		out.HelperEpoch = info.HelperID
 		out.ConfigImport = info.Interface >= control.LabStageConfigInterface
+		out.RouteConfigImport = info.Interface >= control.LabRouteInterface
 	}
 	return out
 }

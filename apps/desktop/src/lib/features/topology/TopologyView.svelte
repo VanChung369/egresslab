@@ -38,6 +38,7 @@
     [nodeKind.endpoint]: 'shuffle',
     [nodeKind.profile]: 'route',
     [nodeKind.runtime]: 'server',
+    [nodeKind.entryHop]: 'lock',
     [nodeKind.tunnel]: 'lock',
     [nodeKind.exitIp]: 'globe'
   };
@@ -63,12 +64,13 @@
     { value: 'all' as Filter, label: t('topology.filter.all') },
     { value: 'issues' as Filter, label: t('topology.filter.issues') }
   ]);
-  const columns = $derived(columnKinds.map((kind) => t(`topology.column.${kind}`)));
+  const columns = $derived(columnKinds(shownGraph).map((kind) => t(`topology.column.${kind}`)));
   const legend = $derived(
     healths.map((value) => ({ health: value, label: t(`observe.health.${value}`) }))
   );
 
-  const title = (node: TopologyNode) => node.label || shortId(node.id);
+  const title = (node: TopologyNode) =>
+    node.hop_role ? t(`profiles.hop.${node.hop_role}`) : node.label || shortId(node.id);
 
   const canvasNodes = $derived<CanvasNode[]>(
     shownGraph
@@ -77,8 +79,8 @@
           column: node.column,
           row: node.row,
           title: title(node),
-          subtitle: node.detail || stateText(node),
-          code: Boolean(node.detail),
+          subtitle: node.hop_role ? node.label : node.detail || stateText(node),
+          code: Boolean(node.hop_role || node.detail),
           status: `${t(`topology.kind.${node.kind}`)} · ${stateText(node)} · ${t(`observe.health.${node.health}`)}`,
           icon: kindIcon[node.kind],
           health: node.health,
@@ -99,7 +101,7 @@
       { label: t('topology.kind'), value: t(`topology.kind.${selected.kind}`) },
       {
         label: t('topology.name'),
-        value: title(selected),
+        value: selected.label || shortId(selected.id),
         mono: selected.kind !== nodeKind.profile
       },
       ...(selected.detail

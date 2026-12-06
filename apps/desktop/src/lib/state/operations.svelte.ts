@@ -20,6 +20,7 @@ import {
   type OperationRequest
 } from '$lib/types/operations';
 import { endpointState, type EndpointStatus } from '$lib/types/proxy-endpoints';
+import type { RouteStageRole } from '$lib/types/profile';
 import { operationTone } from '$lib/features/presentation';
 import { profilesState, refreshProfiles } from './profiles.svelte';
 import { endpointsFor, endpointsState, refreshEndpoints } from './proxy-endpoints.svelte';
@@ -121,6 +122,20 @@ export function latestStageFor(profileId: string): string | undefined {
   )?.stage_id;
 }
 
+export function latestImportFor(
+  profileId: string,
+  runtimeId: string,
+  role?: RouteStageRole
+): Operation | undefined {
+  return state.items.find(
+    (op) =>
+      op.kind === operationKind.importWireguard &&
+      op.profile_id === profileId &&
+      op.runtime_id === runtimeId &&
+      op.stage_role === role
+  );
+}
+
 // read is the shell snapshot's in its periodic poll.
 export async function refreshOperations(quiet = false, read = getOperations): Promise<void> {
   const ticket = refreshes.start(quiet);
@@ -172,8 +187,12 @@ export function submit(request: OperationRequest): Promise<Operation> {
 }
 
 // Mutations stay locked while the picker is open. Null: the user cancelled it.
-export function importConfig(profileId: string, runtimeId: string): Promise<Operation | null> {
-  return launch(() => importWireGuardConfig(profileId, runtimeId));
+export function importConfig(
+  profileId: string,
+  runtimeId: string,
+  stageRole?: RouteStageRole
+): Promise<Operation | null> {
+  return launch(() => importWireGuardConfig(profileId, runtimeId, stageRole));
 }
 
 function upsert(op: Operation): void {

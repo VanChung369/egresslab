@@ -911,6 +911,37 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   including interleavings with a single-hop tunnel.
 - WSL 5.15, a complete two-hop recovery and performance under load still need real runs.
 
+### Windows desktop two-hop walkthrough (2026-12-06)
+
+- Ran the Windows Tauri build with a separate controller store, reservation directory and WebView
+  data directory. A temporary interface-3 helper in the `egresslab-kernel` distro used a private
+  kernel network namespace and two local WireGuard peers. The regular WSL helper stayed up.
+- The desktop showed distinct entry and exit import dialogs when the test helper was online.
+  The controller lab CLI staged both synthetic configs and connected the route. The desktop
+  Topology view showed entry and exit nodes with the route needing attention. Disconnect succeeded
+  from the profile card and the test helper reported an empty lab list afterward. The native picker
+  was not part of the WebView walkthrough. File reading and role forwarding ran in the Rust and
+  controller tests.
+- An unconfigured profile refused Connect and Operations showed the failing stage. Created and renamed
+  a profile, checked short and duplicate names, saved recovery with the same-IP option, created SOCKS5
+  and HTTP CONNECT drafts, checked invalid and duplicate ports, verified that credentials open with
+  the password masked, and cancelled an endpoint deletion. Navigated the overview, runtime, tunnel,
+  traffic, IP and activity screens in the same app.
+- Updated endpoint creation to prefer a profile the desktop can activate and to explain the limit
+  when a double-hop profile is selected. Simplified the missing-config and disconnect messages and
+  made the operation history identify the imported hop. The rebuilt app defaulted to the single-hop
+  profile, explained the limit when the double-hop profile was selected, and displayed the new
+  missing-config guidance. Serving traffic and public egress acceptance remain outside this run.
+- Created both route types from **Routing profiles > New profile** in the Windows app. The
+  **Route type** field defaults to Single hop and resets after Cancel. Verified the stored topology,
+  renamed the double-hop profile, and checked both choices in Vietnamese after reloading.
+- The create and edit forms now include the runtime preference, role-specific config imports and
+  recovery policy. In the Windows test app, created a double-hop profile with a chosen runtime and
+  recovery policy, reopened it, changed it to single hop and cleared the runtime preference.
+  Cancelling a subsequent edit kept those saved settings. With a sealed lab owned by the fixture
+  helper, the form locked the route and runtime controls, and desktop IPC returned
+  `PROFILE_BOUND` for a route change. The two synthetic configs were staged through the lab CLI.
+
 ### Concurrent desktop IPC on Windows (2026-12-05)
 
 - Build: `77fa388` plus the tree after the review fixes; sidecar sha256 `eee6f9d3`, no acceptance hook; helper `aab5c96d`. Driven through the app's IPC over CDP, window shown. The first build (`4f797dee`, before the fixes) gave the same figures.

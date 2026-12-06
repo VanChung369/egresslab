@@ -49,5 +49,6 @@ export const decodeRoutingProfile = object<RoutingProfile>({
   kill_switch_required: boolean,
   tunnel_id: optional(string),
   route: optional(decodeRoute),
+  preferred_runtime_id: optional(string),
   created_at: timestamp
 });

@@ -1,7 +1,10 @@
+import type { RouteStageRole } from './profile';
+
 export const nodeKind = {
   endpoint: 'endpoint',
   profile: 'profile',
   runtime: 'runtime',
+  entryHop: 'entry_hop',
   tunnel: 'tunnel',
   exitIp: 'exit_ip'
 } as const;
@@ -34,6 +37,7 @@ export type TopologyNode = {
   reservation_id?: string;
   // The route's or the endpoint's own error code, as the controller read it.
   error_code?: string;
+  hop_role?: RouteStageRole;
 };
 
 export type TopologyEdge = {
