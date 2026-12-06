@@ -2,11 +2,12 @@
   import type { IconName } from '$lib/components/icons';
 
   export type CanvasHealth = 'ok' | 'warn' | 'crit' | 'idle';
+  export type CanvasNodeKind =
+    'endpoint' | 'profile' | 'runtime' | 'entry_hop' | 'tunnel' | 'exit_ip';
 
   export type CanvasNode = {
     id: string;
     column: number;
-    // In node pitches from the top; fractions are allowed.
     row: number;
     title: string;
     subtitle?: string;
@@ -14,6 +15,7 @@
     status: string;
     icon: IconName;
     health: CanvasHealth;
+    kind?: CanvasNodeKind;
     round?: boolean;
   };
 
@@ -21,7 +23,10 @@
 </script>
 
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from '$lib/components/icons/Icon.svelte';
+  import { t } from '$lib/i18n/index.svelte';
+  import { preferences } from '$lib/state/preferences.svelte';
 
   let {
     columns,
@@ -29,8 +34,11 @@
     edges,
     selected = null,
     highlighted = null,
+    focusMode = false,
     label,
     legend = [],
+    topBar,
+    sidePanel,
     onselect
   }: {
     columns: readonly string[];
@@ -38,27 +46,99 @@
     edges: readonly CanvasEdge[];
     selected?: string | null;
     highlighted?: ReadonlySet<string> | null;
+    focusMode?: boolean;
     label: string;
     legend?: readonly { health: CanvasHealth; label: string }[];
+    topBar?: Snippet;
+    sidePanel?: Snippet;
     onselect: (id: string | null) => void;
   } = $props();
 
-  const node = { width: 200, height: 52 };
-  const gap = 60;
+  const prefs = preferences();
+  const node = { width: 208, height: 52 };
+  const gap = 64;
   const pitch = 68;
-  const pad = 16;
-  const head = 34;
-  // Below this the canvas scrolls sideways rather than shrink its text further.
-  const minScale = 0.8;
+  const pad = 28;
+  const head = 44;
 
+  let container = $state<HTMLDivElement>();
   let containerWidth = $state(0);
+  let containerHeight = $state(0);
+
+  let zoom = $state(1);
+  let panX = $state(0);
+  let panY = $state(0);
+  let initialized = false;
+  let dragging = $state<{ x: number; y: number; ox: number; oy: number; moved: boolean } | null>(
+    null
+  );
 
   const columnX = (index: number) => pad + index * (node.width + gap);
-  const width = $derived(columnX(columns.length - 1) + node.width + pad);
+  const width = $derived(columnX(Math.max(0, columns.length - 1)) + node.width + pad);
   const height = $derived(head + pad + (Math.max(0, ...nodes.map((item) => item.row)) + 1) * pitch);
-  const scale = $derived(
-    containerWidth > 0 ? Math.max(minScale, Math.min(1, containerWidth / width)) : 1
-  );
+
+  function fit(): void {
+    if (!containerWidth || !containerHeight) return;
+    const panelW = sidePanel ? 346 : 0;
+    const topPad = topBar ? 56 : 16;
+    const aw = Math.max(220, containerWidth - panelW - 24);
+    const ah = Math.max(180, containerHeight - topPad - 56);
+    const k = Math.max(0.45, Math.min(1.15, aw / width, ah / height));
+    zoom = k;
+    panX = 12 + (aw - width * k) / 2;
+    panY = topPad + (ah - height * k) / 2;
+  }
+
+  $effect(() => {
+    if (containerWidth > 0 && containerHeight > 0 && !initialized && nodes.length > 0) {
+      initialized = true;
+      fit();
+    }
+  });
+
+  function zoomAt(factor: number, cx = containerWidth / 2, cy = containerHeight / 2): void {
+    const next = Math.max(0.35, Math.min(2.2, zoom * factor));
+    const ratio = next / zoom;
+    panX = cx - (cx - panX) * ratio;
+    panY = cy - (cy - panY) * ratio;
+    zoom = next;
+  }
+
+  function handlePointerDown(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        '.topology-node, .topo-tools, .topo-legend, .topo-bar, .topo-panel, button, a'
+      )
+    )
+      return;
+    dragging = { x: event.clientX, y: event.clientY, ox: panX, oy: panY, moved: false };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  function handlePointerMove(event: PointerEvent): void {
+    if (!dragging) return;
+    const dx = event.clientX - dragging.x;
+    const dy = event.clientY - dragging.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) dragging.moved = true;
+    panX = dragging.ox + dx;
+    panY = dragging.oy + dy;
+  }
+
+  function handlePointerUp(): void {
+    if (!dragging) return;
+    const moved = dragging.moved;
+    dragging = null;
+    if (!moved && selected) onselect(null);
+  }
+
+  function handleWheel(event: WheelEvent): void {
+    if (!container) return;
+    event.preventDefault();
+    const rect = container.getBoundingClientRect();
+    zoomAt(event.deltaY < 0 ? 1.1 : 1 / 1.1, event.clientX - rect.left, event.clientY - rect.top);
+  }
 
   const placed = $derived(
     new Map(nodes.map((item) => [item.id, { x: columnX(item.column), y: head + item.row * pitch }]))
@@ -87,98 +167,164 @@
       ];
     })
   );
+
+  const kindClass = (item: CanvasNode) => {
+    if (item.kind === 'endpoint') return 'k-proxy';
+    if (item.kind === 'profile') return 'k-profile';
+    if (item.kind === 'tunnel' || item.kind === 'entry_hop') return 'k-tunnel';
+    if (item.kind === 'exit_ip') return 'k-exit';
+    return 'k-runtime';
+  };
 </script>
 
-<div class="canvas" bind:clientWidth={containerWidth} role="group" aria-label={label}>
-  <div class="sizer" style:width="{width * scale}px" style:height="{height * scale}px">
-    <div
-      class="layer"
-      style:width="{width}px"
-      style:height="{height}px"
-      style:transform="scale({scale})"
-    >
-      {#each columns as column, index (index)}
-        <span
-          class="column text-overline"
-          style:left="{columnX(index)}px"
-          style:width="{node.width}px">{column}</span
-        >
-      {/each}
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="topo"
+  class:is-pan={Boolean(dragging)}
+  bind:this={container}
+  bind:clientWidth={containerWidth}
+  bind:clientHeight={containerHeight}
+  role="application"
+  aria-label={label}
+  onpointerdown={handlePointerDown}
+  onpointermove={handlePointerMove}
+  onpointerup={handlePointerUp}
+  onwheel={handleWheel}
+>
+  <div
+    class="layer"
+    style:width="{width}px"
+    style:height="{height}px"
+    style:transform="translate({panX}px, {panY}px) scale({zoom})"
+  >
+    {#each columns as column, index (index)}
+      <span
+        class="column text-overline"
+        style:left="{columnX(index)}px"
+        style:width="{node.width}px">{column}</span
+      >
+    {/each}
 
-      <svg {width} {height} aria-hidden="true">
-        {#each curves as curve (curve.key)}
-          <path
-            class="edge {curve.health}"
-            class:lit={highlighted && curve.on}
-            class:dim={highlighted && !curve.on}
-            d={curve.d}
-          />
-        {/each}
-        {#each curves as curve (curve.key)}
-          {#if curve.health === 'crit' && curve.on}
-            <g class="cross" transform="translate({curve.middle.x} {curve.middle.y})">
-              <circle r="8" />
-              <path d="M-3,-3 L3,3 M3,-3 L-3,3" />
-            </g>
-          {/if}
-        {/each}
-      </svg>
-
-      {#each nodes as item (item.id)}
-        {@const at = placed.get(item.id)}
-        {#if at}
-          <button
-            type="button"
-            class="topology-node {item.health}"
-            class:round={item.round}
-            class:on={item.id === selected}
-            class:dim={!lit(item.id)}
-            style:left="{at.x}px"
-            style:top="{at.y}px"
-            style:width="{node.width}px"
-            style:height="{node.height}px"
-            aria-pressed={item.id === selected}
-            title={item.status}
-            onclick={() => onselect(item.id === selected ? null : item.id)}
-          >
-            <span class="icon"><Icon name={item.icon} size={15} /></span>
-            <span class="text">
-              <span class="title text-truncate">{item.title}</span>
-              {#if item.subtitle}
-                <span class="subtitle text-truncate" class:code={item.code}>{item.subtitle}</span>
-              {/if}
-            </span>
-            <span class="dot" aria-hidden="true"></span>
-            <span class="visually-hidden">{item.status}</span>
-          </button>
+    <svg {width} {height} aria-hidden="true">
+      {#each curves as curve (curve.key)}
+        <path
+          class="edge {curve.health}"
+          class:lit={highlighted && curve.on}
+          class:dim={highlighted && !curve.on && !focusMode}
+          class:hide={highlighted && !curve.on && focusMode}
+          d={curve.d}
+        />
+        {#if prefs.motion && (curve.health === 'ok' || curve.health === 'warn') && (!highlighted || curve.on)}
+          <path class="flow-line {curve.health}" d={curve.d} />
         {/if}
       {/each}
-    </div>
+      {#each curves as curve (curve.key)}
+        {#if curve.health === 'crit' && curve.on}
+          <g class="cross" transform="translate({curve.middle.x} {curve.middle.y})">
+            <circle r="9" />
+            <path d="M-3,-3 L3,3 M3,-3 L-3,3" />
+          </g>
+        {/if}
+      {/each}
+    </svg>
+
+    {#each nodes as item (item.id)}
+      {@const at = placed.get(item.id)}
+      {#if at}
+        <button
+          type="button"
+          class="topology-node {item.health} {kindClass(item)}"
+          class:round={item.round}
+          class:on={item.id === selected}
+          class:dim={!lit(item.id) && !focusMode}
+          class:hide={!lit(item.id) && focusMode}
+          style:left="{at.x}px"
+          style:top="{at.y}px"
+          style:width="{node.width}px"
+          style:height="{node.height}px"
+          aria-pressed={item.id === selected}
+          title={item.status}
+          onclick={(event) => {
+            event.stopPropagation();
+            onselect(item.id === selected ? null : item.id);
+          }}
+        >
+          <span class="icon"><Icon name={item.icon} size={15} /></span>
+          <span class="text">
+            <span class="title text-truncate">{item.title}</span>
+            {#if item.subtitle}
+              <span class="subtitle text-truncate" class:code={item.code}>{item.subtitle}</span>
+            {/if}
+          </span>
+          <span class="dot" aria-hidden="true"></span>
+          <span class="visually-hidden">{item.status}</span>
+        </button>
+      {/if}
+    {/each}
   </div>
+
+  {#if topBar}
+    <div class="topo-bar">{@render topBar()}</div>
+  {/if}
+
+  {#if sidePanel}
+    <aside class="topo-panel">{@render sidePanel()}</aside>
+  {/if}
+
+  <div class="topo-tools">
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label={t('topology.zoomOut')}
+      onclick={() => zoomAt(1 / 1.2)}
+    >
+      <Icon name="minus" size={14} />
+    </button>
+    <span class="zoom-pct text-code-small">{Math.round(zoom * 100)}%</span>
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label={t('topology.zoomIn')}
+      onclick={() => zoomAt(1.2)}
+    >
+      <Icon name="plus" size={14} />
+    </button>
+    <button type="button" class="tool-btn fit-btn" aria-label={t('topology.fit')} onclick={fit}>
+      <Icon name="fit-view" size={14} />
+    </button>
+  </div>
+
+  {#if legend.length > 0}
+    <ul class="topo-legend">
+      {#each legend as item (item.health)}
+        <li>
+          <svg width="20" height="8" aria-hidden="true">
+            <path class="edge {item.health} lit" d="M1,4 L19,4" />
+          </svg>
+          {item.label}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 </div>
 
-{#if legend.length > 0}
-  <ul class="legend">
-    {#each legend as item (item.health)}
-      <li>
-        <svg width="22" height="8" aria-hidden="true">
-          <path class="edge {item.health} lit" d="M1,4 L21,4" />
-        </svg>
-        {item.label}
-      </li>
-    {/each}
-  </ul>
-{/if}
-
 <style>
-  .canvas {
-    overflow-x: auto;
-    overflow-y: hidden;
+  .topo {
+    position: relative;
+    height: 100%;
+    min-height: 480px;
+    overflow: hidden;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface-sunken);
+    background-image: radial-gradient(var(--color-chart-grid) 1px, transparent 1.2px);
+    background-size: 22px 22px;
+    cursor: grab;
+    user-select: none;
   }
 
-  .sizer {
-    position: relative;
-    margin: 0 auto;
+  .topo.is-pan {
+    cursor: grabbing;
   }
 
   .layer {
@@ -192,11 +338,12 @@
     position: absolute;
     inset: 0;
     overflow: visible;
+    pointer-events: none;
   }
 
   .column {
     position: absolute;
-    top: 6px;
+    top: 12px;
     text-align: left;
   }
 
@@ -208,7 +355,7 @@
 
   .edge.ok {
     stroke: var(--color-success);
-    opacity: 0.6;
+    opacity: 0.55;
   }
 
   .edge.warn {
@@ -232,29 +379,33 @@
   }
 
   .edge.dim {
-    opacity: 0.18;
+    opacity: 0.1;
   }
 
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 14px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    color: var(--color-text-secondary);
-    font-size: 11.5px;
+  .edge.hide,
+  .topology-node.hide {
+    opacity: 0.05;
+    pointer-events: none;
   }
 
-  .legend li {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .flow-line {
+    fill: none;
+    stroke-width: 2;
+    stroke: var(--color-success);
+    stroke-dasharray: 2 14;
+    stroke-linecap: round;
+    animation: flow 1.1s linear infinite;
   }
 
-  .legend svg {
-    position: static;
+  .flow-line.warn {
+    stroke: var(--color-warning);
+    animation-duration: 2.2s;
+  }
+
+  @keyframes flow {
+    to {
+      stroke-dashoffset: -32;
+    }
   }
 
   .cross circle {
@@ -312,10 +463,6 @@
     opacity: 0.35;
   }
 
-  .topology-node:focus-visible {
-    box-shadow: var(--focus-ring);
-  }
-
   .icon {
     display: grid;
     flex: none;
@@ -327,22 +474,25 @@
     color: var(--color-text-secondary);
   }
 
-  .ok .icon {
+  .k-proxy .icon {
+    background: var(--color-accent-background);
+    color: var(--color-accent);
+  }
+
+  .k-profile .icon {
+    background: var(--color-info-background);
+    color: var(--color-info);
+  }
+
+  .k-tunnel .icon {
     background: var(--color-success-background);
     color: var(--color-success);
   }
 
-  .warn .icon {
-    background: var(--color-warning-background);
-    color: var(--color-warning);
-  }
-
-  .crit .icon {
-    background: var(--color-critical-background);
-    color: var(--color-critical);
-  }
-
-  .round .icon {
+  .k-exit .icon {
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    border: 1px solid var(--color-border-strong);
     border-radius: 50%;
   }
 
@@ -354,9 +504,9 @@
   }
 
   .title {
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
-    line-height: 16px;
+    line-height: 17px;
   }
 
   .subtitle {
@@ -388,5 +538,109 @@
 
   .crit .dot {
     background: var(--color-critical);
+  }
+
+  .topo-bar {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 4;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 4px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 9px;
+    box-shadow: var(--shadow-floating);
+    max-width: calc(100% - 24px);
+    cursor: default;
+  }
+
+  .topo-panel {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    bottom: 64px;
+    width: 330px;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-floating);
+    overflow: hidden;
+    cursor: default;
+    animation: slide-in 0.18s ease-out;
+  }
+
+  .topo-tools {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 9px;
+    box-shadow: var(--shadow-floating);
+    cursor: default;
+  }
+
+  .tool-btn {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+
+  .tool-btn:hover {
+    background: var(--color-hover);
+    color: var(--color-text);
+  }
+
+  .zoom-pct {
+    padding: 0 6px;
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .topo-legend {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 0;
+    padding: 8px 12px;
+    list-style: none;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 9px;
+    color: var(--color-text-secondary);
+    font-size: 11.5px;
+    cursor: default;
+  }
+
+  .topo-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .topo-legend svg {
+    position: static;
   }
 </style>

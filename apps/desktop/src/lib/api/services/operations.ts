@@ -4,7 +4,7 @@ import type { RouteStageRole } from '$lib/types/profile';
 import { endpoints } from '../endpoints';
 import { request, requestOptional } from '../request';
 import { decodeOperation, decodeOperations } from '../schemas/operations';
-import { importConfigFile } from '../transport/native';
+import { importConfigFile, stageNativeWireGuardConfig } from '../transport/native';
 
 export const getOperations = async () =>
   (await request(endpoints.operations, decodeOperations)).items;
@@ -19,3 +19,6 @@ export const importWireGuardConfig = (
   runtimeId: string,
   stageRole?: RouteStageRole
 ) => requestOptional(() => importConfigFile(profileId, runtimeId, stageRole), decodeOperation);
+
+export const stageWireGuardConfig = (profileId: string, runtimeId: string) =>
+  requestOptional(() => stageNativeWireGuardConfig(profileId, runtimeId), decodeOperation);

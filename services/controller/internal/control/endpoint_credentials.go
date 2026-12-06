@@ -35,6 +35,7 @@ var (
 	ErrEndpointCredentialsDamaged = errors.New("the endpoint's credential nonce is damaged; rotate its credentials")
 	ErrEndpointNonceUnsynced      = errors.New("the endpoint's new credentials are in force, but their folder was not synced: a crash could undo them")
 	ErrEndpointServed             = errors.New("the endpoint is served; stop it first")
+	ErrEndpointPortChanged        = errors.New("the endpoint port changed during startup; start it again")
 )
 
 type EndpointCredentials struct {
@@ -52,20 +53,26 @@ const (
 
 // LoadEndpointCredentials chooses the endpoint's first nonce if it has none.
 func LoadEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
-	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRead)
+	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRead, 0)
 	return credentials, err
 }
 
 // RotateEndpointCredentials is refused with ErrEndpointServed while any process serves the endpoint.
 func RotateEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
-	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRotate)
+	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRotate, 0)
 	return credentials, err
 }
 
 // ServedEndpointCredentials also returns the endpoint's serving lock: until the listener closes it,
 // no process rotates the credentials or serves the endpoint again. A held lock is ErrEndpointServed.
 func ServedEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, io.Closer, error) {
-	credentials, serving, err := endpointCredentials(dataDir, signer, endpointID, credentialsServe)
+	return ServedEndpointCredentialsForPort(dataDir, signer, endpointID, 0)
+}
+
+// ServedEndpointCredentialsForPort rejects a planned listener port that changed before the serving
+// lock was acquired. Zero means the caller needs the lock without a listener port.
+func ServedEndpointCredentialsForPort(dataDir string, signer LabSigner, endpointID string, port int) (EndpointCredentials, io.Closer, error) {
+	credentials, serving, err := endpointCredentials(dataDir, signer, endpointID, credentialsServe, port)
 	if err != nil {
 		return EndpointCredentials{}, nil, err
 	}
@@ -76,7 +83,7 @@ func ServedEndpointCredentials(dataDir string, signer LabSigner, endpointID stri
 // endpointCredentials works under the credentials lock: the endpoint must still be stored, and a new
 // nonce is written only once its credentials are derived, so a failed signature changes nothing. A
 // rotation and a listener take the serving lock under it too; only a listener keeps it.
-func endpointCredentials(dataDir string, signer LabSigner, endpointID string, use credentialUse) (EndpointCredentials, *os.File, error) {
+func endpointCredentials(dataDir string, signer LabSigner, endpointID string, use credentialUse, port int) (EndpointCredentials, *os.File, error) {
 	if !ValidEndpointID(endpointID) {
 		return EndpointCredentials{}, nil, ErrValidation
 	}
@@ -105,7 +112,7 @@ func endpointCredentials(dataDir string, signer LabSigner, endpointID string, us
 
 		// A deletion takes the serving lock before this lock: one that held it while this waited has
 		// removed the endpoint by now.
-		if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+		if err := requireEndpointPort(dataDir, endpointID, port); err != nil {
 			_ = serving.Close()
 			return EndpointCredentials{}, nil, err
 		}
@@ -213,6 +220,10 @@ func lockEndpointCredentials(dataDir string, wait time.Duration) (*os.File, erro
 }
 
 func requireStoredEndpoint(dataDir, endpointID string) error {
+	return requireEndpointPort(dataDir, endpointID, 0)
+}
+
+func requireEndpointPort(dataDir, endpointID string, port int) error {
 	store, err := NewStore(filepath.Join(dataDir, "state.json"))
 	if err != nil {
 		return err
@@ -220,6 +231,9 @@ func requireStoredEndpoint(dataDir, endpointID string) error {
 
 	for _, endpoint := range store.Endpoints() {
 		if endpoint.ID == endpointID {
+			if port != 0 && endpoint.Port != port {
+				return ErrEndpointPortChanged
+			}
 			return nil
 		}
 	}

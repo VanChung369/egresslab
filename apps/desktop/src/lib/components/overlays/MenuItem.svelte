@@ -9,6 +9,7 @@
     shortcut,
     danger = false,
     disabled = false,
+    title,
     checked,
     onselect,
     children
@@ -17,6 +18,7 @@
     shortcut?: string;
     danger?: boolean;
     disabled?: boolean;
+    title?: string;
     checked?: boolean;
     onselect?: () => void;
     children: Snippet;
@@ -37,6 +39,7 @@
   class="item"
   class:danger
   {disabled}
+  {title}
   onclick={select}
 >
   {#if icon}

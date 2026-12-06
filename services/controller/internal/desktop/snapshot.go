@@ -112,11 +112,12 @@ type (
 
 	// RouteView takes tunnels, holds and leases from one snapshot, so they never disagree.
 	RouteView struct {
-		ObservedAt   *time.Time      `json:"observed_at,omitempty"`
-		Tunnels      []ManagedTunnel `json:"tunnels"`
-		Reservations []ReservedIP    `json:"reservations"`
-		Leases       []LeaseStatus   `json:"leases"`
-		ErrorCode    string          `json:"error_code,omitempty"`
+		ObservedAt    *time.Time      `json:"observed_at,omitempty"`
+		Tunnels       []ManagedTunnel `json:"tunnels"`
+		Reservations  []ReservedIP    `json:"reservations"`
+		Leases        []LeaseStatus   `json:"leases"`
+		TunnelImports []TunnelImport  `json:"tunnel_imports,omitempty"`
+		ErrorCode     string          `json:"error_code,omitempty"`
 	}
 )
 

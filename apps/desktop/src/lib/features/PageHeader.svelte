@@ -1,11 +1,20 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
 
-  let { title, description, actions }: { title: string; description: string; actions?: Snippet } =
-    $props();
+  let {
+    title,
+    description,
+    actions,
+    stacked = false
+  }: {
+    title: string;
+    description: string;
+    actions?: Snippet;
+    stacked?: boolean;
+  } = $props();
 </script>
 
-<header class="page-header">
+<header class="page-header" class:stacked>
   <div class="heading">
     <h1>{title}</h1>
     <p class="text-secondary">{description}</p>
@@ -33,6 +42,15 @@
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-sm);
+  }
+
+  .stacked {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .stacked .heading {
+    max-width: none;
   }
 </style>

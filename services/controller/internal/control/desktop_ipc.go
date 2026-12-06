@@ -109,6 +109,9 @@ func desktopRouteAllowed(method, path string) bool {
 		if id, ok := strings.CutPrefix(path, "/profiles/"); ok {
 			return profileIDPattern.MatchString(id)
 		}
+		if id, ok := strings.CutPrefix(path, "/endpoints/"); ok {
+			return endpointIDPattern.MatchString(id)
+		}
 
 	case http.MethodPut:
 		if rest, ok := strings.CutPrefix(path, "/profiles/"); ok {

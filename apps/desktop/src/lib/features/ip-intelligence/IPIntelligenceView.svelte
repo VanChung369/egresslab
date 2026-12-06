@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { replaceState } from '$app/navigation';
+  import { page } from '$app/state';
   import Button from '$lib/components/buttons/Button.svelte';
   import Card from '$lib/components/data/Card.svelte';
   import KeyValueList from '$lib/components/data/KeyValueList.svelte';
@@ -7,6 +9,7 @@
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Loading from '$lib/components/feedback/Loading.svelte';
+  import CheckRow from '$lib/components/patterns/CheckRow.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import CopyButton from '$lib/components/status/CopyButton.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
@@ -32,6 +35,20 @@
   onMount(() => startPolling(ipStatus.refresh, apiConfig.snapshotPollMs));
 
   const items = $derived(read.view?.items ?? []);
+  let handledUrl: URL | undefined;
+  $effect(() => {
+    const url = page.url;
+    const reservation = url.searchParams.get('reservation');
+    if (
+      url !== handledUrl &&
+      reservation &&
+      items.some((item) => item.reservation_id === reservation)
+    ) {
+      handledUrl = url;
+      selectedId = reservation;
+      replaceState('/ip-intelligence', page.state);
+    }
+  });
   const fresh = $derived(routesReadFresh(read.view));
   const selected = $derived(
     items.find((item) => item.reservation_id === selectedId) ?? items[0] ?? null
@@ -161,56 +178,61 @@
           <CopyButton value={selected.egress_ipv4} />
           <Badge tone={status.tone}>{status.label}</Badge>
         </div>
+        {#snippet footer()}
+          <a href={`/profiles?profile=${encodeURIComponent(selected.profile_id)}`}
+            >{t('profiles.details')}</a
+          >
+          <a href={`/topology?profile=${encodeURIComponent(selected.profile_id)}`}
+            >{t('topology.title')}</a
+          >
+        {/snippet}
       </Card>
 
       <Card title={t('ip.verification.title')}>
-        <ol class="sources">
-          <li>
-            <Badge tone="success">{t('ip.verification.passed')}</Badge>
-            <div>
-              <strong>{t('ip.verification.probe')}</strong>
-              <p class="text-secondary">
-                {t('ip.verification.probeBody', { time: formatDateTime(selected.probed_at) })}
-              </p>
-            </div>
-          </li>
-          <li>
-            <Badge tone={monitor.tone}>{monitor.label}</Badge>
-            <div>
-              <strong>{t('ip.verification.monitor')}</strong>
-              <p class="text-secondary">{monitor.body}</p>
-            </div>
-          </li>
-          <li>
-            {#if check}
-              <Badge tone={kindTone[check.kind]}>
-                {t(checkLabel[check.kind] ?? 'ip.check.check_failed')}
-              </Badge>
-            {:else}
-              <Badge tone="neutral">{t('ip.route.noEndpoints')}</Badge>
-            {/if}
-            <div>
-              <strong>{t('ip.verification.check')}</strong>
-              {#if check}
-                <p class="text-secondary">
-                  {t('ip.verification.checkBody', {
-                    endpoint: check.endpoint_id
-                      ? endpointName(check.endpoint_id)
-                      : t('common.empty'),
-                    time: formatDateTime(check.at)
-                  })}
-                </p>
-                {#if check.kind === ipEventKind.checkMismatch}
-                  <p class="text-secondary">{t('ip.verification.mismatchBody')}</p>
-                {:else if check.error_code}
-                  <p class="text-secondary">{codeText(check.error_code)}</p>
-                {/if}
-              {:else}
-                <p class="text-secondary">{t('ip.verification.checkNone')}</p>
-              {/if}
-            </div>
-          </li>
-        </ol>
+        <div class="sources">
+          <CheckRow
+            status="pass"
+            title={t('ip.verification.probe')}
+            description={t('ip.verification.probeBody', {
+              time: formatDateTime(selected.probed_at)
+            })}
+            label={t('ip.verification.passed')}
+          />
+          <CheckRow
+            status={monitor.tone === 'success'
+              ? 'pass'
+              : monitor.tone === 'warning'
+                ? 'warn'
+                : 'pending'}
+            title={t('ip.verification.monitor')}
+            description={monitor.body}
+            label={monitor.label}
+          />
+          {#if check}
+            <CheckRow
+              status={check.kind === ipEventKind.checkMatched ? 'pass' : 'fail'}
+              title={t('ip.verification.check')}
+              description={check.kind === ipEventKind.checkMismatch
+                ? t('ip.verification.mismatchBody')
+                : check.error_code
+                  ? codeText(check.error_code)
+                  : t('ip.verification.checkBody', {
+                      endpoint: check.endpoint_id
+                        ? endpointName(check.endpoint_id)
+                        : t('common.empty'),
+                      time: formatDateTime(check.at)
+                    })}
+              label={t(checkLabel[check.kind] ?? 'ip.check.check_failed')}
+            />
+          {:else}
+            <CheckRow
+              status="pending"
+              title={t('ip.verification.check')}
+              description={t('ip.verification.checkNone')}
+              label={t('ip.route.noEndpoints')}
+            />
+          {/if}
+        </div>
       </Card>
 
       <div class="columns">
@@ -263,8 +285,11 @@
   }
 
   .list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     margin: 0;
-    padding: var(--space-xs);
+    padding: var(--space-sm);
     list-style: none;
   }
 
@@ -275,21 +300,24 @@
     gap: 2px var(--space-sm);
     align-items: center;
     width: 100%;
-    padding: 8px 10px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-control);
-    background: transparent;
+    padding: 10px 12px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-node);
+    background: var(--color-surface);
     color: var(--color-text);
     text-align: left;
     cursor: pointer;
+    transition:
+      border-color var(--duration-fast),
+      background var(--duration-fast);
   }
 
   .ip-item:hover {
-    background: var(--color-hover);
+    border-color: var(--color-text-muted);
   }
 
   .ip-item.on {
-    border-color: var(--color-accent-border);
+    border-color: var(--color-accent);
     background: var(--color-accent-background);
   }
 
@@ -328,25 +356,6 @@
   .sources {
     display: flex;
     flex-direction: column;
-    gap: var(--space-md);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .sources li {
-    display: grid;
-    grid-template-columns: 150px minmax(0, 1fr);
-    gap: var(--space-md);
-    align-items: start;
-  }
-
-  .sources li :global(.badge) {
-    justify-self: start;
-  }
-
-  .sources p {
-    font-size: 13px;
   }
 
   .columns {

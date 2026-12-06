@@ -4,6 +4,7 @@ import {
   getOperation,
   getOperations,
   importWireGuardConfig,
+  stageWireGuardConfig,
   submitOperation
 } from '$lib/api/services/operations';
 import { showToast } from '$lib/components/feedback/toasts.svelte';
@@ -195,6 +196,13 @@ export function importConfig(
   return launch(() => importWireGuardConfig(profileId, runtimeId, stageRole));
 }
 
+export function stagePreparedConfig(
+  profileId: string,
+  runtimeId: string
+): Promise<Operation | null> {
+  return launch(() => stageWireGuardConfig(profileId, runtimeId));
+}
+
 function upsert(op: Operation): void {
   const index = state.items.findIndex((item) => item.id === op.id);
   if (index >= 0) state.items[index] = op;
@@ -202,6 +210,19 @@ function upsert(op: Operation): void {
 }
 
 const delay = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+export async function waitForOperation(
+  initial: Operation,
+  signal: AbortSignal
+): Promise<Operation> {
+  let operation = initial;
+  while (isActive(operation)) {
+    await delay(apiConfig.operationPollMs);
+    signal.throwIfAborted();
+    operation = await getOperation(operation.id);
+  }
+  return operation;
+}
 
 async function follow(id: string): Promise<void> {
   if (following === id) return;

@@ -567,7 +567,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 	var serving io.Closer
 
 	credentials := func() (control.EndpointCredentials, error) {
-		served, lock, err := control.ServedEndpointCredentials(e.dataDir, keys, endpointID)
+		served, lock, err := control.ServedEndpointCredentialsForPort(e.dataDir, keys, endpointID, plan.Port)
 		serving = lock
 
 		return served, err
@@ -649,6 +649,8 @@ func endpointCredentialsError(err error) error {
 		return labruntime.Errorf(CodeEndpointActive, "another process serves the endpoint")
 	case errors.Is(err, control.ErrEndpointCredentialsBusy):
 		return labruntime.Errorf(CodeCredentialsBusy, "the endpoint credentials are locked by another process")
+	case errors.Is(err, control.ErrEndpointPortChanged):
+		return labruntime.Errorf(labruntime.CodeInvalidRequest, err.Error())
 	}
 
 	return err

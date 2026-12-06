@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { page } from '$app/state';
+  import { replaceState } from '$app/navigation';
   import Button from '$lib/components/buttons/Button.svelte';
   import TopologyCanvas, { type CanvasNode } from '$lib/components/charts/TopologyCanvas.svelte';
   import Card from '$lib/components/data/Card.svelte';
@@ -9,8 +11,10 @@
   import Loading from '$lib/components/feedback/Loading.svelte';
   import type { IconName } from '$lib/components/icons';
   import Icon from '$lib/components/icons/Icon.svelte';
+  import Chip from '$lib/components/inputs/Chip.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
+  import StatusDot from '$lib/components/status/StatusDot.svelte';
   import { apiConfig } from '$lib/api/config';
   import PageHeader from '$lib/features/PageHeader.svelte';
   import RoutesFreshness from '$lib/features/RoutesFreshness.svelte';
@@ -47,11 +51,29 @@
 
   let filter = $state<Filter>('all');
   let selectedId = $state<string | null>(null);
+  let focusMode = $state(false);
+  let fullscreen = $state(false);
+  let handledUrl: URL | undefined;
 
   onMount(() => startPolling(topology.refresh, apiConfig.snapshotPollMs));
 
   const fresh = $derived(routesReadFresh(read.view));
   const graph = $derived(read.view ? buildGraph(read.view, fresh) : null);
+  $effect(() => {
+    const url = page.url;
+    if (url === handledUrl) return;
+    const profileId = url.searchParams.get('profile');
+    if (!profileId) return;
+    const node = graph?.nodes.find(
+      (item) => item.kind === nodeKind.profile && item.profile_id === profileId
+    );
+    if (node) {
+      handledUrl = url;
+      filter = 'all';
+      selectedId = node.id;
+      replaceState('/topology', page.state);
+    }
+  });
   const issues = $derived(graph ? issueNodes(graph) : new Set<string>());
   const shownGraph = $derived(graph && filter === 'issues' ? subgraph(graph, issues) : graph);
   const selected = $derived(
@@ -72,6 +94,21 @@
   const title = (node: TopologyNode) =>
     node.hop_role ? t(`profiles.hop.${node.hop_role}`) : node.label || shortId(node.id);
 
+  function detailsLink(node: TopologyNode): string | undefined {
+    if (node.kind === nodeKind.endpoint && node.endpoint_id) {
+      return `/endpoints?endpoint=${encodeURIComponent(node.endpoint_id)}`;
+    }
+    if (node.kind === nodeKind.exitIp && node.reservation_id) {
+      return `/ip-intelligence?reservation=${encodeURIComponent(node.reservation_id)}`;
+    }
+    if (node.profile_id) {
+      const view =
+        node.kind === nodeKind.tunnel || node.kind === nodeKind.entryHop ? 'tunnels' : 'profiles';
+      return `/${view}?profile=${encodeURIComponent(node.profile_id)}`;
+    }
+    if (node.kind === nodeKind.runtime) return '/runtimes';
+  }
+
   const canvasNodes = $derived<CanvasNode[]>(
     shownGraph
       ? layout(shownGraph).map((node) => ({
@@ -84,6 +121,7 @@
           status: `${t(`topology.kind.${node.kind}`)} · ${stateText(node)} · ${t(`observe.health.${node.health}`)}`,
           icon: kindIcon[node.kind],
           health: node.health,
+          kind: node.kind,
           round: node.kind === nodeKind.exitIp
         }))
       : []
@@ -124,7 +162,10 @@
   );
 
   function onkeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && selectedId) selectedId = null;
+    if (event.key === 'Escape') {
+      if (selectedId) selectedId = null;
+      else if (fullscreen) fullscreen = false;
+    }
   }
 </script>
 
@@ -133,6 +174,9 @@
 <PageHeader title={t('topology.title')} description={t('topology.description')}>
   {#snippet actions()}
     <Button icon="refresh" onclick={() => void topology.refresh()}>{t('common.refresh')}</Button>
+    <Button icon="fit-view" onclick={() => (fullscreen = !fullscreen)}>
+      {fullscreen ? t('topology.exitFullscreen') : t('topology.fullscreen')}
+    </Button>
   {/snippet}
 </PageHeader>
 
@@ -153,117 +197,181 @@
     <EmptyState icon="network" title={t('topology.empty')} description={t('topology.emptyBody')} />
   </Card>
 {:else}
-  <div class="wrap">
-    <Card>
-      {#snippet header()}
-        <SegmentedControl
-          bind:value={filter}
-          options={filterOptions}
-          label={t('topology.filter.label')}
-        />
-        {#if summary}
-          <span class="summary text-secondary">
-            {t('topology.summary', {
-              total: summary.total,
-              ok: summary.ok,
-              warn: summary.warn,
-              crit: summary.crit,
-              idle: summary.idle
-            })}
-          </span>
-        {/if}
-      {/snippet}
-      {#if canvasNodes.length === 0}
+  <div class="topo-wrap" class:fullscreen>
+    {#if canvasNodes.length === 0}
+      <Card>
         <EmptyState icon="check-circle" title={t('topology.noIssues')} />
-      {:else}
-        <TopologyCanvas
-          {columns}
-          nodes={canvasNodes}
-          edges={shownGraph?.edges ?? []}
-          selected={selected?.id ?? null}
-          highlighted={path}
-          label={t('topology.canvas')}
-          {legend}
-          onselect={(id) => (selectedId = id)}
-        />
-      {/if}
-    </Card>
-
-    <Card title={t('topology.details')}>
-      {#snippet actions()}
+      </Card>
+    {:else}
+      {#snippet inspectorPanel()}
         {#if selected}
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="close"
-            label={t('topology.clear')}
-            onclick={() => (selectedId = null)}
-          />
-        {/if}
-      {/snippet}
-      {#if !selected}
-        <p class="text-secondary hint">{t('topology.select')}</p>
-      {:else}
-        <div class="side">
-          <section class="block">
-            <span>
+          <div class="panel-head">
+            <div class="panel-title">
+              <span class="text-overline">{t(`topology.kind.${selected.kind}`)}</span>
+              <strong class="text-truncate">{title(selected)}</strong>
+            </div>
+            <Button
+              size="xs"
+              variant="ghost"
+              icon="close"
+              label={t('topology.clear')}
+              onclick={() => (selectedId = null)}
+            />
+          </div>
+          <div class="panel-body">
+            <div>
               <Badge tone={healthTone[selected.health]}>
                 {t(`observe.health.${selected.health}`)}
               </Badge>
-            </span>
+            </div>
             <KeyValueList items={details} />
-          </section>
-          {#if pathNodes.length > 0}
-            <section class="block">
-              <h3 class="text-overline">{t('topology.path')}</h3>
-              <ul class="path">
-                {#each pathNodes as node (node.id)}
-                  <li>
-                    <button type="button" class="path-node" onclick={() => (selectedId = node.id)}>
-                      <Icon name={kindIcon[node.kind]} size={14} />
-                      <span class="text-truncate">{title(node)}</span>
-                      <span class="state text-caption">{stateText(node)}</span>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            </section>
+            {#if pathNodes.length > 0}
+              <section class="block">
+                <h3 class="text-overline">{t('topology.path')}</h3>
+                <ul class="path">
+                  {#each pathNodes as node (node.id)}
+                    <li>
+                      <button
+                        type="button"
+                        class="path-node"
+                        onclick={() => (selectedId = node.id)}
+                      >
+                        <Icon name={kindIcon[node.kind]} size={14} />
+                        <span class="text-truncate">{title(node)}</span>
+                        <span class="text-caption">{stateText(node)}</span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              </section>
+            {/if}
+          </div>
+          {#if detailsLink(selected)}
+            <div class="panel-foot">
+              <a class="details-link" href={detailsLink(selected)}>
+                <Icon name="external-link" size={14} />
+                {t('topology.openResource')}
+              </a>
+            </div>
           {/if}
-        </div>
-      {/if}
-    </Card>
+        {/if}
+      {/snippet}
+
+      <TopologyCanvas
+        {columns}
+        nodes={canvasNodes}
+        edges={shownGraph?.edges ?? []}
+        selected={selected?.id ?? null}
+        highlighted={path}
+        focusMode={focusMode && Boolean(selected)}
+        label={t('topology.canvas')}
+        {legend}
+        sidePanel={selected ? inspectorPanel : undefined}
+        onselect={(id) => (selectedId = id)}
+      >
+        {#snippet topBar()}
+          <SegmentedControl
+            bind:value={filter}
+            options={filterOptions}
+            label={t('topology.filter.label')}
+          />
+          <Chip selected={focusMode} disabled={!selected} onclick={() => (focusMode = !focusMode)}>
+            {t('topology.focus')}
+          </Chip>
+          {#if summary}
+            <span class="bar-div"></span>
+            <span class="sum-counts">
+              <span class="sum-chip"><StatusDot tone="success" />{summary.ok}</span>
+              <span class="sum-chip"><StatusDot tone="warning" />{summary.warn}</span>
+              <span class="sum-chip"><StatusDot tone="critical" />{summary.crit}</span>
+              <span class="sum-chip"><StatusDot tone="neutral" />{summary.idle}</span>
+            </span>
+          {/if}
+        {/snippet}
+      </TopologyCanvas>
+    {/if}
   </div>
 {/if}
 
 <style>
-  .wrap {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-lg);
-    align-items: start;
+  .topo-wrap {
+    height: calc(100vh - 234px);
+    min-height: 480px;
   }
 
-  .summary {
-    margin-left: auto;
+  .topo-wrap.fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: var(--layer-drawer);
+    height: auto;
+    padding: 12px;
+    background: var(--color-background);
+  }
+
+  .bar-div {
+    width: 1px;
+    height: 18px;
+    background: var(--color-border);
+  }
+
+  .sum-counts {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 6px;
+    font-family: var(--font-mono);
     font-size: 12px;
-    font-variant-numeric: tabular-nums;
   }
 
-  .hint {
+  .sum-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-text-secondary);
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .panel-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .panel-body {
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .panel-foot {
+    padding: 10px 16px;
+    border-top: 1px solid var(--color-border);
+  }
+
+  .details-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 13px;
-  }
-
-  .side {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: var(--space-lg) var(--space-2xl);
-    align-items: start;
+    color: var(--color-accent);
   }
 
   .block {
     display: flex;
     flex-direction: column;
-    gap: var(--space-md);
+    gap: 8px;
     min-width: 0;
   }
 
@@ -294,11 +402,5 @@
 
   .path-node:hover {
     background: var(--color-hover);
-  }
-
-  @media (min-width: 1680px) {
-    .wrap {
-      grid-template-columns: minmax(0, 1fr) 300px;
-    }
   }
 </style>

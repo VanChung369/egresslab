@@ -57,6 +57,12 @@
     warning: 'activity.severity.warning',
     error: 'activity.severity.error'
   } as const;
+  const severityIcon = {
+    all: 'list',
+    info: 'info',
+    warning: 'alert-triangle',
+    error: 'x-circle'
+  } as const;
   const severities: Severity[] = ['all', 'error', 'warning', 'info'];
 
   const events = eventsState();
@@ -217,6 +223,9 @@
             count={counts[level]}
             onclick={() => (severity = level)}
           >
+            <span class="chip-ic {level}">
+              <Icon name={severityIcon[level]} size={14} />
+            </span>
             {t(severityKey[level])}
           </Chip>
         {/each}
@@ -286,8 +295,9 @@
                   ? timeWithMilliseconds(event.timestamp)
                   : `${shortDate(event.timestamp)} ${timeWithMilliseconds(event.timestamp)}`}
               </time>
-              <span>
-                <Badge tone={levelTone[event.level]}>{t(`observe.level.${event.level}`)}</Badge>
+              <span class="sev-label {levelTone[event.level]}">
+                <Icon name={severityIcon[event.level]} size={13} />
+                {t(`observe.level.${event.level}`)}
               </span>
               <span class="text-secondary">
                 {found ? t(`activity.component.${found}`) : t('activity.component.other')}
@@ -349,6 +359,50 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-xs);
+  }
+
+  .chip-ic {
+    display: inline-grid;
+    color: var(--color-text-muted);
+  }
+
+  .chip-ic.error {
+    color: var(--color-critical);
+  }
+
+  .chip-ic.warning {
+    color: var(--color-warning);
+  }
+
+  .chip-ic.info {
+    color: var(--color-accent);
+  }
+
+  .sev-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .sev-label.critical {
+    color: var(--color-critical);
+  }
+
+  .sev-label.warning {
+    color: var(--color-warning);
+  }
+
+  .sev-label.accent {
+    color: var(--color-accent);
+  }
+
+  .sev-label.neutral {
+    color: var(--color-text-muted);
   }
 
   .count {

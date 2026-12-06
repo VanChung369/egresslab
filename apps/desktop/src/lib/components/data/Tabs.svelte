@@ -56,7 +56,8 @@
 <style>
   .tabs {
     display: flex;
-    gap: 2px;
+    width: 100%;
+    gap: 4px;
     overflow-x: auto;
     overflow-y: hidden;
     box-shadow: inset 0 -1px 0 var(--color-border);
@@ -77,6 +78,7 @@
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    transition: color var(--duration-fast);
   }
 
   .tab:hover,
@@ -95,13 +97,31 @@
     right: 8px;
     bottom: 0;
     height: 2px;
-    border-radius: 2px;
+    border-radius: 2px 2px 0 0;
     background: var(--color-accent);
   }
 
   .count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--radius-pill);
+    background: var(--color-surface-sunken);
     font-family: var(--font-mono);
     font-size: 11px;
+    line-height: 1;
     color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+    transition:
+      background var(--duration-fast),
+      color var(--duration-fast);
+  }
+
+  .on .count {
+    background: var(--color-accent-background);
+    color: var(--color-accent-text);
   }
 </style>

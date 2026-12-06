@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from '$lib/components/icons/Icon.svelte';
   import type { IconName } from '$lib/components/icons';
+  import StatusDot from '$lib/components/status/StatusDot.svelte';
+  import type { Tone } from '$lib/components/tone';
 
   let {
     href,
@@ -8,6 +10,8 @@
     label,
     count,
     countTone,
+    shortcut,
+    dotTone,
     active = false,
     onclick
   }: {
@@ -16,6 +20,8 @@
     label: string;
     count?: number;
     countTone?: 'warning' | 'critical';
+    shortcut?: string;
+    dotTone?: Tone;
     active?: boolean;
     onclick?: () => void;
   } = $props();
@@ -24,7 +30,11 @@
 {#snippet content()}
   <span class="icon"><Icon name={icon} /></span>
   <span class="label">{label}</span>
-  {#if count !== undefined}
+  {#if dotTone}
+    <span class="count"><StatusDot tone={dotTone} /></span>
+  {:else if shortcut}
+    <span class="count">{shortcut}</span>
+  {:else if count !== undefined}
     <span class="count {countTone ?? ''}">{count}</span>
   {/if}
 {/snippet}

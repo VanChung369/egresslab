@@ -1,3 +1,5 @@
+import type { RouteStageRole } from './profile';
+
 export const routeState = {
   ready: 'ready',
   disconnected: 'disconnected',
@@ -58,5 +60,6 @@ export type RouteView = {
   tunnels: ManagedTunnel[];
   reservations: ReservedIP[];
   leases: LeaseStatus[];
+  tunnel_imports?: { profile_id: string; runtime_id: string; stage_role?: RouteStageRole }[];
   error_code?: string;
 };

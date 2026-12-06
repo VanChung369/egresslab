@@ -115,7 +115,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 	}()
 
 	credentials := func() (control.EndpointCredentials, error) {
-		served, lock, err := control.ServedEndpointCredentials(s.dataDir, keys, endpointID)
+		served, lock, err := control.ServedEndpointCredentialsForPort(s.dataDir, keys, endpointID, plan.Port)
 		servingLock = lock
 
 		return served, err

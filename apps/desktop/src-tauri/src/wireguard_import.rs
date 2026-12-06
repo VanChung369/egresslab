@@ -1,14 +1,17 @@
 use crate::controller::{ControllerSupervisor, DesktopRequest, MAIN_WINDOW, WINDOW_NOT_AUTHORIZED};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
     io::Read,
+    net::IpAddr,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
+use zeroize::Zeroizing;
 
 // The helper's bound on one staged config.
 const MAX_CONFIG: usize = 16 * 1024;
@@ -29,6 +32,210 @@ const PICKER_EXTENSIONS: &[&str] = &["conf"];
 const CONFIG_EMPTY: &str = "CONFIG_EMPTY";
 const CONFIG_TOO_LARGE: &str = "CONFIG_TOO_LARGE";
 const CONFIG_UNREADABLE: &str = "CONFIG_UNREADABLE";
+const CONFIG_CLIPBOARD_UNAVAILABLE: &str = "CONFIG_CLIPBOARD_UNAVAILABLE";
+const CONFIG_NOT_LOADED: &str = "CONFIG_NOT_LOADED";
+
+#[derive(Default)]
+pub struct PendingConfig(Mutex<Option<Zeroizing<Vec<u8>>>>);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSource {
+    Clipboard,
+    File,
+}
+
+#[derive(Default, Serialize)]
+pub struct ConfigPreview {
+    private_key_format_valid: bool,
+    endpoint: Option<String>,
+    address: Option<String>,
+    peer_public_key: Option<String>,
+    allowed_ips: Option<String>,
+    keepalive: Option<u16>,
+}
+
+fn safe_prefixes(value: &str) -> Option<String> {
+    let prefixes: Vec<_> = value.split(',').map(str::trim).collect();
+    if !prefixes.is_empty()
+        && prefixes.len() <= 32
+        && prefixes.iter().all(|prefix| {
+            let Some((address, bits)) = prefix.split_once('/') else {
+                return false;
+            };
+            match (address.parse::<IpAddr>(), bits.parse::<u8>()) {
+                (Ok(IpAddr::V4(_)), Ok(bits)) => bits <= 32,
+                (Ok(IpAddr::V6(_)), Ok(bits)) => bits <= 128,
+                _ => false,
+            }
+        })
+    {
+        Some(prefixes.join(", "))
+    } else {
+        None
+    }
+}
+
+// Preview metadata is allowlisted. The helper validates the full file during staging.
+fn preview(config: &[u8]) -> ConfigPreview {
+    let mut result = ConfigPreview::default();
+    let Ok(text) = std::str::from_utf8(config) else {
+        return result;
+    };
+    let mut section = "";
+    let mut private_key_seen = false;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match (section, key.trim()) {
+            ("[Interface]", "PrivateKey") => {
+                let mut decoded = Zeroizing::new([0u8; 33]);
+                result.private_key_format_valid = !private_key_seen
+                    && value.len() == 44
+                    && STANDARD.decode_slice(value, &mut decoded[..]) == Ok(32);
+                private_key_seen = true;
+            }
+            ("[Interface]", "Address") => result.address = safe_prefixes(value),
+            ("[Peer]", "Endpoint") => {
+                if let Some((host, port)) = value.rsplit_once(':') {
+                    if !host.is_empty()
+                        && host.len() <= 253
+                        && port.parse::<u16>().is_ok_and(|p| p > 0)
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+                    {
+                        result.endpoint = Some(value.to_owned());
+                    }
+                }
+            }
+            ("[Peer]", "PublicKey") => {
+                if value.len() == 44 && STANDARD.decode(value).is_ok_and(|key| key.len() == 32) {
+                    result.peer_public_key = Some(format!("{}…{}", &value[..8], &value[40..]));
+                }
+            }
+            ("[Peer]", "AllowedIPs") => result.allowed_ips = safe_prefixes(value),
+            ("[Peer]", "PersistentKeepalive") => result.keepalive = value.parse().ok(),
+            _ => {}
+        }
+    }
+    result
+}
+
+fn pick_config(
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .set_parent(window)
+        .add_filter(PICKER_FILTER, PICKER_EXTENSIONS)
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| CONFIG_UNREADABLE.to_string())?;
+    read_config(&path).map(|config| Some(Zeroizing::new(config)))
+}
+
+#[tauri::command]
+pub async fn prepare_wireguard_config(
+    app: AppHandle,
+    window: WebviewWindow,
+    pending: State<'_, Arc<PendingConfig>>,
+    source: ConfigSource,
+) -> Result<Option<ConfigPreview>, String> {
+    if window.label() != MAIN_WINDOW {
+        return Err(WINDOW_NOT_AUTHORIZED.into());
+    }
+    let pending = Arc::clone(pending.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = match source {
+            ConfigSource::File => match pick_config(&app, &window)? {
+                Some(config) => config,
+                None => return Ok(None),
+            },
+            ConfigSource::Clipboard => {
+                let text = arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.get_text())
+                    .map_err(|_| CONFIG_CLIPBOARD_UNAVAILABLE.to_string())?;
+                let config = Zeroizing::new(text.into_bytes());
+                if config.is_empty() {
+                    return Err(CONFIG_EMPTY.into());
+                }
+                if config.len() > MAX_CONFIG {
+                    return Err(CONFIG_TOO_LARGE.into());
+                }
+                config
+            }
+        };
+        let summary = preview(&config);
+        *pending
+            .0
+            .lock()
+            .map_err(|_| CONFIG_UNREADABLE.to_string())? = Some(config);
+        Ok(Some(summary))
+    })
+    .await
+    .map_err(|_| "Import task failed".to_string())?
+}
+
+#[tauri::command]
+pub fn discard_wireguard_config(
+    window: WebviewWindow,
+    pending: State<'_, Arc<PendingConfig>>,
+) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW {
+        return Err(WINDOW_NOT_AUTHORIZED.into());
+    }
+    pending
+        .0
+        .lock()
+        .map_err(|_| CONFIG_UNREADABLE.to_string())?
+        .take();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stage_wireguard_config(
+    app: AppHandle,
+    window: WebviewWindow,
+    pending: State<'_, Arc<PendingConfig>>,
+    supervisor: State<'_, Arc<ControllerSupervisor>>,
+    profile_id: String,
+    runtime_id: String,
+) -> Result<Value, String> {
+    if window.label() != MAIN_WINDOW {
+        return Err(WINDOW_NOT_AUTHORIZED.into());
+    }
+    if !valid_id(&profile_id, PROFILE_ID_PREFIX, PROFILE_ID_HEX)
+        || !valid_id(&runtime_id, RUNTIME_ID_PREFIX, RUNTIME_ID_HEX)
+    {
+        return Err("Invalid import request".into());
+    }
+    let supervisor = Arc::clone(supervisor.inner());
+    let request = {
+        let pending = pending
+            .0
+            .lock()
+            .map_err(|_| CONFIG_UNREADABLE.to_string())?;
+        let config = pending.as_ref().ok_or(CONFIG_NOT_LOADED)?;
+        import_request(&profile_id, &runtime_id, None, config)
+    };
+    tauri::async_runtime::spawn_blocking(move || supervisor.request(&app, request))
+        .await
+        .map_err(|_| "Import task failed".to_string())?
+}
 
 fn valid_id(id: &str, prefix: &str, hex_len: usize) -> bool {
     id.strip_prefix(prefix).is_some_and(|rest| {
@@ -117,23 +324,11 @@ pub async fn import_wireguard_config(
     let supervisor = Arc::clone(supervisor.inner());
 
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(picked) = app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .add_filter(PICKER_FILTER, PICKER_EXTENSIONS)
-            .blocking_pick_file()
-        else {
+        let Some(config) = pick_config(&app, &window)? else {
             return Ok(None);
         };
-
-        let path = picked
-            .into_path()
-            .map_err(|_| CONFIG_UNREADABLE.to_string())?;
-
-        let mut config = read_config(&path)?;
         let request = import_request(&profile_id, &runtime_id, stage_role.as_deref(), &config);
-        config.fill(0);
+        drop(config);
 
         supervisor.request(&app, request).map(Some)
     })
@@ -148,6 +343,38 @@ mod tests {
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn preview_exposes_only_safe_fields() {
+        let key = STANDARD.encode([42u8; 32]);
+        let config = format!(
+            concat!(
+                "[Interface]\nPrivateKey = do-not-return-this\nAddress = 10.0.0.2/32\n",
+                "[Peer]\nPublicKey = {}\nEndpoint = 198.51.100.7:51820\n",
+                "AllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\nCustom = do-not-return-this"
+            ),
+            key
+        );
+        let result = preview(config.as_bytes());
+        assert!(!result.private_key_format_valid);
+        assert_eq!(result.address.as_deref(), Some("10.0.0.2/32"));
+        assert_eq!(result.endpoint.as_deref(), Some("198.51.100.7:51820"));
+        assert_eq!(result.allowed_ips.as_deref(), Some("0.0.0.0/0"));
+        assert_eq!(result.keepalive, Some(25));
+        let serialized = serde_json::to_string(&result).unwrap();
+        assert!(!serialized.contains("do-not-return-this"));
+        assert!(!serialized.contains(&key));
+        let config = format!("[Interface]\nPrivateKey = {key}\n");
+        let result = preview(config.as_bytes());
+        assert!(result.private_key_format_valid);
+        assert!(!serde_json::to_string(&result).unwrap().contains(&key));
+        assert!(!preview(config.repeat(2).as_bytes()).private_key_format_valid);
+        assert!(
+            preview(b"[Interface]\nAddress = not-an-address\n[Peer]\nEndpoint = bad host:25")
+                .endpoint
+                .is_none()
+        );
+    }
 
     struct Scratch(PathBuf);
 

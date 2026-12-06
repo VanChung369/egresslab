@@ -2,7 +2,7 @@
   import Icon from '$lib/components/icons/Icon.svelte';
   import type { IconName } from '$lib/components/icons';
 
-  type Option = { value: T; label: string; icon?: IconName };
+  type Option = { value: T; label: string; icon?: IconName; disabled?: boolean };
 
   let {
     value = $bindable(),
@@ -22,12 +22,13 @@
 <fieldset class="segmented">
   <legend class="visually-hidden">{label}</legend>
   {#each options as option (option.value)}
-    <label class="segment">
+    <label class="segment" class:disabled={option.disabled}>
       <input
         type="radio"
         class="visually-hidden"
         {name}
         value={option.value}
+        disabled={option.disabled}
         bind:group={value}
         onchange={() => onchange?.(option.value)}
       />
@@ -79,5 +80,10 @@
 
   .segment:has(:focus-visible) {
     box-shadow: var(--focus-ring);
+  }
+
+  .segment.disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 </style>

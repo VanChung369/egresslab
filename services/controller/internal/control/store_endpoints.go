@@ -57,6 +57,43 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 	return visibleResult(endpoint, err)
 }
 
+// UpdateEndpointPort keeps the endpoint ID and credentials. The serving lock excludes listeners
+// started by either the desktop or the lab CLI.
+func (s *Store) UpdateEndpointPort(id string, port int) (ProxyEndpoint, error) {
+	if !ValidEndpointID(id) {
+		return ProxyEndpoint{}, ErrNotFound
+	}
+	if port < MinProxyPort || port > MaxProxyPort {
+		return ProxyEndpoint{}, fmt.Errorf("%w: port must be %d-%d", ErrValidation, MinProxyPort, MaxProxyPort)
+	}
+	root := filepath.Dir(s.path)
+	if err := requireStoredEndpoint(root, id); err != nil {
+		return ProxyEndpoint{}, err
+	}
+	serving, err := lockEndpointServing(root, id)
+	if err != nil {
+		return ProxyEndpoint{}, err
+	}
+	defer serving.Close()
+
+	var updated ProxyEndpoint
+	err = s.mutate(func() error {
+		index := slices.IndexFunc(s.proxies, func(endpoint ProxyEndpoint) bool { return endpoint.ID == id })
+		if index < 0 {
+			return ErrNotFound
+		}
+		if slices.ContainsFunc(s.proxies, func(endpoint ProxyEndpoint) bool {
+			return endpoint.ID != id && endpoint.Port == port
+		}) {
+			return fmt.Errorf("%w: local port already assigned", ErrConflict)
+		}
+		s.proxies[index].Port = port
+		updated = s.proxies[index]
+		return nil
+	})
+	return visibleResult(updated, err)
+}
+
 // DeleteEndpoint is refused while any process serves the endpoint: its listener keeps the port and the
 // credentials it checks. The serving lock is taken before the store's own, and held through the
 // best-effort nonce removal that follows a confirmed save.

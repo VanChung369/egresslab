@@ -33,14 +33,23 @@ type storedOperation struct {
 }
 
 type operationFile struct {
-	Version    int               `json:"version"`
-	Operations []storedOperation `json:"operations"`
+	Version       int               `json:"version"`
+	Operations    []storedOperation `json:"operations"`
+	TunnelImports *[]TunnelImport   `json:"tunnel_imports,omitempty"`
+}
+
+// TunnelImport records a successful desktop import. Only the helper can confirm its vault contents.
+type TunnelImport struct {
+	ProfileID string `json:"profile_id"`
+	RuntimeID string `json:"runtime_id"`
+	StageRole string `json:"stage_role,omitempty"`
 }
 
 // operationStore is the desktop controller's own file; one controller holds the data directory.
 type operationStore struct {
-	path string
-	ops  []storedOperation // oldest first
+	path    string
+	ops     []storedOperation // oldest first
+	imports []TunnelImport
 }
 
 // openOperationStore reads the history and marks what was queued or running as interrupted.
@@ -79,6 +88,14 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 	}
 
 	s.ops = file.Operations
+	if file.TunnelImports != nil {
+		s.imports = *file.TunnelImports
+	} else {
+		// A journal created before the inventory existed can seed it from the imports still present.
+		for _, op := range s.ops {
+			s.imports = importsAfter(s.imports, op.Operation)
+		}
+	}
 
 	interrupted := 0
 
@@ -91,7 +108,7 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 	}
 
 	if interrupted > 0 {
-		if err := s.write(s.ops); err != nil {
+		if err := s.write(s.ops, s.imports); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -103,14 +120,38 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 func (s *operationStore) put(op storedOperation) error {
 	next := s.with(op)
 	if !op.listenerOnly() {
-		if err := s.write(next); err != nil {
+		imports := importsAfter(s.imports, op.Operation)
+		if err := s.write(next, imports); err != nil {
 			return err
 		}
+		s.imports = imports
 	}
 
 	s.ops = next
 
 	return nil
+}
+
+func importsAfter(imports []TunnelImport, op Operation) []TunnelImport {
+	if op.Status != OpSucceeded {
+		return imports
+	}
+	switch op.Kind {
+	case OpImportConfig:
+		if op.StageID == "" || !control.ValidProfileID(op.ProfileID) || !control.ValidRuntimeID(op.RuntimeID) ||
+			(op.StageRole != "" && !control.ValidRouteStageRole(op.StageRole)) {
+			return imports
+		}
+		entry := TunnelImport{ProfileID: op.ProfileID, RuntimeID: op.RuntimeID, StageRole: op.StageRole}
+		next := slices.DeleteFunc(slices.Clone(imports), func(record TunnelImport) bool { return record == entry })
+		return append(next, entry)
+	case OpDeleteProfile:
+		return slices.DeleteFunc(slices.Clone(imports), func(record TunnelImport) bool { return record.ProfileID == op.ProfileID })
+	case OpUntrust:
+		return slices.DeleteFunc(slices.Clone(imports), func(record TunnelImport) bool { return record.RuntimeID == op.RuntimeID })
+	default:
+		return imports
+	}
 }
 
 // keep records op in memory only, after a failed write.
@@ -166,8 +207,11 @@ func (s *operationStore) get(id string) (Operation, bool) {
 	return Operation{}, false
 }
 
-func (s *operationStore) write(ops []storedOperation) error {
+func (s *operationStore) write(ops []storedOperation, imports []TunnelImport) error {
 	durable := slices.DeleteFunc(slices.Clone(ops), func(op storedOperation) bool { return op.listenerOnly() })
 
-	return writeJSONFile(s.path, operationFile{Version: 1, Operations: durable})
+	if imports == nil {
+		imports = []TunnelImport{}
+	}
+	return writeJSONFile(s.path, operationFile{Version: 1, Operations: durable, TunnelImports: &imports})
 }

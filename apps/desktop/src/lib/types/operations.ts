@@ -5,6 +5,7 @@ export const operationKind = {
   trustRuntime: 'trust_runtime',
   untrustRuntime: 'untrust_runtime',
   connectProfile: 'connect_profile',
+  reconnectProfile: 'reconnect_profile',
   disconnectProfile: 'disconnect_profile',
   unbindProfile: 'unbind_profile',
   startEndpoint: 'start_endpoint',
@@ -66,7 +67,8 @@ type Kind = typeof operationKind;
 export type OperationRequest =
   | { kind: Kind['trustRuntime']; provider: TrustableProvider; target: string }
   | { kind: Kind['untrustRuntime']; runtime_id: string }
-  | { kind: Kind['connectProfile']; profile_id: string; runtime_id: string }
+  | { kind: Kind['connectProfile']; profile_id: string; runtime_id: string; stage_id?: string }
+  | { kind: Kind['reconnectProfile']; profile_id: string }
   | { kind: Kind['disconnectProfile']; profile_id: string }
   | { kind: Kind['unbindProfile']; profile_id: string }
   | { kind: Kind['startEndpoint']; endpoint_id: string }

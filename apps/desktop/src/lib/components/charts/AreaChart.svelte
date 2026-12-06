@@ -132,15 +132,13 @@
     >
       {#each yAxis as tick (tick.value)}
         <line class="grid" x1={margin.left} x2={width - margin.right} y1={tick.y} y2={tick.y} />
-        {#if shown.length > 0}
-          <text
-            class="tick"
-            x={margin.left - 8}
-            y={tick.y}
-            text-anchor="end"
-            dominant-baseline="middle">{formatValue(tick.value)}</text
-          >
-        {/if}
+        <text
+          class="tick"
+          x={margin.left - 8}
+          y={tick.y}
+          text-anchor="end"
+          dominant-baseline="middle">{formatValue(tick.value)}</text
+        >
       {/each}
       {#each xAxis as tick (tick.at)}
         <text class="tick" x={tick.x} y={height - 6} text-anchor="middle"

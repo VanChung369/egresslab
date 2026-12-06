@@ -6,6 +6,7 @@ import {
   type RouteView
 } from '$lib/types/routes';
 import { array, boolean, object, oneOf, optional, string, timestamp } from '../decode';
+import { routeStageRoles } from '$lib/types/profile';
 
 const decodeManagedTunnel = object<ManagedTunnel>({
   profile_id: string,
@@ -43,5 +44,10 @@ export const decodeRouteView = object<RouteView>({
   tunnels: array(decodeManagedTunnel),
   reservations: array(decodeReservedIP),
   leases: array(decodeLeaseStatus),
+  tunnel_imports: optional(array(object({
+    profile_id: string,
+    runtime_id: string,
+    stage_role: optional(oneOf(routeStageRoles))
+  }))),
   error_code: optional(string)
 });

@@ -222,7 +222,7 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 
 		return r.RuntimeID, nil
 
-	case OpDisconnect, OpUnbind:
+	case OpReconnect, OpDisconnect, OpUnbind:
 		state, err := control.LoadRuntimeState(e.dataDir)
 		if err != nil {
 			return "", err
@@ -235,6 +235,16 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 
 		if id, ok := e.endpoints.activeFor(r.ProfileID); ok {
 			return "", labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is served; stop it first", id))
+		}
+
+		if r.Kind == OpReconnect {
+			profile, err := labops.LoadProfile(e.dataDir, r.ProfileID)
+			if err != nil {
+				return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
+			}
+			if err := labops.RequireSingleHop(profile); err != nil {
+				return "", err
+			}
 		}
 
 		return binding.RuntimeID, nil
@@ -773,6 +783,45 @@ func (e *labEngine) preparedLease(ctx context.Context, provider labruntime.Runti
 	}
 
 	return lease, nil
+}
+
+// Reconnect checks the bound runtime's staged config before tearing down the current route.
+func (e *labEngine) Reconnect(ctx context.Context, profileID, runtimeID string, step Step) (string, error) {
+	current, err := e.Admit(OperationRequest{Kind: OpReconnect, ProfileID: profileID})
+	if err != nil {
+		return "", err
+	}
+	if current != runtimeID {
+		return "", labruntime.Errorf(labruntime.CodeOwnershipMismatch, "the route binding changed")
+	}
+	_, _, rt, err := e.boundRuntime(profileID)
+	if err != nil {
+		return "", err
+	}
+	if rt.ID != runtimeID {
+		return "", labruntime.Errorf(labruntime.CodeOwnershipMismatch, "the route binding changed")
+	}
+	provider, err := e.runtimeFor(rt)
+	if err != nil {
+		return "", err
+	}
+	if err := step("read_stage", false); err != nil {
+		return "", err
+	}
+	var stage control.LabStageInfo
+	if err := e.within(ctx, provider, e.readTimeout, func(s labOps) (err error) {
+		stage, err = s.StageInfo(profileID)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if !stage.Valid() || !stage.Compatible || stage.ProfileID != profileID || stage.Role != "" {
+		return "", labruntime.Errorf(labruntime.CodeStageNotFound, "no compatible staged configuration")
+	}
+	if err := e.Disconnect(ctx, profileID, step); err != nil {
+		return "", err
+	}
+	return e.Connect(ctx, profileID, runtimeID, stage.StageID, step)
 }
 
 // Disconnect undoes only what exists, so it also cleans up after a failed or uncertain connect.

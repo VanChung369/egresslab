@@ -346,6 +346,19 @@ func TestConnectUsesTheCurrentStageWhenNoneIsNamed(t *testing.T) {
 	}
 }
 
+func TestReconnectKeepsTheExistingRouteWhenTheStageIsMissing(t *testing.T) {
+	f := newEngineFixture(t, testNamespace)
+	f.ops.errs["StageInfo"] = []error{labruntime.Errorf(labruntime.CodeStageNotFound, "missing stage")}
+
+	_, err := f.engine.Reconnect(context.Background(), f.profileID, testRuntime, f.step)
+	if code(err) != labruntime.CodeStageNotFound {
+		t.Fatalf("reconnect: %v", err)
+	}
+	if !slices.Equal(f.steps, []string{"read_stage"}) || !slices.Equal(f.ops.calls, []string{"StageInfo"}) {
+		t.Fatalf("reconnect touched the existing route: steps %v; helper calls %v", f.steps, f.ops.calls)
+	}
+}
+
 func TestConnectRefusalsBeforeAnyChange(t *testing.T) {
 	cases := map[string]func(f *engineFixture) string{
 		"stage changed": func(f *engineFixture) string {

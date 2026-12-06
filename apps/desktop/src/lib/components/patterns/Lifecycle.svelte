@@ -31,7 +31,10 @@
           />
         {/if}
       </span>
-      <span class="text-caption">{step.label}</span>
+      <span class="label text-caption">{step.label}</span>
+      {#if index < steps.length - 1}
+        <span class="track" aria-hidden="true"></span>
+      {/if}
     </li>
   {/each}
 </ol>
@@ -39,53 +42,54 @@
 <style>
   .lifecycle {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
+    width: 100%;
     margin: 0;
     padding: 0;
     list-style: none;
+    overflow-x: auto;
   }
 
   .step {
-    position: relative;
     display: flex;
-    flex-direction: column;
     align-items: center;
-    gap: 6px;
-    flex: 1 1 0;
+    gap: 7px;
+    flex: 1 1 auto;
     min-width: 0;
-    text-align: center;
   }
 
-  .step::before {
-    content: '';
-    position: absolute;
-    top: 11px;
-    left: calc(-50% + 18px);
-    right: calc(50% + 18px);
+  .step:last-child {
+    flex: 0 0 auto;
+  }
+
+  .label {
+    white-space: nowrap;
+  }
+
+  .track {
+    flex: 1 1 12px;
+    min-width: 10px;
     height: 2px;
+    margin-inline: 4px 10px;
+    border-radius: 2px;
     background: var(--color-border-strong);
   }
 
-  .step:first-child::before {
-    display: none;
-  }
-
-  .done::before,
-  .current::before {
+  .done .track,
+  .current .track {
     background: var(--color-success-border);
   }
 
-  .failed::before {
+  .failed .track {
     background: var(--color-critical-border);
   }
 
   .dot {
-    position: relative;
-    z-index: 1;
+    flex: none;
     display: grid;
     place-items: center;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
     border: 1.5px solid var(--color-border-strong);
     background: var(--color-surface);
@@ -98,10 +102,19 @@
     color: var(--color-success);
   }
 
+  .done .label {
+    color: var(--color-text-secondary);
+  }
+
   .current .dot {
     border-color: var(--color-accent);
     color: var(--color-accent);
-    box-shadow: 0 0 0 4px var(--color-accent-background);
+    box-shadow: 0 0 0 3px var(--color-accent-background);
+  }
+
+  .current .label {
+    color: var(--color-text);
+    font-weight: 500;
   }
 
   .failed .dot {

@@ -10,9 +10,13 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(ControllerSupervisor::default()))
+        .manage(Arc::new(wireguard_import::PendingConfig::default()))
         .invoke_handler(tauri::generate_handler![
             controller::controller_request,
-            wireguard_import::import_wireguard_config
+            wireguard_import::import_wireguard_config,
+            wireguard_import::prepare_wireguard_config,
+            wireguard_import::stage_wireguard_config,
+            wireguard_import::discard_wireguard_config
         ])
         .build(tauri::generate_context!())
         .expect("Could not build EgressLab")

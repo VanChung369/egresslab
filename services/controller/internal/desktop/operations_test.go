@@ -215,6 +215,58 @@ func init() {
 
 var connectRequest = OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: "runtime_00000000000000000000000000000001"}
 
+func TestTunnelImportsOutliveOperationHistory(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	imported := func(role string) storedOperation {
+		return storedOperation{Operation: Operation{
+			ID: newOperationID(), Kind: OpImportConfig, Status: OpSucceeded, ProfileID: testProfile,
+			RuntimeID: connectRequest.RuntimeID, StageID: testStage, StageRole: role, CreatedAt: now,
+		}}
+	}
+	legacy := operationFile{Version: 1, Operations: []storedOperation{imported(control.RouteStageRoleEntry)}}
+	if err := writeJSONFile(filepath.Join(dir, operationsFile), legacy); err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := openOperationStore(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.put(imported(control.RouteStageRoleExit)); err != nil {
+		t.Fatal(err)
+	}
+	for range keptOperations {
+		if err := store.put(storedOperation{Operation: Operation{
+			ID: newOperationID(), Kind: OpConnect, Status: OpSucceeded, CreatedAt: now,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, _, err = openOperationStore(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TunnelImport{
+		{ProfileID: testProfile, RuntimeID: connectRequest.RuntimeID, StageRole: control.RouteStageRoleEntry},
+		{ProfileID: testProfile, RuntimeID: connectRequest.RuntimeID, StageRole: control.RouteStageRoleExit},
+	}
+	if !slices.Equal(store.imports, want) {
+		t.Fatalf("import inventory = %+v, want %+v", store.imports, want)
+	}
+	if slices.ContainsFunc(store.list(), func(op Operation) bool { return op.Kind == OpImportConfig }) {
+		t.Fatal("test did not evict all import operations")
+	}
+	if err := store.put(storedOperation{Operation: Operation{
+		ID: newOperationID(), Kind: OpDeleteProfile, Status: OpSucceeded, ProfileID: testProfile, CreatedAt: now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	store, _, err = openOperationStore(dir, now)
+	if err != nil || len(store.imports) != 0 {
+		t.Fatalf("deleted profile's imports remained: %+v (%v)", store, err)
+	}
+}
+
 func TestSubmitRecordsTheIntentFirst(t *testing.T) {
 	dir := t.TempDir()
 	blocked, release := blocker()

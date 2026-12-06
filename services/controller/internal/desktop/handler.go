@@ -27,6 +27,7 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 	var profiles profileStore
 	if store != nil {
 		profiles = store
+		base = control.DesktopEndpointHandler(store, base)
 	}
 
 	gate := &sync.Mutex{}
@@ -231,6 +232,12 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 		}
 	})
 
+	mux.HandleFunc("PATCH /api/v1/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !endpoints.registry.whileIdle(r.PathValue("id"), func() { base.ServeHTTP(w, r) }) {
+			fail(w, labruntime.Errorf(CodeEndpointActive, "the endpoint is starting or served; stop it first"))
+		}
+	})
+
 	mux.HandleFunc("GET /api/v1/recovery-policies", func(w http.ResponseWriter, r *http.Request) {
 		if endpoints.policies == nil || endpoints.profiles == nil {
 			fail(w, labruntime.Errorf(CodeRecoveryPolicyUnavailable, "recovery policies are unavailable"))
@@ -292,7 +299,9 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 	})
 
 	mux.HandleFunc("GET /api/v1/routes", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, http.StatusOK, endpoints.current(manager.Snapshot()).View())
+		view := endpoints.current(manager.Snapshot()).View()
+		view.TunnelImports = manager.tunnelImports()
+		respond(w, http.StatusOK, view)
 	})
 
 	mux.HandleFunc("GET /api/v1/operations", func(w http.ResponseWriter, r *http.Request) {

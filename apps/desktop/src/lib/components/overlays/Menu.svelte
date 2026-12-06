@@ -4,20 +4,23 @@
     'aria-expanded': boolean;
     onclick: () => void;
   };
+  export type MenuPoint = { x: number; y: number };
 </script>
 
 <script lang="ts">
-  import { setContext, tick, type Snippet } from 'svelte';
+  import { setContext, tick, untrack, type Snippet } from 'svelte';
   import { pushLayer } from './layers';
 
   let {
     label,
     align = 'start',
+    contextPoint,
     trigger,
     children
   }: {
     label: string;
     align?: 'start' | 'end';
+    contextPoint?: MenuPoint;
     trigger: Snippet<[MenuTriggerProps]>;
     children: Snippet;
   } = $props();
@@ -25,7 +28,8 @@
   let open = $state(false);
   let anchor = $state<HTMLSpanElement>();
   let panel = $state<HTMLDivElement>();
-  let position = $state({ top: 0, left: 0, right: 0 });
+  let position = $state({ top: 0, left: 0 });
+  let focusBeforeOpen: HTMLElement | null;
 
   function items(): HTMLButtonElement[] {
     return [
@@ -33,29 +37,50 @@
     ];
   }
 
-  async function show(): Promise<void> {
+  async function show(point?: MenuPoint): Promise<void> {
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
-    position = { top: rect.bottom + 4, left: rect.left, right: window.innerWidth - rect.right };
+    if (!open) focusBeforeOpen = document.activeElement as HTMLElement | null;
     open = true;
     await tick();
+    if (!panel || !open) return;
+    const scale = panel.currentCSSZoom || 1;
+    const { width, height } = panel.getBoundingClientRect();
+    const left = point?.x ?? (align === 'start' ? rect.left : rect.right - width);
+    const top =
+      point?.y ??
+      (rect.bottom + 4 + height > window.innerHeight && rect.top > height
+        ? rect.top - height - 4
+        : rect.bottom + 4);
+    position = {
+      top: Math.max(8, Math.min(top, window.innerHeight - height - 8)) / scale,
+      left: Math.max(8, Math.min(left, window.innerWidth - width - 8)) / scale
+    };
     items()[0]?.focus();
   }
 
-  function close(): void {
+  function close(restore = true): void {
     if (!open) return;
     open = false;
-    anchor?.querySelector<HTMLElement>('button, [tabindex]')?.focus();
+    if (restore)
+      (focusBeforeOpen ?? anchor?.querySelector<HTMLElement>('button, [tabindex]'))?.focus();
   }
 
   setContext('menu', { close });
+
+  $effect(() => {
+    if (contextPoint) {
+      const point = contextPoint;
+      untrack(() => void show(point));
+    }
+  });
 
   $effect(() => {
     if (!open) return;
     const releaseLayer = pushLayer(close);
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (!panel?.contains(target) && !anchor?.contains(target)) close();
+      if (!panel?.contains(target) && !anchor?.contains(target)) close(false);
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => {
@@ -97,8 +122,7 @@
     aria-label={label}
     tabindex="-1"
     style:top="{position.top}px"
-    style:left={align === 'start' ? `${position.left}px` : undefined}
-    style:right={align === 'end' ? `${position.right}px` : undefined}
+    style:left="{position.left}px"
     bind:this={panel}
     {onkeydown}
   >
@@ -116,7 +140,10 @@
     z-index: var(--layer-menu);
     display: flex;
     flex-direction: column;
-    min-width: 220px;
+    min-width: min(220px, calc((100vw - 16px) / var(--scale, 1)));
+    max-width: calc((100vw - 16px) / var(--scale, 1));
+    max-height: calc((100vh - 16px) / var(--scale, 1));
+    overflow: auto;
     padding: 4px;
     border-radius: 9px;
     border: 1px solid var(--color-border-strong);

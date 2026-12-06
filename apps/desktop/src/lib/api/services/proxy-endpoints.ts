@@ -14,6 +14,12 @@ export const getEndpointStatus = () => request(endpoints.endpointStatus, decodeE
 export const createProxyEndpoint = (body: NewProxyEndpoint) =>
   request(endpoints.proxyEndpoints, decodeProxyEndpoint, { method: httpMethod.post, body });
 
+export const updateProxyEndpointPort = (id: string, port: number) =>
+  request(endpoints.proxyEndpoint(id), decodeProxyEndpoint, {
+    method: httpMethod.patch,
+    body: { port }
+  });
+
 export const deleteProxyEndpoint = (id: string) =>
   request(endpoints.proxyEndpoint(id), noContent, { method: httpMethod.delete });
 

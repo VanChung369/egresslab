@@ -3,7 +3,12 @@
   import Logo from '$lib/components/brand/Logo.svelte';
   import { t } from '$lib/i18n/index.svelte';
 
-  let { children, footer }: { children: Snippet; footer?: Snippet } = $props();
+  let {
+    children,
+    workspace,
+    agent,
+    footer
+  }: { children: Snippet; workspace?: Snippet; agent?: Snippet; footer?: Snippet } = $props();
 </script>
 
 <aside class="sidebar">
@@ -14,6 +19,8 @@
       <p class="text-caption">{t('app.tagline')}</p>
     </div>
   </header>
+  {@render workspace?.()}
+  {@render agent?.()}
   <nav class="nav" aria-label={t('nav.main')}>
     {@render children()}
   </nav>
@@ -69,5 +76,24 @@
     gap: 1px;
     padding: 8px 12px 12px;
     border-top: 1px solid var(--color-border);
+  }
+
+  @media (max-width: 1240px) {
+    .sidebar {
+      width: 216px;
+      flex-basis: 216px;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .sidebar {
+      width: auto;
+      flex-basis: auto;
+      border-right: 0;
+      border-bottom: 1px solid var(--color-border);
+    }
+    .nav {
+      max-height: 12rem;
+    }
   }
 </style>

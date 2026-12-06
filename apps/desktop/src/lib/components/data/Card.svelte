@@ -4,6 +4,8 @@
   let {
     title,
     count,
+    tone,
+    oncontextmenu,
     plainHeader = false,
     flush = false,
     header,
@@ -13,6 +15,8 @@
   }: {
     title?: string;
     count?: number;
+    tone?: 'critical';
+    oncontextmenu?: (event: MouseEvent) => void;
     plainHeader?: boolean;
     flush?: boolean;
     header?: Snippet;
@@ -24,7 +28,12 @@
   const id = $props.id();
 </script>
 
-<section class="card" aria-labelledby={title && !header ? `${id}-title` : undefined}>
+<section
+  class="card"
+  {oncontextmenu}
+  class:critical={tone === 'critical'}
+  aria-labelledby={title && !header ? `${id}-title` : undefined}
+>
   {#if title || header || actions}
     <header class="card-header" class:plain={plainHeader}>
       {#if header}
@@ -52,6 +61,8 @@
 
 <style>
   .card {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     border-radius: var(--radius-card);
     border: 1px solid var(--color-border);
@@ -66,6 +77,25 @@
     min-height: 52px;
     padding: 14px 16px;
     border-bottom: 1px solid var(--color-border);
+  }
+
+  .card-header:global(:has(> [role='tablist'])) {
+    min-height: 0;
+    padding: 4px 6px 0;
+    align-items: flex-end;
+  }
+
+  .card-header:global(:has(> [role='tablist'])) > :global([role='tablist']) {
+    flex: 1 1 auto;
+    box-shadow: none;
+  }
+
+  .card-header:global(:has(> [role='tablist'])) .actions {
+    padding: 0 10px 6px 0;
+  }
+
+  .critical {
+    border-color: var(--color-critical-border);
   }
 
   .plain {
@@ -97,6 +127,7 @@
   }
 
   .card-body {
+    flex: 1 1 auto;
     padding: 16px;
   }
 

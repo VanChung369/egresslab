@@ -18,7 +18,9 @@ export const controllerErrorCodes = {
 export const configFileCodes: ReadonlySet<string> = new Set([
   'CONFIG_EMPTY',
   'CONFIG_TOO_LARGE',
-  'CONFIG_UNREADABLE'
+  'CONFIG_UNREADABLE',
+  'CONFIG_CLIPBOARD_UNAVAILABLE',
+  'CONFIG_NOT_LOADED'
 ]);
 
 const unreachableCodes: ReadonlySet<string> = new Set([

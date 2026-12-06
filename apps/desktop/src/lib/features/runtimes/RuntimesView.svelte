@@ -319,8 +319,7 @@
                 id="trust-target"
                 value={picked?.name}
                 options={targetOptions}
-                onchange={(event) =>
-                  (chosenTarget = (event.currentTarget as HTMLSelectElement).value)}
+                onchange={(target) => (chosenTarget = target)}
               />
             </Field>
           </div>

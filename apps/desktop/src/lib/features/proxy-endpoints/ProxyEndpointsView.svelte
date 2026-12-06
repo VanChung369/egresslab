@@ -1,23 +1,46 @@
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
+  import { page } from '$app/state';
+  import { goto, replaceState } from '$app/navigation';
   import Button from '$lib/components/buttons/Button.svelte';
+  import BulkActionBar from '$lib/components/data/BulkActionBar.svelte';
   import Card from '$lib/components/data/Card.svelte';
+  import KeyValueList from '$lib/components/data/KeyValueList.svelte';
   import Table from '$lib/components/data/Table.svelte';
+  import Tabs from '$lib/components/data/Tabs.svelte';
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Loading from '$lib/components/feedback/Loading.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
+  import Icon from '$lib/components/icons/Icon.svelte';
+  import Checkbox from '$lib/components/inputs/Checkbox.svelte';
+  import SearchInput from '$lib/components/inputs/SearchInput.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import TextInput from '$lib/components/inputs/TextInput.svelte';
+  import Drawer from '$lib/components/overlays/Drawer.svelte';
+  import Menu, { type MenuPoint } from '$lib/components/overlays/Menu.svelte';
+  import MenuItem from '$lib/components/overlays/MenuItem.svelte';
+  import MenuSeparator from '$lib/components/overlays/MenuSeparator.svelte';
   import Modal from '$lib/components/overlays/Modal.svelte';
+  import CheckRow from '$lib/components/patterns/CheckRow.svelte';
+  import RoutePath from '$lib/components/patterns/RoutePath.svelte';
+  import SnippetTabs from '$lib/components/patterns/SnippetTabs.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import CopyButton from '$lib/components/status/CopyButton.svelte';
-  import { controllerErrorCodes, toApiError, type ApiError } from '$lib/api/errors';
+  import { ApiError, controllerErrorCodes, toApiError } from '$lib/api/errors';
   import { apiConfig } from '$lib/api/config';
   import { getEndpointCredentials } from '$lib/api/services/proxy-endpoints';
   import PageHeader from '$lib/features/PageHeader.svelte';
-  import { bytesText, codeText, endpointTone, shortId, stepText } from '$lib/features/presentation';
+  import {
+    bytesText,
+    codeText,
+    endpointTone,
+    routeTone,
+    shortId,
+    stepText
+  } from '$lib/features/presentation';
   import { formatDateTime, locale, t } from '$lib/i18n/index.svelte';
   import {
     activeOperation,
@@ -25,11 +48,17 @@
     latestForEndpoint,
     mutationsLocked,
     profileRecovering,
-    submit
+    submit,
+    waitForOperation
   } from '$lib/state/operations.svelte';
-  import { profileName, profilesState, routeStateOf } from '$lib/state/profiles.svelte';
   import {
-    addProxyEndpoint,
+    profileName,
+    profileRoute,
+    profilesState,
+    routeStateOf
+  } from '$lib/state/profiles.svelte';
+  import {
+    changeEndpointPort,
     endpointsState,
     isServed,
     refreshEndpoints,
@@ -39,40 +68,73 @@
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
   import {
     endpointState,
+    endpointStates,
     isProxyProtocol,
     proxyPortRange,
     proxyProtocol,
     proxyProtocols,
     proxyUrlSchemes,
     type EndpointCredentials,
+    type EndpointState,
     type EndpointStatus,
     type ProxyProtocol
   } from '$lib/types/proxy-endpoints';
-  import { nameLengthRange, routeSupported } from '$lib/types/profile';
   import { routeState } from '$lib/types/routes';
+  import CreateProxyWizard from './CreateProxyWizard.svelte';
 
   const endpoints = endpointsState();
   const profiles = profilesState();
 
   const running = $derived(activeOperation());
   const items = $derived(endpoints.view?.items ?? []);
-  const profileOptions = $derived(profiles.profiles.map((p) => ({ value: p.id, label: p.name })));
-  const protocolOptions = proxyProtocols.map((value) => ({
-    value,
-    label: t(`endpoints.protocol.${value}`)
-  }));
+
+  type DrawerTab = 'overview' | 'connection' | 'traffic' | 'diagnostics';
+  let query = $state('');
+  let protocolFilter = $state<'all' | ProxyProtocol>('all');
+  let stateFilter = $state<'all' | EndpointState>('all');
+  let selection = $state<string[]>([]);
+  let stoppingSelected = $state(false);
+  let batchBusy = $state(false);
+  let batchError = $state<ApiError | null>(null);
+  const batchLifetime = new AbortController();
+  onDestroy(() => batchLifetime.abort());
+  let inspectorId = $state<string>();
+  let context = $state<{ id: string; point: MenuPoint }>();
+  let inspectorTab = $state<DrawerTab>('overview');
+  let handledUrl: URL | undefined;
+  const inspected = $derived(items.find((item) => item.endpoint_id === inspectorId));
 
   let creating = $state(false);
-  let draft = $state({
-    name: '',
-    profileId: '',
-    protocol: proxyProtocol.socks5 as ProxyProtocol,
-    port: ''
+  let preferredProfileId = $state<string>();
+  let testingId = $state<string>();
+  let checkTarget = $state(apiConfig.connectionCheckUrl);
+  let checkBusy = $state(false);
+  let checkError = $state<ApiError | null>(null);
+  let checkResult = $state<string>();
+  const testingEndpoint = $derived(items.find((item) => item.endpoint_id === testingId));
+  const checkOptions = $derived(
+    items.filter((item) => item.endpoint_id === testingId || shownState(item) === endpointState.ready)
+      .map((item) => ({ value: item.endpoint_id, label: item.name || listen(item) }))
+  );
+  const canCheck = $derived(
+    testingEndpoint && shownState(testingEndpoint) === endpointState.ready
+  );
+  const checkUrl = $derived.by(() => {
+    const input = checkTarget.trim();
+    try {
+      const url = new URL(input);
+      if (url.protocol === 'https:' && !url.username && !url.password && !input.includes('#') &&
+        url.href.length <= 2048) return url.href;
+    } catch {
+      return undefined;
+    }
   });
-  let createError = $state<ApiError | null>(null);
-  let saving = $state(false);
 
   let deleting = $state<EndpointStatus | null>(null);
+  let editingPort = $state<EndpointStatus | null>(null);
+  let editedPort = $state('');
+  let portError = $state<ApiError | null>(null);
+  let portSaving = $state(false);
   let actionError = $state<{ endpointId: string; error: ApiError } | null>(null);
 
   let revealing = $state<EndpointStatus | null>(null);
@@ -81,55 +143,86 @@
   let passwordShown = $state(false);
   let rotating = $state<EndpointStatus | null>(null);
 
-  const port = $derived(Number(draft.port));
-  const draftProfile = $derived(
-    profiles.profiles.find((profile) => profile.id === draft.profileId)
+  const nextPort = $derived(Number(editedPort));
+  const editedPortTaken = $derived(
+    items.some((item) => item.port === nextPort && item.endpoint_id !== editingPort?.endpoint_id)
   );
-  // As the controller compares them: names trimmed, case ignored.
-  const nameTaken = $derived(
-    items.some((e) => e.name.toLowerCase() === draft.name.trim().toLowerCase())
-  );
-  const portTaken = $derived(draft.port !== '' && items.some((e) => e.port === port));
-  const draftValid = $derived(
-    draft.name.trim().length >= nameLengthRange.min &&
-      !nameTaken &&
-      !portTaken &&
-      draft.profileId !== '' &&
-      Number.isInteger(port) &&
-      port >= proxyPortRange.min &&
-      port <= proxyPortRange.max
+  const editedPortValid = $derived(
+    editingPort &&
+      !portSaving &&
+      !editedPortTaken &&
+      Number.isInteger(nextPort) &&
+      nextPort >= proxyPortRange.min &&
+      nextPort <= proxyPortRange.max &&
+      items.some((item) => item.endpoint_id === editingPort?.endpoint_id && canEditPort(item))
   );
 
-  function openCreate(): void {
-    const supported = profiles.profiles.filter((profile) => routeSupported(profile.route));
-    const preferred =
-      supported.find((profile) => routeStateOf(profile.id) === routeState.ready) ?? supported[0];
-    draft = {
-      name: '',
-      profileId: preferred?.id ?? profileOptions[0]?.value ?? '',
-      protocol: proxyProtocol.socks5,
-      port: ''
-    };
-    createError = null;
-    creating = true;
-  }
+  const displayed = $derived(
+    items.filter((item) => {
+      const key = query.trim().toLowerCase();
+      return (
+        (protocolFilter === 'all' || item.protocol === protocolFilter) &&
+        (stateFilter === 'all' || shownState(item) === stateFilter) &&
+        (!key ||
+          [item.name, profileName(item.profile_id), listen(item)].some((text) =>
+            text.toLowerCase().includes(key)
+          ))
+      );
+    })
+  );
 
-  async function create(): Promise<void> {
-    saving = true;
-    createError = null;
-    try {
-      await addProxyEndpoint({
-        name: draft.name.trim(),
-        protocol: draft.protocol,
-        profile_id: draft.profileId,
-        port
-      });
-      creating = false;
-    } catch (error) {
-      createError = toApiError(error);
-    } finally {
-      saving = false;
+  const inspectorTabs = $derived(
+    (['overview', 'connection', 'traffic', 'diagnostics'] as const).map((value) => ({
+      value,
+      label: t(`endpoints.detail.${value}`)
+    }))
+  );
+
+  const selectedEndpoints = $derived(items.filter((item) => selection.includes(item.endpoint_id)));
+  const startable = $derived(
+    selectedEndpoints.filter(
+      (item) =>
+        !isServed(item) &&
+        item.name &&
+        routeStateOf(item.profile_id) === routeState.ready &&
+        !profileRecovering(item.profile_id)
+    )
+  );
+  const stoppable = $derived(
+    selectedEndpoints.filter(
+      (item) =>
+        isServed(item) &&
+        item.state !== endpointState.starting &&
+        item.state !== endpointState.stopping
+    )
+  );
+  const testable = $derived(
+    selectedEndpoints.filter((item) => shownState(item) === endpointState.ready)
+  );
+  const allSelected = $derived(
+    displayed.length > 0 && displayed.every((item) => selection.includes(item.endpoint_id))
+  );
+
+  $effect(() => {
+    const url = page.url;
+    if (url === handledUrl) return;
+    const params = url.searchParams;
+    const endpoint = params.get('endpoint');
+    if (endpoint && items.some((item) => item.endpoint_id === endpoint)) {
+      handledUrl = url;
+      replaceState('/endpoints', page.state);
+      inspectorId = endpoint;
+      inspectorTab = 'overview';
+    } else if (params.get('new') === '1' && profiles.loaded && !profiles.profilesError) {
+      handledUrl = url;
+      replaceState('/endpoints', page.state);
+      untrack(() => openCreate(params.get('profile') ?? undefined));
     }
+  });
+
+  function openCreate(preferredId?: string): void {
+    preferredProfileId = preferredId;
+    creating = true;
   }
 
   async function act(endpointId: string, run: () => Promise<unknown>): Promise<void> {
@@ -153,14 +246,115 @@
     );
   }
 
+  function inspect(item: EndpointStatus, tab: DrawerTab = 'overview'): void {
+    inspectorId = item.endpoint_id;
+    inspectorTab = tab;
+  }
+
+  function handleRowClick(event: MouseEvent, item: EndpointStatus): void {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a, input, label, [role="menu"]')) return;
+    inspect(item);
+  }
+
+  function selectAllVisible(): void {
+    const visible = displayed.map((item) => item.endpoint_id);
+    selection = allSelected
+      ? selection.filter((id) => !visible.includes(id))
+      : [...new Set([...selection, ...visible])];
+  }
+
+  function selectEndpoint(id: string): void {
+    selection = selection.includes(id)
+      ? selection.filter((item) => item !== id)
+      : [...selection, id];
+  }
+
+  async function runBatch(
+    kind: 'start_endpoint' | 'stop_endpoint' | 'check_connection'
+  ): Promise<void> {
+    const targets =
+      kind === operationKind.startEndpoint
+        ? startable
+        : kind === operationKind.stopEndpoint
+          ? stoppable
+          : testable;
+    if (!targets.length || batchBusy || mutationsLocked()) return;
+    stoppingSelected = false;
+    batchBusy = true;
+    batchError = null;
+    try {
+      for (const item of targets) {
+        batchLifetime.signal.throwIfAborted();
+        const endpoint_id = item.endpoint_id;
+        const operation = await submit(
+          kind === operationKind.checkConnection
+            ? { kind, endpoint_id, check_url: apiConfig.connectionCheckUrl }
+            : { kind, endpoint_id }
+        );
+        await waitForOperation(operation, batchLifetime.signal);
+      }
+      await refreshEndpoints();
+    } catch (error) {
+      if (!batchLifetime.signal.aborted) batchError = toApiError(error);
+    } finally {
+      batchBusy = false;
+    }
+  }
+
+  function canEditPort(item: EndpointStatus): boolean {
+    return Boolean(item.name && !isServed(item) && !operatedOn(item));
+  }
+
+  function openPortEditor(item: EndpointStatus): void {
+    editingPort = item;
+    editedPort = String(item.port);
+    portError = null;
+  }
+
+  async function savePort(): Promise<void> {
+    if (!editingPort || !editedPortValid) return;
+    portSaving = true;
+    portError = null;
+    try {
+      await changeEndpointPort(editingPort.endpoint_id, nextPort);
+      editingPort = null;
+    } catch (error) {
+      portError = toApiError(error);
+    } finally {
+      portSaving = false;
+    }
+  }
+
   function check(item: EndpointStatus): void {
-    void act(item.endpoint_id, () =>
-      submit({
+    testingId = item.endpoint_id;
+    checkTarget = apiConfig.connectionCheckUrl;
+    checkResult = undefined;
+    checkError = null;
+  }
+
+  async function runCheck(): Promise<void> {
+    if (!testingId || !canCheck || !checkUrl || checkBusy || mutationsLocked()) return;
+    checkBusy = true;
+    checkError = null;
+    checkResult = undefined;
+    try {
+      const operation = await submit({
         kind: operationKind.checkConnection,
-        endpoint_id: item.endpoint_id,
-        check_url: apiConfig.connectionCheckUrl
-      })
-    );
+        endpoint_id: testingId,
+        check_url: checkUrl
+      });
+      const result = await waitForOperation(operation, batchLifetime.signal);
+      if (result.status === operationStatus.succeeded && result.egress_ip) {
+        checkResult = result.egress_ip;
+      } else {
+        checkError = new ApiError(result.error_code ?? 'CONNECTION_CHECK_FAILED', '', 0);
+      }
+    } catch (error) {
+      if (!batchLifetime.signal.aborted) checkError = toApiError(error);
+    } finally {
+      checkBusy = false;
+    }
   }
 
   function confirmRotate(): void {
@@ -193,7 +387,6 @@
     }
   }
 
-  // The dialog's endpoint as the last poll read it: it may start or stop while the dialog is open.
   const revealedServed = $derived.by(() => {
     if (!revealing) return false;
     const id = revealing.endpoint_id;
@@ -207,13 +400,11 @@
     passwordShown = false;
   }
 
-  // An operation queued or running on the endpoint, a start of its whole profile's included.
   const operatedOn = (item: EndpointStatus) =>
     running?.endpoint_id === item.endpoint_id ||
     (running?.kind === operationKind.startProfileEndpoints &&
       running.profile_id === item.profile_id);
 
-  // Credentials read during a rotation would be the old ones, out of force once it commits.
   const rotatingNow = (item: EndpointStatus) =>
     running?.kind === operationKind.rotateCredentials && running.endpoint_id === item.endpoint_id;
 
@@ -221,6 +412,9 @@
 
   const protocolText = (protocol: string) =>
     isProxyProtocol(protocol) ? t(`endpoints.protocol.${protocol}`) : protocol || t('common.empty');
+
+  const endpointSchemeUrl = (item: EndpointStatus) =>
+    `${isProxyProtocol(item.protocol) ? proxyUrlSchemes[item.protocol] : proxyUrlSchemes[proxyProtocol.socks5]}://${listen(item)}`;
 
   const proxyUrl = (protocol: ProxyProtocol, item: EndpointStatus, user: string, secret: string) =>
     `${proxyUrlSchemes[protocol]}://${encodeURIComponent(user)}:${secret}@${listen(item)}`;
@@ -232,8 +426,8 @@
     <Button
       icon="plus"
       variant="primary"
-      disabled={profileOptions.length === 0}
-      onclick={openCreate}
+      disabled={!profiles.loaded || Boolean(profiles.profilesError)}
+      onclick={() => openCreate()}
     >
       {t('endpoints.create')}
     </Button>
@@ -254,21 +448,89 @@
   </Banner>
 {/if}
 
-<Card
-  title={t('endpoints.title')}
-  count={endpoints.view && !endpoints.view.error_code ? items.length : undefined}
-  flush
->
+<Card flush>
+  <div class="toolbar">
+    <div class="search-box">
+      <SearchInput
+        bind:value={query}
+        placeholder={t('endpoints.search')}
+        aria-label={t('endpoints.search')}
+      />
+    </div>
+    <SegmentedControl
+      label={t('endpoints.protocol')}
+      bind:value={protocolFilter}
+      options={[
+        { value: 'all', label: t('endpoints.allProtocols') },
+        ...proxyProtocols.map((value) => ({ value, label: t(`endpoints.protocol.${value}`) }))
+      ]}
+    />
+    <Select
+      compact
+      bind:value={stateFilter}
+      aria-label={t('endpoints.state')}
+      options={[
+        { value: 'all', label: t('endpoints.allStates') },
+        ...endpointStates.map((value) => ({ value, label: t(`endpoints.state.${value}`) }))
+      ]}
+    />
+    <span class="toolbar-spacer"></span>
+    {#if endpoints.view && !endpoints.view.error_code}
+      <span class="text-caption">
+        {t('endpoints.countShown', { shown: displayed.length, total: items.length })}
+      </span>
+    {/if}
+  </div>
+
+  {#if selectedEndpoints.length}
+    <BulkActionBar summary={t('endpoints.selected', { count: selectedEndpoints.length })}>
+      <Button
+        size="sm"
+        icon="play"
+        disabled={batchBusy || mutationsLocked() || !startable.length}
+        onclick={() => void runBatch(operationKind.startEndpoint)}>{t('endpoints.start')}</Button
+      >
+      <Button
+        size="sm"
+        icon="stop"
+        disabled={batchBusy || mutationsLocked() || !stoppable.length}
+        onclick={() => (stoppingSelected = true)}>{t('endpoints.stop')}</Button
+      >
+      <Button
+        size="sm"
+        icon="activity"
+        disabled={batchBusy || mutationsLocked() || !testable.length}
+        onclick={() => void runBatch(operationKind.checkConnection)}>{t('endpoints.check')}</Button
+      >
+      <CopyButton
+        label={t('endpoints.listen')}
+        value={selectedEndpoints.map((item) => listen(item)).join('\n')}
+      />
+      <Button size="sm" variant="ghost" disabled={batchBusy} onclick={() => (selection = [])}
+        >{t('endpoints.clearSelection')}</Button
+      >
+    </BulkActionBar>
+  {/if}
+  {#if batchError}<ErrorBanner error={batchError} />{/if}
   {#if !endpoints.loaded}
     <div class="loading"><Loading label={t('endpoints.loading')} /></div>
   {:else if !endpoints.view || (endpoints.view.error_code && items.length === 0)}
     <EmptyState icon="shuffle" title={t('endpoints.unreadEmpty')} />
   {:else if items.length === 0}
     <EmptyState icon="shuffle" title={t('endpoints.empty')} />
+  {:else if displayed.length === 0}
+    <EmptyState icon="search" title={t('endpoints.noMatches')} />
   {:else}
-    <Table label={t('endpoints.title')} stickyEnd>
+    <Table label={t('endpoints.title')} stickyEnd interactive>
       <thead>
         <tr>
+          <th class="select-cell">
+            <Checkbox
+              checked={allSelected}
+              onchange={selectAllVisible}
+              aria-label={t('endpoints.selectVisible')}
+            />
+          </th>
           <th>{t('endpoints.name')}</th>
           <th>{t('endpoints.profile')}</th>
           <th>{t('endpoints.listen')}</th>
@@ -280,16 +542,41 @@
         </tr>
       </thead>
       <tbody>
-        {#each items as item (item.endpoint_id)}
+        {#each displayed as item (item.endpoint_id)}
           {@const state = shownState(item)}
           {@const served = isServed(item)}
           {@const routeReady = routeStateOf(item.profile_id) === routeState.ready}
           {@const last = latestForEndpoint(item.endpoint_id)}
           {@const recovering = profileRecovering(item.profile_id)}
           {@const checked = state === endpointState.ready ? checkedAddress(item) : undefined}
-          <tr>
-            <td title={item.endpoint_id}>{item.name || shortId(item.endpoint_id)}</td>
-            <td title={item.profile_id}>{profileName(item.profile_id)}</td>
+          <tr
+            class:open={inspectorId === item.endpoint_id}
+            class:selected={selection.includes(item.endpoint_id)}
+            onclick={(event) => handleRowClick(event, item)}
+            oncontextmenu={(event) => {
+              event.preventDefault();
+              context = { id: item.endpoint_id, point: { x: event.clientX, y: event.clientY } };
+            }}
+          >
+            <td class="select-cell">
+              <Checkbox
+                checked={selection.includes(item.endpoint_id)}
+                onchange={() => selectEndpoint(item.endpoint_id)}
+                aria-label={t('endpoints.selectOne', { name: item.name })}
+              />
+            </td>
+            <td>
+              <button
+                class="resource-title"
+                type="button"
+                title={item.endpoint_id}
+                onclick={() => inspect(item)}
+              >
+                <strong>{item.name || shortId(item.endpoint_id)}</strong>
+                <span class="text-code-small text-muted">{shortId(item.endpoint_id)}</span>
+              </button>
+            </td>
+            <td class="wrap" title={item.profile_id}>{profileName(item.profile_id)}</td>
             <td class="text-code">{listen(item)}</td>
             <td>
               {protocolText(item.protocol)}
@@ -336,7 +623,7 @@
                 {t('common.empty')}
               {/if}
             </td>
-            <td>
+            <td class="wrap">
               {#if item.started_at}
                 <time datetime={item.started_at}>{formatDateTime(item.started_at)}</time>
               {:else}
@@ -380,30 +667,63 @@
                     {t('endpoints.start')}
                   </Button>
                 {/if}
-                {#if item.name && item.error_code !== controllerErrorCodes.endpointNotFound}
-                  <Button
-                    size="sm"
-                    variant="ghost"
+                <Menu
+                  label={t('common.actions')}
+                  align="end"
+                  contextPoint={context?.id === item.endpoint_id ? context.point : undefined}
+                >
+                  {#snippet trigger(props)}
+                    <Button
+                      {...props}
+                      size="sm"
+                      icon="more-horizontal"
+                      label={t('common.actions')}
+                    />
+                  {/snippet}
+                  <MenuItem icon="shuffle" onselect={() => inspect(item)}>
+                    {t('endpoints.detail.overview')}
+                  </MenuItem>
+                  <MenuItem
                     icon="key"
-                    label={t('endpoints.credentials')}
-                    disabled={rotatingNow(item)}
-                    onclick={() => void reveal(item)}
-                  />
-                {/if}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon="trash"
-                  label={t('endpoints.delete')}
-                  disabled={served || !item.name || operatedOn(item)}
-                  onclick={() => (deleting = item)}
-                />
+                    disabled={!item.name ||
+                      item.error_code === controllerErrorCodes.endpointNotFound ||
+                      rotatingNow(item)}
+                    onselect={() => void reveal(item)}>{t('endpoints.credentials')}</MenuItem
+                  >
+                  <MenuItem icon="activity" onselect={() => inspect(item, 'diagnostics')}>
+                    {t('endpoints.detail.diagnostics')}
+                  </MenuItem>
+                  <MenuItem
+                    icon="sliders"
+                    disabled={!canEditPort(item)}
+                    onselect={() => openPortEditor(item)}>{t('endpoints.editPort')}</MenuItem
+                  >
+                  <MenuItem
+                    icon="activity"
+                    disabled={mutationsLocked() || state !== endpointState.ready}
+                    onselect={() => check(item)}>{t('endpoints.check')}</MenuItem
+                  >
+                  <MenuItem
+                    icon="network"
+                    onselect={() =>
+                      void goto(`/topology?profile=${encodeURIComponent(item.profile_id)}`)}
+                  >
+                    {t('topology.title')}
+                  </MenuItem>
+                  <MenuSeparator />
+                  <MenuItem
+                    icon="trash"
+                    danger
+                    disabled={served || !item.name || operatedOn(item)}
+                    onselect={() => (deleting = item)}>{t('endpoints.delete')}</MenuItem
+                  >
+                </Menu>
               </div>
             </td>
           </tr>
           {#if actionError?.endpointId === item.endpoint_id}
             <tr>
-              <td colspan="8">
+              <td colspan="9">
                 <ErrorBanner error={actionError.error} title={t('endpoints.actionFailed')} />
               </td>
             </tr>
@@ -416,72 +736,331 @@
 
 <p class="text-secondary footnote">{t('endpoints.footnote')}</p>
 
-<Modal open={creating} title={t('endpoints.createTitle')} onclose={() => (creating = false)}>
+<Modal
+  open={stoppingSelected}
+  tone="warning"
+  title={t('endpoints.stopSelected')}
+  description={t('endpoints.stopSelectedBody')}
+  onclose={() => (stoppingSelected = false)}
+>
+  {#snippet footer()}
+    <Button onclick={() => (stoppingSelected = false)}>{t('common.cancel')}</Button>
+    <Button
+      variant="danger"
+      disabled={batchBusy || mutationsLocked() || !stoppable.length}
+      onclick={() => void runBatch(operationKind.stopEndpoint)}>{t('endpoints.stop')}</Button
+    >
+  {/snippet}
+</Modal>
+
+{#if inspected}
+  {@const item = inspected}
+  {@const state = shownState(item)}
+  {@const rState = routeStateOf(item.profile_id)}
+  {@const ready = rState === routeState.ready}
+  {@const served = isServed(item)}
+  {@const last = latestForEndpoint(item.endpoint_id)}
+  {@const checked = checkedAddress(item)}
+  {@const profRoute = profileRoute(item.profile_id)}
+  {@const exitIp = checked ?? profRoute.reservation?.egress_ipv4}
+  {@const linkTone =
+    state === endpointState.ready
+      ? 'success'
+      : state === endpointState.degraded
+        ? 'warning'
+        : state === endpointState.faulted
+          ? 'critical'
+          : 'neutral'}
+  <Drawer
+    open
+    icon="plug"
+    iconTone="accent"
+    title={item.name}
+    subtitle={endpointSchemeUrl(item)}
+    copyValue={endpointSchemeUrl(item)}
+    copyLabel={t('endpoints.listen')}
+    onclose={() => (inspectorId = undefined)}
+  >
+    {#snippet badge()}
+      <Badge tone={endpointTone[state]}>{t(`endpoints.state.${state}`)}</Badge>
+    {/snippet}
+    {#snippet header()}
+      <Tabs tabs={inspectorTabs} label={t('endpoints.title')} bind:value={inspectorTab} />
+    {/snippet}
+    {#if actionError?.endpointId === item.endpoint_id}
+      <ErrorBanner error={actionError.error} title={t('endpoints.actionFailed')} />
+    {/if}
+
+    {#if inspectorTab === 'overview'}
+      {#if state === endpointState.stopped}
+        <Banner tone="info" title={t('endpoints.state.stopped')}>
+          {t('endpoints.drawer.stoppedNote', { listen: listen(item) })}
+        </Banner>
+      {:else if item.error_code}
+        <Banner tone="warning" title={t(`endpoints.state.${state}`)}>
+          {codeText(item.error_code)}
+        </Banner>
+      {/if}
+
+      <div class="drawer-section">
+        <span class="text-overline">{t('endpoints.drawer.routingPath')}</span>
+        <RoutePath
+          label={t('endpoints.drawer.routingPath')}
+          hops={[
+            {
+              icon: 'plug',
+              label: t('endpoints.title'),
+              value: endpointSchemeUrl(item),
+              mono: true,
+              link: linkTone,
+              status: { tone: endpointTone[state], label: t(`endpoints.state.${state}`) }
+            },
+            {
+              icon: 'route',
+              label: t('endpoints.profile'),
+              value: profileName(item.profile_id),
+              link:
+                rState === routeState.ready
+                  ? 'success'
+                  : rState === routeState.attention
+                    ? 'critical'
+                    : 'neutral',
+              status: { tone: routeTone[rState], label: t(`routes.state.${rState}`) }
+            },
+            {
+              icon: 'globe',
+              label: t('profiles.egress'),
+              value: exitIp ?? t('profiles.egress.none'),
+              mono: Boolean(exitIp),
+              link: exitIp ? 'success' : 'neutral'
+            }
+          ]}
+        />
+      </div>
+
+      <div class="drawer-section">
+        <span class="text-overline">{t('endpoints.drawer.config')}</span>
+        <KeyValueList
+          items={[
+            { label: t('endpoints.protocol'), value: protocolText(item.protocol) },
+            { label: t('endpoints.listen'), value: listen(item), mono: true },
+            { label: t('endpoints.authentication'), value: t('endpoints.managedCredentials') },
+            {
+              label: t('endpoints.started'),
+              value: item.started_at ? formatDateTime(item.started_at) : t('common.empty')
+            },
+            { label: t('endpoints.drawer.id'), value: item.endpoint_id, mono: true }
+          ]}
+        />
+      </div>
+    {:else if inspectorTab === 'connection'}
+      <SnippetTabs
+        protocol={item.protocol}
+        host={item.listen_host}
+        port={item.port}
+        endpointId={item.endpoint_id}
+      />
+      <KeyValueList
+        items={[
+          { label: t('endpoints.listen'), value: listen(item), mono: true },
+          { label: t('endpoints.protocol'), value: protocolText(item.protocol) },
+          { label: t('endpoints.authentication'), value: t('endpoints.managedCredentials') }
+        ]}
+      />
+      <div class="drawer-state">
+        <Button icon="sliders" disabled={!canEditPort(item)} onclick={() => openPortEditor(item)}>
+          {t('endpoints.editPort')}
+        </Button>
+        <Button
+          icon="key"
+          disabled={!item.name ||
+            item.error_code === controllerErrorCodes.endpointNotFound ||
+            rotatingNow(item)}
+          onclick={() => void reveal(item)}>{t('endpoints.credentials')}</Button
+        >
+        <CopyButton value={listen(item)} label={t('endpoints.listen')} />
+      </div>
+    {:else if inspectorTab === 'traffic'}
+      <KeyValueList
+        items={[
+          {
+            label: t('traffic.breakdown.connections'),
+            value: String(item.metrics?.active_connections ?? 0)
+          },
+          {
+            label: t('traffic.breakdown.download'),
+            value: item.metrics
+              ? bytesText(item.metrics.bytes_received, locale())
+              : t('common.empty')
+          },
+          {
+            label: t('traffic.breakdown.upload'),
+            value: item.metrics ? bytesText(item.metrics.bytes_sent, locale()) : t('common.empty')
+          },
+          {
+            label: t('traffic.tile.failures'),
+            value: String(item.metrics?.failures ?? 0)
+          }
+        ]}
+      />
+    {:else}
+      <div class="checks-list">
+        <CheckRow
+          status={ready ? 'pass' : rState === routeState.attention ? 'fail' : 'pending'}
+          title={t('profiles.route')}
+          description={t(`routes.state.${rState}`)}
+        />
+        <CheckRow
+          status={profRoute.tunnel?.namespace ? 'pass' : 'pending'}
+          title={t('profiles.isolation')}
+          description={profRoute.tunnel?.namespace ?? t('common.empty')}
+        />
+        <CheckRow
+          status={exitIp ? 'pass' : 'pending'}
+          title={t('profiles.egress')}
+          description={exitIp ?? t('profiles.egress.none')}
+        />
+        <CheckRow
+          status={profRoute.lease?.prepared ? 'pass' : 'pending'}
+          title={t('profiles.lease')}
+          description={profRoute.lease?.prepared
+            ? t('profiles.lease.prepared')
+            : t('profiles.lease.notPrepared')}
+        />
+      </div>
+      <KeyValueList
+        items={[
+          {
+            label: t('profiles.lastOperation'),
+            value: last ? t(`operations.kind.${last.kind}`) : t('common.empty')
+          },
+          { label: t('profiles.egress'), value: checked ?? t('common.empty'), mono: true }
+        ]}
+      />
+      {#if item.error_code || last?.error_code}
+        <Banner tone="warning" title={t('endpoints.detail.diagnostics')}>
+          {codeText(item.error_code ?? last?.error_code ?? '')}
+        </Banner>
+      {/if}
+    {/if}
+
+    {#snippet footer()}
+      {#if served}
+        <Button
+          variant="danger"
+          icon="stop"
+          disabled={mutationsLocked() ||
+            item.state === endpointState.starting ||
+            item.state === endpointState.stopping}
+          onclick={() => stop(item)}>{t('endpoints.stop')}</Button
+        >
+      {:else}
+        <Button
+          variant="primary"
+          icon="play"
+          disabled={mutationsLocked() || !ready || !item.name || profileRecovering(item.profile_id)}
+          onclick={() => start(item)}>{t('endpoints.start')}</Button
+        >
+      {/if}
+      <Button
+        icon="activity"
+        disabled={mutationsLocked() || !served || state !== endpointState.ready}
+        onclick={() => check(item)}>{t('endpoints.check')}</Button
+      >
+      <div class="footer-links">
+        <a class="resource-link" href={`/profiles?profile=${encodeURIComponent(item.profile_id)}`}>
+          <Icon name="route" size={14} />
+          {t('endpoints.profile')}
+        </a>
+        <a class="resource-link" href={`/topology?profile=${encodeURIComponent(item.profile_id)}`}>
+          <Icon name="network" size={14} />
+          {t('topology.title')}
+        </a>
+      </div>
+    {/snippet}
+  </Drawer>
+{/if}
+
+<CreateProxyWizard
+  open={creating}
+  {preferredProfileId}
+  onclose={() => (creating = false)}
+  oncreated={(id, tab) => {
+    creating = false;
+    inspectorId = id;
+    inspectorTab = tab;
+  }}
+  ontest={(id) => {
+    const item = items.find((endpoint) => endpoint.endpoint_id === id);
+    if (!item) return;
+    creating = false;
+    check(item);
+  }}
+/>
+
+<Modal
+  open={testingId !== undefined}
+  dismissible={!checkBusy}
+  title={t('endpoints.check')}
+  description={t('endpoints.checkTargetHint')}
+  onclose={() => (testingId = undefined)}
+>
   <form
-    id="endpoint-form"
+    id="endpoint-connection-check"
     class="form"
     onsubmit={(event) => {
       event.preventDefault();
-      if (draftValid && !saving) void create();
+      void runCheck();
     }}
   >
-    <Field
-      label={t('endpoints.name')}
-      for="endpoint-name"
-      hint={t('profiles.nameHint')}
-      error={nameTaken ? t('endpoints.nameTaken') : undefined}
-    >
-      <TextInput
-        id="endpoint-name"
-        bind:value={draft.name}
-        invalid={nameTaken}
-        maxlength={nameLengthRange.max}
-        autocomplete="off"
+    <Field label={t('endpoints.title')} for="check-endpoint">
+      <Select
+        id="check-endpoint"
+        value={testingId}
+        options={checkOptions}
+        disabled={checkBusy}
+        onchange={(id) => {
+          testingId = id;
+          checkResult = undefined;
+          checkError = null;
+        }}
       />
     </Field>
     <Field
-      label={t('endpoints.profile')}
-      for="endpoint-profile"
-      hint={routeSupported(draftProfile?.route) ? undefined : t('profiles.routeUnsupported')}
-    >
-      <Select id="endpoint-profile" bind:value={draft.profileId} options={profileOptions} />
-    </Field>
-    <SegmentedControl
-      label={t('endpoints.protocol')}
-      bind:value={draft.protocol}
-      options={protocolOptions}
-    />
-    <Field
-      label={t('endpoints.port')}
-      for="endpoint-port"
-      hint={t('endpoints.portHint', { min: proxyPortRange.min, max: proxyPortRange.max })}
-      error={portTaken ? t('endpoints.portTaken') : undefined}
+      label={t('endpoints.checkTarget')}
+      for="check-target"
+      error={checkTarget.trim() && !checkUrl ? t('endpoints.checkTargetInvalid') : undefined}
     >
       <TextInput
-        id="endpoint-port"
-        invalid={portTaken}
-        type="number"
-        inputmode="numeric"
-        min={proxyPortRange.min}
-        max={proxyPortRange.max}
-        bind:value={draft.port}
+        id="check-target"
+        type="url"
+        bind:value={checkTarget}
+        disabled={checkBusy}
+        maxlength={2048}
+        oninput={() => {
+          checkResult = undefined;
+          checkError = null;
+        }}
       />
     </Field>
-    {#if createError}
-      <ErrorBanner error={createError} />
+    {#if !canCheck}
+      <Banner tone="info" title={t('endpoints.checkNeedsReady')} />
+    {/if}
+    {#if checkError}<ErrorBanner error={checkError} />{/if}
+    {#if checkResult}
+      <Banner tone="success" title={t('endpoints.checked', { ip: checkResult })} />
     {/if}
   </form>
   {#snippet footer()}
-    <Button onclick={() => (creating = false)}>{t('common.cancel')}</Button>
+    <Button disabled={checkBusy} onclick={() => (testingId = undefined)}>{t('common.close')}</Button>
     <Button
-      type="submit"
-      form="endpoint-form"
       variant="primary"
-      busy={saving}
-      disabled={!draftValid || saving}
-    >
-      {t('endpoints.create')}
-    </Button>
+      icon="activity"
+      type="submit"
+      form="endpoint-connection-check"
+      busy={checkBusy}
+      disabled={!canCheck || !checkUrl || mutationsLocked()}
+    >{t('endpoints.check')}</Button>
   {/snippet}
 </Modal>
 
@@ -504,6 +1083,49 @@
 </Modal>
 
 <Modal
+  open={editingPort !== null}
+  dismissible={!portSaving}
+  title={t('endpoints.editPort')}
+  description={t('endpoints.editPortBody')}
+  onclose={() => (editingPort = null)}
+>
+  <form
+    id="edit-endpoint-port"
+    class="form"
+    onsubmit={(event) => {
+      event.preventDefault();
+      void savePort();
+    }}
+  >
+    <Field
+      label={t('endpoints.port')}
+      for="edited-port"
+      error={editedPortTaken ? t('endpoints.portTaken') : undefined}
+    >
+      <TextInput
+        id="edited-port"
+        mono
+        inputmode="numeric"
+        bind:value={editedPort}
+        disabled={portSaving}
+        invalid={editedPortTaken}
+      />
+    </Field>
+    {#if portError}<ErrorBanner error={portError} />{/if}
+  </form>
+  {#snippet footer()}
+    <Button disabled={portSaving} onclick={() => (editingPort = null)}>{t('common.cancel')}</Button>
+    <Button
+      type="submit"
+      form="edit-endpoint-port"
+      variant="primary"
+      busy={portSaving}
+      disabled={!editedPortValid}>{t('common.save')}</Button
+    >
+  {/snippet}
+</Modal>
+
+<Modal
   open={revealing !== null}
   icon="key"
   title={t('endpoints.credentialsTitle', { name: revealing?.name ?? '' })}
@@ -517,28 +1139,22 @@
   {:else}
     <dl class="credentials">
       <dt>{t('endpoints.protocol')}</dt>
-      <dd>
-        {protocolText(revealing.protocol)}
-      </dd>
+      <dd>{protocolText(revealing.protocol)}</dd>
       <dt>{t('endpoints.listen')}</dt>
       <dd>
-        <span class="text-code">{listen(revealing)}</span><CopyButton
-          value={listen(revealing)}
-          label={t('endpoints.listen')}
-        />
+        <span class="text-code">{listen(revealing)}</span>
+        <CopyButton value={listen(revealing)} label={t('endpoints.listen')} />
       </dd>
       <dt>{t('endpoints.username')}</dt>
       <dd>
-        <span class="text-code">{credentials.username}</span><CopyButton
-          value={credentials.username}
-          label={t('endpoints.username')}
-        />
+        <span class="text-code">{credentials.username}</span>
+        <CopyButton value={credentials.username} label={t('endpoints.username')} />
       </dd>
       <dt>{t('endpoints.password')}</dt>
       <dd>
-        <span class="text-code"
-          >{passwordShown ? credentials.password : t('endpoints.passwordHidden')}</span
-        >
+        <span class="text-code">
+          {passwordShown ? credentials.password : t('endpoints.passwordHidden')}
+        </span>
         <CopyButton value={credentials.password} label={t('endpoints.password')} />
         <Button
           size="xs"
@@ -552,16 +1168,16 @@
       {#if isProxyProtocol(revealing.protocol)}
         <dt>{t('endpoints.proxyUrl')}</dt>
         <dd>
-          <span class="text-code"
-            >{proxyUrl(
+          <span class="text-code">
+            {proxyUrl(
               revealing.protocol,
               revealing,
               credentials.username,
               passwordShown
                 ? encodeURIComponent(credentials.password)
                 : t('endpoints.passwordHidden')
-            )}</span
-          >
+            )}
+          </span>
           <CopyButton
             value={proxyUrl(
               revealing.protocol,
@@ -601,13 +1217,35 @@
 >
   {#snippet footer()}
     <Button onclick={() => (rotating = null)}>{t('common.cancel')}</Button>
-    <Button variant="primary" disabled={mutationsLocked()} onclick={confirmRotate}
-      >{t('endpoints.rotate')}</Button
-    >
+    <Button variant="primary" disabled={mutationsLocked()} onclick={confirmRotate}>
+      {t('endpoints.rotate')}
+    </Button>
   {/snippet}
 </Modal>
 
 <style>
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .search-box {
+    width: 240px;
+    max-width: 100%;
+  }
+
+  .toolbar-spacer {
+    flex: 1 1 auto;
+  }
+
+  .select-cell {
+    width: 34px;
+  }
+
   .loading {
     padding: var(--space-lg);
   }
@@ -626,7 +1264,8 @@
   }
 
   .state {
-    min-width: 12rem;
+    min-width: 11rem;
+    max-width: 16rem;
   }
 
   .traffic {
@@ -642,7 +1281,72 @@
   .form {
     display: flex;
     flex-direction: column;
-    gap: var(--space-md);
+    gap: var(--space-lg);
+  }
+
+  .drawer-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .checks-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .resource-title {
+    display: grid;
+    gap: 1px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .resource-title:hover strong {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .drawer-state {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .resource-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    color: var(--color-text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .resource-link:hover {
+    color: var(--color-text);
+    background: var(--color-hover);
+    border-color: var(--color-text-muted);
+    text-decoration: none;
   }
 
   .credentials {

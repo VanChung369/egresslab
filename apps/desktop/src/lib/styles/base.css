@@ -9,6 +9,7 @@ body {
   background: var(--color-background);
   color: var(--color-text);
   font: var(--type-default);
+  font-feature-settings: 'ss01', 'cv11';
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -194,6 +195,15 @@ a:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+:root[data-density='compact'] {
+  --layout-table-row-height: 40px;
+}
+
+:root[data-motion='calm'] .flow-line,
+:root[data-motion='calm'] .pulse {
+  animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

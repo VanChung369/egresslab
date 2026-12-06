@@ -12,6 +12,7 @@
   import Banner from '$lib/components/feedback/Banner.svelte';
   import EmptyState from '$lib/components/feedback/EmptyState.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
+  import Chip from '$lib/components/inputs/Chip.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
   import Select from '$lib/components/inputs/Select.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
@@ -253,31 +254,48 @@
   {/snippet}
 </PageHeader>
 
-<div class="filters">
-  <Select
-    compact
-    bind:value={runtime}
-    options={runtimeOptions}
-    aria-label={t('traffic.filter.runtime')}
-  />
-  <Select
-    compact
-    bind:value={profile}
-    options={profileOptions}
-    aria-label={t('traffic.filter.profile')}
-  />
-  <Select
-    compact
-    bind:value={endpoint}
-    options={endpointOptions}
-    aria-label={t('traffic.filter.endpoint')}
-  />
-  <Select
-    compact
-    bind:value={protocol}
-    options={protocolOptions}
-    aria-label={t('traffic.filter.protocol')}
-  />
+<div class="filters-wrap">
+  <div class="scope-chips" role="group" aria-label={t('traffic.filter.endpoint')}>
+    <Chip selected={endpoint === all} onclick={() => (endpoint = all)}>
+      {t('traffic.filter.allEndpoints')}
+    </Chip>
+    {#each endpoints.view?.items ?? [] as item (item.endpoint_id)}
+      {#if item.name}
+        <Chip
+          selected={endpoint === item.endpoint_id}
+          onclick={() => (endpoint = item.endpoint_id)}
+        >
+          {item.name}
+        </Chip>
+      {/if}
+    {/each}
+  </div>
+  <div class="filters">
+    <Select
+      compact
+      bind:value={runtime}
+      options={runtimeOptions}
+      aria-label={t('traffic.filter.runtime')}
+    />
+    <Select
+      compact
+      bind:value={profile}
+      options={profileOptions}
+      aria-label={t('traffic.filter.profile')}
+    />
+    <Select
+      compact
+      bind:value={endpoint}
+      options={endpointOptions}
+      aria-label={t('traffic.filter.endpoint')}
+    />
+    <Select
+      compact
+      bind:value={protocol}
+      options={protocolOptions}
+      aria-label={t('traffic.filter.protocol')}
+    />
+  </div>
 </div>
 
 <Banner tone="info" title={t('traffic.caveatTitle')}>{t('traffic.caveat')}</Banner>
@@ -294,7 +312,10 @@
 
 <MetricTiles min={150}>
   <MetricTile label={t('traffic.tile.download')} {...rateParts(download)}>
-    {#snippet context()}{nowText}{/snippet}
+    {#snippet context()}
+      <span class="key-bar rx" aria-hidden="true"></span>
+      {nowText}
+    {/snippet}
     <Sparkline
       label={t('chart.download')}
       series="download"
@@ -302,7 +323,10 @@
     />
   </MetricTile>
   <MetricTile label={t('traffic.tile.upload')} {...rateParts(upload)}>
-    {#snippet context()}{nowText}{/snippet}
+    {#snippet context()}
+      <span class="key-bar tx" aria-hidden="true"></span>
+      {nowText}
+    {/snippet}
     <Sparkline
       label={t('chart.upload')}
       series="upload"
@@ -313,7 +337,10 @@
     {#snippet context()}{nowText}{/snippet}
   </MetricTile>
   <MetricTile label={t('traffic.tile.accepts')} value={counted(accepts, 1)}>
-    {#snippet context()}{nowText}{/snippet}
+    {#snippet context()}
+      <span class="key-bar acc" aria-hidden="true"></span>
+      {nowText}
+    {/snippet}
   </MetricTile>
   <MetricTile label={t('traffic.tile.failures')} value={counted(failures)}>
     {#snippet context()}
@@ -452,10 +479,41 @@
 </Card>
 
 <style>
+  .filters-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+  }
+
+  .scope-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .filters {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(180px, 220px));
     gap: var(--space-sm);
+  }
+
+  .key-bar {
+    display: inline-block;
+    width: 12px;
+    height: 3px;
+    border-radius: 2px;
+  }
+
+  .key-bar.rx {
+    background: var(--color-chart-download);
+  }
+
+  .key-bar.tx {
+    background: var(--color-chart-upload);
+  }
+
+  .key-bar.acc {
+    background: var(--color-accent);
   }
 
   .placeholder {

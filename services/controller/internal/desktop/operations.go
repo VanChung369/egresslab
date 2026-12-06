@@ -21,6 +21,7 @@ const (
 	OpTrustRuntime      OperationKind = "trust_runtime"
 	OpUntrust           OperationKind = "untrust_runtime"
 	OpConnect           OperationKind = "connect_profile"
+	OpReconnect         OperationKind = "reconnect_profile"
 	OpDisconnect        OperationKind = "disconnect_profile"
 	OpUnbind            OperationKind = "unbind_profile"
 	OpStartProxy        OperationKind = "start_endpoint"
@@ -118,7 +119,7 @@ func (r OperationRequest) validate() error {
 			return errInvalidRequest
 		}
 
-	case OpDisconnect, OpUnbind, OpDeleteProfile, OpStartProfile, OpStopProfile:
+	case OpReconnect, OpDisconnect, OpUnbind, OpDeleteProfile, OpStartProfile, OpStopProfile:
 		if !control.ValidProfileID(r.ProfileID) || r.RuntimeID != "" || r.StageID != "" || r.Provider != "" || r.Target != "" {
 			return errInvalidRequest
 		}
@@ -355,6 +356,16 @@ func (m *Manager) Operations() ([]Operation, error) {
 	return m.store.list(), nil
 }
 
+func (m *Manager) tunnelImports() []TunnelImport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.store == nil {
+		return nil
+	}
+	return append([]TunnelImport(nil), m.store.imports...)
+}
+
 func (m *Manager) Operation(id string) (Operation, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -447,6 +458,16 @@ func (m *Manager) run(op storedOperation, config []byte) {
 			if stageID, err = m.engine.Connect(ctx, op.ProfileID, op.RuntimeID, op.StageID, step); stageID != "" {
 				op.StageID = stageID
 			}
+
+		case OpReconnect:
+			reconnector, ok := m.engine.(interface {
+				Reconnect(context.Context, string, string, Step) (string, error)
+			})
+			if !ok {
+				err = labruntime.Errorf(labruntime.CodeOperationDisabled, "reconnect is unavailable")
+				break
+			}
+			op.StageID, err = reconnector.Reconnect(ctx, op.ProfileID, op.RuntimeID, step)
 
 		case OpDisconnect:
 			err = m.engine.Disconnect(ctx, op.ProfileID, step)

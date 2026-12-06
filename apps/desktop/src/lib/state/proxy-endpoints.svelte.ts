@@ -2,7 +2,8 @@ import { ApiError, toApiError } from '$lib/api/errors';
 import {
   createProxyEndpoint,
   deleteProxyEndpoint,
-  getEndpointStatus
+  getEndpointStatus,
+  updateProxyEndpointPort
 } from '$lib/api/services/proxy-endpoints';
 import { createRefreshGate } from '$lib/refresh';
 import {
@@ -88,8 +89,12 @@ export function endpointName(id: string): string {
   return state.view?.items.find((item) => item.endpoint_id === id)?.name || id;
 }
 
-export async function addProxyEndpoint(input: NewProxyEndpoint): Promise<void> {
-  await settle(() => createProxyEndpoint(input), refreshEndpoints);
+export function addProxyEndpoint(input: NewProxyEndpoint) {
+  return settle(() => createProxyEndpoint(input), refreshEndpoints);
+}
+
+export function changeEndpointPort(id: string, port: number) {
+  return settle(() => updateProxyEndpointPort(id, port), refreshEndpoints);
 }
 
 export const endpointServedElsewhere = 'ENDPOINT_SERVED_ELSEWHERE';

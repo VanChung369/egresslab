@@ -26,6 +26,41 @@ func desktopTestAPI(t *testing.T) *API {
 	return &API{Store: store, Started: time.Now()}
 }
 
+func TestDesktopEndpointPortEdit(t *testing.T) {
+	api := desktopTestAPI(t)
+	profile, err := api.Store.CreateProfile("Lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := api.Store.CreateEndpoint("Edited", ProxyProtocolSOCKS5, profile.ID, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Store.CreateEndpoint("Other", ProxyProtocolHTTPConnect, profile.ID, 1081); err != nil {
+		t.Fatal(err)
+	}
+	handler := DesktopEndpointHandler(api.Store, api.Handler())
+	path := `{"method":"PATCH","path":"/endpoints/` + endpoint.ID + `","body":`
+	replies := desktopExchange(t, handler,
+		path+`{"port":1081}}`,
+		path+`{"port":1082}}`)
+	if replies[0].Status != http.StatusConflict || replies[1].Status != http.StatusOK {
+		t.Fatalf("port edits: %+v", replies)
+	}
+	reloaded, err := NewStore(api.Store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Port = 1082
+	if got := reloaded.Endpoints()[0]; got != endpoint {
+		t.Fatalf("edited endpoint = %+v, want %+v", got, endpoint)
+	}
+	// A CLI start that read the old settings must not open the old port after the edit.
+	if _, lock, err := ServedEndpointCredentialsForPort(filepath.Dir(api.Store.path), nil, endpoint.ID, 1080); !errors.Is(err, ErrEndpointPortChanged) || lock != nil {
+		t.Fatalf("stale listener plan: lock %v, error %v", lock, err)
+	}
+}
+
 // desktopPipe is a desktop IPC session over pipes, as the supervisor holds it.
 type desktopPipe struct {
 	t       *testing.T
@@ -266,7 +301,8 @@ func TestDesktopIPCDeniedRoutes(t *testing.T) {
 		{"PATCH", "/profiles/profile_xyz"},
 		{"PATCH", "/profiles"},
 		{"PATCH", "/profiles/" + profile.ID + "/"},
-		{"PATCH", "/endpoints/proxy_0123456789abcdef"},
+		{"PATCH", "/endpoints/proxy_xyz"},
+		{"PATCH", "/endpoints/proxy_0123456789abcdef/credentials"},
 		{"DELETE", "/profiles/" + profile.ID},
 		{"DELETE", "/profiles/profile_xyz"},
 		{"DELETE", "/profiles/../endpoints"},
