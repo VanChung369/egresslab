@@ -113,7 +113,8 @@
     protocol: proxyProtocol.socks5 as ProxyProtocol,
     port: '1080',
     bind: '127.0.0.1' as '127.0.0.1' | '0.0.0.0',
-    auth: 'random' as EndpointAuthentication['mode']
+    auth: 'password' as 'password' | 'none',
+    credentialMode: 'random' as EndpointAuthentication['mode']
   });
 
   function nextPortFor(protocol: ProxyProtocol): string {
@@ -136,7 +137,8 @@
         protocol: proxyProtocol.socks5,
         port: nextPortFor(proxyProtocol.socks5),
         bind: '127.0.0.1',
-        auth: 'random'
+        auth: 'password',
+        credentialMode: 'random'
       };
       routeMode = draft.profileId ? 'existing' : 'new';
       newProfileName = '';
@@ -183,10 +185,15 @@
       Number.isInteger(port) &&
       port >= proxyPortRange.min &&
       port <= proxyPortRange.max &&
-      (draft.auth === 'random' || (usernameValid && passwordValid))
+      draft.auth === 'password' &&
+      (draft.credentialMode === 'random' || (usernameValid && passwordValid))
   );
   const authenticationLabel = $derived(
-    t(draft.auth === 'random' ? 'endpoints.wizard.authRandom' : 'endpoints.wizard.authCustom')
+    `${t('endpoints.wizard.authPassword')} · ${t(
+      draft.credentialMode === 'random'
+        ? 'endpoints.wizard.authRandom'
+        : 'endpoints.wizard.authCustom'
+    )}`
   );
   const newProfileTaken = $derived(
     profiles.profiles.some(
@@ -339,7 +346,9 @@
       }
       const trimmedName = draft.name.trim();
       const authentication: EndpointAuthentication =
-        draft.auth === 'custom' ? { mode: 'custom', username, password } : { mode: 'random' };
+        draft.credentialMode === 'custom'
+          ? { mode: 'custom', username, password }
+          : { mode: 'random' };
       const endpoint = await addProxyEndpoint({
         name: trimmedName,
         protocol: draft.protocol,
@@ -473,73 +482,97 @@
       </div>
 
       <Fieldset legend={t('endpoints.authentication')}>
-        <p class="text-caption">{t('endpoints.wizard.authPassword')}</p>
         <div class="grid-2">
           <OptionCard
             name="endpoint-auth"
-            value="random"
-            title={t('endpoints.wizard.authRandom')}
-            description={t('endpoints.wizard.authRandomHint')}
+            value="password"
+            title={t('endpoints.wizard.authPassword')}
+            description={t('endpoints.wizard.authPasswordHint')}
             bind:group={draft.auth}
           />
           <OptionCard
             name="endpoint-auth"
-            value="custom"
-            title={t('endpoints.wizard.authCustom')}
-            description={t('endpoints.wizard.authCustomHint')}
+            value="none"
+            title={t('endpoints.wizard.authNone')}
+            description={t('endpoints.wizard.authNoneHint')}
             bind:group={draft.auth}
+            disabled
           />
         </div>
-        {#if draft.auth === 'custom'}
-          <div class="grid-2">
-            <Field
-              label={t('endpoints.username')}
-              for="endpoint-auth-username"
-              error={username && !usernameValid
-                ? t('endpoints.wizard.authUsernameInvalid')
-                : undefined}
-            >
-              <TextInput
-                id="endpoint-auth-username"
-                bind:value={username}
-                invalid={Boolean(username && !usernameValid)}
-                aria-describedby={username && !usernameValid
-                  ? 'endpoint-auth-username-message'
-                  : undefined}
-                maxlength={255}
-                autocomplete="off"
-                spellcheck={false}
-              />
-            </Field>
-            <Field
-              label={t('endpoints.password')}
-              for="endpoint-auth-password"
-              error={password && !passwordValid
-                ? t('endpoints.wizard.authPasswordInvalid')
-                : undefined}
-            >
-              <div class="password-field">
-                <TextInput
-                  id="endpoint-auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  bind:value={password}
-                  invalid={Boolean(password && !passwordValid)}
-                  aria-describedby={password && !passwordValid
-                    ? 'endpoint-auth-password-message'
-                    : undefined}
-                  maxlength={255}
-                  autocomplete="new-password"
-                  spellcheck={false}
+        {#if draft.auth === 'password'}
+          <div class="credential-settings">
+            <Fieldset legend={t('endpoints.wizard.credentialSetup')}>
+              <div class="grid-2">
+                <OptionCard
+                  name="endpoint-credential-mode"
+                  value="random"
+                  title={t('endpoints.wizard.authRandom')}
+                  description={t('endpoints.wizard.authRandomHint')}
+                  bind:group={draft.credentialMode}
                 />
-                <Button
-                  variant="ghost"
-                  icon={showPassword ? 'eye-off' : 'eye'}
-                  label={t(showPassword ? 'endpoints.hidePassword' : 'endpoints.showPassword')}
-                  aria-pressed={showPassword}
-                  onclick={() => (showPassword = !showPassword)}
+                <OptionCard
+                  name="endpoint-credential-mode"
+                  value="custom"
+                  title={t('endpoints.wizard.authCustom')}
+                  description={t('endpoints.wizard.authCustomHint')}
+                  bind:group={draft.credentialMode}
                 />
               </div>
-            </Field>
+              {#if draft.credentialMode === 'custom'}
+                <div class="grid-2">
+                  <Field
+                    label={t('endpoints.username')}
+                    for="endpoint-auth-username"
+                    error={username && !usernameValid
+                      ? t('endpoints.wizard.authUsernameInvalid')
+                      : undefined}
+                  >
+                    <TextInput
+                      id="endpoint-auth-username"
+                      bind:value={username}
+                      invalid={Boolean(username && !usernameValid)}
+                      aria-describedby={username && !usernameValid
+                        ? 'endpoint-auth-username-message'
+                        : undefined}
+                      maxlength={255}
+                      autocomplete="off"
+                      spellcheck={false}
+                    />
+                  </Field>
+                  <Field
+                    label={t('endpoints.password')}
+                    for="endpoint-auth-password"
+                    error={password && !passwordValid
+                      ? t('endpoints.wizard.authPasswordInvalid')
+                      : undefined}
+                  >
+                    <div class="password-field">
+                      <TextInput
+                        id="endpoint-auth-password"
+                        type={showPassword ? 'text' : 'password'}
+                        bind:value={password}
+                        invalid={Boolean(password && !passwordValid)}
+                        aria-describedby={password && !passwordValid
+                          ? 'endpoint-auth-password-message'
+                          : undefined}
+                        maxlength={255}
+                        autocomplete="new-password"
+                        spellcheck={false}
+                      />
+                      <Button
+                        variant="ghost"
+                        icon={showPassword ? 'eye-off' : 'eye'}
+                        label={t(
+                          showPassword ? 'endpoints.hidePassword' : 'endpoints.showPassword'
+                        )}
+                        aria-pressed={showPassword}
+                        onclick={() => (showPassword = !showPassword)}
+                      />
+                    </div>
+                  </Field>
+                </div>
+              {/if}
+            </Fieldset>
           </div>
         {/if}
       </Fieldset>
@@ -867,6 +900,16 @@
 </Modal>
 
 <style>
+  .credential-settings {
+    margin-top: 12px;
+    padding-left: 12px;
+    border-left: 1px solid var(--color-border);
+  }
+
+  .credential-settings .grid-2 + .grid-2 {
+    margin-top: 10px;
+  }
+
   .password-field {
     display: flex;
     gap: 6px;
