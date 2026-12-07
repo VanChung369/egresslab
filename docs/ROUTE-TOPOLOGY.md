@@ -338,8 +338,24 @@ observation for the same generation is refused. A fresh observation for a differ
 can replace a previous one on the same owned lab.
 
 The opt-in kernel test is the sole caller of the persistence path. Lease preparation, retirement
-and reservation release keep their existing authorization rules. Socket identity beyond port
-placement remains a D2.3 item. [Record model](../services/network-agent/internal/agent/managed_route_socket_record.go), [acceptance tests](DEV-LINUX-VM.md#d22-persistent-socket-observation-test).
+and reservation release keep their existing authorization rules. [Record model](../services/network-agent/internal/agent/managed_route_socket_record.go), [acceptance tests](DEV-LINUX-VM.md#d22-persistent-socket-observation-test).
+
+## D2.3 Socket identity and retirement observation
+
+The Linux kernel test reads `sk:<cookie>` from the extended `ss` UDP inventory. It uses the listen
+ports to select the initial entry socket set in root and the exit socket set in hop. The two sets
+must contain distinct cookies. After cleanup removes the links, the test searches for the original
+cookies in the full root, hop and lab UDP inventories while holding the namespace descriptors.
+An original cookie appearing at another port fails the absence check. A different cookie at an
+old port leaves the original cookie absent. The local peer on port 51820 serves as the positive
+control and must retain its cookies at the same port. [ss(8)](https://man7.org/linux/man-pages/man8/ss.8.html)
+
+The test refuses malformed inventory rows, missing or duplicate cookies, exit failures and command
+diagnostics. Its result covers the observed cookie values, pinned namespaces, kernel and `ss` version
+in that run. The `ss` UDP code can use a procfs fallback for some failures. A production evidence
+design would need to establish the inventory source and completeness explicitly. Cleanup and
+reservation authorization continue to use the existing retirement checks. D2.3 keeps cookies in
+test memory. [Linux socket diagnostics](https://github.com/torvalds/linux/blob/v6.8/net/core/sock_diag.c), [iproute2 UDP inventory](https://github.com/iproute2/iproute2/blob/v6.1.0/misc/ss.c#L3771), [test procedure and results](DEV-LINUX-VM.md#d23-socket-cookie-retirement-observation-test).
 
 ## Gates before the route is wired (slice D)
 

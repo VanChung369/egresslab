@@ -1186,6 +1186,55 @@ verification. Logs are in the local `egresslab-d2-2` temporary directory.
 - [x] Preserve the existing retirement and reservation authorization paths.
 - [x] Pass the single-hop kernel regression.
 
+### D2.3 Socket cookie retirement observation test
+
+Run the regular checks from `services/network-agent`. Use the disposable WSL and Lima environments
+and the same opt-in kernel command as in [D2.1](#d21-wireguard-socket-placement-test).
+
+```bash
+cd services/network-agent
+gofmt -w internal/agent/managed_route_socket_cookie_linux_test.go internal/agent/managed_route_real_linux_test.go
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test ./internal/agent -run '^Test(UDPCookieInventory|CookiesAtPort|ObservedSocketRetirement)$' -count=20 -v
+```
+
+The retirement test obtains `ss -H -O -u -a -n -e` inventories through the pinned namespace
+descriptors. It captures the entry and exit cookie sets before cleanup, then checks that neither
+set appears anywhere in the root, hop or lab UDP lists while the descriptors are still held.
+The unrelated local WireGuard peer keeps its original cookies at port 51820. The port-based
+assertions and the final namespace retirement check still run. Unit tests exercise simulated port
+reuse and a surviving cookie whose reported port changed. [D2.3 design](ROUTE-TOPOLOGY.md#d23-socket-identity-and-retirement-observation).
+
+On 2026-12-07, all four opt-in kernel tests passed with the race detector on both isolated systems.
+
+| Environment | Kernel | `ss` version | Entry / exit / control cookies before cleanup | After cleanup |
+| --- | --- | --- | --- | --- |
+| WSL 2 disposable distro | `6.6.87.2-microsoft-standard-WSL2` | iproute2 5.15.0 | 2 / 2 / 2 | Original route cookies absent, both control cookies present |
+| Lima QEMU/KVM Ubuntu guest | `6.8.0-147-generic` | iproute2 6.1.0 | 2 / 2 / 2 | Original route cookies absent, both control cookies present |
+
+Both runs finished with an empty list of named test namespaces. A separate loopback UDP check in an
+isolated namespace on each system compared `ss` with `SO_COOKIE` before and after binding a new
+socket to the same port. `ss` agreed with `SO_COOKIE` for each socket, and the two cookies differed.
+
+`go vet`, the full regular suite and all 20 repetitions of the focused cookie tests passed on Linux.
+The full race suite passed on retry after `TestManagedMultiProbeWithOverlay` reported
+`WALL_CLOCK_STEPPED` in the first run.
+
+#### D2.3 acceptance
+
+- [x] Both kernels returned valid socket cookies.
+- [x] Entry and exit had distinct cookie sets.
+- [x] Inventory errors and incomplete rows were rejected in tests.
+- [x] Duplicate and invalid cookies were rejected in tests.
+- [x] A unit test detected an original cookie at a different port.
+- [x] The unrelated control peer retained its original cookies.
+- [x] The root, hop and lab namespace descriptors stayed open during the absence checks.
+- [x] The changes were confined to tests and documentation, preserving production cleanup.
+- [x] Reservation authorization continues to use the existing retirement checks.
+- [x] The real-kernel suite passed on WSL and Lima.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

@@ -252,14 +252,14 @@ func testRouteKernelSocketRetirement(t *testing.T, ctx context.Context, b *Manag
 	if err != nil {
 		t.Fatal(err)
 	}
-	nsenter := b.sealed.manager.identity.(kernelNetNSIdentity).nsenter
+	kernel := b.sealed.manager.identity.(kernelNetNSIdentity)
 	checkSockets := func(port, expectedNamespace string, expectSocket bool) {
 		t.Helper()
 		args := []string{"-H", "-u", "-a", "-n", "sport", "=", ":" + port}
 		for _, namespace := range []string{"", hop, lab} {
 			cmd := exec.CommandContext(ctx, ss, args...)
 			if file := files[namespace]; file != nil {
-				cmd = exec.CommandContext(ctx, nsenter, append([]string{"--net=/proc/self/fd/3", "--", ss}, args...)...)
+				cmd = exec.CommandContext(ctx, kernel.nsenter, append([]string{"--net=/proc/self/fd/3", "--", ss}, args...)...)
 				cmd.ExtraFiles = []*os.File{file}
 			}
 			data, err := cmd.CombinedOutput()
@@ -274,11 +274,69 @@ func testRouteKernelSocketRetirement(t *testing.T, ctx context.Context, b *Manag
 	checkSockets(entryPort, "", true)
 	checkSockets(exitPort, hop, true)
 
+	root, err := os.Open("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	readCookies := func(namespace string, file *os.File) udpCookieInventory {
+		t.Helper()
+		inventory, err := readUDPCookieInventory(ctx, kernel, file)
+		if err != nil {
+			t.Fatalf("read UDP cookies in %s: %v", namespace, err)
+		}
+		return inventory
+	}
+	entryNumber, err := parseWireGuardListenPort(entryPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitNumber, err := parseWireGuardListenPort(exitPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBefore := readCookies("root", root)
+	entryCookies, err := cookiesAtPort(rootBefore, entryNumber)
+	if err != nil {
+		t.Fatalf("entry socket cookies: %v", err)
+	}
+	exitCookies, err := cookiesAtPort(readCookies(hop, files[hop]), exitNumber)
+	if err != nil {
+		t.Fatalf("exit socket cookies: %v", err)
+	}
+	// The local entry peer serves as a positive control independent of the managed sockets.
+	controlCookies, err := cookiesAtPort(rootBefore, 51820)
+	if err != nil {
+		t.Fatalf("control peer cookies: %v", err)
+	}
+	for cookie := range entryCookies {
+		if _, exists := exitCookies[cookie]; exists {
+			t.Fatal("entry and exit returned the same socket cookie")
+		}
+	}
+	t.Logf("captured socket cookies for entry (%d), exit (%d), and control peer (%d)", len(entryCookies), len(exitCookies), len(controlCookies))
+
 	if err := b.CleanupStage(ctx, lab); !errors.Is(err, ErrNetNSStateUncertain) || b.trackedTunnel(lab) == nil {
 		t.Fatalf("route must stay tracked while the hop namespace is held: %v", err)
 	}
 	checkSockets(entryPort, "", false)
 	checkSockets(exitPort, hop, false)
+	rootAfter := readCookies("root", root)
+	hopAfter := readCookies(hop, files[hop])
+	labAfter := readCookies(lab, files[lab])
+	if err := requireCookiesAbsent(entryCookies, rootAfter, hopAfter, labAfter); err != nil {
+		t.Fatalf("entry retirement observation: %v", err)
+	}
+	if err := requireCookiesAbsent(exitCookies, rootAfter, hopAfter, labAfter); err != nil {
+		t.Fatalf("exit retirement observation: %v", err)
+	}
+	for cookie, port := range controlCookies {
+		if rootAfter[cookie] != port {
+			t.Fatal("control peer socket disappeared or changed port")
+		}
+	}
+	t.Log("original route cookies no longer observed while namespace descriptors were held; control sockets remain")
+
 	if err := files[hop].Close(); err != nil {
 		t.Fatal(err)
 	}
