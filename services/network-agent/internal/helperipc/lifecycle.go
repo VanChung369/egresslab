@@ -151,6 +151,7 @@ type LabLifecycle struct {
 	multiProbes      MultiProbeTunnelBackend      // nil unless the multi-source probe is enabled
 	generationProbes GenerationProbeTunnelBackend // nil unless the generation-bound (V2) probe is enabled
 	routeProbes      RouteProbeTunnelBackend      // explicitly configured for combined route probes
+	routeMonitor     RouteMonitorTunnelBackend    // explicitly configured for route monitoring
 
 	tunnelStates profileTunnelRegistry
 

@@ -58,12 +58,13 @@ type routeKernel struct {
 	trace    []string // the changes and the readbacks of guards and links, in order
 	calls    int      // every command, readbacks included
 
-	failures []*routeFailure
-	lostOn   string // a change reported done that never takes effect
-	pids     map[string]string
-	pidsFail string // the namespace whose process inventory fails
-	hopRoute string // the hop namespace's answer for the exit server, instead of via wg0
-	crossed  int    // the hop permit's packet count: the exit's packets through the entry
+	failures      []*routeFailure
+	lostOn        string // a change reported done that never takes effect
+	pids          map[string]string
+	pidsFail      string    // the namespace whose process inventory fails
+	hopRoute      string    // the hop namespace's answer for the exit server, instead of via wg0
+	crossed       int       // the hop permit's packet count: the exit's packets through the entry
+	handshakeBase time.Time // the synthetic probe clock's reference, when configured by the test
 
 	armOn      string // after this change, the next armReads link inventories fail
 	armReads   int

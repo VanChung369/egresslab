@@ -236,6 +236,10 @@ func TestManagedRouteRealKernel(t *testing.T) {
 		t.Logf("lab marker v%d preserved ownership and reloaded both socket ports for the current boot", marker.Version)
 	})
 
+	t.Run("route exit monitor overlay", func(t *testing.T) {
+		testRouteKernelMonitorOverlay(t, ctx, backend, lab)
+	})
+
 	// Exercise the gate without claiming a verified public address or running a client.
 	pin := netip.MustParseAddr("192.0.2.10")
 	m := sealed.manager
@@ -260,6 +264,65 @@ func TestManagedRouteRealKernel(t *testing.T) {
 	t.Run("socket retirement before namespace retirement", func(t *testing.T) {
 		testRouteKernelSocketRetirement(t, ctx, backend, lab)
 	})
+}
+
+func testRouteKernelMonitorOverlay(t *testing.T, ctx context.Context, b *ManagedTunnelBackend, lab string) {
+	t.Helper()
+	pin := netip.MustParseAddr(routeEgressIP)
+	sources := testManagedHTTPSources(t)
+	manager := b.sealed.manager
+	manager.mu.Lock()
+	route := b.trackedRoute(lab)
+	oldPin, oldConfig := route.exit.expectedIPv4, b.multiProbe
+	generation := route.generation
+	route.exit.expectedIPv4 = pin
+	manager.mu.Unlock()
+	defer func() {
+		manager.mu.Lock()
+		route.exit.expectedIPv4, b.multiProbe = oldPin, oldConfig
+		manager.mu.Unlock()
+	}()
+
+	firewall := b.sealed.firewall
+	const uid = 1001
+	overlay := MonitorTrafficOverlay{UID: uid, Alive: func() bool { return true }, HealthUntil: time.Now().Add(time.Minute)}
+	calls := 0
+	b.multiProbe = &managedMultiProbeConfig{
+		identPin: sources[1].destination,
+		entryRun: func(context.Context, string, managedProbeHTTPSource) ([]byte, error) {
+			t.Fatal("exit monitor ran an entry probe")
+			return nil, nil
+		},
+		run: func(ctx context.Context, ns string, source managedProbeHTTPSource) ([]byte, error) {
+			calls++
+			if ns != lab {
+				return nil, errors.New("exit monitor ran in a different namespace")
+			}
+			data, err := firewall.readRulesetLocked(ctx, lab)
+			if err != nil {
+				return nil, err
+			}
+			if _, _, err := verifyMonitorOverlay(data, uid, source.destination, true, true); err != nil {
+				return nil, err
+			}
+			if _, err := firewall.readClosedHopPolicyLocked(ctx, route.hop, route.permits); err != nil {
+				return nil, err
+			}
+			return syntheticSourceBody(source, routeEgressIP), nil
+		},
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	started := time.Now()
+	result, err := b.ProbeMonitoredRouteExit(probeCtx, lab, generation, pin, &overlay)
+	elapsed := time.Since(started)
+	if err != nil || calls != 2 || result.TunnelGeneration != generation || result.IPv4 != pin {
+		t.Fatalf("route exit monitor with the kernel overlay: %d callbacks, %+v, %v", calls, result, err)
+	}
+	if err := b.VerifyConfigured(ctx, lab); err != nil {
+		t.Fatalf("verify closed monitor policy: %v", err)
+	}
+	t.Logf("exit monitor verified and closed both kernel overlays in %s with synthetic source responses", elapsed)
 }
 
 func testRouteKernelSocketRetirement(t *testing.T, ctx context.Context, b *ManagedTunnelBackend, lab string) {

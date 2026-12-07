@@ -1,6 +1,10 @@
 package helperipc
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
+)
 
 // errPreparedLeaseMismatch: the registry is consistent, but its lease is not that attempt's.
 var errPreparedLeaseMismatch = errors.New("prepared lease does not match its tunnel attempt")
@@ -22,7 +26,12 @@ func (l *LabLifecycle) preparedOwnerLocked(state *profileTunnelState, p *prepare
 	}
 
 	if p.info.ProfileID != lab.ProfileID || p.info.Namespace != lab.Namespace || state.candidateGeneration == "" ||
-		p.info.TunnelGeneration != state.candidateGeneration {
+		p.info.TunnelGeneration != state.candidateGeneration || p.info.Topology != lab.Topology ||
+		state.doubleHop != (lab.Topology == LabDoubleHop) || !validCandidatePolicy(lab.Topology, p.info.Policy) {
+		return LabInfo{}, errPreparedLeaseMismatch
+	}
+	if state.doubleHop && (!l.routeMonitorEnabled() || p.evidence.intent.Operation != helperauth.OpPermitRouteProbe ||
+		p.evidence.ipv4 != p.info.IPv4 || p.evidence.intent.TunnelGeneration != p.info.TunnelGeneration) {
 		return LabInfo{}, errPreparedLeaseMismatch
 	}
 

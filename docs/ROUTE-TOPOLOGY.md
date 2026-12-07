@@ -299,7 +299,7 @@ the original acceptance deadline.
 Both topologies reserve under the same OS lock and durable journal. An address held as an exit
 conflicts across profiles, runtimes and topologies that share the authority. The index stores
 exit addresses only. The CLI can return a durable double-hop hold when the helper is
-provisioned. The helper refuses prepared leases for double-hop. An expired hold still needs
+provisioned. The default helper refuses prepared leases for double-hop. An expired hold still needs
 confirmed generation retirement before the authority releases its address.
 
 | Acceptance | Controlled test coverage |
@@ -308,15 +308,54 @@ confirmed generation retirement before the authority releases its address.
 | Authorization and freshness | Candidate tests cover cross-policy refusal, wrong nonce and generation, bad signatures, replay, the original deadline and the oldest observation. The receipt names the exit address. |
 | Uniqueness | The journal rejects equal exits across topologies and across double-hop routes, and admits distinct exits when entry addresses match. Two controller processes with distinct runtime IDs contend for the same exit IP and persist exactly one hold. |
 | Retirement | Helper tests cover uncertain cleanup and retry for the same generation. Controller tests retain the durable hold after an unconfirmed revocation. The route probe restart test checks evidence invalidation across helper epochs. |
-| Lease preparation | The helper refuses preparation for a double-hop candidate. The controller's prepare workflow refuses double-hop before committing a hold. |
+| Lease preparation | The helper refuses preparation for a double-hop candidate without an explicitly provisioned route monitor. The controller's prepare workflow refuses double-hop before committing a hold. |
 
 Both Go modules passed vet and the full regular and race suites on WSL. The 34 focused helper
 IPC tests and 73 focused controller tests each passed 50 repetitions. Focused route tests
 also passed on native Windows. Agy's read-only F04 review timed out after 90 seconds without
 returning findings.
 
-Production entry-worker provisioning, live HTTPS acceptance through two VPNs, double-hop
-monitoring, activation and full-route rebuild remain open.
+Production entry-worker provisioning, live HTTPS acceptance through two VPNs, activation and
+full-route rebuild remain open.
+
+#### F05 Double-hop monitoring
+
+Admission verifies public egress at both hops. The monitor checks both namespace identities,
+WireGuard interfaces, firewalls, handshakes, and the exit peer's path through the entry. Only
+the exit makes public IP observations during monitoring. Both sources must agree with the
+reserved exit address, and the route must already have that address pinned.
+
+The helper provisions the route monitor separately from the route probe. In a controlled
+runtime, provisioning allows a signed preparation for an admitted route. Preparation inherits
+the original evidence deadline. Subsequent checks renew only monitoring health while the
+previous health is still valid. Application traffic and proxy planes are gated to single-hop.
+The controller's production prepare workflow also remains single-hop.
+
+| Setting | Limit |
+|---|---:|
+| Routine monitor interval | 20 s |
+| Monitor execution budget | 30 s |
+| Health lifetime | Up to 60 s |
+| Unanswered source recheck | 2 s |
+| Scheduler tick | 1 s |
+| Maximum handshake age | 180 s |
+| Minimum traffic-window health | 14 s |
+
+A source that gives no answer on an intact route schedules another check without renewing
+health. A clock step can also prevent renewal. A changed exit or invalid route faults the
+attempt. An explicit generation contradiction stays recorded through cleanup and prevents a
+retirement proof for that generation. An uncertain cleanup keeps the retirement record and
+the durable hold. The authority releases holds through the existing retirement protocol.
+
+The controlled tests use synthetic source responses for route-monitor timing. Public HTTPS
+latency and the live load matrix for mixed topology, active streams and CPU contention remain
+open on WSL and Lima. [Kernel acceptance and cycle timings](DEV-LINUX-VM.md#f05-double-hop-exit-monitor-kernel-test).
+
+The mixed-topology helper test completes a Single-hop check while a Double-hop check is blocked.
+It then faults the Double-hop check and confirms the other lease remains healthy. The route
+tests cover unanswered sources, health expiry and a clock step at publication, generation
+contradiction, cleanup uncertainty, and both application traffic gates. Agy's F05 review
+reached its 90-second deadline without findings returned.
 
 ## Per-hop verification
 
@@ -341,7 +380,7 @@ Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WS
 
 ## Monitor and recovery
 
-Double-hop monitoring and rebuild remain pending.
+Production Double-hop monitoring and rebuild remain pending.
 
 - Each monitor check must verify both namespaces and both hops before probing through the lab.
   A failed check must fault the route and apply the existing health, window and hold policy.

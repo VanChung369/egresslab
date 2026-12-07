@@ -1417,6 +1417,32 @@ of 1.87 s. Track the readback failure alongside the F02.7 MTU read failure.
 - [x] Both full Go suites passed.
 - [x] The real worker and full opt-in kernel regression passed on WSL and Lima.
 
+### F05 Double-hop exit monitor kernel test
+
+Build the agent test binary and probe worker for the same checkout. Run the [F02.8 disposable
+kernel procedure](#f028-to-f0210-restricted-entry-worker-and-combined-evidence), including its
+private mount and network namespaces. The `route exit monitor overlay` subtest of
+`TestManagedRouteRealKernel` uses the connected local WireGuard peers and a pinned fixture exit
+address. It checks the live nftables overlay and probe window for each source, the hop policy
+while the window is open, and the closed route policy after both windows.
+
+| Isolated environment | Opt-in kernel tests under `-race` | Exit monitor and overlay cycle |
+| --- | --- | ---: |
+| WSL 2 `6.6.87.2-microsoft-standard-WSL2` | All five passed | 596 ms |
+| Lima QEMU/KVM `6.8.0-147-generic` | All five passed | 635 ms |
+
+The cycle times measure real kernel checks and firewall transactions with synthetic source
+responses. Both runs left the named namespace inventory empty. Public HTTPS sample timing and
+monitor benchmarks with mixed topology, live streams and CPU contention remain open.
+[Monitor design](ROUTE-TOPOLOGY.md#f05-double-hop-monitoring).
+
+Vet, the full regular and race suites, and 50 repetitions of the focused helper IPC tests
+passed on WSL. The first WSL agent repetition run reported `WALL_CLOCK_STEPPED` twice in
+`TestRouteProbeRefusesAHopHandshake/exit_ahead`. The Lima agent run also saw clock steps in the
+synthetic route tests. Those fixtures now use one controlled clock for handshakes and observations.
+All 50 focused agent repetitions then passed on WSL. The explicit clock-step test still injects
+a step, and the opt-in kernel test uses the system clock.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

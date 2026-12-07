@@ -166,6 +166,10 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 	if err != nil {
 		return l.refusePreparedOwnerLocked(state, err)
 	}
+	// Double-hop preparation currently authorizes monitoring only.
+	if state.doubleHop {
+		return errLabUnavailable
+	}
 
 	// Routed by reservation: the record must not have changed, and must describe exactly this lease.
 	if expectedRecord != nil {

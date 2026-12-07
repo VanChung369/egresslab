@@ -52,7 +52,7 @@ func validPrepareLeaseIntent(intent *helperauth.Intent) bool {
 }
 
 func (p *PreparedLeaseInfo) valid() bool {
-	if p == nil || p.Topology != "" || !p.CandidateInfo.valid() || !helperauth.ValidCapabilityNonce(p.PreparationNonce) ||
+	if p == nil || !p.CandidateInfo.valid() || !helperauth.ValidCapabilityNonce(p.PreparationNonce) ||
 		p.PreparationNonce == p.EvidenceNonce || p.PreparationNonce == p.ReservationNonce {
 		return false
 	}
@@ -125,7 +125,7 @@ func (l *LabLifecycle) prepareEgressLease(
 	if lab.Namespace != requested.Namespace {
 		return PreparedLeaseInfo{}, errLabOwnership
 	}
-	if lab.Topology != "" {
+	if lab.Topology != "" && (lab.Topology != LabDoubleHop || !l.routeMonitorEnabled()) {
 		return PreparedLeaseInfo{}, errLabInvalid
 	}
 
@@ -151,6 +151,11 @@ func (l *LabLifecycle) prepareEgressLease(
 	if !candidate.fresh(time.Now()) {
 		return PreparedLeaseInfo{}, errEvidenceUnavailable
 	}
+	if candidate.info.Topology != lab.Topology || state.doubleHop != (lab.Topology == LabDoubleHop) ||
+		candidate.evidence.intent.Operation != candidate.info.Policy || candidate.evidence.ipv4 != candidate.info.IPv4 ||
+		candidate.evidence.intent.TunnelGeneration != candidate.info.TunnelGeneration {
+		return PreparedLeaseInfo{}, errLabUncertain
+	}
 
 	expected, err := prepareLeaseIntent(candidate.info, requested.AuthorityID, requested.ReservationID)
 	if err != nil || requested != expected {
@@ -166,6 +171,9 @@ func (l *LabLifecycle) prepareEgressLease(
 	policy, err := l.multiProbePolicyLocked(v, runtimeID)
 	if err != nil {
 		return PreparedLeaseInfo{}, err
+	}
+	if state.doubleHop {
+		policy.Policy = helperauth.OpPermitRouteProbe
 	}
 
 	if policy != candidate.info.MultiProbePolicyInfo {

@@ -133,7 +133,25 @@ func (l *LabLifecycle) monitorDueLocked(state *profileTunnelState, p *preparedEg
 // The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) probeMonitoredGenerationLocked(ctx context.Context, state *profileTunnelState,
 	p *preparedEgressLease, namespace, generation string) (MultiProbeObservation, error) {
-	if overlay, ok := l.monitorOverlayLocked(state, p, time.Now()); ok {
+	if state == nil || p == nil || state.preparedLease != p {
+		return MultiProbeObservation{}, errLabUncertain
+	}
+
+	overlay, hasOverlay := l.monitorOverlayLocked(state, p, time.Now())
+	if state.doubleHop {
+		if !l.routeMonitorEnabled() || p.info.Topology != LabDoubleHop || p.info.Policy != helperauth.OpPermitRouteProbe {
+			return MultiProbeObservation{}, errLabUncertain
+		}
+		var routeOverlay *MonitorTrafficOverlay
+		if hasOverlay {
+			routeOverlay = &overlay
+		}
+		return l.routeMonitor.ProbeMonitoredRouteExit(ctx, namespace, generation, p.info.IPv4, routeOverlay)
+	}
+	if p.info.Topology != "" || p.info.Policy != helperauth.OpPermitMultiProbeV2 {
+		return MultiProbeObservation{}, errLabUncertain
+	}
+	if hasOverlay {
 		if backend, supported := l.generationProbes.(monitorOverlayBackend); supported {
 			return backend.ProbeConfiguredMultiForGenerationWithOverlay(ctx, namespace, generation, overlay)
 		}
@@ -297,8 +315,23 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		return fail(errors.New("probe policy changed"))
 	}
 
-	expected, err := helperauth.NewGenerationProbeIntent(p.info.ProfileID, p.info.Namespace, p.info.IdentIPv4,
-		p.info.TunnelGeneration)
+	var expected helperauth.Intent
+	switch lab.Topology {
+	case "":
+		if p.info.Policy != helperauth.OpPermitMultiProbeV2 {
+			return fail(errLabUncertain)
+		}
+		expected, err = helperauth.NewGenerationProbeIntent(p.info.ProfileID, p.info.Namespace, p.info.IdentIPv4,
+			p.info.TunnelGeneration)
+	case LabDoubleHop:
+		if !l.routeMonitorEnabled() || !state.doubleHop || p.info.Policy != helperauth.OpPermitRouteProbe {
+			return fail(errLabUncertain)
+		}
+		expected, err = helperauth.NewRouteProbeIntent(p.info.ProfileID, p.info.Namespace, p.info.IdentIPv4,
+			p.info.TunnelGeneration)
+	default:
+		return fail(errLabUncertain)
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -326,12 +359,23 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	probeErr := probeCtx.Err()
 	cancel()
 
+	// A contradiction reported by either hop survives a concurrent authorization block or cleanup.
+	routeContradiction := state.doubleHop && (errors.Is(err, ErrRouteMonitorGenerationMismatch) ||
+		observation.TunnelGeneration != "" && observation.TunnelGeneration != expected.TunnelGeneration)
+	if routeContradiction {
+		state.candidateGenerationContradicted = true
+	}
+
 	// A containment or block during the probe: nothing renewed, nothing faulted here.
 	if safetyErr := l.safety.authorizationError(); safetyErr != nil {
 		return nil, errors.Join(safetyErr, err)
 	}
 
 	finishedAt := time.Now()
+
+	if routeContradiction {
+		return fail(errors.Join(ErrRouteMonitorGenerationMismatch, err))
+	}
 
 	if err != nil && errors.Is(err, ErrProbeSourceUnavailable) && probeErr == nil {
 		return nil, l.monitorUnansweredLocked(ctx, state, p, lab, expected.TunnelGeneration, deadline, err)
@@ -409,6 +453,14 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	err = l.safety.commitAuthorization(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+
+		publishedAt := time.Now()
+		if !publishedAt.Before(deadline) || !publishedAt.Before(expiresAt) || !p.monitor.fresh(publishedAt) {
+			return errEvidenceUnavailable
+		}
+		if !l.attemptClockStable(checkedAt, publishedAt) {
+			return errClockStepped
 		}
 
 		p.monitor = egressMonitorHealth{observedAt: observation.ObservedAt, checkedAt: checkedAt, expiresAt: expiresAt}

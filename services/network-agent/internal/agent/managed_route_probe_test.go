@@ -18,8 +18,17 @@ func routeMultiProbe(t *testing.T, b *ManagedTunnelBackend, k *routeKernel, duri
 	sources := testManagedHTTPSources(t)
 	asked := &[]string{}
 
+	// Keep synthetic handshake timestamps on the same clock as the source observations.
+	base := time.Unix(1795500000, 0).UTC()
+	k.mu.Lock()
+	k.handshakeBase = base
+	k.mu.Unlock()
+	k.setHandshake(routeHop, "", 0)
+	k.setHandshake(routeLab, "", 0)
+
 	b.multiProbe = &managedMultiProbeConfig{
 		identPin: sources[1].destination,
+		clock:    offsetClock(base, time.Millisecond),
 		run: func(_ context.Context, namespace string, source managedProbeHTTPSource) ([]byte, error) {
 			k.mu.Lock()
 			_, open := k.windows[routeLab]
@@ -54,7 +63,11 @@ func (k *routeKernel) setHandshake(ns, peer string, ago time.Duration) int64 {
 		peer = k.wg[ns].peer
 	}
 
-	at := time.Now().Add(-ago).Unix()
+	now := k.handshakeBase
+	if now.IsZero() {
+		now = time.Now()
+	}
+	at := now.Add(-ago).Unix()
 	k.wg[ns].handshake = fmt.Sprintf("%s\t%d", peer, at)
 
 	return at
@@ -207,7 +220,7 @@ func TestRouteProbeClockStepAtTheFinish(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b, k := connectedRoute(t)
 			routeMultiProbe(t, b, k, nil)
-			b.multiProbe.clock = offsetClock(time.Now(), time.Second, 0, 0, 0, time.Hour)
+			b.multiProbe.clock = offsetClock(k.handshakeBase, time.Second, 0, 0, 0, time.Hour)
 
 			if malformed {
 				k.wg[routeHop].handshake = k.wg[routeHop].peer + " 1"

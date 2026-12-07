@@ -186,6 +186,28 @@ func (b tunnelBackend) ProbeConfiguredRouteForGeneration(ctx context.Context, na
 	return entryEvidence, exitEvidence, nil
 }
 
+var _ helperipc.RouteMonitorTunnelBackend = tunnelBackend{}
+
+func (b tunnelBackend) ProbeMonitoredRouteExit(ctx context.Context, namespace, generation string, expectedIPv4 netip.Addr,
+	overlay *helperipc.MonitorTrafficOverlay,
+) (helperipc.MultiProbeObservation, error) {
+	var agentOverlay *agent.MonitorTrafficOverlay
+	if overlay != nil {
+		agentOverlay = &agent.MonitorTrafficOverlay{UID: overlay.UID, HealthUntil: overlay.HealthUntil, Alive: overlay.Alive}
+	}
+	result, err := b.ManagedTunnelBackend.ProbeMonitoredRouteExit(ctx, namespace, generation, expectedIPv4, agentOverlay)
+	if errors.Is(err, agent.ErrManagedTunnelGenerationMismatch) {
+		return helperipc.MultiProbeObservation{}, errors.Join(helperipc.ErrRouteMonitorGenerationMismatch, err)
+	}
+	if errors.Is(err, agent.ErrManagedTunnelUncertain) || errors.Is(err, agent.ErrManagedProbeFailed) {
+		return helperipc.MultiProbeObservation{}, err
+	}
+	if err != nil {
+		return helperipc.MultiProbeObservation{}, adaptProbeError(err)
+	}
+	return adaptMultiProbeObservation(result, true)
+}
+
 func (b tunnelBackend) ProbeConfiguredMultiForGenerationWithOverlay(
 	ctx context.Context,
 	namespace, generation string,
