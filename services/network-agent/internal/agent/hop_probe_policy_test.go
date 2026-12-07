@@ -11,14 +11,19 @@ import (
 
 func hopProbePolicyFixture(t *testing.T, capture string) []byte {
 	t.Helper()
+	return addHopPermitsToProbeCapture(t, probeCapture(t, capture), testPermits, 3)
+}
+
+func addHopPermitsToProbeCapture(t *testing.T, data []byte, policy hopPermits, packets int) []byte {
+	t.Helper()
 
 	var doc struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
 	}
-	if err := json.Unmarshal(probeCapture(t, capture), &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	listing := permitListing(testPermits, 3)
+	listing := permitListing(policy, packets)
 	permits := map[string]string{"output": listing[0], "input": listing[1]}
 	objects := make([]map[string]json.RawMessage, 0, len(doc.Nftables)+len(permits))
 	for _, object := range doc.Nftables {

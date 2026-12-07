@@ -13,6 +13,7 @@ type managedMultiProbeRunner func(ctx context.Context, namespace string, source 
 type managedMultiProbeConfig struct {
 	identPin netip.Addr
 	run      managedMultiProbeRunner
+	entryRun managedMultiProbeRunner
 	clock    managedProbeClock
 }
 
@@ -129,13 +130,25 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 	ctx context.Context,
 	namespace, expectedGeneration string,
 	overlay *MonitorTrafficOverlay,
-) (observation ManagedMultiProbeObservation, resultErr error) {
+) (ManagedMultiProbeObservation, error) {
 	release, err := b.sealed.manager.lockProbeNamespace(ctx, namespace)
 	if err != nil {
 		return ManagedMultiProbeObservation{}, err
 	}
 	defer release()
 
+	return b.probeConfiguredMultiLocked(ctx, namespace, expectedGeneration, overlay, nil, nil)
+}
+
+// The caller holds the lab guard and manager read lock. A clock override belongs to a combined
+// attempt whose context already carries the shared deadline.
+func (b *ManagedTunnelBackend) probeConfiguredMultiLocked(
+	ctx context.Context,
+	namespace, expectedGeneration string,
+	overlay *MonitorTrafficOverlay,
+	clockOverride managedProbeClock,
+	beforePin func(ManagedMultiProbeObservation) error,
+) (observation ManagedMultiProbeObservation, resultErr error) {
 	unanswered := false
 
 	config := b.multiProbe
@@ -165,7 +178,10 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, err
 	}
 
-	clock := config.clock
+	clock := clockOverride
+	if clock == nil {
+		clock = config.clock
+	}
 	if clock == nil {
 		clock = systemManagedProbeClock()
 	}
@@ -186,8 +202,11 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return wall, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, maxManagedVerificationSpan)
-	defer cancel()
+	if clockOverride == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, maxManagedVerificationSpan)
+		defer cancel()
+	}
 
 	defer func() {
 		if resultErr == nil || unanswered {
@@ -429,13 +448,7 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, err
 	}
 
-	// Last, once every window is closed and the tunnel, handshake and consensus are verified, so
-	// partial evidence can never set the pin; a mismatch faults the tunnel through the defer above.
-	if err := b.acceptStickyConsensusLocked(t, consensus); err != nil {
-		return ManagedMultiProbeObservation{}, err
-	}
-
-	return ManagedMultiProbeObservation{
+	result := ManagedMultiProbeObservation{
 		TunnelGeneration: t.generation,
 		IPv4:             consensus.ipv4,
 		StartedAt:        startedAt,
@@ -443,7 +456,20 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		ObservedAt:       consensus.observedAt,
 		HandshakeAt:      handshake,
 		Sources:          evidence,
-	}, nil
+	}
+	if beforePin != nil {
+		if err := beforePin(result); err != nil {
+			return ManagedMultiProbeObservation{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return ManagedMultiProbeObservation{}, err
+	}
+	// The pin is the last change, after all windows and evidence have been verified.
+	if err := b.acceptStickyConsensusLocked(t, consensus); err != nil {
+		return ManagedMultiProbeObservation{}, err
+	}
+	return result, nil
 }
 
 // onlyCause reports whether err is target, or joins nothing but target.

@@ -141,6 +141,13 @@ func TestManagedRouteRealKernel(t *testing.T) {
 		t.Logf("entry window opened and closed in %s", elapsed)
 	})
 
+	t.Run("restricted entry worker", func(t *testing.T) {
+		if os.Getenv("EGRESSLAB_TEST_REAL_ENTRY_WORKER") != "1" {
+			t.Skip("requires the probe binary in a disposable mount namespace")
+		}
+		testRestrictedEntryWorker(t, ctx, backend, lab)
+	})
+
 	t.Run("capture socket evidence", func(t *testing.T) {
 		manager := sealed.manager
 		manager.mu.Lock()

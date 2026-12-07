@@ -1348,6 +1348,75 @@ timeouts after the WSL kernel run finished.
 - [x] The Lima real-kernel test passed.
 - [x] The full Go race suite passed.
 
+### F02.8 to F02.10 Restricted entry worker and combined evidence
+
+Run the focused and full checks from `services/network-agent`.
+
+```bash
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test ./internal/agent -run '^TestCombinedRouteProbe$' -count=50 -v
+```
+
+The combined fixture checks egress agreement, hop ordering, the shared clock and deadline, and the
+lab guard across the handoff and through final validation. Disagreement, cancellation, cleanup
+uncertainty, a lingering process and a stale generation all return empty evidence without an exit
+pin. Confirmed cleanup closes the windows. If the close cannot be confirmed, the test checks that
+the timed window is quarantined and the attempt fails.
+
+For kernel acceptance, use the disposable [D2.1 setup](#d21-wireguard-socket-placement-test) with
+private mount and network namespaces. Build the test binary and the existing worker from the same
+checkout. Inside the disposable mount namespace, mount a private tmpfs on `/usr/local/bin` and
+place the root-owned worker executable there.
+
+```bash
+go build -o /tmp/egresslab-probe ./cmd/egresslab-probe
+go test -race -c -o /tmp/egresslab-agent-f028.test ./internal/agent
+sudo mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
+sudo install -o root -g root -m 0755 /tmp/egresslab-probe /usr/local/bin/egresslab-probe
+sudo env EGRESSLAB_TEST_REAL_KERNEL=1 EGRESSLAB_TEST_REAL_ENTRY_WORKER=1 \
+  /tmp/egresslab-agent-f028.test -test.v \
+  -test.run '^(TestManagedRouteRealKernel|TestManagedTunnelRegistryRealKernel|TestNetNSRollbackAfterAttachRealKernel|TestNetNSRetirementRealKernel|TestUDPCookiePortReuseRealKernel)$'
+```
+
+The real worker connects to TCP 443 through the entry WireGuard peer. The destination is assigned to
+loopback in the isolated runtime. The test confirms the worker's executable, namespace, non-root
+UID and GID, empty supplementary groups, zero capabilities and `no_new_privs`. It cancels the worker
+while the local connection remains open, confirms that the process and namespace descriptor are gone,
+then verifies the route and closed firewall again. No public HTTPS response is produced. [Combined evidence design](ROUTE-TOPOLOGY.md#f028-to-f0210-restricted-worker-and-combined-route-evidence).
+
+On 2026-12-07, Linux `go vet`, the full regular and race suites, and 50 repetitions of
+`TestCombinedRouteProbe` passed.
+
+| Isolated environment | Full opt-in regression under `-race` | Restricted worker |
+| --- | --- | --- |
+| WSL 2 `6.6.87.2-microsoft-standard-WSL2` | All five tests passed | Connected through entry and was reaped on cancellation |
+| Lima QEMU/KVM `6.8.0-147-generic` | All five tests passed on retry | Connected through entry and was reaped on cancellation in both runs |
+
+The successful runs left no named test namespaces. The first Lima run failed to read the WireGuard
+public key during mixed traffic. The full suite passed with the same binary and deadlines after the
+Linux Go suites finished. The rerun's 50 double-hop mixed-traffic windows had p95 of 1.78 s and p99
+of 1.87 s. Track the readback failure alongside the F02.7 MTU read failure.
+
+#### Combined evidence acceptance
+
+- [x] The existing single-hop runner retains its lab-only policy and privilege settings.
+- [x] The entry worker uses a pinned, verified namespace descriptor.
+- [x] The worker runs as a non-root UID and GID with no capabilities.
+- [x] One lab guard covers the whole attempt.
+- [x] Entry and exit evidence belongs to one route generation.
+- [x] Both hops share an 80-second verification budget.
+- [x] Clock validation spans both hop observations and final validation.
+- [x] Both entry sources must agree.
+- [x] Entry and exit must have distinct public IPv4 addresses.
+- [x] The entry IP remains unpinned.
+- [x] Failed combined evidence leaves the exit IP unpinned.
+- [x] Confirmed attempts close all probe windows. Unconfirmed cleanup rejects evidence and faults the route.
+- [x] Worker cancellation reaps the process and releases the namespace descriptor.
+- [x] Both full Go suites passed.
+- [x] The real worker and full opt-in kernel regression passed on WSL and Lima.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

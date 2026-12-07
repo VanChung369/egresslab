@@ -90,10 +90,54 @@ func managedProbeWorkerError(stderr string) error {
 
 type managedProbeProcessRunner func(ctx context.Context, namespace string, workerArgs ...string) ([]byte, error)
 
+func managedProbeWorkerArgs(uid, gid int, workerArgs ...string) []string {
+	return append([]string{
+		"--reuid=" + strconv.Itoa(uid),
+		"--regid=" + strconv.Itoa(gid),
+		"--clear-groups",
+		"--inh-caps=-all",
+		"--ambient-caps=-all",
+		"--bounding-set=-all",
+		"--no-new-privs",
+		"--",
+		managedProbeBinary,
+	}, workerArgs...)
+}
+
+func runManagedProbeCommand(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	isolateFromTerminalSignals(cmd)
+
+	// No proxy, TLS, HOME or loader variables are inherited.
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LANG=C", "LC_ALL=C"}
+	cmd.WaitDelay = time.Second
+
+	var output, stderr boundedProbeOutput
+	cmd.Stdout = &output
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.Join(ErrManagedProbeFailed, ctx.Err())
+		}
+		return nil, managedProbeWorkerError(stderr.buf.String())
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return output.buf.Bytes(), nil
+}
+
+func validManagedProbeCredentials(uid, gid int) bool {
+	return uid > 0 && gid > 0 && uint64(uid) < uint64(^uint32(0)) && uint64(gid) < uint64(^uint32(0))
+}
+
 // newSystemManagedProbeProcessRunner runs the worker as probeUID:probeGID with no supplementary groups,
 // no capabilities and no_new_privs. Only the trusted wrappers below choose workerArgs.
 func newSystemManagedProbeProcessRunner(uid, gid int) (managedProbeProcessRunner, error) {
-	if uid <= 0 || gid <= 0 || uint64(uid) >= uint64(^uint32(0)) || uint64(gid) >= uint64(^uint32(0)) {
+	if !validManagedProbeCredentials(uid, gid) {
 		return nil, ErrManagedProbeUnavailable
 	}
 
@@ -124,46 +168,9 @@ func newSystemManagedProbeProcessRunner(uid, gid int) (managedProbeProcessRunner
 			return nil, err
 		}
 
-		args := []string{
-			"netns", "exec", namespace,
-			setprivPath,
-			"--reuid=" + strconv.Itoa(uid),
-			"--regid=" + strconv.Itoa(gid),
-			"--clear-groups",
-			"--inh-caps=-all",
-			"--ambient-caps=-all",
-			"--bounding-set=-all",
-			"--no-new-privs",
-			"--",
-			managedProbeBinary,
-		}
-
-		cmd := exec.CommandContext(ctx, ipPath, append(args, workerArgs...)...)
-
-		isolateFromTerminalSignals(cmd)
-
-		// No proxy, TLS, HOME or loader variables are inherited.
-		cmd.Dir = "/"
-		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LANG=C", "LC_ALL=C"}
-		cmd.WaitDelay = time.Second
-
-		var output, stderr boundedProbeOutput
-		cmd.Stdout = &output
-		cmd.Stderr = &stderr
-
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return nil, errors.Join(ErrManagedProbeFailed, ctx.Err())
-			}
-
-			return nil, managedProbeWorkerError(stderr.buf.String())
-		}
-
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		return output.buf.Bytes(), nil
+		args := []string{"netns", "exec", namespace, setprivPath}
+		args = append(args, managedProbeWorkerArgs(uid, gid, workerArgs...)...)
+		return runManagedProbeCommand(ctx, exec.CommandContext(ctx, ipPath, args...))
 	}, nil
 }
 

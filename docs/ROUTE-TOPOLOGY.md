@@ -195,7 +195,31 @@ error. An unconfirmed cleanup marks the hop drifted and returns `ErrProbeCleanup
 
 The kernel element timeout is 30 seconds, the callback deadline is at most 12 seconds, and the
 cleanup budget is 20 seconds. The eventual entry and exit verification chain shares one 80-second
-budget. The lifecycle is called by tests with synthetic callbacks. [Test procedure and results](DEV-LINUX-VM.md#f027-entry-probe-window-kernel-test).
+budget. F02.7 completed kernel acceptance with synthetic callbacks. [Test procedure and results](DEV-LINUX-VM.md#f027-entry-probe-window-kernel-test).
+
+#### F02.8 to F02.10 Restricted worker and combined route evidence
+
+The entry runner uses the existing `egresslab-probe` executable with its two fixed HTTPS source
+policies, bounded output and restricted environment. It verifies the recorded hop's namespace
+descriptor and loopback token, then uses that descriptor to enter the namespace. `setpriv` sets
+the non-root UID and GID, clears supplementary groups and capabilities, and sets `no_new_privs`.
+The existing single-hop runner continues to require a lab name. The entry runner is internal and
+is not configured by the production helper constructor.
+
+The combined attempt takes one lab guard and holds the topology read lock from the first entry
+observation through exit validation and the final pin. The 80-second deadline and clock validation
+span both hops. Entry uses consensus from both fixed sources and verifies its handshake. The
+existing exit probe checks both handshakes and its consensus, and invokes the combined evidence
+validator immediately before sticky IP assignment. Entry has no sticky IP. If the generations,
+IPs, source consensus or timing fail validation, the attempt returns no combined evidence and
+does not set an exit pin. Unconfirmed cleanup keeps the route faulted. Reservation and lease
+admission remain separate work.
+
+The restricted-worker test uses local WireGuard peers and a TCP listener at the source pin inside
+the isolated runtime. It observes the real worker's privileges and namespace during the connection,
+then cancels it and checks process, descriptor and firewall cleanup. The listener holds the
+connection during TLS and returns no public IP evidence. Public egress acceptance and measurement
+of the two-source HTTPS budget remain open. [Worker test procedure](DEV-LINUX-VM.md#f028-to-f0210-restricted-entry-worker-and-combined-evidence).
 
 ## Per-hop verification
 
