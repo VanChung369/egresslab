@@ -87,15 +87,22 @@ func (p LabProbeInfo) ValidFor(profileID, namespace string, issuedAt, receivedAt
 		!p.HandshakeAt.Before(receivedAt.Add(-labProbeHandshakeAge-labProbeClockSkew))
 }
 
-// validateProbeTarget is the policy every probe signer applies: a strict, unconfigured profile, the
-// runtime binding of the current helper process, and the profile's own configured tunnel.
+// Existing probe signers authorize single-hop profiles only.
 func validateProbeTarget(profile RoutingProfile, binding RuntimeBinding, info LabHelperInfo, lab LabInfo) error {
+	if !profile.SingleHop() {
+		return errors.New("profile does not satisfy probe policy")
+	}
+
+	return validateConfiguredProbeBinding(profile, binding, info, lab)
+}
+
+// validateConfiguredProbeBinding checks the common profile, runtime and configured lab identity.
+func validateConfiguredProbeBinding(profile RoutingProfile, binding RuntimeBinding, info LabHelperInfo, lab LabInfo) error {
 	if !ValidProfileID(profile.ID) ||
 		!profile.UniqueIPRequired ||
 		!profile.KillSwitchRequired ||
 		profile.Status != ProfileUnconfigured ||
-		profile.TunnelID != "" ||
-		!profile.SingleHop() {
+		profile.TunnelID != "" {
 		return errors.New("profile does not satisfy probe policy")
 	}
 

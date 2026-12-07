@@ -118,6 +118,38 @@ When a namespace goes, the kernel closes what it held: deleting the hop namespac
 - Retirement: today a record retires when `CleanupStage` on the lab succeeds, and that returns nil when nothing is tracked (`managed_tunnel_cleanup.go:33-36`). For a route, cleanup succeeds only once both hops' links are confirmed gone, the drop table and the entry's underlay table removed, and the hop namespace deleted. A missing hop record never counts as retired.
 - The route cleanup run by `Disconnect`, `RevokeEgressLeaseV1` and the monitor's fault deletes the hop namespace, which disconnects never did before; the lab stays for `DeleteLab`, as today. Order: exit link, drop table, entry link, entry underlay table, hop namespace, each confirmed by a fresh inventory before the next. The permits are not removed on their own: with the exit link gone no socket carries the exit's mark, and the hop namespace's deletion removes its ruleset.
 
+### Batch F F01 route evidence foundation
+
+F01 checks the identity of a configured direct double-hop route. The controller matches the strict
+profile, runtime binding, current helper's authorization metadata at interface 3 or later,
+configured lab and generation-bound V2 target. The controller unit tests exercise the new target
+validator directly. The existing signers and `RequireSingleHop` in the reservation flow continue
+to allow single-hop only.
+[Target validator](../services/controller/internal/control/route_probe_target.go).
+
+Both observations must be for the same verified route generation. Each public IPv4 must be observed
+through the corresponding hop. A WireGuard peer endpoint identifies where the encrypted tunnel
+connects. Public egress IPv4 must come from the probe response.
+
+| Evidence | Entry | Exit |
+| --- | --- | --- |
+| Observed public IPv4 | Required | Required |
+| Binding to the route generation | Required | Required |
+| Verified topology | Required | Required |
+| Verified handshake | Required | Required |
+| Multi-source consensus | Governed by the entry policy after review | Required |
+| Sticky IP | Excluded from reservation policy | Required |
+| Unique IP reservation | No | Required |
+
+Entry-side public egress measurement, double-hop evidence checks before reservation and prepared
+lease admission, monitoring, and recovery that rebuilds both hops remain open. The entry worker and
+its source policy need review before implementation. [Per-hop verification](#per-hop-verification),
+[monitor and recovery](#monitor-and-recovery).
+
+On 2026-12-07, controller vet, the full regular and race suites, and 50 repetitions of both F01
+tests passed on Linux. The signer regression exercised the single-source, multi-source V1 and
+generation-bound V2 signers with single-hop and double-hop fixtures.
+
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).
@@ -236,7 +268,7 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
     for the recorded namespace. The helper and recovery share a lock for name and marker changes.
     The final unlink still depends on the name. See [the separate D1 review](#d1-helper-review).
   - A namespace unlinked by the helper, or whose name went missing or now holds another namespace, retires: it is forgotten, and its marker removed, only once the kernel answers that no live namespace has its nsid (or another owned one holds it with another inode) and its name is free. A namespace never recorded is never deleted.
-  - Route removal checks both names before any inventory. A link missing without our `link del`, or only because the namespace that delete ran in is no longer listed, stays unproven even with that namespace dead (the kernel drops the nsid before device teardown): the route stays quarantined with its root tables until a socket check can prove the link gone. A single-hop tunnel whose lab lost its name stays quarantined too.
+  - Route removal checks both names before any inventory. A link missing without our `link del`, or only because the namespace that delete ran in is no longer listed, stays unproven even with that namespace dead (the kernel drops the nsid before device teardown). The route stays quarantined with the root tables it still needs. A single-hop tunnel whose lab lost its name stays quarantined too. [D2 MVP retirement contract](#d2-mvp-retirement-contract).
   - Recovery reports retiring, unproven (no identity: legacy or incomplete markers) and replaced namespaces and never removes them; their tables are kept and a hop waits for its lab. An orphan is deleted only while its marker reads as when it was checked, and its identity is compared again right before the unlink. A later `Clean` settles only the retirements it started, matched by identity. The recovery CLI says to keep orphan underlay tables until a kernel restart. Marker entries of any file type count, and a marker directory that is a dangling link or not a directory is unreadable. The soak precheck refuses any marker entry; `leftovers` counts them.
   - Tests: unlink with the namespace held, a name lost or replaced (inode and nsid reused too), a lookup error, a cancellation after the unlink, nsid reuse, creation refusals (a foreign token too), a failed `link del` before the hop died, recovery retrying its own retirement and leaving others' (a reused name too), malformed netlink replies, a takeover during an orphan's checks; 26 mutations caught, then 19 more after review.
 - Route verification evidence, D2a (2026-12-06): a probe's exit handshake must be matched by packets
@@ -370,6 +402,21 @@ managed retirement checks, and a helper with an old marker still requires recove
 The loopback port reuse test demonstrates that an absent cookie can coexist with a socket on the
 same port. Reservation release continues to require the existing authorization checks. [Test procedure and results](DEV-LINUX-VM.md#d24-unexpected-route-resource-loss).
 
+## D2 MVP retirement contract
+
+| Condition | MVP behavior |
+| --- | --- |
+| Confirmed cleanup | Use the existing reservation release procedure. |
+| Uncertain cleanup | Keep the hold, any still-tracked generation and the firewall guards needed for unproven retirement. |
+| Helper restart in the same kernel boot | Keep the hold and require recovery evidence. The restart grants no retirement proof. |
+| Verified guest reboot | Apply the existing reboot-bound recovery contract. |
+| Listen port, socket cookie or v3 marker | Use the observation for diagnostics only. |
+
+D2.1–D2.4 complete the diagnostic test scope. The MVP keeps the existing ownership marker format
+and reservation journal. Automatic retirement after unexpected disappearance is outside that scope.
+Production acceptance and outstanding kernel validation, including WSL 5.15, remain open.
+[Reboot-bound reservation recovery](PRIVILEGED-HELPER.md#reboot-bound-reservation-recovery-step-31e3).
+
 ## Gates before the route is wired (slice D)
 
 The WSL 6.6 and [Lima 6.8 runs](DEV-LINUX-VM.md#multi-hop-on-macos-and-lima-2026-12-07) cover part of
@@ -382,12 +429,8 @@ D4. WSL 5.15, public egress and production workload measurements remain open.
 - The hop permits' nft listing.
 - The monitor's 30 s budget and the traffic gate's admission headroom with both hops' readbacks, under load.
 - Costs, single hop against double hop, p50/p95/p99: topology preflight, route verification, the traffic window's wait and open, cleanup under concurrent load, a full recovery, proxy CONNECT. A slow result is answered with faster checks, never fewer checks or longer traffic windows without a security review.
-- Listen-port evidence for a vanished link is a helper and wire design item. The proposal records
-  each tunnel's kernel-assigned listen port with the generation and the socket namespace's identity
-  in memory and in the marker. A missing or unreadable namespace identity, an incomplete inventory
-  or an ambiguous port leaves the route quarantined. An empty scan by namespace name gives no proof
-  of socket retirement. Orphan underlay tables stay until a kernel restart under the
-  [current recovery rule](PRIVILEGED-HELPER.md#sealed-lab-lifecycle).
+- Listen-port and cookie observations for a vanished link have diagnostic coverage in D2.1–D2.4.
+  Retirement and orphan underlay table handling follow the [D2 MVP retirement contract](#d2-mvp-retirement-contract).
 - A failed firewall readback during preflight marks that namespace drifted, as for a single-hop tunnel; the hop namespace has no reconcile, so a transient read error ends the route. A read-only verifier for preflight changes drift semantics and needs its own review.
 
 ## Decisions for the owner
