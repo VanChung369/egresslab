@@ -225,7 +225,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	}
 
 	// The consumption point: from here, no failure or timeout restores the evidence.
-	state.verifiedEvidence = nil
+	state.clearProbeEvidenceLocked()
 	state.localCandidate = nil
 
 	verifyCtx, cancel := context.WithDeadline(ctx, evidence.expiresAt)

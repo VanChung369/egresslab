@@ -165,6 +165,27 @@ func (b tunnelBackend) ProbeConfiguredMultiForGeneration(
 	return adaptMultiProbeObservation(result, true)
 }
 
+var _ helperipc.RouteProbeTunnelBackend = tunnelBackend{}
+
+func (b tunnelBackend) ProbeConfiguredRouteForGeneration(ctx context.Context, namespace, generation string) (
+	helperipc.MultiProbeObservation, helperipc.MultiProbeObservation, error,
+) {
+	entry, exit, err := b.ManagedTunnelBackend.ProbeConfiguredRouteForGeneration(ctx, namespace, generation)
+	var empty helperipc.MultiProbeObservation
+	if err != nil {
+		return empty, empty, adaptProbeError(err)
+	}
+	entryEvidence, err := adaptMultiProbeObservation(entry, true)
+	if err != nil {
+		return empty, empty, err
+	}
+	exitEvidence, err := adaptMultiProbeObservation(exit, true)
+	if err != nil {
+		return empty, empty, err
+	}
+	return entryEvidence, exitEvidence, nil
+}
+
 func (b tunnelBackend) ProbeConfiguredMultiForGenerationWithOverlay(
 	ctx context.Context,
 	namespace, generation string,

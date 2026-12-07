@@ -6,6 +6,17 @@ import (
 	"fmt"
 )
 
+// ProbeConfiguredRouteForGeneration is for the trusted helper adapter, after IPC authorization.
+func (b *ManagedTunnelBackend) ProbeConfiguredRouteForGeneration(ctx context.Context, namespace, generation string) (
+	entry, exit ManagedMultiProbeObservation, err error,
+) {
+	result, err := b.probeRouteEgress(ctx, namespace, generation)
+	if err != nil {
+		return ManagedMultiProbeObservation{}, ManagedMultiProbeObservation{}, err
+	}
+	return result.entry, result.exit, nil
+}
+
 // probeRouteEntryLocked observes entry egress under the route's lab guard and manager read lock.
 func (b *ManagedTunnelBackend) probeRouteEntryLocked(
 	ctx context.Context, route *managedRoute, clock *routeProbeClock,

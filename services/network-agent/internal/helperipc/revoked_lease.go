@@ -97,6 +97,9 @@ func (l *LabLifecycle) currentGenerationLocked(ctx context.Context, lab LabInfo)
 	}
 
 	current, err := l.generationProbes.CurrentTunnelGeneration(ctx, lab.Namespace)
+	if evidence := state.verifiedRouteEvidence; err == nil && evidence != nil && current != evidence.intent.TunnelGeneration {
+		state.verifiedRouteEvidence = nil
+	}
 	if err == nil && state.candidateGeneration != "" && current != state.candidateGeneration {
 		state.candidateGenerationContradicted = true
 	}

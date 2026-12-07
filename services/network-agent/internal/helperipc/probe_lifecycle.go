@@ -94,7 +94,7 @@ func validProbeResponse(req Request, resp Response) bool {
 
 func operationResponseTimeout(operation string) time.Duration {
 	if operation == helperauth.OpPermitProbe || operation == helperauth.OpPermitMultiProbe ||
-		operation == helperauth.OpPermitMultiProbeV2 {
+		operation == helperauth.OpPermitMultiProbeV2 || operation == helperauth.OpPermitRouteProbe {
 		return probeResponseTimeout
 	}
 

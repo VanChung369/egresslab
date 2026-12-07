@@ -56,6 +56,19 @@ func validRouteProbeForCapability(info *RouteProbeInfo, intent *helperauth.Inten
 		!info.Entry.StartedAt.Before(time.Unix(claims.IssuedAt, 0).Add(-helperauth.MaxIssueSkew))
 }
 
+func validRouteProbeResponse(req Request, resp Response) bool {
+	if req.Operation != helperauth.OpPermitRouteProbe || !resp.OK {
+		return resp.RouteProbe == nil
+	}
+	return !resp.NetworkReady && resp.Probe == nil && resp.MultiProbe == nil &&
+		validRouteProbeForCapability(resp.RouteProbe, req.Intent, req.Capability)
+}
+
+func routeProbeWithin(info *RouteProbeInfo, sentAt, receivedAt time.Time) bool {
+	return info != nil && !receivedAt.Before(sentAt) &&
+		!info.Entry.StartedAt.Before(sentAt.Add(-time.Second)) && !info.Exit.FinishedAt.After(receivedAt)
+}
+
 type verifiedRouteEvidence struct {
 	intent   helperauth.Intent
 	helperID string

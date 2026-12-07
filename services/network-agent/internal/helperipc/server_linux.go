@@ -673,6 +673,26 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		resp.OK = true
 		resp.MultiProbe = &info
 
+	case helperauth.OpPermitRouteProbe:
+		if !labs.routeProbeOperationEnabled() || v == nil {
+			return refuse(CodeOperationDisabled, "operation not enabled")
+		}
+		if ctx.Err() != nil {
+			return refuse(CodeRuntimeUnavailable, "helper is shutting down")
+		}
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
+		info, err := labs.executeRouteProbe(probeCtx, req, v)
+		cancel()
+		if err != nil {
+			code := labCode(err)
+			if code != CodeAuthorizationDenied {
+				log.Printf("managed route probe: %s: %v", code, err)
+			}
+			return refuse(code, labMessages[code])
+		}
+		resp.OK = true
+		resp.RouteProbe = &info
+
 	case helperauth.OpCreateLab, OpVerifyLab, OpDeleteLab, helperauth.OpConnectTunnel, helperauth.OpConnectRoute, OpDisconnect:
 		if labs == nil || (isTunnelOp(req.Operation) && labs.tunnels == nil) {
 			return refuse(CodeOperationDisabled, "operation not enabled")

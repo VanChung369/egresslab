@@ -204,7 +204,7 @@ func (l *LabLifecycle) prepareEgressLease(
 
 	// The consumption point: from here, no failure or timeout restores the candidate.
 	state.localCandidate = nil
-	state.verifiedEvidence = nil
+	state.clearProbeEvidenceLocked()
 
 	// Bound on acceptance, so a failed verification or a lost receipt still names the reservation;
 	// refused if the record changed since it was checked.

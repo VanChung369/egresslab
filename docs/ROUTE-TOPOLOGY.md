@@ -245,14 +245,43 @@ authenticates the request claims. The evidence comes from the trusted helper and
 
 The capability is valid for up to 30 seconds at acceptance. The backend budget remains 80 seconds.
 Like V2, route evidence expires at the earlier of 60 seconds from acceptance and 60 seconds from
-the oldest observation. A future route IPC handler must use the acceptance deadline for its probe
-context. The in-memory route record owns both source slices and remains separate from V2 evidence.
-Route IPC dispatch, evidence publication, candidate integration and interface 4 advertisement
-remain open.
+the oldest observation. The in-memory route record owns both source slices and has its own
+authorization state alongside V2 evidence.
 
 On 2026-12-07, `go vet`, the full regular and race suites, and 50 repetitions of each focused
 authorization, helper IPC and controller signer test passed on Linux. The route signing message
 and signature match between the helper and controller. The existing golden vectors passed as well.
+
+#### F03.7 Route probe IPC
+
+An explicitly configured `RouteProbeTunnelBackend` enables `PermitRouteProbeV1` over the Unix
+socket. The helper validates lab ownership, configured double-hop topology, the fixed probe pin
+and the current generation before consuming the signed capability. A refusal at this stage
+preserves any existing evidence. After acceptance, the attempt invalidates the previous evidence
+and has at most 60 seconds to complete. Before publishing, the helper checks the generation
+again and independently validates both observations and their freshness.
+
+Protocol 1 carries the diagnostic result in the optional `route_probe` field. The client checks
+the response against the requested operation, generation, nonce and request time window.
+Disconnect, containment, shutdown and an observed generation change invalidate the in-memory
+evidence. A failed accepted attempt faults the lab and uses the existing cleanup path. Uncertain
+cleanup keeps the route quarantined and returns no evidence.
+
+The default helper continues to advertise interface 3. Interface 4 discovery, reviewed production
+entry-worker configuration, live HTTPS public egress acceptance, and double-hop reservation,
+monitoring and recovery remain open. The route probe response is diagnostic and grants no lease
+or application traffic authorization.
+
+On WSL, `go vet`, the full regular and race suites, and 50 repetitions of each focused route
+probe and legacy refusal test passed. The Unix socket tests covered successful publication,
+replay, disconnect, and a new helper epoch. The first regular run reported `WALL_CLOCK_STEPPED`
+in the existing single-hop test `TestManagedMultiProbeInterrupted`. A sequential rerun passed.
+The network agent cross-built for Windows amd64 and macOS amd64 and arm64.
+The read-only Agy review of the F03.7 diff timed out after 90 seconds without findings returned.
+
+The preceding foundation commit's CI run completed with nine successful jobs, two cancelled
+macOS Go jobs and a failure in the Soak scripts Python step. All 182 Python soak tests passed
+locally on WSL and in the Ubuntu 24.04 Lima guest. [CI run #185](https://github.com/VanChung369/egresslab/actions/runs/47823641773)
 
 ## Per-hop verification
 

@@ -92,7 +92,7 @@ func olderHelperRefusedConfig(req Request, resp Response) bool {
 		resp.Version == Version && !resp.OK && !resp.NetworkReady &&
 		resp.Operation == "" && resp.Code == CodeInvalidRequest && resp.Error == "invalid request frame" &&
 		len(resp.Items) == 0 && resp.Info == nil && resp.Lab == nil && len(resp.Labs) == 0 &&
-		resp.Stage == nil && resp.Probe == nil && resp.MultiProbe == nil && resp.MultiProbePolicy == nil &&
+		resp.Stage == nil && resp.Probe == nil && resp.MultiProbe == nil && resp.RouteProbe == nil && resp.MultiProbePolicy == nil &&
 		resp.MultiProbeTarget == nil && resp.Candidate == nil && resp.PreparedLease == nil && resp.RevokedLease == nil &&
 		resp.Lease == nil
 }

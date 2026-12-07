@@ -58,6 +58,7 @@ type Response struct {
 	Stage        *StageInfo      `json:"stage,omitempty"`
 	Probe        *ProbeInfo      `json:"probe,omitempty"`
 	MultiProbe   *MultiProbeInfo `json:"multi_probe,omitempty"`
+	RouteProbe   *RouteProbeInfo `json:"route_probe,omitempty"`
 
 	MultiProbePolicy *MultiProbePolicyInfo `json:"multi_probe_policy,omitempty"`
 	MultiProbeTarget *MultiProbeTargetInfo `json:"multi_probe_target,omitempty"`
@@ -227,6 +228,9 @@ func callRequest(ctx context.Context, socketPath string, req Request) (Response,
 	if !validMultiProbeResponse(req, resp) {
 		return Response{}, errors.New("invalid managed multi-source probe response")
 	}
+	if !validRouteProbeResponse(req, resp) {
+		return Response{}, errors.New("invalid combined route probe response")
+	}
 
 	if !validMultiProbePolicyResponse(req, resp) {
 		return Response{}, errors.New("invalid multi-source policy response")
@@ -257,6 +261,9 @@ func callRequest(ctx context.Context, socketPath string, req Request) (Response,
 	// The attempt must lie between writing this request and reading its answer.
 	if resp.MultiProbe != nil && !multiProbeWithin(resp.MultiProbe, sentAt, receivedAt) {
 		return Response{}, errors.New("multi-source evidence outside this request")
+	}
+	if resp.RouteProbe != nil && !routeProbeWithin(resp.RouteProbe, sentAt, receivedAt) {
+		return Response{}, errors.New("route evidence outside this request")
 	}
 
 	if !resp.OK {

@@ -12,9 +12,10 @@ type profileTunnelState struct {
 	// The rest is guarded by the exclusive lifecycle coordinator, or by the shared one with the owning
 	// profile's guard. proxyPlane uses atomic publication and its own synchronization.
 
-	verifiedEvidence *verifiedMultiProbeEvidence // the last checked V2 attempt, if still valid
-	localCandidate   *localEgressCandidate       // the evidence one reservation consumed; not a lease
-	preparedLease    *preparedEgressLease        // that candidate bound to a durable reservation; not active
+	verifiedEvidence      *verifiedMultiProbeEvidence // the last checked V2 attempt, if still valid
+	verifiedRouteEvidence *verifiedRouteEvidence      // the last checked combined attempt
+	localCandidate        *localEgressCandidate       // the evidence one reservation consumed; not a lease
+	preparedLease         *preparedEgressLease        // that candidate bound to a durable reservation; not active
 
 	candidateGeneration string // the tracked tunnel's candidate-bearing generation
 
@@ -40,7 +41,12 @@ func (s *profileTunnelState) invalidateAuthorizationLocked() {
 		s.proxyPlane.CompareAndSwap(plane, nil)
 	}
 
-	s.verifiedEvidence = nil
+	s.clearProbeEvidenceLocked()
 	s.localCandidate = nil
 	s.preparedLease = nil
+}
+
+func (s *profileTunnelState) clearProbeEvidenceLocked() {
+	s.verifiedEvidence = nil
+	s.verifiedRouteEvidence = nil
 }
