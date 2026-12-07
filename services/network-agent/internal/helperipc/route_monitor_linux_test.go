@@ -242,6 +242,27 @@ func TestRouteMonitorRefusesApplicationTraffic(t *testing.T) {
 	}
 }
 
+func TestRouteRebuildRetirementFromFaultedLab(t *testing.T) {
+	monitor := routeMonitorTestBackend(func(context.Context, string, string, netip.Addr, *MonitorTrafficOverlay) (MultiProbeObservation, error) {
+		return MultiProbeObservation{}, errors.New("injected route fault")
+	})
+	f, _, preparation := newPreparedRouteMonitorFixture(t, monitor)
+	state := f.labs.tunnelStates.current()
+	state.preparedLease.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
+	if _, err := f.labs.monitorProfilePreparedOnce(t.Context(), state); !errors.Is(err, errLabFaulted) {
+		t.Fatalf("faulted route could not be retired: %v", err)
+	}
+	faulted := f.labs.labs.peek(preparation.Intent.ProfileID)
+	if faulted.State != LabFaulted || faulted.Topology != LabDoubleHop || state.preparedLease != nil {
+		t.Fatalf("faulted route lost its topology or kept authorization: %+v", faulted)
+	}
+	revoke := revokeRequest(t, f, preparation)
+	receipt, err := runRevokeLease(f, revoke)
+	if err != nil || !receipt.GenerationRetired || receipt.Intent.TunnelGeneration != ipcGenerationA {
+		t.Fatalf("confirmed route retirement did not yield a receipt: %+v %v", receipt, err)
+	}
+}
+
 func TestRouteMonitorMixedTopology(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

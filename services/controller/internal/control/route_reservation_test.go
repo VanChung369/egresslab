@@ -14,7 +14,15 @@ import (
 
 func testRouteReservationAdmission(t testing.TB, number int, entryIP, exitIP string, base time.Time) candidateAdmission {
 	t.Helper()
-	a := testReservationAdmission(t, number, number, number, exitIP, base)
+	numbers := testLeaseNumbers{profile: number, runtime: number, helper: number, namespace: number, generation: number}
+	return testRouteReservationAdmissionForNumbers(t, numbers, entryIP, exitIP, base)
+}
+
+func testRouteReservationAdmissionForNumbers(t testing.TB, numbers testLeaseNumbers, entryIP, exitIP string,
+	base time.Time,
+) candidateAdmission {
+	t.Helper()
+	a := testLeaseAdmission(t, numbers, exitIP, base)
 	a.profile.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
 	a.helper.Interface = LabRouteProbeInterface
 	a.lab.Topology = TopologyDoubleHop

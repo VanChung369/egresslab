@@ -76,9 +76,12 @@ func (a *ReservationAuthority) ReserveVerifiedEgress(
 
 // reservationPreflight only rejects early (missing or corrupt journal, a profile already held, a
 // full registry or history) before any runtime call; the durable transaction decides uniqueness.
-func reservationPreflight(journal reservationJournalSpec, profileID string) error {
+func reservationPreflight(journal reservationJournalSpec, profileID string, rebuild *routeRebuildConstraint) error {
 	state, err := loadReservationJournalState(journal)
 	if err != nil {
+		return err
+	}
+	if err := state.checkRouteRebuildHistory(rebuild); err != nil {
 		return err
 	}
 
@@ -134,6 +137,18 @@ func reserveVerifiedEgressJournalAt(
 	trust ReservationContext,
 	now func() time.Time,
 ) (EgressReservation, error) {
+	return reserveVerifiedEgressWithConstraintAt(ctx, journal, transport, signer, trust, nil, now)
+}
+
+func reserveVerifiedEgressWithConstraintAt(
+	ctx context.Context,
+	journal reservationJournalSpec,
+	transport ReservationTransport,
+	signer LabSigner,
+	trust ReservationContext,
+	rebuild *routeRebuildConstraint,
+	now func() time.Time,
+) (EgressReservation, error) {
 	if ctx == nil || transport == nil || signer == nil || now == nil {
 		return EgressReservation{}, ErrReservationUnavailable
 	}
@@ -145,6 +160,9 @@ func reserveVerifiedEgressJournalAt(
 	startedAt := now()
 	if !trust.validAt(startedAt) {
 		return EgressReservation{}, ErrReservationCandidateInvalid
+	}
+	if !rebuild.validForTrust(trust) {
+		return EgressReservation{}, ErrRouteRebuildIdentity
 	}
 
 	readTarget := transport.MultiProbeTarget
@@ -171,7 +189,7 @@ func reserveVerifiedEgressJournalAt(
 
 	profileID, namespace := trust.Profile.ID, trust.Binding.Namespace
 
-	if err := reservationPreflight(journal, profileID); err != nil {
+	if err := reservationPreflight(journal, profileID, rebuild); err != nil {
 		return EgressReservation{}, fmt.Errorf("reservation preflight: %w", err)
 	}
 
@@ -182,6 +200,9 @@ func reserveVerifiedEgressJournalAt(
 	target, err := readTarget(ctx, profileID, namespace)
 	if err != nil {
 		return EgressReservation{}, fmt.Errorf("discover probe target: %w", err)
+	}
+	if err := rebuild.checkTarget(target); err != nil {
+		return EgressReservation{}, err
 	}
 
 	if !target.Matches(trust.Helper, trust.Binding) ||
@@ -235,12 +256,15 @@ func reserveVerifiedEgressJournalAt(
 	// Built only from this operation's own observations.
 	admission := candidateAdmission{
 		profile: trust.Profile, binding: trust.Binding, runtime: trust.Runtime, helper: trust.Helper, lab: trust.Lab,
-		publicKey: public, target: target, probe: probe, routeProbe: routeProbe,
+		publicKey: public, target: target, probe: probe, routeProbe: routeProbe, rebuild: rebuild,
 		probeCapability: probeCapability, probeSentAt: probeSentAt, probeReceivedAt: probeReceivedAt,
 	}
-	_, observedAt, _, err := admission.validateProbeEvidence()
+	verifiedIPv4, observedAt, _, err := admission.validateProbeEvidence()
 	if err != nil || !stableReservationClock(probeSentAt, probeReceivedAt) {
 		return EgressReservation{}, ErrReservationCandidateInvalid
+	}
+	if err := rebuild.checkExit(verifiedIPv4); err != nil {
+		return EgressReservation{}, err
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -286,15 +310,21 @@ func reserveVerifiedEgressJournalAt(
 	// The authoritative admission and uniqueness check, under the journal's OS lock.
 	hold, err := reserveDurableEgressJournal(ctx, journal, admission, now)
 	if err != nil {
-		return EgressReservation{}, fmt.Errorf("commit durable reservation: %w", err)
+		return hold, fmt.Errorf("commit durable reservation: %w", err)
 	}
 
 	// The hold is durable from here on; neither cancellation nor expiry releases it.
 	if err := ctx.Err(); err != nil {
+		if rebuild != nil {
+			return hold, errors.Join(ErrReservationStateUncertain, err)
+		}
 		return EgressReservation{}, errors.Join(ErrReservationStateUncertain, err)
 	}
 
 	if !hold.FreshAt(now()) {
+		if rebuild != nil {
+			return hold, ErrReservationCommittedExpired
+		}
 		return EgressReservation{}, ErrReservationCommittedExpired
 	}
 

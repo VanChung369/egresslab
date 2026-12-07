@@ -45,6 +45,9 @@ type Session struct {
 
 	// ExpectHelper is set during a recovery: the helper epoch that prepared the faulted hold.
 	ExpectHelper string
+	// The controlled route rebuild also pins the runtime and key across each step.
+	expectRouteRuntime string
+	expectRouteKey     string
 
 	// Zero means the defaults.
 	BindingWait     time.Duration
@@ -135,6 +138,12 @@ func (s *Session) CurrentRuntime(state *control.RuntimeState) (control.TrustedRu
 	if s.ExpectHelper != "" && info.HelperID != s.ExpectHelper {
 		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
 			"the helper changed during the recovery")
+	}
+	if s.expectRouteRuntime != "" && (rt.ID != s.expectRouteRuntime ||
+		rt.PublicKeySHA256 != s.expectRouteKey || info.PublicKeySHA256 != s.expectRouteKey ||
+		info.Interface < control.LabRouteProbeInterface) {
+		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
+			"the approved route recovery runtime changed")
 	}
 
 	return rt, info, nil

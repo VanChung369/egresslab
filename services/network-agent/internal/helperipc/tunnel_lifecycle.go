@@ -190,7 +190,9 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 
 		return fmt.Errorf("%w: contradictory tunnel generation", errLabUncertain)
 	}
-	if lab.State == LabFaulted && lab.Topology != "" {
+	// Keep the topology of a faulted candidate-bearing route after confirmed cleanup. Recovery
+	// still has to request the retirement receipt for that candidate before releasing its hold.
+	if lab.State == LabFaulted && lab.Topology != "" && generation == "" {
 		lab.Topology = ""
 		l.labs.set(lab.ProfileID, lab)
 	}

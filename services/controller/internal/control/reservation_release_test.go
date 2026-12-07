@@ -522,7 +522,7 @@ func TestReservationReleaseAtHistoryLimit(t *testing.T) {
 		owner := f.admission.hold.Owner
 		owner.TunnelGeneration = fmt.Sprintf("tunnelgen_%032x", i)
 
-		state.seenIDs[fmt.Sprintf("reservation_%032x", i)] = struct{}{}
+		state.seenIDs[fmt.Sprintf("reservation_%032x", i)] = [sha256.Size]byte{}
 		state.seenOwners[owner] = struct{}{}
 	}
 
@@ -642,7 +642,7 @@ func TestReservationJournalFullHistory(t *testing.T) {
 		t.Fatalf("full history not replayed: %v", err)
 	}
 
-	if err := reservationPreflight(journal, "profile_ffffffffffffffff"); !errors.Is(err, ErrReservationLimit) {
+	if err := reservationPreflight(journal, "profile_ffffffffffffffff", nil); !errors.Is(err, ErrReservationLimit) {
 		t.Fatalf("preflight ignored the history limit: %v", err)
 	}
 

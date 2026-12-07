@@ -1443,6 +1443,29 @@ synthetic route tests. Those fixtures now use one controlled clock for handshake
 All 50 focused agent repetitions then passed on WSL. The explicit clock-step test still injects
 a step, and the opt-in kernel test uses the system clock.
 
+### F06 Double-hop recovery kernel test
+
+Run the five opt-in kernel tests with a race-instrumented agent test binary and worker built
+from the same checkout. Use the [F02.8 disposable kernel procedure](#f028-to-f0210-restricted-entry-worker-and-combined-evidence)
+with private mount and network namespaces. The `route recovery with a fresh lab` subtest of
+`TestManagedRouteRealKernel` keeps a descriptor for the old hop open to test uncertain
+retirement, closes it, then confirms retirement and removes the old lab. It verifies the
+new lab and hop markers, namespace identities, and route generation. Local WireGuard peers
+provide real handshakes and the test uses synthetic two-source egress responses. The old
+generation is refused by the rebuilt route's probe, monitor, and traffic gates.
+
+| Isolated environment | Opt-in kernel tests under `-race` | Recovery subtest |
+| --- | --- | ---: |
+| WSL 2 `6.6.87.2-microsoft-standard-WSL2` | All five passed | 8.35 s |
+| Lima QEMU/KVM `6.8.0-147-generic` | All five passed | 9.64 s |
+
+Both runs left the named namespace inventory empty. On WSL, both Go modules passed `go vet`,
+the full regular suite, and the full race suite. The focused controller recovery,
+reservation and release tests, the agent route and monitor tests, and the helper's
+faulted-route retirement test each passed 50 repetitions. Public HTTPS recovery acceptance
+remains open.
+[Recovery design](ROUTE-TOPOLOGY.md#f06-double-hop-recovery).
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

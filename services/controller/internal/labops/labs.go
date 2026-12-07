@@ -159,8 +159,6 @@ func (s *Session) Disconnect(profileID, namespace string) (control.LabInfo, erro
 // existingLab needs no signing key. Without a current record the helper's own registry decides, so
 // cleanup never depends on controller state.
 func (s *Session) existingLab(profileID, namespace, operation string) (control.LabInfo, error) {
-	remove := operation == "delete-lab"
-
 	// verify-lab may write the record after its helper call, and delete-lab clears it: both take the
 	// binding lock, or a late write could bring back the record of a lab deleted meanwhile.
 	// delete-lab waits long rather than refuse a cleanup; disconnect writes no record.
@@ -185,6 +183,12 @@ func (s *Session) existingLab(profileID, namespace, operation string) (control.L
 		defer unlock()
 	}
 
+	return s.existingLabLocked(profileID, namespace, operation)
+}
+
+// The caller holds the binding lock when the operation changes a binding.
+func (s *Session) existingLabLocked(profileID, namespace, operation string) (control.LabInfo, error) {
+	remove := operation == "delete-lab"
 	state, err := control.LoadRuntimeState(s.DataDir)
 	if err != nil {
 		return control.LabInfo{}, err

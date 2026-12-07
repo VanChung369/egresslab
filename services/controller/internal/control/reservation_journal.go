@@ -293,7 +293,7 @@ func decodeReservationPayload(payload []byte) (EgressReservation, error) {
 type reservationJournalState struct {
 	registry *egressReservationRegistry
 
-	seenIDs    map[string]struct{}
+	seenIDs    map[string][sha256.Size]byte // digest of the validated canonical hold, indexed by reservation ID
 	seenOwners map[LeaseOwner]struct{}
 
 	tail   [sha256.Size]byte
@@ -322,7 +322,7 @@ func (s *reservationJournalState) checkNewHold(hold EgressReservation) error {
 	return nil
 }
 
-func (s *reservationJournalState) restoreHold(hold EgressReservation, authority *ReservationAuthorityInfo) error {
+func (s *reservationJournalState) restoreHold(hold EgressReservation, digest [sha256.Size]byte, authority *ReservationAuthorityInfo) error {
 	if authority != nil && hold.PublicKeySHA256 != authority.PublicKeySHA256 {
 		return ErrReservationAuthorityMismatch
 	}
@@ -335,7 +335,7 @@ func (s *reservationJournalState) restoreHold(hold EgressReservation, authority 
 		return err
 	}
 
-	s.seenIDs[hold.ID] = struct{}{}
+	s.seenIDs[hold.ID] = digest
 	s.seenOwners[hold.Owner] = struct{}{}
 
 	return nil
@@ -404,7 +404,7 @@ func (s *reservationJournalState) applyPayload(payload []byte, authority *Reserv
 			return err
 		}
 
-		return s.restoreHold(hold, authority)
+		return s.restoreHold(hold, sha256.Sum256(payload), authority)
 
 	case reservationReleaseType:
 		if authority == nil {
@@ -491,7 +491,7 @@ func parseReservationJournalRecords(data []byte, headerText string, authority *R
 
 	state := reservationJournalState{
 		registry:   newEgressReservationRegistry(),
-		seenIDs:    make(map[string]struct{}),
+		seenIDs:    make(map[string][sha256.Size]byte),
 		seenOwners: make(map[LeaseOwner]struct{}),
 		tail:       sha256.Sum256(header),
 		length:     int64(len(data)),
@@ -655,6 +655,9 @@ func reserveDurableEgressJournal(ctx context.Context, journal reservationJournal
 	if err != nil {
 		return EgressReservation{}, err
 	}
+	if err := state.checkRouteRebuildHistory(admission.rebuild); err != nil {
+		return EgressReservation{}, err
+	}
 
 	// An interrupted initialization may not have flushed the journal's directory entry; a grant
 	// must not rely on a name that a crash can still remove.
@@ -683,6 +686,9 @@ func reserveDurableEgressJournal(ctx context.Context, journal reservationJournal
 
 	// Expired during the flush: the address stays durably held, but there is no usable grant.
 	if !hold.FreshAt(now()) {
+		if admission.rebuild != nil {
+			return hold, ErrReservationCommittedExpired
+		}
 		return EgressReservation{}, ErrReservationCommittedExpired
 	}
 

@@ -264,6 +264,9 @@ func TestManagedRouteRealKernel(t *testing.T) {
 	t.Run("socket retirement before namespace retirement", func(t *testing.T) {
 		testRouteKernelSocketRetirement(t, ctx, backend, lab)
 	})
+	t.Run("route recovery with a fresh lab", func(t *testing.T) {
+		testManagedRouteKernelRebuild(t, ctx, backend, entry.StageID, exit.StageID)
+	})
 }
 
 func testRouteKernelMonitorOverlay(t *testing.T, ctx context.Context, b *ManagedTunnelBackend, lab string) {

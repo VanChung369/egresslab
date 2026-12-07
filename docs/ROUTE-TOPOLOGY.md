@@ -357,6 +357,37 @@ tests cover unanswered sources, health expiry and a clock step at publication, g
 contradiction, cleanup uncertainty, and both application traffic gates. Agy's F05 review
 reached its 90-second deadline without findings returned.
 
+#### F06 Double-hop recovery
+
+One controlled recovery attempt holds the profile's binding lock from preflight through
+reservation. It requires an approved recovery policy, the original runtime and helper epoch,
+the faulted Double-hop lab, and the two approved role-specific stage IDs. Stage rechecks happen
+before retirement and again before connect.
+
+The authority first releases the exact old hold using a retirement receipt. The helper retains
+the topology of candidate-bearing faulted labs after confirmed cleanup so the controller can
+identify them. The topology label carries no retirement authority. A missing or mismatched
+old lab, a lost receipt, or ambiguous retirement stops the attempt. After an unconfirmed release,
+the controller rereads the journal for reconciliation.
+
+After release and deletion, recovery creates a fresh lab and hop and connects both approved
+stages. A single combined probe supplies the evidence for the new reservation. SameIP compares
+the verified exit address with the previous hold before the candidate is signed. The journal
+transaction revalidates the route identity, the previous hold's exact replayed record and the
+new Exit IP under the shared OS lock. A competing hold can therefore win the address between
+release and rebuild, including a Single-hop hold.
+
+The result carries the known lab and any confirmed new hold when an attempt stops. An uncertain
+commit requires journal reconciliation before deleting the rebuilt lab. Recovery ends at a
+durable reservation. The production supervisor, CLI recovery entry points and Double-hop
+application activation remain open.
+
+The disposable WSL and Lima runs verified that a held namespace descriptor blocks confirmed
+retirement, then verified fresh namespace ownership and new combined evidence after retirement
+and rebuild. [Kernel acceptance](DEV-LINUX-VM.md#f06-double-hop-recovery-kernel-test).
+
+Agy's read-only review timed out after 90 seconds without a result.
+
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).

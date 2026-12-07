@@ -115,7 +115,8 @@ type candidateAdmission struct {
 
 	publicKey ed25519.PublicKey
 
-	target LabMultiProbeTarget
+	target  LabMultiProbeTarget
+	rebuild *routeRebuildConstraint
 
 	probe           LabMultiProbeInfo
 	routeProbe      *LabRouteProbeInfo
@@ -224,6 +225,18 @@ func validateCandidateAdmission(a candidateAdmission, now time.Time) (admittedCa
 	verifiedIPv4, verifiedObservedAt, evidenceNonce, err := a.validateProbeEvidence()
 	if err != nil {
 		return admittedCandidate{}, err
+	}
+	if a.rebuild != nil {
+		trust := ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime, Helper: a.helper, Lab: a.lab}
+		if !a.rebuild.validForTrust(trust) {
+			return admittedCandidate{}, ErrRouteRebuildIdentity
+		}
+		if err := a.rebuild.checkTarget(a.target); err != nil {
+			return admittedCandidate{}, err
+		}
+		if err := a.rebuild.checkExit(verifiedIPv4); err != nil {
+			return admittedCandidate{}, err
+		}
 	}
 
 	c := a.receipt
