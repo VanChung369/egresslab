@@ -23,6 +23,33 @@ func TestNetNSLabManagerUsesKernelIdentity(t *testing.T) {
 	}
 }
 
+func TestNamespaceDirectoryLock(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "netns")
+	unlock, err := lockNamespaceDirectory(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if unlock != nil {
+			unlock()
+		}
+	})
+
+	if release, err := lockNamespaceDirectory(ctx, path); !errors.Is(err, ErrNetNSBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("second owner acquired the lock: %v", err)
+	}
+
+	unlock()
+	unlock, err = lockNamespaceDirectory(ctx, path)
+	if err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+}
+
 func TestNetNSRetirementRealKernel(t *testing.T) {
 	requireDisposableKernel(t)
 
@@ -32,6 +59,28 @@ func TestNetNSRetirementRealKernel(t *testing.T) {
 	m, err := NewNetNSLabManager()
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	unpublished, err := generateLabName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := errors.New("test marker write failed")
+	creator := m.identity.(kernelNetNSIdentity)
+	_, err = creator.create(ctx, unpublished, func(id netnsIdentity) error {
+		if !id.valid() {
+			t.Fatal("identity not established before the marker write")
+		}
+		if present, err := namespaceExists(unpublished); err != nil || present {
+			t.Fatalf("name published before identity was recorded: %t, %v", present, err)
+		}
+		return refusal
+	})
+	if !errors.Is(err, refusal) {
+		t.Fatalf("expected marker write failure: %v", err)
+	}
+	if present, err := namespaceExists(unpublished); err != nil || present {
+		t.Fatalf("name published after marker write failed: %t, %v", present, err)
 	}
 
 	name, err := m.Create(ctx)

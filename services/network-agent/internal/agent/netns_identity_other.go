@@ -4,11 +4,27 @@ package agent
 
 import "context"
 
-type kernelNetNSIdentity struct {
-	run netNSCommand
+type kernelNetNSIdentity struct{}
+
+func newKernelNetNSIdentity(string) (kernelNetNSIdentity, error) {
+	return kernelNetNSIdentity{}, ErrLinuxRequired
 }
 
-func (kernelNetNSIdentity) mark(context.Context, string) (string, error) { return "", ErrLinuxRequired }
+func lockNamespaceDirectory(context.Context, string) (func(), error) {
+	return nil, ErrLinuxRequired
+}
+
+func (kernelNetNSIdentity) create(context.Context, string, func(netnsIdentity) error) (netnsIdentity, error) {
+	return netnsIdentity{}, ErrLinuxRequired
+}
+
+func (kernelNetNSIdentity) listLinks(context.Context, string, netnsIdentity) ([]byte, error) {
+	return nil, ErrLinuxRequired
+}
+
+func (kernelNetNSIdentity) hasProcesses(context.Context, string, netnsIdentity) (bool, error) {
+	return false, ErrLinuxRequired
+}
 
 func (kernelNetNSIdentity) identify(context.Context, string, bool) (netnsIdentity, error) {
 	return netnsIdentity{}, ErrLinuxRequired

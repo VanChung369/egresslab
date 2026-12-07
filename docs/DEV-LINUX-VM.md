@@ -911,6 +911,39 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   including interleavings with a single-hop tunnel.
 - WSL 5.15, a complete two-hop recovery and performance under load still need real runs.
 
+### Multi-hop on macOS and Lima (2026-12-07)
+
+- On macOS 15.3.2 arm64, both Go modules passed vet, tests, race tests and build. Node 22.14 required
+  `--experimental-strip-types` to load the TypeScript dictionaries in the i18n check. The frontend
+  passed Prettier, `svelte-check`, 350 tests and the production build. Rustfmt, Clippy, 26 Rust tests
+  and the native Tauri build passed. The running app started its private controller with a scratch
+  data directory and the controller exited when the app stopped. A Chromium run with mocked native
+  IPC verified profile creation through a failed list refresh, the same Stage ID on retry and
+  explicit re-import after the controller refused a replaced stage.
+- Both Go modules also passed vet, race tests and build as an unprivileged user on Lima arm64.
+  The real-kernel test binary ran on Lima `6.8.0-151-generic` with isolated network and mount
+  namespaces, private `/run` and `/tmp`, and a dummy uplink. The real-kernel route, single-hop
+  registry, namespace retirement and ownership lock tests passed five repeats with an isolated PID
+  namespace and one repeat with the VM's full process inventory. The test verified both local peer
+  handshakes, the hop packet counter and a clean final inventory.
+- The mixed run used 50 concurrent window pairs per repeat, with one single-hop and one double-hop
+  route. Window time includes both configuration readbacks and the firewall open and close. The
+  workers used synthetic pins and sent no application traffic.
+
+  | Topology | p50 | p95 | p99 |
+  |---|---:|---:|---:|
+  | Single hop | 92–96 ms | 108–124 ms | 124–185 ms |
+  | Double hop | 107–114 ms | 122–140 ms | 150–206 ms |
+
+- Double-hop cleanup queued behind the single-hop window took 146–154 ms. New guards were refused
+  while the cleanup waited, and the single-hop route still verified afterward. A local rebuild
+  established a new generation and both handshakes in 158–167 ms.
+- The test read the WireGuard listen ports and checked socket placement. In normal route cleanup,
+  both UDP sockets disappeared while a descriptor kept the hop namespace alive. The route remained
+  tracked until the descriptor closed and the kernel confirmed namespace retirement. Production
+  evidence for unexpected resource disappearance, public egress through two VPN providers, the
+  controller's reservation and recovery flow, and WSL 5.15 remain open.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

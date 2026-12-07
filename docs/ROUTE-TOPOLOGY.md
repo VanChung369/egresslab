@@ -231,10 +231,10 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
   - Tests: the older hop's handshake, a stale, future or foreign one on either hop, a busy or drifted hop before, between and after windows, no-answer with and without a busy hop, a clock step at the finish, the single-source probe, traffic windows, and probes and windows interleaved with cleanups of both labs under `-race`.
 - Namespace identity and retirement, D1 (2026-12-06; tested with fakes and on isolated WSL 6.6):
   - Identity: the namespace file's inode and the VM namespace's nsid, read through one handle (netlink in the helper's own namespace), plus a random token set as `lo`'s alias at creation. Recorded in memory and in the marker (version 2). Deletion, adoption, preflight and a single-hop disconnect compare all of it; readbacks compare the handle part.
-  - The alias is set and read by name while a handle keeps the namespace alive. The name must still
-    lead to that inode, and creation records only the token it generated. D1 remains open because a
-    name can change before the first open or between a check and the unlink. Link and process reads,
-    marker operations and unlink still depend on the name. See [the separate D1 review](#d1-helper-review).
+  - On 2026-12-07, creation moved to a fresh, pinned namespace before publishing its name. The
+    marker records the identity before the bind mount. Link and process inventories use a descriptor
+    for the recorded namespace. The helper and recovery share a lock for name and marker changes.
+    The final unlink still depends on the name. See [the separate D1 review](#d1-helper-review).
   - A namespace unlinked by the helper, or whose name went missing or now holds another namespace, retires: it is forgotten, and its marker removed, only once the kernel answers that no live namespace has its nsid (or another owned one holds it with another inode) and its name is free. A namespace never recorded is never deleted.
   - Route removal checks both names before any inventory. A link missing without our `link del`, or only because the namespace that delete ran in is no longer listed, stays unproven even with that namespace dead (the kernel drops the nsid before device teardown): the route stays quarantined with its root tables until a socket check can prove the link gone. A single-hop tunnel whose lab lost its name stays quarantined too.
   - Recovery reports retiring, unproven (no identity: legacy or incomplete markers) and replaced namespaces and never removes them; their tables are kept and a hop waits for its lab. An orphan is deleted only while its marker reads as when it was checked, and its identity is compared again right before the unlink. A later `Clean` settles only the retirements it started, matched by identity. The recovery CLI says to keep orphan underlay tables until a kernel restart. Marker entries of any file type count, and a marker directory that is a dangling link or not a directory is unreadable. The soak precheck refuses any marker entry; `leftovers` counts them.
@@ -263,10 +263,10 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 
 | Batch | Scope still open |
 |---|---|
-| D1 | Separate review of creation and reads by identity, shared locking and the trust boundary for root. |
+| D1 | Review pinned creation, identity-based inventories and the shared lock. Accept the root trust boundary before deployment. |
 | D2 | Entry-side observation and production socket evidence for retirement. |
-| D3 | Measure lock and cleanup contention with a mixed route workload. |
-| D4 | WSL 5.15 and the remaining kernel acceptance cases under load. |
+| D3 | Local mixed single-hop and double-hop traffic windows and queued cleanup measured on Lima. Production workload and end-to-end timings remain open. |
+| D4 | WSL 5.15 and the remaining kernel acceptance cases under load. Lima 6.8 exercised local peers, socket placement, retirement and route rebuild. |
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
 | F | Two-hop reservation, monitoring and full-route rebuild through the controller. |
 | G | Normal controller connect and recovery entry points. The explicit lab CLI reaches a configured route. |
@@ -276,22 +276,23 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 
 ## D1 helper review
 
-Review a helper change that creates and pins the namespace on a locked thread before publishing its
-bind mount, ties the marker to the pinned identity, and reads namespace state by identity.
-The proposed link read uses the namespace ID over netlink. Process membership checks use the
-namespace identity. A lock shared by participating EgressLab processes must cover name and marker
-changes through the final unlink,
-including recovery. Review the ordering and failure paths together so that an unproven identity
-leaves the namespace and its containment in place.
+The helper creates a child in a fresh network namespace and keeps its stdin open until publication.
+The helper pins the namespace, assigns an NSID, writes and reads back the token, records the marker,
+then publishes the name with `ip netns attach`. It verifies the published name against the pinned
+identity. Link inventories enter the pinned descriptor with `nsenter` from util-linux. Process
+inventories compare `/proc` thread namespace inodes with the pinned inode.
 
-The lock coordinates EgressLab processes that take it. The review must state what the remaining
-name-based unlink can guarantee if an unrelated root process can change the namespace mounts.
-The current D1 implementation remains open under that condition.
+An exclusive `flock` on the marker directory coordinates name and marker changes through unlink
+among participating helper and recovery processes. A conflicting owner makes the operation return
+busy. The final `ip netns delete` still resolves a name after the identity check. An unrelated root
+process or an older tool that bypasses the lock can change the mount between those operations. The
+helper's guarantee requires exclusive administration of EgressLab namespace mounts and markers.
+Uncertain inventory or retirement leaves the affected resources tracked.
 
 ## Gates before the route is wired (slice D)
 
-The WSL 6.6 run above covers part of the kernel validation for D4. Reconcile it with the remaining
-P1.4, P2.4 and D4/J acceptance cases. WSL 5.15, public egress and load measurements remain open.
+The WSL 6.6 and [Lima 6.8 runs](DEV-LINUX-VM.md#multi-hop-on-macos-and-lima-2026-12-07) cover part of
+D4. WSL 5.15, public egress and production workload measurements remain open.
 
 - Namespace identity on WSL's 5.15 and 6.x kernels: the nsfs magic and `NS_GET_NSTYPE`, nsid assignment and `EEXIST`, the targeted lookup's `ENOENT` after an unlink with and without a holder, how long death takes, nsid and inode reuse, and `ifalias` in `ip -j link show`.
 - M05: the exit socket's placement (`ss -uan`) and the permit counter across the first handshake.

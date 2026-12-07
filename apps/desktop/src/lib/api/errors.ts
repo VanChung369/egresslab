@@ -11,6 +11,7 @@ export const controllerErrorCodes = {
   endpointNotFound: 'ENDPOINT_NOT_FOUND',
   operationActive: 'OPERATION_ACTIVE',
   operationNotFound: 'OPERATION_NOT_FOUND',
+  stageNotFound: 'STAGE_NOT_FOUND',
   stateUnsynced: 'STATE_UNSYNCED'
 } as const;
 

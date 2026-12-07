@@ -4,8 +4,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -112,37 +116,92 @@ func TestManagedRouteRealKernel(t *testing.T) {
 	}
 	t.Logf("opened and closed route traffic window in %s", time.Since(started))
 
+	t.Run("mixed traffic windows and cleanup", func(t *testing.T) {
+		testMixedRouteKernelLoad(t, ctx, backend, lab, entry.StageID, exit.StageID)
+	})
+	t.Run("socket retirement before namespace retirement", func(t *testing.T) {
+		testRouteKernelSocketRetirement(t, ctx, backend, lab)
+	})
+}
+
+func testRouteKernelSocketRetirement(t *testing.T, ctx context.Context, b *ManagedTunnelBackend, lab string) {
+	t.Helper()
 	hop, err := hopNamespaceFor(lab)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Choose distinct ports so the root namespace's entry socket cannot match the exit filter.
-	const entryPort, exitPort = "38154", "38155"
-	for namespace, port := range map[string]string{hop: entryPort, lab: exitPort} {
-		if _, err := backend.vpn.runWG(ctx, namespace, nil, "set", labWGInterface, "listen-port", port); err != nil {
-			t.Fatalf("set test listen port: %v", err)
+	readPort := func(namespace string) string {
+		t.Helper()
+		value, err := b.vpn.runWG(ctx, namespace, nil, "show", labWGInterface, "listen-port")
+		port := strings.TrimSpace(value)
+		if parsed, parseErr := strconv.ParseUint(port, 10, 16); err != nil || parseErr != nil || parsed == 0 {
+			t.Fatalf("read kernel-assigned listen port for %s: %q, %v", namespace, value, err)
 		}
+		return port
+	}
+	entryPort, exitPort := readPort(hop), readPort(lab)
+	if entryPort == exitPort || exitPort == "51820" || exitPort == "51821" {
+		// A collision across socket namespaces is valid, but a port filter cannot tell the sockets apart.
+		exitPort = "38155"
+		if entryPort == exitPort {
+			exitPort = "38156"
+		}
+		if _, err := b.vpn.runWG(ctx, lab, nil, "set", labWGInterface, "listen-port", exitPort); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := make(map[string]*os.File)
+	for _, name := range []string{lab, hop} {
+		file, err := os.Open(filepath.Join(netNSRunDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		files[name] = file
 	}
 
 	ss, err := findSystemBinary("ss")
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-H", "-u", "-a", "-n", "sport", "=", ":" + exitPort}
-	for _, namespace := range []string{"", hop, lab} {
-		var data []byte
-		if namespace == "" {
-			data, err = exec.CommandContext(ctx, ss, args...).CombinedOutput()
-		} else {
-			data, err = m.run(ctx, append([]string{"netns", "exec", namespace, ss}, args...)...)
-		}
-		if err != nil {
-			t.Fatalf("inventory exit sockets in %q: %v: %s", namespace, err, data)
-		}
-		if present := len(strings.TrimSpace(string(data))) != 0; present != (namespace == hop) {
-			t.Fatalf("exit sockets in %q: %q", namespace, data)
+	nsenter := b.sealed.manager.identity.(kernelNetNSIdentity).nsenter
+	checkSockets := func(port, expectedNamespace string, expectSocket bool) {
+		t.Helper()
+		args := []string{"-H", "-u", "-a", "-n", "sport", "=", ":" + port}
+		for _, namespace := range []string{"", hop, lab} {
+			cmd := exec.CommandContext(ctx, ss, args...)
+			if file := files[namespace]; file != nil {
+				cmd = exec.CommandContext(ctx, nsenter, append([]string{"--net=/proc/self/fd/3", "--", ss}, args...)...)
+				cmd.ExtraFiles = []*os.File{file}
+			}
+			data, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("inventory sockets in %q: %v: %s", namespace, err, data)
+			}
+			if present := strings.TrimSpace(string(data)) != ""; present != (expectSocket && namespace == expectedNamespace) {
+				t.Fatalf("UDP port %s in %q: %q", port, namespace, data)
+			}
 		}
 	}
+	checkSockets(entryPort, "", true)
+	checkSockets(exitPort, hop, true)
+
+	if err := b.CleanupStage(ctx, lab); !errors.Is(err, ErrNetNSStateUncertain) || b.trackedTunnel(lab) == nil {
+		t.Fatalf("route must stay tracked while the hop namespace is held: %v", err)
+	}
+	checkSockets(entryPort, "", false)
+	checkSockets(exitPort, hop, false)
+	if err := files[hop].Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		err := b.CleanupStage(ctx, lab)
+		if err != nil && !errors.Is(err, ErrNetNSStateUncertain) {
+			t.Fatalf("retire after releasing the hop descriptor: %v", err)
+		}
+		return err == nil
+	}, "route retirement after releasing the hop descriptor")
+	t.Log("both UDP sockets retired before the held hop namespace")
 }
 
 type routeKernelPeer struct {

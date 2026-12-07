@@ -17,7 +17,7 @@
   import Lifecycle from '$lib/components/patterns/Lifecycle.svelte';
   import SettingRow from '$lib/components/patterns/SettingRow.svelte';
   import { lifecycleState } from '$lib/components/patterns/lifecycle';
-  import { toApiError, type ApiError } from '$lib/api/errors';
+  import { controllerErrorCodes, toApiError, type ApiError } from '$lib/api/errors';
   import {
     discardWireGuardConfig,
     prepareWireGuardConfig,
@@ -81,6 +81,10 @@
   const runtime = $derived(runtimeId ? observation(runtimeId) : undefined);
   const importOp = $derived(operations.items.find((operation) => operation.id === importId));
   const connectOp = $derived(operations.items.find((operation) => operation.id === connectId));
+  const stageUnavailable = $derived(
+    connectOp?.status === operationStatus.failed &&
+      connectOp.error_code === controllerErrorCodes.stageNotFound
+  );
   const staged = $derived(Boolean(stagedId) || importOp?.status === operationStatus.succeeded);
   const connected = $derived(profileId ? routeStateOf(profileId) === routeState.ready : false);
   const route = $derived(profileId ? profileRoute(profileId) : undefined);
@@ -257,6 +261,7 @@
     if (stagedId) return true;
     if (!summary || !runtimeId || !runtimeReady || mutationsLocked()) return false;
     const id = runtimeId;
+    chosenRuntime = id;
     if (!profileId) {
       const profile = await addProfile(name.trim(), undefined, id);
       profileId = profile?.id ?? profiles.profiles.find((item) => item.name === name.trim())?.id;
@@ -287,13 +292,13 @@
     }
   }
 
-  async function importAndConnect(): Promise<void> {
-    if (busy || mutationsLocked()) return;
+  async function connect(): Promise<void> {
+    if (busy || mutationsLocked() || stageUnavailable) return;
     busy = true;
     error = null;
     try {
-      const ok = await ensureStaged();
-      if (!ok || !profileId || !runtimeId || !stagedId) return;
+      if (phase === 'validate' && !(await ensureStaged())) return;
+      if (!profileId || !runtimeId || !stagedId) return;
       connectId = (
         await submit({
           kind: operationKind.connectProfile,
@@ -310,19 +315,22 @@
     }
   }
 
-  async function retryConnect(): Promise<void> {
-    if (!profileId || !runtimeId || mutationsLocked()) return;
+  async function reviewConfig(): Promise<void> {
+    if (busy) return;
+    busy = true;
     error = null;
     try {
-      connectId = (
-        await submit({
-          kind: operationKind.connectProfile,
-          profile_id: profileId,
-          runtime_id: runtimeId
-        })
-      ).id;
+      await discardWireGuardConfig();
+      summary = null;
+      source = undefined;
+      importId = undefined;
+      stagedId = undefined;
+      connectId = undefined;
+      phase = 'paste';
     } catch (cause) {
       error = toApiError(cause);
+    } finally {
+      busy = false;
     }
   }
 </script>
@@ -479,7 +487,11 @@
 
     {#if connectOp?.status === operationStatus.failed}
       <Banner tone="critical" title={t(`operations.status.${connectOp.status}`)}>
-        {connectOp.error_code ? codeText(connectOp.error_code) : stepText(connectOp.step)}
+        {stageUnavailable
+          ? t('tunnels.import.stageUnavailable')
+          : connectOp.error_code
+            ? codeText(connectOp.error_code)
+            : stepText(connectOp.step)}
       </Banner>
     {/if}
 
@@ -530,12 +542,12 @@
         variant="primary"
         {busy}
         disabled={mutationsLocked() || validationErrors > 0}
-        onclick={() => void importAndConnect()}
+        onclick={() => void connect()}
       >
         {t('tunnels.import.importAndConnect')}
       </Button>
     {:else}
-      <Button onclick={onclose}>{t('common.close')}</Button>
+      <Button disabled={busy} onclick={onclose}>{t('common.close')}</Button>
       {#if profileId && connected}
         {@const id = profileId}
         <Button icon="lock" onclick={() => ondetails(id)}>
@@ -544,12 +556,17 @@
         <Button variant="primary" icon="plus" onclick={() => openCreateProxy(id)}>
           {t('tunnels.import.createProxyOnTunnel')}
         </Button>
+      {:else if stageUnavailable}
+        <Button variant="primary" {busy} onclick={() => void reviewConfig()}>
+          {t('tunnels.import.reviewConfig')}
+        </Button>
       {:else if !connectOp || !isActive(connectOp)}
         <Button
           variant="primary"
           icon="refresh"
+          {busy}
           disabled={mutationsLocked()}
-          onclick={() => void retryConnect()}
+          onclick={() => void connect()}
         >
           {t('tunnels.import.retry')}
         </Button>

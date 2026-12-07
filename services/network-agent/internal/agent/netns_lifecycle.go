@@ -58,10 +58,14 @@ type NetNSLabManager struct {
 	owned    map[string]struct{}
 	markers  *labMarkers // nil only in tests that do not model ownership markers
 
-	identity   netnsIdentifier
-	ids        map[string]netnsIdentity // owned namespaces' identities, recorded at creation
-	retiring   map[string]netnsIdentity // unlinked or replaced, kept until their death is proven
-	retireWait time.Duration            // how long a deletion polls for that proof
+	identity    netnsIdentifier
+	ids         map[string]netnsIdentity // owned namespaces' identities, recorded at creation
+	retiring    map[string]netnsIdentity // unlinked or replaced, kept until their death is proven
+	retireWait  time.Duration            // how long a deletion polls for that proof
+	lockNames   func(context.Context, string) (func(), error)
+	createNamed func(context.Context, string) error
+	listLinks   func(context.Context, string, netnsIdentity) ([]byte, error)
+	listMembers func(context.Context, string, netnsIdentity) (bool, error)
 }
 
 func NewNetNSLabManager() (*NetNSLabManager, error) {
@@ -91,8 +95,24 @@ func NewNetNSLabManager() (*NetNSLabManager, error) {
 		return nil, err
 	}
 
-	m := newNetNSLabManager(run, generateLabName, namespaceExists, kernelNetNSIdentity{run: run})
+	identity, err := newKernelNetNSIdentity(ipPath)
+	if err != nil {
+		return nil, err
+	}
+
+	m := newNetNSLabManager(run, generateLabName, namespaceExists, identity)
 	m.markers = markers
+	m.lockNames = lockNamespaceDirectory
+	m.createNamed = func(ctx context.Context, name string) error {
+		id, err := identity.create(ctx, name, func(id netnsIdentity) error { return m.markers.write(name, &id) })
+		if err == nil {
+			m.ids[name] = id
+			m.owned[name] = struct{}{}
+		}
+		return err
+	}
+	m.listLinks = identity.listLinks
+	m.listMembers = identity.hasProcesses
 
 	return m, nil
 }
@@ -155,6 +175,12 @@ func (m *NetNSLabManager) Create(ctx context.Context) (string, error) {
 // createLocked creates and owns a lab or hop namespace that does not exist yet.
 // The caller must hold mu exclusively.
 func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
+	unlock, err := m.lockNameChanges(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	if _, owned := m.owned[name]; owned {
 		return errors.New("lab namespace name already registered")
 	}
@@ -172,8 +198,8 @@ func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 		return fmt.Errorf("lab namespace %s already exists", name)
 	}
 
-	// The marker is written first: a crash right after "netns add" still leaves a record of
-	// which process owned the namespace, so recovery can find it.
+	// Reserve the marker name before creation. The kernel creator fills in its identity before
+	// publishing the network namespace.
 	if m.markers != nil {
 		if err := m.markers.writeNew(name); err != nil {
 			return err
@@ -183,10 +209,9 @@ func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
-	_, err = m.run(commandCtx, "netns", "add", name)
-	if err == nil {
-		m.owned[name] = struct{}{}
-		return m.recordIdentityLocked(commandCtx, name)
+	err = m.createNamed(commandCtx, name)
+	if _, owned := m.owned[name]; err == nil || owned {
+		return err
 	}
 
 	createErr := fmt.Errorf("create lab namespace %s: %w", name, err)
@@ -216,6 +241,15 @@ func (m *NetNSLabManager) removeMarker(name string) error {
 	return nil
 }
 
+// The caller holds manager.mu exclusively. Only production managers need the cross-process lock.
+func (m *NetNSLabManager) lockNameChanges(ctx context.Context) (func(), error) {
+	if m.lockNames == nil {
+		return func() {}, nil
+	}
+
+	return m.lockNames(ctx, m.markers.dir)
+}
+
 // Delete settles a namespace already retiring before refusing one this manager does not own.
 func (m *NetNSLabManager) Delete(ctx context.Context, name string) error {
 	if !labNamePattern.MatchString(name) {
@@ -227,6 +261,12 @@ func (m *NetNSLabManager) Delete(ctx context.Context, name string) error {
 
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
+
+	unlock, err := m.lockNameChanges(commandCtx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	if _, retiring := m.retiring[name]; retiring {
 		return m.settleLocked(commandCtx, name)
@@ -244,6 +284,10 @@ func (m *NetNSLabManager) hasProcessesLocked(ctx context.Context, name string) (
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
+	if m.listMembers != nil {
+		return m.listMembers(commandCtx, name, m.ids[name])
+	}
+
 	pids, err := m.run(commandCtx, "netns", "pids", name)
 
 	return len(bytes.TrimSpace(pids)) != 0, err
@@ -252,13 +296,13 @@ func (m *NetNSLabManager) hasProcessesLocked(ctx context.Context, name string) (
 // deleteLocked unlinks an owned namespace and waits a little for proof that it died; until then it
 // stays retiring. The caller must hold manager.mu exclusively.
 func (m *NetNSLabManager) deleteLocked(ctx context.Context, name string) error {
-	pids, err := m.run(ctx, "netns", "pids", name)
+	busy, err := m.hasProcessesLocked(ctx, name)
 	if err != nil {
 		return m.retireIfGoneLocked(ctx, name, fmt.Errorf("inspect namespace processes: %w", err))
 	}
 
-	// Best-effort: a process can still join between "ip netns pids" and "ip netns delete".
-	if len(bytes.TrimSpace(pids)) != 0 {
+	// A process outside the helper can still join after the inventory.
+	if busy {
 		return fmt.Errorf("namespace %s has processes; refusing deletion: %w", name, ErrNetNSBusy)
 	}
 

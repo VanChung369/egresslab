@@ -115,7 +115,15 @@ func (b *ManagedTunnelBackend) listLinksLocked(ctx context.Context, namespace st
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
-	data, err := b.sealed.manager.run(commandCtx, args...)
+	m := b.sealed.manager
+	var data []byte
+	var err error
+	if namespace != "" && m.listLinks != nil {
+		data, err = m.listLinks(commandCtx, namespace, m.ids[namespace])
+	} else {
+		data, err = m.run(commandCtx, args...)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("inspect kernel links: %w", err)
 	}
