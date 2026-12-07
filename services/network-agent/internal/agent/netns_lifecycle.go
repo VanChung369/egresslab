@@ -60,14 +60,15 @@ type NetNSLabManager struct {
 	owned    map[string]struct{}
 	markers  *labMarkers // nil only in tests that do not model ownership markers
 
-	identity    netnsIdentifier
-	ids         map[string]netnsIdentity // owned namespaces' identities, recorded at creation
-	retiring    map[string]netnsIdentity // unlinked or replaced, kept until their death is proven
-	retireWait  time.Duration            // how long a deletion polls for that proof
-	lockNames   func(context.Context, string) (func(), error)
-	createNamed func(context.Context, string, func(netnsIdentity) error) (netnsIdentity, error)
-	listLinks   func(context.Context, string, netnsIdentity) ([]byte, error)
-	listMembers func(context.Context, string, netnsIdentity) (bool, error)
+	identity        netnsIdentifier
+	ids             map[string]netnsIdentity // owned namespaces' identities, recorded at creation
+	retiring        map[string]netnsIdentity // unlinked or replaced, kept until their death is proven
+	retireWait      time.Duration            // how long a deletion polls for that proof
+	lockNames       func(context.Context, string) (func(), error)
+	createNamed     func(context.Context, string, func(netnsIdentity) error) (netnsIdentity, error)
+	listLinks       func(context.Context, string, netnsIdentity) ([]byte, error)
+	listMembers     func(context.Context, string, netnsIdentity) (bool, error)
+	abortClosingTCP func(context.Context, string, netnsIdentity) error
 }
 
 func NewNetNSLabManager() (*NetNSLabManager, error) {
@@ -108,6 +109,7 @@ func NewNetNSLabManager() (*NetNSLabManager, error) {
 	m.createNamed = identity.create
 	m.listLinks = identity.listLinks
 	m.listMembers = identity.hasProcesses
+	m.abortClosingTCP = identity.abortClosingTCP
 
 	return m, nil
 }
@@ -328,16 +330,26 @@ func (m *NetNSLabManager) deleteLocked(ctx context.Context, name string) error {
 		return fmt.Errorf("namespace %s has processes; refusing deletion: %w", name, ErrNetNSBusy)
 	}
 
+	var socketErr error
+	if m.abortClosingTCP != nil {
+		if err := m.abortClosingTCP(ctx, name, m.ids[name]); err != nil {
+			socketErr = fmt.Errorf("abort closing TCP sockets in %s: %w", name, err)
+		}
+	}
+
 	// The last check before the name goes: a namespace that replaced ours is never unlinked.
 	if err := m.requireSameLocked(ctx, name, true); err != nil {
-		return m.retireIfGoneLocked(ctx, name, err)
+		return m.retireIfGoneLocked(ctx, name, errors.Join(err, socketErr))
 	}
 
 	if _, err := m.run(ctx, "netns", "delete", name); err != nil {
-		return m.retireIfGoneLocked(ctx, name, fmt.Errorf("delete lab namespace %s: %w", name, err))
+		return m.retireIfGoneLocked(ctx, name, errors.Join(fmt.Errorf("delete lab namespace %s: %w", name, err), socketErr))
 	}
 
 	m.retireLocked(name)
 
-	return m.awaitSettledLocked(ctx, name)
+	if err := m.awaitSettledLocked(ctx, name); err != nil {
+		return errors.Join(err, socketErr)
+	}
+	return nil
 }

@@ -75,9 +75,15 @@ func requireSettled(t *testing.T, m *NetNSLabManager, name string, err error) {
 func TestDeleteWaitsForTheNamespacesDeath(t *testing.T) {
 	m, fake, id := retirementFixture(t)
 	name := create(t, m)
+	socketErr := errors.New("socket cleanup unavailable")
+	m.abortClosingTCP = func(context.Context, string, netnsIdentity) error { return socketErr }
 
 	id.pin(name, true)
-	requireRetiring(t, m, name, m.Delete(context.Background(), name))
+	err := m.Delete(context.Background(), name)
+	requireRetiring(t, m, name, err)
+	if !errors.Is(err, socketErr) {
+		t.Fatalf("unproven retirement lost the socket cleanup error: %v", err)
+	}
 
 	if _, err := m.Create(context.Background()); err != nil {
 		t.Fatalf("another lab: %v", err)

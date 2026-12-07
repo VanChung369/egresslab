@@ -366,6 +366,9 @@ func lockEndpointCredentialsContext(ctx context.Context, dataDir string, wait ti
 	lock, err := lockNamedFileContext(ctx, path, wait, 20*time.Millisecond)
 	switch {
 	case errors.Is(err, ErrReservationBusy):
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, errors.Join(ErrEndpointCredentialsBusy, ctx.Err())
+		}
 		return nil, ErrEndpointCredentialsBusy
 	case err != nil:
 		return nil, fmt.Errorf("lock %s: %w", path, err)

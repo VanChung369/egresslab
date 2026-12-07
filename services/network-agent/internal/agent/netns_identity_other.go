@@ -26,6 +26,10 @@ func (kernelNetNSIdentity) hasProcesses(context.Context, string, netnsIdentity) 
 	return false, ErrLinuxRequired
 }
 
+func (kernelNetNSIdentity) abortClosingTCP(context.Context, string, netnsIdentity) error {
+	return ErrLinuxRequired
+}
+
 func (kernelNetNSIdentity) identify(context.Context, string, bool) (netnsIdentity, error) {
 	return netnsIdentity{}, ErrLinuxRequired
 }

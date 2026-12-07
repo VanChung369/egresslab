@@ -36,21 +36,23 @@ func lockNamedFileWithin(path string, wait, poll time.Duration) (*os.File, error
 
 func lockNamedFileContext(ctx context.Context, path string, wait, poll time.Duration) (*os.File, error) {
 	deadline := time.Now().Add(wait)
+	var contention error
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, errors.Join(contention, err)
 		}
 		file, err := lockNamedFile(path)
 		if !errors.Is(err, ErrReservationBusy) || !time.Now().Before(deadline) {
 			return file, err
 		}
+		contention = err
 
 		timer := time.NewTimer(min(poll, time.Until(deadline)))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			return nil, errors.Join(contention, ctx.Err())
 		case <-timer.C:
 		}
 	}

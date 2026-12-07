@@ -294,9 +294,13 @@ func inodeOf(fd int) ([2]uint64, error) {
 }
 
 func (k kernelNetNSIdentity) runIP(ctx context.Context, file *os.File, args ...string) ([]byte, error) {
+	return k.runInNamespace(ctx, file, k.ip, args...)
+}
+
+func (k kernelNetNSIdentity) runInNamespace(ctx context.Context, file *os.File, command string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", k.ip}, args...)...)
+	cmd := exec.CommandContext(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", command}, args...)...)
 	cmd.ExtraFiles = []*os.File{file}
 	isolateFromTerminalSignals(cmd)
 
@@ -304,10 +308,36 @@ func (k kernelNetNSIdentity) runIP(ctx context.Context, file *os.File, args ...s
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("ip in pinned namespace: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s in pinned namespace: %w: %s", filepath.Base(command), err, strings.TrimSpace(stderr.String()))
 	}
 
 	return output, nil
+}
+
+// Once a lab has no processes, its closed clients may still be retransmitting FINs. If the
+// tunnel is gone, their final ACK cannot arrive. Limit cleanup to the IPv4 states seen after
+// managed traffic has stopped.
+func (k kernelNetNSIdentity) abortClosingTCP(ctx context.Context, name string, want netnsIdentity) error {
+	ss, err := findSystemBinary("ss")
+	if err != nil {
+		return err
+	}
+
+	// Leave most of the delete budget for the final identity check and kernel retirement proof.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	return withOwnedNamespace(ctx, name, want, func(file *os.File) error {
+		token, err := k.loopbackAlias(ctx, file)
+		if err != nil {
+			return err
+		}
+		if token != want.Token {
+			return fmt.Errorf("%w: %s does not hold the recorded namespace token", ErrNetNSStateUncertain, name)
+		}
+		_, err = k.runInNamespace(ctx, file, ss, "-K4tnH", "state", "fin-wait-1", "state", "last-ack")
+		return err
+	})
 }
 
 func (k kernelNetNSIdentity) loopbackAlias(ctx context.Context, file *os.File) (string, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func TestNetNSLabManagerUsesKernelIdentity(t *testing.T) {
 
 func TestNamespaceDirectoryLock(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "netns")
+	path := filepath.Join(namespaceLockTestDir(t), "netns")
 	unlock, err := lockNamespaceDirectory(ctx, path)
 	if err != nil {
 		t.Fatal(err)
@@ -51,9 +52,19 @@ func TestNamespaceDirectoryLock(t *testing.T) {
 	}
 }
 
+func namespaceLockTestDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	// testing creates its numbered child with permissions subject to the caller's umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestNamespaceDirectoryLockRejectsUnsafeParents(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := namespaceLockTestDir(t)
 	for _, symlink := range []bool{false, true} {
 		parent := filepath.Join(root, "writable")
 		if symlink {
@@ -202,6 +213,7 @@ func TestNetNSRetirementRealKernel(t *testing.T) {
 	if err := assignNSID(int(holder.Fd())); err != nil {
 		t.Fatalf("reassign existing nsid: %v", err)
 	}
+	checkClosingTCPCommand(t, ctx, creator, name, id)
 
 	if err := m.Delete(ctx, name); !errors.Is(err, ErrNetNSStateUncertain) {
 		t.Fatalf("delete with a held descriptor: %v", err)
@@ -232,4 +244,48 @@ func TestNetNSRetirementRealKernel(t *testing.T) {
 		t.Fatalf("ownership marker after retirement: %v", err)
 	}
 	t.Logf("retired after descriptor closed in %s", time.Since(released))
+}
+
+func checkClosingTCPCommand(t *testing.T, ctx context.Context, identity kernelNetNSIdentity, name string, id netnsIdentity) {
+	t.Helper()
+	dir := t.TempDir()
+	called := filepath.Join(dir, "ss-called")
+	t.Setenv("EGRESSLAB_TEST_REAL_NSENTER", identity.nsenter)
+	t.Setenv("EGRESSLAB_TEST_EXPECTED_INODE", strconv.FormatUint(id.Ino, 10))
+	t.Setenv("EGRESSLAB_TEST_SS_CALLED", called)
+	identity.nsenter = filepath.Join(dir, "nsenter")
+	script := `#!/bin/sh
+set -eu
+test "$1" = --net=/proc/self/fd/3
+test "$2" = --
+test "$(stat -Lc %i /proc/self/fd/3)" = "$EGRESSLAB_TEST_EXPECTED_INODE"
+if [ "${3##*/}" = ss ]; then
+    shift 3
+    test "$#" -eq 5
+    test "$*" = '-K4tnH state fin-wait-1 state last-ack'
+    touch "$EGRESSLAB_TEST_SS_CALLED"
+    exit
+fi
+exec "$EGRESSLAB_TEST_REAL_NSENTER" "$@"
+`
+	if err := os.WriteFile(identity.nsenter, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrong := id
+	wrong.Token = "egresslab-" + strings.Repeat("0", 32)
+	if wrong.Token == id.Token {
+		wrong.Token = "egresslab-" + strings.Repeat("1", 32)
+	}
+	if err := identity.abortClosingTCP(ctx, name, wrong); !errors.Is(err, ErrNetNSStateUncertain) {
+		t.Fatalf("socket cleanup accepted a mismatched token: %v", err)
+	}
+	if _, err := os.Stat(called); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket cleanup ran for a mismatched token: %v", err)
+	}
+	if err := identity.abortClosingTCP(ctx, name, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(called); err != nil {
+		t.Fatalf("socket cleanup did not run for the recorded namespace: %v", err)
+	}
 }

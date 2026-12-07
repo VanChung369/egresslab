@@ -135,6 +135,10 @@ func TestNetNSLabRejectsRunningProcesses(t *testing.T) {
 	fake := newFakeNetNS()
 	fake.pidsOut = "123\n"
 	manager := fake.manager()
+	manager.abortClosingTCP = func(context.Context, string, netnsIdentity) error {
+		t.Fatal("touched sockets while a process remained in the namespace")
+		return nil
+	}
 
 	name, err := manager.Create(context.Background())
 	if err != nil {
@@ -153,6 +157,32 @@ func TestNetNSLabRejectsRunningProcesses(t *testing.T) {
 
 	if !reflect.DeepEqual(fake.calls, expected) {
 		t.Fatalf("unexpected commands: %#v", fake.calls)
+	}
+}
+
+func TestNetNSLabAbortsClosingTCPBeforeUnlink(t *testing.T) {
+	fake := newFakeNetNS()
+	m := fake.manager()
+	ctx := context.Background()
+	name, err := m.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := m.ids[name]
+	m.abortClosingTCP = func(_ context.Context, namespace string, want netnsIdentity) error {
+		if namespace != name || want != id || !fake.present[name] {
+			t.Fatalf("TCP cleanup got namespace %q and identity %+v before unlink", namespace, want)
+		}
+		fake.calls = append(fake.calls, []string{"abort-closing-tcp", namespace})
+		return errors.New("kernel did not support socket destruction")
+	}
+	if err := m.Delete(ctx, name); err != nil {
+		t.Fatalf("kernel retirement proof still succeeds when the optional socket abort fails: %v", err)
+	}
+	if want := [][]string{
+		{"netns", "add", name}, {"netns", "pids", name}, {"abort-closing-tcp", name}, {"netns", "delete", name},
+	}; !reflect.DeepEqual(fake.calls, want) {
+		t.Fatalf("unexpected deletion order: %v", fake.calls)
 	}
 }
 
