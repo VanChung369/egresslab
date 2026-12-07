@@ -18,7 +18,8 @@ type MultiProbePolicyInfo struct {
 }
 
 func (p *MultiProbePolicyInfo) valid() bool {
-	if p == nil || (p.Policy != helperauth.OpPermitMultiProbe && p.Policy != helperauth.OpPermitMultiProbeV2) ||
+	if p == nil || (p.Policy != helperauth.OpPermitMultiProbe && p.Policy != helperauth.OpPermitMultiProbeV2 &&
+		p.Policy != helperauth.OpPermitRouteProbe) ||
 		!helperauth.ValidMultiProbePin(p.IdentIPv4) ||
 		!ValidRuntimeID(p.RuntimeID) {
 		return false
@@ -39,7 +40,8 @@ func validMultiProbePolicyResponse(req Request, resp Response) bool {
 		return resp.MultiProbePolicy == nil
 	}
 
-	return resp.MultiProbePolicy.valid()
+	policy := resp.MultiProbePolicy
+	return policy.valid() && (policy.Policy == helperauth.OpPermitMultiProbe || policy.Policy == helperauth.OpPermitMultiProbeV2)
 }
 
 // readMultiProbePolicy reads the backend's policy without creating a lab, opening a window,

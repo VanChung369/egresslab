@@ -58,7 +58,7 @@ func (p LabPreparedLeaseInfo) intent() (LabIntent, error) {
 }
 
 func (p LabPreparedLeaseInfo) Valid() bool {
-	if !p.LabCandidateInfo.Valid() ||
+	if p.Topology != "" || !p.LabCandidateInfo.Valid() ||
 		!labProbeNoncePattern.MatchString(p.PreparationNonce) ||
 		p.PreparationNonce == p.EvidenceNonce ||
 		p.PreparationNonce == p.ReservationNonce {

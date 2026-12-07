@@ -14,12 +14,11 @@ type ReservationListResult struct {
 	NetworkReady bool                             `json:"network_ready"`
 }
 
-// ReserveResult is diagnostic metadata: a durable hold and its prepared lease, not an active lease,
-// and no reusable activation evidence once the process exits.
+// ReserveResult reports the durable hold and the prepared lease when preparation is supported.
 type ReserveResult struct {
 	AuthorityID       string                       `json:"authority_id"`
 	Reservation       control.EgressReservation    `json:"reservation"`
-	PreparedLease     control.LabPreparedLeaseInfo `json:"prepared_lease"`
+	PreparedLease     control.LabPreparedLeaseInfo `json:"prepared_lease,omitzero"`
 	State             string                       `json:"state"`
 	ActivationAllowed bool                         `json:"activation_allowed"`
 	NetworkReady      bool                         `json:"network_ready"`
@@ -177,9 +176,17 @@ func (s *Session) ListReservations() (ReservationListResult, error) {
 	}, nil
 }
 
-// ReserveEgress refuses an unavailable authority before any runtime call, and changes no profile,
-// endpoint or binding: a prepared hold is not an active profile.
+// ReserveEgress reserves and prepares a single-hop lease for application and recovery flows.
 func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, error) {
+	return s.reserveEgress(profileID, namespace, false)
+}
+
+// ReserveProfileEgress is the CLI reservation operation. Double-hop admission stops at a durable hold.
+func (s *Session) ReserveProfileEgress(profileID, namespace string) (ReserveResult, error) {
+	return s.reserveEgress(profileID, namespace, true)
+}
+
+func (s *Session) reserveEgress(profileID, namespace string, allowRoute bool) (ReserveResult, error) {
 	authority, keys, err := s.OpenReservationAuthority()
 	if err != nil {
 		return ReserveResult{}, err
@@ -190,8 +197,15 @@ func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, err
 		return ReserveResult{}, err
 	}
 
-	if err := RequireSingleHop(profile); err != nil {
-		return ReserveResult{}, err
+	var transport labruntime.HelperTransport
+	if !profile.SingleHop() {
+		if !allowRoute || !profile.DirectDoubleHop() {
+			return ReserveResult{}, RequireSingleHop(profile)
+		}
+		transport = s.Provider.Transport()
+		if _, ok := transport.(control.RouteReservationTransport); !ok {
+			return ReserveResult{}, labruntime.Errorf(CodeRouteUnsupported, "runtime transport does not support double-hop reservations")
+		}
 	}
 
 	state, err := control.LoadRuntimeState(s.DataDir)
@@ -208,6 +222,9 @@ func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, err
 	if err := RequireSigningRuntime(rt, info); err != nil {
 		return ReserveResult{}, err
 	}
+	if profile.DirectDoubleHop() && info.Interface < control.LabRouteProbeInterface {
+		return ReserveResult{}, labruntime.Errorf(CodeRouteUnsupported, "helper does not advertise double-hop reservation support")
+	}
 
 	if rt.PublicKeySHA256 != authority.Info().PublicKeySHA256 {
 		return ReserveResult{}, ReservationError(control.ErrReservationAuthorityMismatch)
@@ -218,7 +235,9 @@ func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, err
 		return ReserveResult{}, labruntime.Errorf(labruntime.CodeOwnershipMismatch, "missing or stale lab binding")
 	}
 
-	transport := s.Provider.Transport()
+	if transport == nil {
+		transport = s.Provider.Transport()
+	}
 
 	labs, err := transport.ListLabs(s.Ctx)
 	if err != nil {
@@ -243,6 +262,13 @@ func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, err
 	}
 
 	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab}
+	if profile.DirectDoubleHop() {
+		hold, err := authority.ReserveVerifiedEgress(s.Ctx, transport, keys, trust)
+		if err != nil {
+			return ReserveResult{}, ReservationError(err)
+		}
+		return ReserveResult{AuthorityID: authority.Info().ID, Reservation: hold, State: "reserved"}, nil
+	}
 
 	result, err := authority.ReserveAndPrepareEgress(s.Ctx, transport, keys, trust)
 	if err != nil {

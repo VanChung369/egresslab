@@ -234,7 +234,7 @@ func TestFakeHelperctl(t *testing.T) {
 
 		raw, _ := json.Marshal(policy)
 		respond(control.LabMultiProbePolicyOp, `,"multi_probe_policy":`+string(raw))
-	case "multi-probe-target":
+	case "multi-probe-target", "route-probe-target":
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil || len(data) != 0 || len(args) != 3 || args[1] != testProfile || args[2] != testNamespace {
 			fail("invalid target discovery")
@@ -253,6 +253,14 @@ func TestFakeHelperctl(t *testing.T) {
 			},
 		}
 
+		operation := control.LabMultiProbeTargetOp
+		if args[0] == "route-probe-target" {
+			operation = control.LabRouteProbeTargetOp
+			target.Topology, target.Policy = control.TopologyDoubleHop, control.LabRouteProbeOp
+			if mode == "route-legacy-target" {
+				target.Policy = control.LabMultiProbeV2Op
+			}
+		}
 		extra := ""
 
 		switch mode {
@@ -280,7 +288,38 @@ func TestFakeHelperctl(t *testing.T) {
 		}
 
 		raw, _ := json.Marshal(target)
-		respond(control.LabMultiProbeTargetOp, extra+`,"multi_probe_target":`+string(raw))
+		respond(operation, extra+`,"multi_probe_target":`+string(raw))
+	case "probe-egress-route":
+		var capability control.LabCapability
+		data, err := io.ReadAll(os.Stdin)
+		expected, intentErr := control.NewLabRouteProbeIntent(testProfile, testNamespace, "9.9.9.9", transportTestGeneration)
+		if err != nil || intentErr != nil || len(args) != 3 || args[1] != testProfile || args[2] != testNamespace ||
+			json.Unmarshal(data, &capability) != nil || capability.Claims.Intent != expected ||
+			capability.Claims.Nonce != transportEvidenceNonce {
+			fail("invalid combined probe request")
+		}
+		now := time.Now().UTC()
+		hop := func(rawIP string) control.LabRouteHopObservation {
+			ip := netip.MustParseAddr(rawIP)
+			return control.LabRouteHopObservation{
+				TunnelGeneration: transportTestGeneration, IPv4: ip, StartedAt: now, FinishedAt: now,
+				ObservedAt: now, HandshakeAt: now.Add(-time.Second),
+				Sources: []control.LabMultiProbeSourceInfo{
+					{Source: control.LabProbeSource, DestinationIPv4: netip.MustParseAddr(control.LabProbeIPv4), IPv4: ip, ObservedAt: now},
+					{Source: control.LabMultiProbeIdentSource, DestinationIPv4: netip.MustParseAddr("9.9.9.9"), IPv4: ip, ObservedAt: now},
+				},
+			}
+		}
+		info := control.LabRouteProbeInfo{
+			ProfileID: testProfile, Namespace: testNamespace, Topology: control.TopologyDoubleHop,
+			TunnelGeneration: transportTestGeneration, AttemptNonce: transportEvidenceNonce, ObservedAt: now,
+			Entry: hop("8.8.8.8"), Exit: hop("8.8.4.4"),
+		}
+		if mode == "route-wrong-attempt" {
+			info.AttemptNonce = transportTestNonce
+		}
+		raw, _ := json.Marshal(info)
+		respond(control.LabRouteProbeOp, `,"route_probe":`+string(raw))
 	case "probe-egress-multi":
 		var capability control.LabCapability
 		data, err := io.ReadAll(os.Stdin)
@@ -354,10 +393,14 @@ func TestFakeHelperctl(t *testing.T) {
 		}
 
 		respond(op, extra+`,"multi_probe":`+string(raw))
-	case "reserve-egress-candidate":
+	case "reserve-egress-candidate", "reserve-route-egress-candidate":
 		var capability control.LabCapability
 		data, err := io.ReadAll(os.Stdin)
-		expected, intentErr := control.NewLabReserveEgressCandidateIntent(testProfile, testNamespace, "9.9.9.9",
+		constructor := control.NewLabReserveEgressCandidateIntent
+		if args[0] == "reserve-route-egress-candidate" {
+			constructor = control.NewLabReserveRouteEgressCandidateIntent
+		}
+		expected, intentErr := constructor(testProfile, testNamespace, "9.9.9.9",
 			transportTestGeneration, transportEvidenceNonce)
 		if err != nil || intentErr != nil || len(args) != 3 || args[1] != testProfile || args[2] != testNamespace ||
 			json.Unmarshal(data, &capability) != nil || capability.Claims.Intent != expected ||
@@ -367,6 +410,9 @@ func TestFakeHelperctl(t *testing.T) {
 
 		now := time.Unix(1795500000, 0).UTC()
 		receipt := testCandidateReceipt(now)
+		if expected.Operation == control.LabReserveRouteEgressCandidateOp {
+			receipt.Topology, receipt.Policy = control.TopologyDoubleHop, control.LabRouteProbeOp
+		}
 
 		extra := ""
 
@@ -403,7 +449,7 @@ func TestFakeHelperctl(t *testing.T) {
 		}
 
 		raw, _ := json.Marshal(receipt)
-		respond(control.LabReserveEgressCandidateOp, extra+`,"candidate":`+string(raw))
+		respond(expected.Operation, extra+`,"candidate":`+string(raw))
 	case "prepare-egress-lease":
 		var capability control.LabCapability
 		data, err := io.ReadAll(os.Stdin)

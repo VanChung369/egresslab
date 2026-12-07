@@ -11,6 +11,38 @@ import (
 
 const testCandidateEvidenceNonce = "00112233445566778899aabbccddeeff"
 
+func TestRouteCandidateCapabilityBinding(t *testing.T) {
+	intent, err := NewReserveRouteEgressCandidateIntent(testProfile, testLab, "9.9.9.9", testGenerationA, testCandidateEvidenceNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, verifier, _ := testToken(t, intent, time.Unix(1795500000, 0))
+	legacy := intent
+	legacy.Operation = OpReserveEgressCandidate
+	requireInvalid(t, verifier.VerifyAndConsume(token, legacy), "legacy candidate operation")
+	legacyToken := token
+	legacyToken.Claims.Intent = legacy
+	requireInvalid(t, verifier.VerifyAndConsume(legacyToken, legacy), "tampered operation")
+	for _, modify := range []func(*Intent){
+		func(i *Intent) { i.EgressIPv4 = "8.8.4.4" },
+		func(i *Intent) { i.DestinationPort = 443 },
+		func(i *Intent) { i.EntryStageID = testStage },
+		func(i *Intent) { i.StageRole = StageRoleEntry },
+		func(i *Intent) { i.TunnelGeneration = "" },
+		func(i *Intent) { i.EvidenceNonce = "" },
+	} {
+		bad := intent
+		modify(&bad)
+		requireInvalid(t, validateIntent(bad), "disallowed candidate intent fields")
+	}
+	if err := verifier.VerifyAndConsume(token, intent); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifier.VerifyAndConsume(token, intent); !errors.Is(err, ErrCapabilityReplay) {
+		t.Fatalf("route candidate replay accepted: %v", err)
+	}
+}
+
 func TestCandidateCapabilityBinding(t *testing.T) {
 	now := time.Unix(1795500000, 0)
 

@@ -66,7 +66,7 @@ func (s *session) reserveEgress(profileID, namespace string, retryEvidence bool)
 	ops := s.ops()
 	timings := labops.DefaultRecoveryTimings()
 	for attempt := 1; ; attempt++ {
-		result, err := ops.ReserveEgress(profileID, namespace)
+		result, err := ops.ReserveProfileEgress(profileID, namespace)
 		// Only this pre-commit refusal is safe to retry. An unconfirmed preparation can have a hold.
 		if !retryEvidence || labruntime.ErrorCode(err) != labruntime.CodeEvidenceUnavailable || attempt >= timings.Probes {
 			return result, err

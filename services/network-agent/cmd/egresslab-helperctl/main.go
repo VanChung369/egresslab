@@ -161,15 +161,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 
 		result, err = helperipc.ProbeEgress(ctx, socketPath, args[1], args[2], capability)
 
-	case "multi-probe-target":
+	case "multi-probe-target", "route-probe-target":
 		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) {
 			return usageError()
 		}
 
-		result, err = helperipc.ReadMultiProbeTarget(ctx, socketPath, args[1], args[2])
+		if args[0] == "route-probe-target" {
+			result, err = helperipc.ReadRouteProbeTarget(ctx, socketPath, args[1], args[2])
+		} else {
+			result, err = helperipc.ReadMultiProbeTarget(ctx, socketPath, args[1], args[2])
+		}
 
-	case "probe-egress-multi":
-		// V2 only: the signed intent names the generation and the pin; neither comes from argv.
+	case "probe-egress-multi", "probe-egress-route":
+		// The signed intent names the generation and the pin.
 		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) {
 			return usageError()
 		}
@@ -179,9 +183,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 			return readErr
 		}
 
-		result, err = helperipc.ProbeEgressMultiV2(ctx, socketPath, args[1], args[2], capability)
+		if args[0] == "probe-egress-route" {
+			result, err = helperipc.ProbeEgressRoute(ctx, socketPath, args[1], args[2], capability)
+		} else {
+			result, err = helperipc.ProbeEgressMultiV2(ctx, socketPath, args[1], args[2], capability)
+		}
 
-	case "reserve-egress-candidate":
+	case "reserve-egress-candidate", "reserve-route-egress-candidate":
 		// The address comes from the helper's evidence; the signed intent names everything else.
 		if len(args) != 3 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) {
 			return usageError()
@@ -192,7 +200,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 			return readErr
 		}
 
-		result, err = helperipc.ReserveEgressCandidate(ctx, socketPath, args[1], args[2], capability)
+		if args[0] == "reserve-route-egress-candidate" {
+			result, err = helperipc.ReserveRouteEgressCandidate(ctx, socketPath, args[1], args[2], capability)
+		} else {
+			result, err = helperipc.ReserveEgressCandidate(ctx, socketPath, args[1], args[2], capability)
+		}
 
 	case "prepare-egress-lease":
 		// The authority, reservation and address are in the signed capability, never in argv.
@@ -372,10 +384,13 @@ func usageError() error {
 		"       egresslab-helperctl connect-route PROFILE_ID NAMESPACE ENTRY_STAGE_ID EXIT_STAGE_ID < capability.json\n" +
 		"       egresslab-helperctl disconnect PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl multi-probe-target PROFILE_ID NAMESPACE\n" +
+		"       egresslab-helperctl route-probe-target PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl lease-info PROFILE_ID NAMESPACE\n" +
 		"       egresslab-helperctl probe-egress PROFILE_ID NAMESPACE < capability.json\n" +
 		"       egresslab-helperctl probe-egress-multi PROFILE_ID NAMESPACE < capability.json\n" +
 		"       egresslab-helperctl reserve-egress-candidate PROFILE_ID NAMESPACE < capability.json\n" +
+		"       egresslab-helperctl probe-egress-route PROFILE_ID NAMESPACE < capability.json\n" +
+		"       egresslab-helperctl reserve-route-egress-candidate PROFILE_ID NAMESPACE < capability.json\n" +
 		"       egresslab-helperctl prepare-egress-lease PROFILE_ID NAMESPACE < capability.json\n" +
 		"       egresslab-helperctl revoke-egress-lease PROFILE_ID NAMESPACE < capability.json\n" +
 		"       egresslab-helperctl proxy-stream < capability frame, then stream frames")

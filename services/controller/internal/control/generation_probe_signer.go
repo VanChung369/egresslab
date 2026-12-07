@@ -9,6 +9,7 @@ import (
 const (
 	LabMultiProbeV2Op     = "PermitMultiProbeV2"
 	LabMultiProbeTargetOp = "MultiProbeTarget"
+	LabRouteProbeTargetOp = "RouteProbeTarget"
 
 	labGenerationProbeFreshness = 60 * time.Second
 )
@@ -35,7 +36,7 @@ func (t LabMultiProbeTarget) Valid() bool {
 		ValidLabNamespace(t.Namespace) &&
 		ValidLabTunnelGeneration(t.TunnelGeneration) &&
 		ValidLabTopology(t.Topology) &&
-		t.Policy == LabMultiProbeV2Op &&
+		(t.Policy == LabMultiProbeV2Op || t.Policy == LabRouteProbeOp && t.Topology == TopologyDoubleHop) &&
 		t.LabMultiProbePolicy.Valid()
 }
 
@@ -78,7 +79,8 @@ func MintPermitMultiProbeV2(
 		return LabCapability{}, err
 	}
 
-	if !target.Matches(info, binding) || !profile.MatchesLabTopology(target.Topology) {
+	if !target.Matches(info, binding) || !validLabCandidatePolicy(target.Topology, target.Policy) ||
+		!profile.MatchesLabTopology(target.Topology) {
 		return LabCapability{}, errors.New("generation-bound target identity mismatch")
 	}
 

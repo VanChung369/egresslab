@@ -23,15 +23,19 @@ func (t *commandTransport) ReserveEgressCandidate(
 	if err != nil || signed != expected {
 		return control.LabCandidateInfo{}, Errorf(CodeInvalidRequest, "invalid candidate reservation capability")
 	}
+	return t.reserveCandidate(ctx, expected, capability, "reserve-egress-candidate")
+}
 
+func (t *commandTransport) reserveCandidate(ctx context.Context, intent control.LabIntent,
+	capability control.LabCapability, command string,
+) (control.LabCandidateInfo, error) {
 	payload, err := json.Marshal(capability)
 	if err != nil {
 		return control.LabCandidateInfo{}, err
 	}
 	defer clear(payload)
 
-	resp, err := t.run(ctx, control.LabReserveEgressCandidateOp, payload, "reserve-egress-candidate", profileID,
-		namespace)
+	resp, err := t.run(ctx, intent.Operation, payload, command, intent.ProfileID, intent.Namespace)
 	if err != nil {
 		switch ErrorCode(err) {
 		case CodeRuntimeUnavailable, CodeInternal, CodeStateUncertain:

@@ -107,7 +107,7 @@ func TestRouteRefusesLegacyCandidate(t *testing.T) {
 	// Emulate previously recorded V2 evidence. The topology guard must win even with fresh evidence.
 	probe := f.mint(generationProbeIntent(t, lab, backend.pin.String(), backend.generation))
 	now := time.Now()
-	evidence := &verifiedMultiProbeEvidence{
+	evidence := &verifiedEgressEvidence{
 		intent: *probe.Intent, helperID: probe.Capability.Claims.HelperID, nonce: probe.Capability.Claims.Nonce,
 		ipv4: netip.MustParseAddr("8.8.4.4"), observedAt: now, recordedAt: now, expiresAt: now.Add(verifiedProbeEvidenceTTL),
 	}

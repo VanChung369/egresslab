@@ -16,6 +16,10 @@ func TestMintPermitRouteProbe(t *testing.T) {
 		t.Fatalf("interface 3 reached signing: %v", err)
 	}
 	f.helper.Interface = LabRouteProbeInterface
+	if _, err := mint(f); err == nil || signer.signs != 0 {
+		t.Fatalf("legacy target metadata reached signing: %v", err)
+	}
+	f.target.Policy = LabRouteProbeOp
 	capability, err := mint(f)
 	if err != nil {
 		t.Fatal(err)

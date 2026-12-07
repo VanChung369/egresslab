@@ -14,6 +14,13 @@ type ReservationTransport interface {
 	ReserveEgressCandidate(ctx context.Context, profileID, namespace string, capability LabCapability) (LabCandidateInfo, error)
 }
 
+// RouteReservationTransport is the additional transport for a provisioned double-hop helper.
+type RouteReservationTransport interface {
+	RouteProbeTarget(ctx context.Context, profileID, namespace string) (LabMultiProbeTarget, error)
+	ProbeEgressRoute(ctx context.Context, profileID, namespace string, capability LabCapability) (LabRouteProbeInfo, error)
+	ReserveRouteEgressCandidate(ctx context.Context, profileID, namespace string, capability LabCapability) (LabCandidateInfo, error)
+}
+
 // ReservationContext comes from the trusted controller state and the runtime currently in use,
 // never from an HTTP request or user-supplied JSON. The transport must belong to the same provider
 // target as Runtime, as the CLI's currentRuntime ensures: the workflow cannot check that, and a
@@ -27,7 +34,13 @@ type ReservationContext struct {
 }
 
 func (c ReservationContext) validAt(now time.Time) bool {
-	if err := validateProbeTarget(c.Profile, c.Binding, c.Helper, c.Lab); err != nil {
+	var err error
+	if c.Profile.DirectDoubleHop() && c.Helper.Interface >= LabRouteProbeInterface {
+		err = validateConfiguredProbeBinding(c.Profile, c.Binding, c.Helper, c.Lab)
+	} else {
+		err = validateProbeTarget(c.Profile, c.Binding, c.Helper, c.Lab)
+	}
+	if err != nil {
 		return false
 	}
 
@@ -100,7 +113,7 @@ func reservationCapabilitySendValid(capability LabCapability, mintedAt, sentAt t
 }
 
 // reserveVerifiedEgressAt never holds the journal lock across runtime calls: preflight, then the
-// V2 verification and the candidate, then one durable transaction that reloads the journal. A
+// probe verification and the candidate, then one durable transaction that reloads the journal. A
 // phase that fails stops every later one; consumed helper evidence is not restored.
 func reserveVerifiedEgressAt(
 	ctx context.Context,
@@ -134,6 +147,19 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, ErrReservationCandidateInvalid
 	}
 
+	readTarget := transport.MultiProbeTarget
+	reserveCandidate := transport.ReserveEgressCandidate
+	var routeTransport RouteReservationTransport
+	if trust.Profile.DirectDoubleHop() {
+		var ok bool
+		routeTransport, ok = transport.(RouteReservationTransport)
+		if !ok {
+			return EgressReservation{}, ErrReservationUnavailable
+		}
+		readTarget = routeTransport.RouteProbeTarget
+		reserveCandidate = routeTransport.ReserveRouteEgressCandidate
+	}
+
 	public, err := signer.PublicKey()
 	if err != nil {
 		return EgressReservation{}, err
@@ -153,12 +179,13 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, err
 	}
 
-	target, err := transport.MultiProbeTarget(ctx, profileID, namespace)
+	target, err := readTarget(ctx, profileID, namespace)
 	if err != nil {
 		return EgressReservation{}, fmt.Errorf("discover probe target: %w", err)
 	}
 
 	if !target.Matches(trust.Helper, trust.Binding) ||
+		!validLabCandidatePolicy(target.Topology, target.Policy) ||
 		target.RuntimeID != trust.Runtime.ID ||
 		target.PublicKeySHA256 != trust.Runtime.PublicKeySHA256 {
 		return EgressReservation{}, ErrReservationCandidateInvalid
@@ -173,7 +200,11 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, ErrReservationCandidateInvalid
 	}
 
-	probeCapability, err := MintPermitMultiProbeV2(signer, trust.Profile, trust.Binding, trust.Helper, trust.Lab,
+	mintProbe := MintPermitMultiProbeV2
+	if routeTransport != nil {
+		mintProbe = mintPermitRouteProbe
+	}
+	probeCapability, err := mintProbe(signer, trust.Profile, trust.Binding, trust.Helper, trust.Lab,
 		target, probeMintedAt)
 	if err != nil {
 		return EgressReservation{}, err
@@ -188,15 +219,27 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, err
 	}
 
-	probe, err := transport.ProbeEgressMulti(ctx, profileID, namespace, probeCapability)
+	var probe LabMultiProbeInfo
+	var routeProbe *LabRouteProbeInfo
+	if routeTransport != nil {
+		var info LabRouteProbeInfo
+		info, err = routeTransport.ProbeEgressRoute(ctx, profileID, namespace, probeCapability)
+		routeProbe = &info
+	} else {
+		probe, err = transport.ProbeEgressMulti(ctx, profileID, namespace, probeCapability)
+	}
 	probeReceivedAt := now()
-
 	if err != nil {
 		return EgressReservation{}, fmt.Errorf("verify egress: %w", err)
 	}
-
-	if !probe.ValidForCapability(probeCapability, probeSentAt, probeReceivedAt) ||
-		!stableReservationClock(probeSentAt, probeReceivedAt) {
+	// Built only from this operation's own observations.
+	admission := candidateAdmission{
+		profile: trust.Profile, binding: trust.Binding, runtime: trust.Runtime, helper: trust.Helper, lab: trust.Lab,
+		publicKey: public, target: target, probe: probe, routeProbe: routeProbe,
+		probeCapability: probeCapability, probeSentAt: probeSentAt, probeReceivedAt: probeReceivedAt,
+	}
+	_, observedAt, _, err := admission.validateProbeEvidence()
+	if err != nil || !stableReservationClock(probeSentAt, probeReceivedAt) {
 		return EgressReservation{}, ErrReservationCandidateInvalid
 	}
 
@@ -207,8 +250,7 @@ func reserveVerifiedEgressJournalAt(
 	// Consume exactly that verified attempt.
 	reserveMintedAt := now()
 
-	reserveCapability, err := mintReserveEgressCandidate(signer, trust.Profile, trust.Binding, trust.Helper,
-		trust.Lab, target, probe, probeCapability, probeSentAt, probeReceivedAt, reserveMintedAt)
+	reserveCapability, err := mintReserveEgressCandidate(signer, admission, reserveMintedAt)
 	if err != nil {
 		return EgressReservation{}, err
 	}
@@ -217,7 +259,7 @@ func reserveVerifiedEgressJournalAt(
 	// would only waste it.
 	reserveSentAt := now()
 	if !reservationCapabilitySendValid(reserveCapability, reserveMintedAt, reserveSentAt) ||
-		!candidateEvidenceFresh(probeSentAt, probe.ObservedAt, reserveSentAt) {
+		!candidateEvidenceFresh(probeSentAt, observedAt, reserveSentAt) {
 		return EgressReservation{}, ErrReservationCandidateExpired
 	}
 
@@ -225,33 +267,17 @@ func reserveVerifiedEgressJournalAt(
 		return EgressReservation{}, err
 	}
 
-	receipt, err := transport.ReserveEgressCandidate(ctx, profileID, namespace, reserveCapability)
+	receipt, err := reserveCandidate(ctx, profileID, namespace, reserveCapability)
 	reserveReceivedAt := now()
 
 	if err != nil {
 		return EgressReservation{}, fmt.Errorf("consume verified evidence: %w", err)
 	}
 
-	// Built only from this operation's own observations.
-	admission := candidateAdmission{
-		profile:   trust.Profile,
-		binding:   trust.Binding,
-		runtime:   trust.Runtime,
-		helper:    trust.Helper,
-		lab:       trust.Lab,
-		publicKey: public,
-		target:    target,
-
-		probe:           probe,
-		probeCapability: probeCapability,
-		probeSentAt:     probeSentAt,
-		probeReceivedAt: probeReceivedAt,
-
-		receipt:           receipt,
-		reserveCapability: reserveCapability,
-		reserveSentAt:     reserveSentAt,
-		reserveReceivedAt: reserveReceivedAt,
-	}
+	admission.receipt = receipt
+	admission.reserveCapability = reserveCapability
+	admission.reserveSentAt = reserveSentAt
+	admission.reserveReceivedAt = reserveReceivedAt
 
 	if err := ctx.Err(); err != nil {
 		return EgressReservation{}, err

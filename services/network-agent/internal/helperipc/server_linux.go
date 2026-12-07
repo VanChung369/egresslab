@@ -362,13 +362,17 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 	case OpHelperInfo:
 		// Identity handles a nil verifier: an unconfigured helper still answers.
 		helperID, fingerprint := v.Identity()
+		level := HelperInterface
+		if v != nil && labs.routeProbeOperationEnabled() {
+			level = RouteProbeInterface
+		}
 
 		resp.Info = &HelperInfo{
 			AuthorizationConfigured: v != nil,
 			HelperID:                helperID,
 			PublicKeySHA256:         fingerprint,
 			RuntimeID:               opts.RuntimeID,
-			Interface:               HelperInterface,
+			Interface:               level,
 		}
 		resp.OK = true
 
@@ -389,13 +393,14 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		resp.OK = true
 		resp.MultiProbePolicy = &policy
 
-	case OpMultiProbeTarget:
+	case OpMultiProbeTarget, OpRouteProbeTarget:
 		// Read-only, but it names a lab: an intent, never a capability.
-		if req.Capability != nil || !validMultiProbeTargetIntent(req.Intent) {
+		if req.Capability != nil || !validMultiProbeTargetIntent(req.Intent) || req.Operation != req.Intent.Operation {
 			return refuse(CodeInvalidRequest, "invalid multi-source target request")
 		}
 
-		if labs == nil || labs.generationProbes == nil || v == nil {
+		if labs == nil || labs.generationProbes == nil || v == nil ||
+			req.Operation == OpRouteProbeTarget && !labs.routeProbeOperationEnabled() {
 			return refuse(CodeOperationDisabled, "operation not enabled")
 		}
 
@@ -524,9 +529,9 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		resp.OK = true
 		resp.Labs = items
 
-	case helperauth.OpReserveEgressCandidate:
-		// Only the generation-bound (V2) lifecycle has evidence to consume.
-		if labs == nil || labs.generationProbes == nil || v == nil {
+	case helperauth.OpReserveEgressCandidate, helperauth.OpReserveRouteEgressCandidate:
+		if labs == nil || labs.generationProbes == nil || v == nil ||
+			req.Operation == helperauth.OpReserveRouteEgressCandidate && !labs.routeProbeOperationEnabled() {
 			return refuse(CodeOperationDisabled, "operation not enabled")
 		}
 

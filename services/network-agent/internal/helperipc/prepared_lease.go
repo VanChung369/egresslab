@@ -21,7 +21,7 @@ type PreparedLeaseInfo struct {
 // Preparation never makes the evidence younger. The monitor renews only its own health.
 type preparedEgressLease struct {
 	info     PreparedLeaseInfo
-	evidence verifiedMultiProbeEvidence
+	evidence verifiedEgressEvidence
 	monitor  egressMonitorHealth
 }
 
@@ -52,7 +52,7 @@ func validPrepareLeaseIntent(intent *helperauth.Intent) bool {
 }
 
 func (p *PreparedLeaseInfo) valid() bool {
-	if p == nil || !p.CandidateInfo.valid() || !helperauth.ValidCapabilityNonce(p.PreparationNonce) ||
+	if p == nil || p.Topology != "" || !p.CandidateInfo.valid() || !helperauth.ValidCapabilityNonce(p.PreparationNonce) ||
 		p.PreparationNonce == p.EvidenceNonce || p.PreparationNonce == p.ReservationNonce {
 		return false
 	}
@@ -124,6 +124,9 @@ func (l *LabLifecycle) prepareEgressLease(
 
 	if lab.Namespace != requested.Namespace {
 		return PreparedLeaseInfo{}, errLabOwnership
+	}
+	if lab.Topology != "" {
+		return PreparedLeaseInfo{}, errLabInvalid
 	}
 
 	switch lab.State {

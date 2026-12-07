@@ -35,7 +35,7 @@ func TestFreshSinceClockSteps(t *testing.T) {
 	}
 
 	health := egressMonitorHealth{observedAt: observed, checkedAt: base, expiresAt: expires}
-	evidence := &verifiedMultiProbeEvidence{observedAt: observed, recordedAt: base, expiresAt: expires}
+	evidence := &verifiedEgressEvidence{observedAt: observed, recordedAt: base, expiresAt: expires}
 
 	for _, now := range []time.Time{base, expires} {
 		if health.fresh(now) != freshSince(base, observed, expires, now) ||

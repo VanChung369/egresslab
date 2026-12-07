@@ -32,7 +32,7 @@ func ValidLabMultiProbePin(raw string) bool {
 }
 
 func (p LabMultiProbePolicy) Valid() bool {
-	return (p.Policy == LabMultiProbeOp || p.Policy == LabMultiProbeV2Op) &&
+	return (p.Policy == LabMultiProbeOp || p.Policy == LabMultiProbeV2Op || p.Policy == LabRouteProbeOp) &&
 		ValidLabMultiProbePin(p.IdentIPv4) &&
 		ValidRuntimeID(p.RuntimeID) &&
 		labHelperIDPattern.MatchString(p.HelperID) &&

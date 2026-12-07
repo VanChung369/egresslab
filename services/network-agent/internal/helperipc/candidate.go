@@ -17,8 +17,8 @@ var errEvidenceUnavailable = errors.New("no matching fresh verified egress evide
 type CandidateInfo struct {
 	MultiProbeTargetInfo
 
-	EvidenceNonce    string `json:"evidence_nonce"`    // the consumed PermitMultiProbeV2 attempt
-	ReservationNonce string `json:"reservation_nonce"` // the ReserveEgressCandidateV1 capability
+	EvidenceNonce    string `json:"evidence_nonce"`    // the consumed probe attempt
+	ReservationNonce string `json:"reservation_nonce"` // the candidate capability
 
 	IPv4       netip.Addr `json:"ipv4"`
 	ObservedAt time.Time  `json:"observed_at"`
@@ -28,7 +28,7 @@ type CandidateInfo struct {
 // A reservation never makes the evidence younger: the candidate keeps its monotonic deadline.
 type localEgressCandidate struct {
 	info     CandidateInfo
-	evidence verifiedMultiProbeEvidence
+	evidence verifiedEgressEvidence
 }
 
 func (c *localEgressCandidate) fresh(now time.Time) bool {
@@ -38,6 +38,7 @@ func (c *localEgressCandidate) fresh(now time.Time) bool {
 func (c *CandidateInfo) valid() bool {
 	return c != nil &&
 		c.MultiProbeTargetInfo.valid() &&
+		validCandidatePolicy(c.Topology, c.Policy) &&
 		helperauth.ValidPublicProbeIPv4(c.IPv4) &&
 		helperauth.ValidCapabilityNonce(c.EvidenceNonce) &&
 		helperauth.ValidCapabilityNonce(c.ReservationNonce) &&
@@ -62,20 +63,20 @@ func validCandidateIntent(intent *helperauth.Intent) bool {
 		return false
 	}
 
-	expected, err := helperauth.NewReserveEgressCandidateIntent(intent.ProfileID, intent.Namespace, intent.ProbeIPv4,
+	expected, err := newCandidateIntent(intent.Operation, intent.ProfileID, intent.Namespace, intent.ProbeIPv4,
 		intent.TunnelGeneration, intent.EvidenceNonce)
 
 	return err == nil && *intent == expected
 }
 
 // The address comes from the evidence, never from the request.
-func candidateIntentFromEvidence(e *verifiedMultiProbeEvidence) (helperauth.Intent, error) {
-	if e == nil || e.intent.Operation != helperauth.OpPermitMultiProbeV2 || !helperauth.ValidPublicProbeIPv4(e.ipv4) {
+func candidateIntentFromEvidence(e *verifiedEgressEvidence) (helperauth.Intent, error) {
+	if e == nil || !helperauth.ValidPublicProbeIPv4(e.ipv4) {
 		return helperauth.Intent{}, errEvidenceUnavailable
 	}
 
-	return helperauth.NewReserveEgressCandidateIntent(e.intent.ProfileID, e.intent.Namespace, e.intent.ProbeIPv4,
-		e.intent.TunnelGeneration, e.nonce)
+	return newCandidateIntent(candidateOperation(e.intent.Operation), e.intent.ProfileID, e.intent.Namespace,
+		e.intent.ProbeIPv4, e.intent.TunnelGeneration, e.nonce)
 }
 
 // Structural only: the helper verified the signature.
@@ -84,7 +85,7 @@ func (c *CandidateInfo) matchesCapability(intent *helperauth.Intent, capability 
 		return false
 	}
 
-	expected, err := helperauth.NewReserveEgressCandidateIntent(c.ProfileID, c.Namespace, c.IdentIPv4,
+	expected, err := newCandidateIntent(candidateOperation(c.Policy), c.ProfileID, c.Namespace, c.IdentIPv4,
 		c.TunnelGeneration, c.EvidenceNonce)
 
 	claims := capability.Claims
@@ -106,7 +107,8 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	v *helperauth.Verifier,
 	runtimeID string,
 ) (CandidateInfo, error) {
-	if req.Version != Version || req.Operation != helperauth.OpReserveEgressCandidate || !validCandidateIntent(req.Intent) {
+	if req.Version != Version || !validCandidateIntent(req.Intent) || req.Operation != req.Intent.Operation ||
+		len(req.Config) != 0 {
 		return CandidateInfo{}, errLabInvalid
 	}
 
@@ -142,8 +144,11 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	if lab.Namespace != requested.Namespace {
 		return CandidateInfo{}, errLabOwnership
 	}
-	// This candidate operation consumes single-hop evidence only.
-	if lab.Topology != "" {
+	probePolicy := helperauth.OpPermitMultiProbeV2
+	if requested.Operation == helperauth.OpReserveRouteEgressCandidate {
+		probePolicy = helperauth.OpPermitRouteProbe
+	}
+	if !validCandidatePolicy(lab.Topology, probePolicy) {
 		return CandidateInfo{}, errLabInvalid
 	}
 
@@ -164,9 +169,9 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabBusy
 	}
 
-	evidence := state.verifiedEvidence
-	if !evidence.fresh(time.Now()) {
-		return CandidateInfo{}, errEvidenceUnavailable
+	evidence, err := l.candidateEvidenceLocked(lab, state, requested.Operation, time.Now())
+	if err != nil {
+		return CandidateInfo{}, err
 	}
 
 	expected, err := candidateIntentFromEvidence(evidence)
@@ -183,7 +188,11 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, err
 	}
 
-	if policy.Policy != helperauth.OpPermitMultiProbeV2 || policy.HelperID != evidence.helperID ||
+	if requested.Operation == helperauth.OpReserveRouteEgressCandidate {
+		policy.Policy = helperauth.OpPermitRouteProbe
+	}
+	if !validCandidatePolicy(lab.Topology, policy.Policy) || policy.Policy != evidence.intent.Operation ||
+		policy.HelperID != evidence.helperID ||
 		policy.IdentIPv4 != expected.ProbeIPv4 {
 		return CandidateInfo{}, errLabUncertain
 	}
@@ -274,6 +283,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 			ProfileID:            lab.ProfileID,
 			Namespace:            lab.Namespace,
 			TunnelGeneration:     current,
+			Topology:             lab.Topology,
 			MultiProbePolicyInfo: policy,
 		},
 		EvidenceNonce:    evidence.nonce,
@@ -309,11 +319,12 @@ func (l *LabLifecycle) reserveEgressCandidate(
 }
 
 func validCandidateResponse(req Request, resp Response, receivedAt time.Time) bool {
-	if req.Operation != helperauth.OpReserveEgressCandidate || !resp.OK {
+	if !isCandidateOperation(req.Operation) || !resp.OK {
 		return resp.Candidate == nil
 	}
 
 	return !resp.NetworkReady &&
+		req.Intent != nil && req.Operation == req.Intent.Operation &&
 		resp.Candidate.matchesCapability(req.Intent, req.Capability) &&
 		!receivedAt.Before(resp.Candidate.ObservedAt) &&
 		receivedAt.Before(resp.Candidate.ExpiresAt)
@@ -325,9 +336,15 @@ func ReserveEgressCandidate(
 	socketPath, profileID, namespace string,
 	capability helperauth.SignedCapability,
 ) (Response, error) {
+	return reserveCandidate(ctx, socketPath, profileID, namespace, helperauth.OpReserveEgressCandidate, capability)
+}
+
+func reserveCandidate(ctx context.Context, socketPath, profileID, namespace, operation string,
+	capability helperauth.SignedCapability,
+) (Response, error) {
 	signed := capability.Claims.Intent
 
-	intent, err := helperauth.NewReserveEgressCandidateIntent(profileID, namespace, signed.ProbeIPv4,
+	intent, err := newCandidateIntent(operation, profileID, namespace, signed.ProbeIPv4,
 		signed.TunnelGeneration, signed.EvidenceNonce)
 	if err != nil || signed != intent {
 		return Response{}, &Error{Code: CodeInvalidRequest, Message: "invalid egress candidate capability"}

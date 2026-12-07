@@ -41,7 +41,7 @@ func (l *LabLifecycle) rememberCandidateLocked(candidate CandidateInfo) error {
 	}
 
 	lab, exists := l.labs.get(candidate.ProfileID)
-	if !exists || lab.Namespace != candidate.Namespace {
+	if !exists || lab.Namespace != candidate.Namespace || lab.Topology != candidate.Topology {
 		return errLabUncertain
 	}
 

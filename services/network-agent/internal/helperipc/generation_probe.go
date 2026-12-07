@@ -11,6 +11,7 @@ import (
 
 const (
 	OpMultiProbeTarget = "MultiProbeTarget"
+	OpRouteProbeTarget = "RouteProbeTarget"
 
 	// Short on purpose, ahead of the candidate reservation.
 	verifiedProbeEvidenceTTL = 60 * time.Second
@@ -87,27 +88,42 @@ func (p *MultiProbeTargetInfo) valid() bool {
 		helperauth.ValidLabNamespace(p.Namespace) &&
 		helperauth.ValidTunnelGeneration(p.TunnelGeneration) &&
 		validLabTopology(p.Topology) &&
-		p.Policy == helperauth.OpPermitMultiProbeV2 &&
+		(p.Policy == helperauth.OpPermitMultiProbeV2 || p.Policy == helperauth.OpPermitRouteProbe && p.Topology == LabDoubleHop) &&
 		p.MultiProbePolicyInfo.valid()
+}
+
+func validCandidatePolicy(topology, policy string) bool {
+	switch topology {
+	case "":
+		return policy == helperauth.OpPermitMultiProbeV2
+	case LabDoubleHop:
+		return policy == helperauth.OpPermitRouteProbe
+	default:
+		return false
+	}
 }
 
 func validMultiProbeTargetIntent(intent *helperauth.Intent) bool {
 	return intent != nil &&
+		(intent.Operation == OpMultiProbeTarget || intent.Operation == OpRouteProbeTarget) &&
 		helperauth.ValidProfileID(intent.ProfileID) &&
 		helperauth.ValidLabNamespace(intent.Namespace) &&
-		*intent == helperauth.Intent{Operation: OpMultiProbeTarget, ProfileID: intent.ProfileID, Namespace: intent.Namespace}
+		*intent == (helperauth.Intent{Operation: intent.Operation, ProfileID: intent.ProfileID, Namespace: intent.Namespace})
 }
 
 func validMultiProbeTargetResponse(req Request, resp Response) bool {
-	if req.Operation != OpMultiProbeTarget || !resp.OK {
+	if (req.Operation != OpMultiProbeTarget && req.Operation != OpRouteProbeTarget) || !resp.OK {
 		return resp.MultiProbeTarget == nil
 	}
-
-	return req.Capability == nil &&
-		validMultiProbeTargetIntent(req.Intent) &&
-		resp.MultiProbeTarget.valid() &&
-		resp.MultiProbeTarget.ProfileID == req.Intent.ProfileID &&
-		resp.MultiProbeTarget.Namespace == req.Intent.Namespace
+	target := resp.MultiProbeTarget
+	if req.Capability != nil || !validMultiProbeTargetIntent(req.Intent) || req.Intent.Operation != req.Operation ||
+		!target.valid() || target.ProfileID != req.Intent.ProfileID || target.Namespace != req.Intent.Namespace {
+		return false
+	}
+	if req.Operation == OpRouteProbeTarget {
+		return validCandidatePolicy(target.Topology, target.Policy) && target.Topology == LabDoubleHop
+	}
+	return target.Policy == helperauth.OpPermitMultiProbeV2
 }
 
 // readMultiProbeTarget verifies no kernel, opens no window, consumes nothing and does not wait
@@ -123,6 +139,10 @@ func (l *LabLifecycle) readMultiProbeTarget(
 	}
 
 	if l == nil || l.generationProbes == nil || l.multiProbes == nil || v == nil || ctx.Err() != nil {
+		return MultiProbeTargetInfo{}, errLabUnavailable
+	}
+	routeTarget := intent.Operation == OpRouteProbeTarget
+	if routeTarget && !l.routeProbeOperationEnabled() {
 		return MultiProbeTargetInfo{}, errLabUnavailable
 	}
 
@@ -149,6 +169,9 @@ func (l *LabLifecycle) readMultiProbeTarget(
 	if lab.Namespace != intent.Namespace {
 		return MultiProbeTargetInfo{}, errLabOwnership
 	}
+	if routeTarget && lab.Topology != LabDoubleHop {
+		return MultiProbeTargetInfo{}, errLabInvalid
+	}
 
 	// A sealed lab is healthy but has no tunnel to target; only a faulted one must be deleted.
 	switch lab.State {
@@ -159,8 +182,12 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		return MultiProbeTargetInfo{}, errLabFaulted
 	}
 
-	if _, err := l.tunnelStates.requireLocked(lab); err != nil {
+	state, err := l.tunnelStates.requireLocked(lab)
+	if err != nil {
 		return MultiProbeTargetInfo{}, err
+	}
+	if routeTarget && !state.doubleHop {
+		return MultiProbeTargetInfo{}, errLabUncertain
 	}
 
 	generation, err := l.currentGenerationLocked(ctx, lab)
@@ -171,6 +198,9 @@ func (l *LabLifecycle) readMultiProbeTarget(
 	policy, err := l.multiProbePolicyLocked(v, runtimeID)
 	if err != nil {
 		return MultiProbeTargetInfo{}, err
+	}
+	if routeTarget {
+		policy.Policy = helperauth.OpPermitRouteProbe
 	}
 
 	if ctx.Err() != nil {
@@ -192,8 +222,8 @@ func (l *LabLifecycle) readMultiProbeTarget(
 	return result, nil
 }
 
-// Made only from a V2 attempt this helper ran and checked, never from anything a client sends.
-type verifiedMultiProbeEvidence struct {
+// The candidate address and original deadline of an attempt this helper ran and checked.
+type verifiedEgressEvidence struct {
 	intent   helperauth.Intent
 	helperID string
 	nonce    string
@@ -241,7 +271,7 @@ func newVerifiedMultiProbeEvidence(
 	info MultiProbeInfo,
 	capability helperauth.SignedCapability,
 	acceptedAt, now time.Time,
-) (*verifiedMultiProbeEvidence, error) {
+) (*verifiedEgressEvidence, error) {
 	intent := capability.Claims.Intent
 
 	if intent.Operation != helperauth.OpPermitMultiProbeV2 ||
@@ -256,7 +286,7 @@ func newVerifiedMultiProbeEvidence(
 		return nil, err
 	}
 
-	return &verifiedMultiProbeEvidence{
+	return &verifiedEgressEvidence{
 		intent:     intent,
 		helperID:   capability.Claims.HelperID,
 		nonce:      capability.Claims.Nonce,
@@ -285,7 +315,7 @@ func verifiedProbeExpiry(acceptedAt, observedAt, now time.Time) (time.Time, erro
 }
 
 // now must come from time.Now.
-func (e *verifiedMultiProbeEvidence) fresh(now time.Time) bool {
+func (e *verifiedEgressEvidence) fresh(now time.Time) bool {
 	return e != nil && freshSince(e.recordedAt, e.observedAt, e.expiresAt, now)
 }
 

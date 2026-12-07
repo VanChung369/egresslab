@@ -31,6 +31,7 @@ type PreparedEgressResult struct {
 func preparationHoldValid(authority ReservationAuthorityInfo, hold EgressReservation, trust ReservationContext,
 	now time.Time) bool {
 	return authority.valid() &&
+		trust.Profile.SingleHop() &&
 		trust.validAt(now) &&
 		validateStoredReservation(hold) &&
 		hold.FreshAt(now.Add(labPreparationBudget)) &&
@@ -126,6 +127,9 @@ func (a *ReservationAuthority) reserveAndPrepareEgressAt(
 ) (PreparedEgressResult, error) {
 	if ctx == nil || transport == nil || signer == nil || now == nil {
 		return PreparedEgressResult{}, ErrReservationUnavailable
+	}
+	if !trust.Profile.SingleHop() {
+		return PreparedEgressResult{}, ErrReservationCandidateInvalid
 	}
 
 	journal, err := a.journal()

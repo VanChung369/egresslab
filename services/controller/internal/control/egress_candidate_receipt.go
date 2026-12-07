@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const LabReserveEgressCandidateOp = "ReserveEgressCandidateV1"
+const (
+	LabReserveEgressCandidateOp      = "ReserveEgressCandidateV1"
+	LabReserveRouteEgressCandidateOp = "ReserveRouteEgressCandidateV1"
+)
 
 var (
 	ErrReservationCandidateInvalid = errors.New("invalid egress candidate admission")
@@ -31,6 +34,7 @@ type LabCandidateInfo struct {
 
 func (c LabCandidateInfo) Valid() bool {
 	return c.LabMultiProbeTarget.Valid() &&
+		validLabCandidatePolicy(c.Topology, c.Policy) &&
 		validLabPublicIPv4(c.IPv4) &&
 		labProbeNoncePattern.MatchString(c.EvidenceNonce) &&
 		labProbeNoncePattern.MatchString(c.ReservationNonce) &&
@@ -40,16 +44,39 @@ func (c LabCandidateInfo) Valid() bool {
 		c.ExpiresAt.Sub(c.ObservedAt) <= labGenerationProbeFreshness
 }
 
+func validLabCandidatePolicy(topology, policy string) bool {
+	return topology == "" && policy == LabMultiProbeV2Op ||
+		topology == TopologyDoubleHop && policy == LabRouteProbeOp
+}
+
 // NewLabReserveEgressCandidateIntent must stay identical to the helper's
 // helperauth.NewReserveEgressCandidateIntent; the golden vector pins the signed bytes.
 func NewLabReserveEgressCandidateIntent(profileID, namespace, identPin, generation, evidenceNonce string) (LabIntent, error) {
+	return newLabCandidateIntent(LabMultiProbeV2Op, profileID, namespace, identPin, generation, evidenceNonce)
+}
+
+// NewLabReserveRouteEgressCandidateIntent must match the helper's route candidate intent.
+func NewLabReserveRouteEgressCandidateIntent(profileID, namespace, identPin, generation, evidenceNonce string) (LabIntent, error) {
+	return newLabCandidateIntent(LabRouteProbeOp, profileID, namespace, identPin, generation, evidenceNonce)
+}
+
+func newLabCandidateIntent(policy, profileID, namespace, identPin, generation, evidenceNonce string) (LabIntent, error) {
 	if !ValidProfileID(profileID) || !ValidLabNamespace(namespace) || !ValidLabMultiProbePin(identPin) ||
 		!ValidLabTunnelGeneration(generation) || !labProbeNoncePattern.MatchString(evidenceNonce) {
 		return LabIntent{}, ErrReservationCandidateInvalid
 	}
 
+	var operation string
+	switch policy {
+	case LabMultiProbeV2Op:
+		operation = LabReserveEgressCandidateOp
+	case LabRouteProbeOp:
+		operation = LabReserveRouteEgressCandidateOp
+	default:
+		return LabIntent{}, ErrReservationCandidateInvalid
+	}
 	return LabIntent{
-		Operation:        LabReserveEgressCandidateOp,
+		Operation:        operation,
 		ProfileID:        profileID,
 		Namespace:        namespace,
 		ProbeIPv4:        identPin,
@@ -65,7 +92,7 @@ func (c LabCandidateInfo) MatchesCapability(capability LabCapability) bool {
 		return false
 	}
 
-	expected, err := NewLabReserveEgressCandidateIntent(c.ProfileID, c.Namespace, c.IdentIPv4, c.TunnelGeneration,
+	expected, err := newLabCandidateIntent(c.Policy, c.ProfileID, c.Namespace, c.IdentIPv4, c.TunnelGeneration,
 		c.EvidenceNonce)
 	claims := capability.Claims
 
@@ -91,6 +118,7 @@ type candidateAdmission struct {
 	target LabMultiProbeTarget
 
 	probe           LabMultiProbeInfo
+	routeProbe      *LabRouteProbeInfo
 	probeCapability LabCapability
 	probeSentAt     time.Time
 	probeReceivedAt time.Time
@@ -150,17 +178,38 @@ func eligibleAt(eligibleUntil, candidateExpiresAt, at time.Time) bool {
 		wall.Before(candidateExpiresAt.Add(-labProbeClockSkew))
 }
 
+func (a candidateAdmission) validateProbeEvidence() (netip.Addr, time.Time, string, error) {
+	target := a.target
+	claims := a.probeCapability.Claims
+	invalid := ErrReservationCandidateInvalid
+	if !validLabCandidatePolicy(target.Topology, target.Policy) || !target.Matches(a.helper, a.binding) ||
+		claims.HelperID != a.helper.HelperID {
+		return netip.Addr{}, time.Time{}, "", invalid
+	}
+	if a.profile.SingleHop() {
+		expected, err := NewLabGenerationProbeIntent(target.ProfileID, target.Namespace, target.IdentIPv4, target.TunnelGeneration)
+		if err != nil || claims.Intent != expected || target.Topology != "" || a.routeProbe != nil ||
+			validateProbeTarget(a.profile, a.binding, a.helper, a.lab) != nil ||
+			!a.probe.ValidForCapability(a.probeCapability, a.probeSentAt, a.probeReceivedAt) {
+			return netip.Addr{}, time.Time{}, "", invalid
+		}
+		return a.probe.IPv4, a.probe.ObservedAt, a.probe.AttemptNonce, nil
+	}
+	expected, err := NewLabRouteProbeIntent(target.ProfileID, target.Namespace, target.IdentIPv4, target.TunnelGeneration)
+	if err != nil || claims.Intent != expected || a.routeProbe == nil || a.helper.Interface < LabRouteProbeInterface ||
+		validateDoubleHopProbeTarget(a.profile, a.binding, a.helper, a.lab, target) != nil ||
+		!a.routeProbe.ValidForCapability(a.probeCapability, a.probeSentAt, a.probeReceivedAt) {
+		return netip.Addr{}, time.Time{}, "", invalid
+	}
+	return a.routeProbe.Exit.IPv4, a.routeProbe.ObservedAt, a.routeProbe.AttemptNonce, nil
+}
+
 // validateCandidateAdmission: the eligibility deadline never extends the evidence. It is the earlier
 // of 60 s after the probe was sent and the helper's deadline minus the 5 s clock-skew margin.
 func validateCandidateAdmission(a candidateAdmission, now time.Time) (admittedCandidate, error) {
 	invalid := ErrReservationCandidateInvalid
 
-	if err := validateProbeTarget(a.profile, a.binding, a.helper, a.lab); err != nil {
-		return admittedCandidate{}, invalid
-	}
-
-	if !a.target.Matches(a.helper, a.binding) ||
-		a.runtime.ID != a.target.RuntimeID ||
+	if a.runtime.ID != a.target.RuntimeID ||
 		a.runtime.PublicKeySHA256 != a.target.PublicKeySHA256 ||
 		!validRuntimeTarget(a.runtime.Provider, a.runtime.Target) ||
 		a.runtime.TrustedAt.IsZero() ||
@@ -172,13 +221,9 @@ func validateCandidateAdmission(a candidateAdmission, now time.Time) (admittedCa
 		return admittedCandidate{}, invalid
 	}
 
-	expectedProbe, err := NewLabGenerationProbeIntent(a.target.ProfileID, a.target.Namespace, a.target.IdentIPv4,
-		a.target.TunnelGeneration)
-	if err != nil ||
-		a.probeCapability.Claims.Intent != expectedProbe ||
-		a.probeCapability.Claims.HelperID != a.helper.HelperID ||
-		!a.probe.ValidForCapability(a.probeCapability, a.probeSentAt, a.probeReceivedAt) {
-		return admittedCandidate{}, invalid
+	verifiedIPv4, verifiedObservedAt, evidenceNonce, err := a.validateProbeEvidence()
+	if err != nil {
+		return admittedCandidate{}, err
 	}
 
 	c := a.receipt
@@ -186,9 +231,9 @@ func validateCandidateAdmission(a candidateAdmission, now time.Time) (admittedCa
 	if !c.MatchesCapability(a.reserveCapability) ||
 		c.LabMultiProbeTarget != a.target ||
 		c.EvidenceNonce != a.probeCapability.Claims.Nonce ||
-		c.EvidenceNonce != a.probe.AttemptNonce ||
-		c.IPv4 != a.probe.IPv4 ||
-		!c.ObservedAt.Equal(a.probe.ObservedAt) {
+		c.EvidenceNonce != evidenceNonce ||
+		c.IPv4 != verifiedIPv4 ||
+		!c.ObservedAt.Equal(verifiedObservedAt) {
 		return admittedCandidate{}, invalid
 	}
 
@@ -248,43 +293,20 @@ func candidateEvidenceFresh(probeSentAt, observedAt, at time.Time) bool {
 		at.Round(0).Before(observedAt.Add(labGenerationProbeFreshness-labProbeClockSkew))
 }
 
-// mintReserveEgressCandidate signs only the V2 attempt this controller operation just made and
-// validated, never from a generation ID alone or from user-supplied JSON.
-func mintReserveEgressCandidate(
-	signer LabSigner,
-	profile RoutingProfile,
-	binding RuntimeBinding,
-	info LabHelperInfo,
-	lab LabInfo,
-	target LabMultiProbeTarget,
-	probe LabMultiProbeInfo,
-	probeCapability LabCapability,
-	probeSentAt, probeReceivedAt, now time.Time,
-) (LabCapability, error) {
-	if err := validateProbeTarget(profile, binding, info, lab); err != nil {
+// mintReserveEgressCandidate signs the verified attempt this controller operation just made.
+func mintReserveEgressCandidate(signer LabSigner, a candidateAdmission, now time.Time) (LabCapability, error) {
+	_, observedAt, nonce, err := a.validateProbeEvidence()
+	if err != nil {
 		return LabCapability{}, err
 	}
 
-	if !target.Matches(info, binding) {
+	if !stableReservationClock(a.probeSentAt, a.probeReceivedAt) ||
+		!stableReservationClock(a.probeReceivedAt, now) ||
+		!stableReservationClock(a.probeSentAt, now) {
 		return LabCapability{}, ErrReservationCandidateInvalid
 	}
 
-	expected, err := NewLabGenerationProbeIntent(target.ProfileID, target.Namespace, target.IdentIPv4,
-		target.TunnelGeneration)
-	if err != nil ||
-		probeCapability.Claims.Intent != expected ||
-		probeCapability.Claims.HelperID != info.HelperID ||
-		!probe.ValidForCapability(probeCapability, probeSentAt, probeReceivedAt) {
-		return LabCapability{}, ErrReservationCandidateInvalid
-	}
-
-	if !stableReservationClock(probeSentAt, probeReceivedAt) ||
-		!stableReservationClock(probeReceivedAt, now) ||
-		!stableReservationClock(probeSentAt, now) {
-		return LabCapability{}, ErrReservationCandidateInvalid
-	}
-
-	if !candidateEvidenceFresh(probeSentAt, probe.ObservedAt, now) {
+	if !candidateEvidenceFresh(a.probeSentAt, observedAt, now) {
 		return LabCapability{}, ErrReservationCandidateExpired
 	}
 
@@ -293,22 +315,22 @@ func mintReserveEgressCandidate(
 		return LabCapability{}, err
 	}
 
-	if LabPublicKeySHA256(public) != info.PublicKeySHA256 || !verifyIssuedLabCapability(public, probeCapability) {
+	if LabPublicKeySHA256(public) != a.helper.PublicKeySHA256 || !verifyIssuedLabCapability(public, a.probeCapability) {
 		return LabCapability{}, ErrReservationCandidateInvalid
 	}
 
-	intent, err := NewLabReserveEgressCandidateIntent(target.ProfileID, target.Namespace, target.IdentIPv4,
-		target.TunnelGeneration, probe.AttemptNonce)
+	intent, err := newLabCandidateIntent(a.target.Policy, a.target.ProfileID, a.target.Namespace, a.target.IdentIPv4,
+		a.target.TunnelGeneration, nonce)
 	if err != nil {
 		return LabCapability{}, err
 	}
 
-	capability, err := mintLabCapability(signer, intent, info, now)
+	capability, err := mintLabCapability(signer, intent, a.helper, now)
 	if err != nil {
 		return LabCapability{}, err
 	}
 
-	if capability.Claims.Nonce == probe.AttemptNonce {
+	if capability.Claims.Nonce == nonce {
 		return LabCapability{}, ErrReservationCandidateInvalid
 	}
 

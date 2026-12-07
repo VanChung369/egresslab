@@ -12,8 +12,12 @@ const OpHelperInfo = "HelperInfo"
 
 // HelperInterface is the level of the operations a controller may call: raise it with each one a
 // controller starts to need. 1 adds LeaseInfo; a helper that reports none predates it. 2 adds
-// StageWireGuardConfigV1. 3 adds role-bound stages and ConnectRouteV1.
-const HelperInterface = 3
+// StageWireGuardConfigV1. 3 adds role-bound stages and ConnectRouteV1. 4 adds combined probe
+// discovery, evidence, and candidate admission for a provisioned route backend.
+const (
+	HelperInterface     = 3
+	RouteProbeInterface = 4
+)
 
 var runtimeIDPattern = regexp.MustCompile(`^runtime_[0-9a-f]{32}$`)
 

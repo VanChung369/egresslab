@@ -27,11 +27,15 @@ func (t *commandTransport) MultiProbeTarget(
 	ctx context.Context,
 	profileID, namespace string,
 ) (control.LabMultiProbeTarget, error) {
+	return t.readProbeTarget(ctx, profileID, namespace, control.LabMultiProbeTargetOp, "multi-probe-target")
+}
+
+func (t *commandTransport) readProbeTarget(ctx context.Context, profileID, namespace, operation, command string) (control.LabMultiProbeTarget, error) {
 	if !control.ValidProfileID(profileID) || !control.ValidLabNamespace(namespace) {
 		return control.LabMultiProbeTarget{}, Errorf(CodeInvalidRequest, "invalid multi-source target request")
 	}
 
-	resp, err := t.run(ctx, control.LabMultiProbeTargetOp, nil, "multi-probe-target", profileID, namespace)
+	resp, err := t.run(ctx, operation, nil, command, profileID, namespace)
 	if err != nil {
 		return control.LabMultiProbeTarget{}, err
 	}

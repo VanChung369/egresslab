@@ -228,15 +228,14 @@ investigated. [Worker and kernel acceptance](DEV-LINUX-VM.md#f028-to-f0210-restr
 The helper refuses double-hop labs on single-source probe, legacy multi-source probe and
 `ReserveEgressCandidateV1` before consuming a capability. Single-hop continues to use
 `PermitMultiProbeV2` and the existing candidate authority. Revocation, deletion and retirement
-recovery retain their existing scope. A future double-hop candidate will use the verified exit
-address for the existing global uniqueness contract.
+recovery retain their existing scope. The double-hop candidate uses the verified exit address
+for the existing global uniqueness contract.
 
 `PermitRouteProbeV1` binds the profile, lab, ident.me pin and generation to the current helper epoch
 and one attempt nonce. Its operation name distinguishes the combined policy in the signed intent.
 The existing JSON fields, signing domain and Ed25519 implementation carry that intent. Helper
 authorization must verify the lab's actual topology before accepting it. The controller signer
-requires the proposed interface level 4. Production discovery must confirm the operation itself
-before using the signer, and the helper still advertises interface 3.
+requires interface level 4 and the route-specific discovery policy.
 
 The backend retains both complete observations. The helper's diagnostic envelope verifies both
 sets of sources, public IPv4s, generations, handshake times, source timestamps, ordering and the
@@ -267,10 +266,7 @@ Disconnect, containment, shutdown and an observed generation change invalidate t
 evidence. A failed accepted attempt faults the lab and uses the existing cleanup path. Uncertain
 cleanup keeps the route quarantined and returns no evidence.
 
-The default helper continues to advertise interface 3. Interface 4 discovery, reviewed production
-entry-worker configuration, live HTTPS public egress acceptance, and double-hop reservation,
-monitoring and recovery remain open. The route probe response is diagnostic and grants no lease
-or application traffic authorization.
+The route probe response is diagnostic and grants no lease or application traffic authorization.
 
 On WSL, `go vet`, the full regular and race suites, and 50 repetitions of each focused route
 probe and legacy refusal test passed. The Unix socket tests covered successful publication,
@@ -281,7 +277,46 @@ The read-only Agy review of the F03.7 diff timed out after 90 seconds without fi
 
 The preceding foundation commit's CI run completed with nine successful jobs, two cancelled
 macOS Go jobs and a failure in the Soak scripts Python step. All 182 Python soak tests passed
-locally on WSL and in the Ubuntu 24.04 Lima guest. [CI run #185](https://github.com/VanChung369/egresslab/actions/runs/47823641773)
+locally on WSL and in the Ubuntu 24.04 Lima guest. F03.7 CI passed, including Soak scripts.
+The cause of the earlier failure remains undetermined. [CI run #185](https://github.com/VanChung369/egresslab/actions/runs/47823641773) · [CI run #186](https://github.com/VanChung369/egresslab/actions/runs/47827163112)
+
+#### F03.8 Route target discovery
+
+The helper advertises interface 4 when the route probe backend and capability verifier are
+configured. `RouteProbeTarget` reports `PermitRouteProbeV1` for a configured double-hop lab.
+Interface 3 remains the default. Legacy target discovery can report double-hop topology as V2
+diagnostic metadata. The controller requires the route-specific target before it signs a route probe.
+
+#### F04 Shared reservation admission
+
+The double-hop candidate capability `ReserveRouteEgressCandidateV1` binds one verified combined
+attempt to its current helper and route generation. The helper verifies the configured tunnel
+again, consumes the evidence once, and records the candidate in the existing retirement store.
+The controller independently checks both hops, the signed intents, and the candidate receipt.
+The candidate uses the exit public IPv4, with freshness bounded by the oldest observation and
+the original acceptance deadline.
+
+Both topologies reserve under the same OS lock and durable journal. An address held as an exit
+conflicts across profiles, runtimes and topologies that share the authority. The index stores
+exit addresses only. The CLI can return a durable double-hop hold when the helper is
+provisioned. The helper refuses prepared leases for double-hop. An expired hold still needs
+confirmed generation retirement before the authority releases its address.
+
+| Acceptance | Controlled test coverage |
+|---|---|
+| Discovery | Unix socket replies advertise interface 3 by default and interface 4 with the route backend. Route target discovery refuses single-hop and mismatched policy. |
+| Authorization and freshness | Candidate tests cover cross-policy refusal, wrong nonce and generation, bad signatures, replay, the original deadline and the oldest observation. The receipt names the exit address. |
+| Uniqueness | The journal rejects equal exits across topologies and across double-hop routes, and admits distinct exits when entry addresses match. Two controller processes with distinct runtime IDs contend for the same exit IP and persist exactly one hold. |
+| Retirement | Helper tests cover uncertain cleanup and retry for the same generation. Controller tests retain the durable hold after an unconfirmed revocation. The route probe restart test checks evidence invalidation across helper epochs. |
+| Lease preparation | The helper refuses preparation for a double-hop candidate. The controller's prepare workflow refuses double-hop before committing a hold. |
+
+Both Go modules passed vet and the full regular and race suites on WSL. The 34 focused helper
+IPC tests and 73 focused controller tests each passed 50 repetitions. Focused route tests
+also passed on native Windows. Agy's read-only F04 review timed out after 90 seconds without
+returning findings.
+
+Production entry-worker provisioning, live HTTPS acceptance through two VPNs, double-hop
+monitoring, activation and full-route rebuild remain open.
 
 ## Per-hop verification
 
@@ -291,13 +326,10 @@ locally on WSL and in the Ubuntu 24.04 Lima guest. [CI run #185](https://github.
   - `ss -uan` listing the exit's listen port in the hop namespace and in neither the VM namespace nor the lab (kernel WireGuard sockets are listed; seen, below);
   - the hop permit's counter advancing across the exit's first handshake;
   - the VM drop table for the exit's mark, so a misplaced socket reaches nothing even between checks.
-- The proposed entry-side observation reads the entry's public address once per generation. The
-  helper would run its own short-lived probe worker in a dedicated hop window, with a fixed
-  destination verified through the entry interface. The window must preserve both exit permits.
-  Before opening and after closing, the helper must verify the hop policy and confirm the namespace
-  has no processes. An unconfirmed close faults the route. The helper would refuse an address
-  equal to the verified exit, and the controller would prepare a reservation only for a generation
-  with both observations. This window and its worker need separate helper review. [F02 contract](#batch-f-f02-entry-observation-contract).
+- The entry-side probe worker uses a dedicated hop window for each fixed HTTPS destination.
+  The helper verifies the entry interface, both exit permits and the namespace process inventory.
+  An unconfirmed window close faults the route. A double-hop candidate requires two observations
+  with distinct public addresses for the same generation. [F02 contract](#batch-f-f02-entry-observation-contract).
 - A handshake is never taken as proof of a working route; the egress check through both hops is.
 
 Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WSL2's distros; only throwaway namespaces and links inside them, the root namespace empty of test objects before and after): "Kernel checks for multi-hop" in `docs/DEV-LINUX-VM.md`.
@@ -309,8 +341,12 @@ Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WS
 
 ## Monitor and recovery
 
-- Each check verifies both namespaces and both hops, then probes through the lab as today. Any failure faults the route; health, windows and holds behave as for one hop.
-- Recovery rebuilds the configured topology only: create lab and hop namespace, connect both hops, probe, reserve, prepare. The SameIP policy compares the exit address. A route that cannot be rebuilt as configured stays blocked; there is no single-hop fallback.
+Double-hop monitoring and rebuild remain pending.
+
+- Each monitor check must verify both namespaces and both hops before probing through the lab.
+  A failed check must fault the route and apply the existing health, window and hold policy.
+- Recovery must rebuild the configured topology, including the lab and hop namespace and both
+  tunnels. SameIP compares the exit address. A failed double-hop rebuild leaves the route blocked.
 
 ## Capacity (P1.5)
 

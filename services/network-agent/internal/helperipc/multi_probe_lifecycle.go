@@ -399,7 +399,7 @@ func (l *LabLifecycle) executeMultiProbe(
 		err = errClockStepped
 	}
 
-	var verified *verifiedMultiProbeEvidence
+	var verified *verifiedEgressEvidence
 
 	if err == nil && generationBound {
 		verified, err = newVerifiedMultiProbeEvidence(info, *req.Capability, acceptedAt, now)

@@ -48,6 +48,23 @@ func routeProbeEvidenceFixture(t *testing.T) (RouteProbeInfo, helperauth.SignedC
 	}, token, accepted
 }
 
+func TestRouteCandidateRetainsProbeDeadline(t *testing.T) {
+	info, token, accepted := routeProbeEvidenceFixture(t)
+	now := info.Exit.FinishedAt.Add(time.Second)
+	record, err := newVerifiedRouteEvidence(info, token, accepted, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := record.candidateEvidence(now)
+	if err != nil || candidate.ipv4 != info.Exit.IPv4 || !candidate.observedAt.Equal(info.Entry.ObservedAt) ||
+		!candidate.expiresAt.Equal(accepted.Add(verifiedProbeEvidenceTTL)) || candidate.intent.Operation != helperauth.OpPermitRouteProbe {
+		t.Fatalf("route candidate did not retain its evidence identity and deadline: %+v %v", candidate, err)
+	}
+	if _, err := record.candidateEvidence(candidate.expiresAt); !errors.Is(err, errEvidenceUnavailable) {
+		t.Fatalf("expired evidence became a candidate: %v", err)
+	}
+}
+
 func TestRouteProbeEvidenceBinding(t *testing.T) {
 	info, token, _ := routeProbeEvidenceFixture(t)
 	if !validRouteProbeForCapability(&info, &token.Claims.Intent, &token) {

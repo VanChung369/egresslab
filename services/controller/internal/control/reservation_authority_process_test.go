@@ -47,13 +47,16 @@ func runAuthorityRaceChild(t *testing.T, mode, dir string) {
 	var operation func() error
 
 	switch mode {
-	case "authority-reserve", "authority-reserve-same-runtime":
+	case "authority-reserve", "authority-reserve-same-runtime", "authority-reserve-route":
 		runtime := number
 		if mode == "authority-reserve-same-runtime" {
 			runtime = 1
 		}
 
 		admission := testReservationAdmission(t, number, runtime, number, "8.8.4.4", now.Add(-11*time.Second))
+		if mode == "authority-reserve-route" {
+			admission = testRouteReservationAdmission(t, number, "8.8.8.8", "8.8.4.4", now.Add(-11*time.Second))
+		}
 
 		operation = func() error {
 			_, err := reserveDurableEgressJournal(context.Background(), journal, admission, clock)

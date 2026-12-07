@@ -7,11 +7,12 @@ import (
 
 const (
 	LabRouteProbeOp = "PermitRouteProbeV1"
-	// Proposed interface level. Discovery must confirm operation support before the signer is wired.
+	// Discovery must confirm operation support in addition to the interface level.
 	LabRouteProbeInterface = 4
 )
 
-func newLabRouteProbeIntent(profileID, namespace, identPin, generation string) (LabIntent, error) {
+// NewLabRouteProbeIntent must match the helper's signed route probe intent.
+func NewLabRouteProbeIntent(profileID, namespace, identPin, generation string) (LabIntent, error) {
 	if !ValidProfileID(profileID) || !ValidLabNamespace(namespace) || !ValidLabMultiProbePin(identPin) ||
 		!ValidLabTunnelGeneration(generation) {
 		return LabIntent{}, errors.New("invalid route probe intent")
@@ -31,10 +32,13 @@ func mintPermitRouteProbe(signer LabSigner, profile RoutingProfile, binding Runt
 	if info.Interface < LabRouteProbeInterface {
 		return LabCapability{}, errors.New("helper does not support combined route evidence")
 	}
+	if target.Policy != LabRouteProbeOp {
+		return LabCapability{}, ErrRouteProbeTargetInvalid
+	}
 	if err := validateDoubleHopProbeTarget(profile, binding, info, lab, target); err != nil {
 		return LabCapability{}, err
 	}
-	intent, err := newLabRouteProbeIntent(profile.ID, binding.Namespace, target.IdentIPv4, target.TunnelGeneration)
+	intent, err := NewLabRouteProbeIntent(profile.ID, binding.Namespace, target.IdentIPv4, target.TunnelGeneration)
 	if err != nil {
 		return LabCapability{}, err
 	}

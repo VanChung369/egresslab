@@ -37,7 +37,8 @@ const (
 
 	// OpReserveEgressCandidate names one PermitMultiProbeV2 attempt, never an address: the address
 	// comes from the helper's own evidence.
-	OpReserveEgressCandidate = "ReserveEgressCandidateV1"
+	OpReserveEgressCandidate      = "ReserveEgressCandidateV1"
+	OpReserveRouteEgressCandidate = "ReserveRouteEgressCandidateV1"
 
 	// OpPrepareEgressLease authorizes no application traffic.
 	OpPrepareEgressLease = "PrepareEgressLeaseV1"
@@ -229,14 +230,15 @@ func validateIntent(in Intent) error {
 
 	// Generation-bound probes and reservation lifecycle intents carry a generation.
 	switch in.Operation {
-	case OpPermitMultiProbeV2, OpPermitRouteProbe, OpReserveEgressCandidate, OpPrepareEgressLease, OpRevokeEgressLease:
+	case OpPermitMultiProbeV2, OpPermitRouteProbe, OpReserveEgressCandidate, OpReserveRouteEgressCandidate,
+		OpPrepareEgressLease, OpRevokeEgressLease:
 	default:
 		if in.TunnelGeneration != "" {
 			return ErrInvalidCapability
 		}
 	}
 
-	if in.Operation != OpReserveEgressCandidate && in.Operation != OpPrepareEgressLease &&
+	if in.Operation != OpReserveEgressCandidate && in.Operation != OpReserveRouteEgressCandidate && in.Operation != OpPrepareEgressLease &&
 		in.Operation != OpRevokeEgressLease && in.EvidenceNonce != "" {
 		return ErrInvalidCapability
 	}
@@ -298,7 +300,7 @@ func validateIntent(in Intent) error {
 			return ErrInvalidCapability
 		}
 
-	case OpReserveEgressCandidate:
+	case OpReserveEgressCandidate, OpReserveRouteEgressCandidate:
 		if in.StageID != "" || !ValidMultiProbePin(in.ProbeIPv4) || !ValidTunnelGeneration(in.TunnelGeneration) ||
 			!ValidCapabilityNonce(in.EvidenceNonce) {
 			return ErrInvalidCapability

@@ -108,3 +108,15 @@ func newVerifiedRouteEvidence(info RouteProbeInfo, capability helperauth.SignedC
 func (e *verifiedRouteEvidence) fresh(now time.Time) bool {
 	return e != nil && freshSince(e.recordedAt, e.info.ObservedAt, e.expiresAt, now)
 }
+
+func (e *verifiedRouteEvidence) candidateEvidence(now time.Time) (*verifiedEgressEvidence, error) {
+	if !e.fresh(now) || !validRouteProbeInfo(&e.info, &e.intent) ||
+		!helperauth.ValidHelperID(e.helperID) || e.nonce != e.info.AttemptNonce {
+		return nil, errEvidenceUnavailable
+	}
+	return &verifiedEgressEvidence{
+		intent: e.intent, helperID: e.helperID, nonce: e.nonce,
+		ipv4: e.info.Exit.IPv4, observedAt: e.info.ObservedAt,
+		recordedAt: e.recordedAt, expiresAt: e.expiresAt,
+	}, nil
+}

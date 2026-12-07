@@ -40,6 +40,7 @@ type helperResponse struct {
 	Probe        *control.LabProbeInfo  `json:"probe,omitempty"`
 
 	MultiProbe       *control.LabMultiProbeInfo    `json:"multi_probe,omitempty"`
+	RouteProbe       *control.LabRouteProbeInfo    `json:"route_probe,omitempty"`
 	MultiProbePolicy *control.LabMultiProbePolicy  `json:"multi_probe_policy,omitempty"`
 	MultiProbeTarget *control.LabMultiProbeTarget  `json:"multi_probe_target,omitempty"`
 	Candidate        *control.LabCandidateInfo     `json:"candidate,omitempty"`
@@ -162,7 +163,7 @@ func decodeStrict(data []byte) (helperResponse, error) {
 // metadataKeys may not appear in a failure document at all, not even as null: helperctl omits them.
 // Matched like encoding/json matches field names, case-insensitively.
 var metadataKeys = []string{
-	"helper_info", "lab", "labs", "stage", "probe", "multi_probe", "multi_probe_policy", "multi_probe_target",
+	"helper_info", "lab", "labs", "stage", "probe", "multi_probe", "route_probe", "multi_probe_policy", "multi_probe_target",
 	"candidate", "prepared_lease", "revoked_lease", "lease",
 }
 
@@ -189,7 +190,7 @@ func decodeFailure(data []byte) (error, bool) {
 	if err != nil || hasMetadataKey(data) ||
 		resp.Version != 1 || resp.OK || resp.NetworkReady || resp.Error == "" ||
 		resp.Info != nil || resp.Lab != nil || resp.Labs != nil || resp.Stage != nil || resp.Probe != nil ||
-		resp.MultiProbe != nil || resp.MultiProbePolicy != nil || resp.MultiProbeTarget != nil ||
+		resp.MultiProbe != nil || resp.RouteProbe != nil || resp.MultiProbePolicy != nil || resp.MultiProbeTarget != nil ||
 		resp.Candidate != nil || resp.PreparedLease != nil || resp.RevokedLease != nil || resp.Lease != nil {
 		return nil, false
 	}
@@ -236,7 +237,7 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 	}
 
 	// Well-formed, but a policy this controller does not accept (a newer version, say).
-	if resp.MultiProbePolicy != nil && !resp.MultiProbePolicy.Valid() {
+	if resp.MultiProbePolicy != nil && (!resp.MultiProbePolicy.Valid() || resp.MultiProbePolicy.Policy == control.LabRouteProbeOp) {
 		return helperResponse{}, Errorf(CodeRuntimeUntrusted, "unsupported or invalid multi-source policy")
 	}
 
@@ -249,19 +250,25 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 		return helperResponse{}, errors.New("multi-source evidence version mismatch")
 	}
 
-	if (expected == control.LabMultiProbeTargetOp) != (resp.MultiProbeTarget != nil) {
+	if (expected == control.LabRouteProbeOp) != (resp.RouteProbe != nil) {
+		return helperResponse{}, errors.New("unexpected combined route evidence")
+	}
+
+	routeTarget := expected == control.LabRouteProbeTargetOp
+	if (expected == control.LabMultiProbeTargetOp || routeTarget) != (resp.MultiProbeTarget != nil) {
 		return helperResponse{}, errors.New("unexpected multi-source target metadata")
 	}
 
-	if resp.MultiProbeTarget != nil && !resp.MultiProbeTarget.Valid() {
+	if resp.MultiProbeTarget != nil && (!resp.MultiProbeTarget.Valid() || routeTarget != (resp.MultiProbeTarget.Policy == control.LabRouteProbeOp)) {
 		return helperResponse{}, Errorf(CodeRuntimeUntrusted, "invalid generation-bound target")
 	}
 
-	if (expected == control.LabReserveEgressCandidateOp) != (resp.Candidate != nil) {
+	routeCandidate := expected == control.LabReserveRouteEgressCandidateOp
+	if (expected == control.LabReserveEgressCandidateOp || routeCandidate) != (resp.Candidate != nil) {
 		return helperResponse{}, errors.New("unexpected egress candidate metadata")
 	}
 
-	if resp.Candidate != nil && !resp.Candidate.Valid() {
+	if resp.Candidate != nil && (!resp.Candidate.Valid() || routeCandidate != (resp.Candidate.Policy == control.LabRouteProbeOp)) {
 		return helperResponse{}, errors.New("invalid egress candidate metadata")
 	}
 
@@ -289,7 +296,8 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 	switch expected {
 	case "HelperInfo", "Ping", "StageInfo", control.LabStageConfigOp, control.LabRouteStageInfo, control.LabRouteStageOp,
 		"PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
-		control.LabMultiProbeV2Op, control.LabMultiProbeTargetOp, control.LabReserveEgressCandidateOp, "LeaseInfo",
+		control.LabMultiProbeV2Op, control.LabMultiProbeTargetOp, control.LabReserveEgressCandidateOp,
+		control.LabRouteProbeOp, control.LabRouteProbeTargetOp, control.LabReserveRouteEgressCandidateOp, "LeaseInfo",
 		control.LabPrepareEgressLeaseOp, control.LabRevokeEgressLeaseOp, control.LabRecoverRetiredGenerationOp:
 		if resp.Lab != nil || resp.Labs != nil {
 			return helperResponse{}, errors.New("unexpected lab metadata")

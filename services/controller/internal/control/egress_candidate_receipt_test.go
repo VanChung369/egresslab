@@ -279,8 +279,7 @@ func TestMintReserveEgressCandidate(t *testing.T) {
 	valid := testReservationAdmission(t, 1, 1, 1, "8.8.4.4", base)
 
 	mint := func(a candidateAdmission, signer LabSigner, now time.Time) (LabCapability, error) {
-		return mintReserveEgressCandidate(signer, a.profile, a.binding, a.helper, a.lab, a.target, a.probe,
-			a.probeCapability, a.probeSentAt, a.probeReceivedAt, now)
+		return mintReserveEgressCandidate(signer, a, now)
 	}
 
 	signer := newSeedSigner()

@@ -702,7 +702,7 @@ func TestVerifiedEvidenceDeadlineFollowsObservation(t *testing.T) {
 
 func TestVerifiedEvidenceFreshBounds(t *testing.T) {
 	base := time.Now()
-	e := &verifiedMultiProbeEvidence{
+	e := &verifiedEgressEvidence{
 		observedAt: base.Round(0).Add(-10 * time.Second),
 		recordedAt: base,
 		expiresAt:  base.Add(50 * time.Second),
@@ -722,7 +722,7 @@ func TestVerifiedEvidenceFreshBounds(t *testing.T) {
 		}
 	}
 
-	if (*verifiedMultiProbeEvidence)(nil).fresh(base) {
+	if (*verifiedEgressEvidence)(nil).fresh(base) {
 		t.Fatal("nil evidence fresh")
 	}
 }

@@ -9,7 +9,7 @@ import (
 
 func TestProfileRegistryRetirementRequiresInvalidation(t *testing.T) {
 	for name, authorize := range map[string]func(*profileTunnelState){
-		"evidence":  func(s *profileTunnelState) { s.verifiedEvidence = &verifiedMultiProbeEvidence{} },
+		"evidence":  func(s *profileTunnelState) { s.verifiedEvidence = &verifiedEgressEvidence{} },
 		"candidate": func(s *profileTunnelState) { s.localCandidate = &localEgressCandidate{} },
 		"lease":     func(s *profileTunnelState) { s.preparedLease = &preparedEgressLease{} },
 	} {

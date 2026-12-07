@@ -99,7 +99,7 @@ func operationResponseTimeout(operation string) time.Duration {
 	}
 
 	// A reservation, preparation or revocation may run a full tunnel verification or cleanup.
-	if isLifecycleOp(operation) || operation == helperauth.OpReserveEgressCandidate ||
+	if isLifecycleOp(operation) || isCandidateOperation(operation) ||
 		operation == helperauth.OpPrepareEgressLease || operation == helperauth.OpRevokeEgressLease {
 		return lifecycleResponseTimeout
 	}
