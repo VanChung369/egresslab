@@ -150,6 +150,35 @@ On 2026-12-07, controller vet, the full regular and race suites, and 50 repetiti
 tests passed on Linux. The signer regression exercised the single-source, multi-source V1 and
 generation-bound V2 signers with single-hop and double-hop fixtures.
 
+### Batch F F02 entry observation contract
+
+The exit probe measures public egress through both hops. An entry observation requires a separate
+probe in the hop namespace, which normally contains no processes and has dedicated firewall rules.
+F02 adds the readback verifier and the evidence model for that observation.
+
+The combined readback must contain the sealed baseline, the exit permits and the timed entry probe
+window in that order within the input and output chains. The verifier strips the window and then
+the exit permits, checks that the four permit handles are distinct, and compares the remaining
+policy with the sealing session's baseline. The exit permit's counter may advance without changing
+rule identity. An expired window is recognized for cleanup only. A failed readback or baseline
+comparison marks the hop drifted. The ordinary hop verifier continues to expect a sealed policy
+with just the exit permits. [Hop policy verifier](../services/network-agent/internal/agent/hop_probe_policy.go).
+
+The evidence combiner expects two independently verified observations from the same route
+generation. Each observation must carry at least two sources and a public IPv4 address. Entry must
+finish before or when exit begins, the full interval has an 80-second limit, and the two addresses
+must differ. The combined evidence carries the entry observation's time as the freshness bound.
+The respective probe verifiers remain responsible for source consensus, topology, handshakes and
+clock checks. [Evidence model](../services/network-agent/internal/agent/managed_route_entry_evidence.go).
+
+Using the same two fixed sources as the exit is proposed. Worker review still needs to establish
+the latency within the shared time budget. Tests compose the existing nftables captures with exit
+permits and exercise synthetic evidence. Live entry probing, the worker's temporary firewall
+changes, and helper and reservation integration remain pending.
+
+On 2026-12-07, `go vet`, the full regular and race suites, and 50 repetitions of each of the seven
+focused F02 tests passed on Linux.
+
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).
@@ -164,7 +193,7 @@ generation-bound V2 signers with single-hop and double-hop fixtures.
   Before opening and after closing, the helper must verify the hop policy and confirm the namespace
   has no processes. An unconfirmed close faults the route. The helper would refuse an address
   equal to the verified exit, and the controller would prepare a reservation only for a generation
-  with both observations. This window and its worker need separate helper review.
+  with both observations. This window and its worker need separate helper review. [F02 contract](#batch-f-f02-entry-observation-contract).
 - A handshake is never taken as proof of a working route; the egress check through both hops is.
 
 Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WSL2's distros; only throwaway namespaces and links inside them, the root namespace empty of test objects before and after): "Kernel checks for multi-hop" in `docs/DEV-LINUX-VM.md`.
