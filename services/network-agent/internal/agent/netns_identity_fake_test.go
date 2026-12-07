@@ -31,12 +31,13 @@ func newFakeIdentity(exists netNSExists) *fakeIdentity {
 
 func newTestLabManager(run netNSCommand, makeName labNameGenerator, exists netNSExists) *NetNSLabManager {
 	m := newNetNSLabManager(run, makeName, exists, newFakeIdentity(exists))
-	m.createNamed = func(ctx context.Context, name string) error {
+	m.createNamed = func(ctx context.Context, name string, _ func(netnsIdentity) error) (netnsIdentity, error) {
 		if _, err := m.run(ctx, "netns", "add", name); err != nil {
-			return err
+			return netnsIdentity{}, err
 		}
 		m.owned[name] = struct{}{}
-		return recordTestIdentity(ctx, m, name)
+		err := recordTestIdentity(ctx, m, name)
+		return m.ids[name], err
 	}
 	return m
 }

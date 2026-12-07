@@ -211,6 +211,70 @@ func TestNetNSLabLeavesUncertainNamespaceAlone(t *testing.T) {
 	}
 }
 
+func TestNetNSLabRollsBackRecordedCreationAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake := newFakeNetNS()
+	m := fake.manager()
+	m.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return fake.run(ctx, args...)
+	}
+	m.createNamed = func(ctx context.Context, name string, record func(netnsIdentity) error) (netnsIdentity, error) {
+		id := *fakeIdentityOf(m).recorded(name)
+		if err := record(id); err != nil {
+			return id, err
+		}
+		fake.present[name] = true
+		cancel()
+		return id, ctx.Err()
+	}
+	if _, err := m.Create(ctx); !errors.Is(err, ErrNetNSCreateRolledBack) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected a confirmed rollback on cancellation: %v", err)
+	}
+	if fake.present[sampleLabName] || len(m.owned) != 0 || len(m.ids) != 0 || len(m.retiring) != 0 {
+		t.Fatal("failed creation left a namespace or ownership record")
+	}
+}
+
+func TestNetNSLabRollbackPreservesReplacement(t *testing.T) {
+	fake := newFakeNetNS()
+	m := fake.manager()
+	m.createNamed = func(_ context.Context, name string, record func(netnsIdentity) error) (netnsIdentity, error) {
+		identity := fakeIdentityOf(m)
+		id := *identity.recorded(name)
+		if err := record(id); err != nil {
+			return id, err
+		}
+		fake.present[name] = true
+		identity.replace(name, true)
+		return id, errors.New("published name verification failed")
+	}
+	if _, err := m.Create(context.Background()); !errors.Is(err, ErrNetNSStateUncertain) || errors.Is(err, ErrNetNSCreateRolledBack) {
+		t.Fatalf("rollback with a replacement must remain uncertain: %v", err)
+	}
+	if !fake.present[sampleLabName] {
+		t.Fatal("rollback removed a replacement namespace")
+	}
+	recovery := &LabRecovery{manager: m}
+	if item, _ := recovery.classifyLocked(context.Background(), sampleLabName); item.State != LabStateRetiring {
+		t.Fatalf("replacement appeared as an active lab: %+v", item)
+	}
+}
+
+func TestNetNSLabRejectsLockWithoutMarkers(t *testing.T) {
+	m := newFakeNetNS().manager()
+	m.lockNames = func(context.Context, string) (func(), error) {
+		t.Fatal("acquired the namespace lock without a marker directory")
+		return nil, nil
+	}
+	if _, err := m.Create(context.Background()); !errors.Is(err, ErrNetNSStateUncertain) {
+		t.Fatalf("namespace lock without markers: %v", err)
+	}
+}
+
 func TestNetNSLabRefusesPreExistingName(t *testing.T) {
 	fake := newFakeNetNS()
 	fake.present[sampleLabName] = true

@@ -64,8 +64,7 @@ today".
 - Persistent lab ownership inside the helper. The controller keeps profile-to-runtime bindings;
   other processes that manage lab namespaces are not coordinated, only refused by the recovery gate.
 - Per-operation kernel and policy authorization.
-- Production privilege hardening: a `CAP_NET_ADMIN`-only helper and a systemd unit. The helper runs
-  as root under `sudo`.
+- Production privilege hardening and a systemd unit. The helper runs as root under `sudo`.
 - A persistent audit log.
 - Production route readiness: `network_ready` stays false.
 - The agent does not call the helper.
@@ -134,7 +133,12 @@ Changing any of these needs the helper design below first.
 | Desktop (Tauri) | user | controller (loopback HTTP) | network changes |
 | Controller | user | desktop, agent; helper through `egresslab-helperctl` in the runtime | network changes; holds the signing key |
 | Agent | user, no capabilities | controller (loopback HTTP + bearer token), helper (Unix socket) | network changes; reading secrets |
-| Helper | *design:* `CAP_NET_ADMIN` only (systemd `AmbientCapabilities=`, `NoNewPrivileges=yes`); today root under `sudo` | the configured agent UID (Unix socket) | HTTP; running arbitrary commands |
+| Helper | root under `sudo` | the configured agent UID (Unix socket) | HTTP; running arbitrary commands |
+
+A reduced-capability helper must retain cross-UID access to `/proc/<pid>/task/<tid>/ns/net`
+through `CAP_SYS_PTRACE` in the relevant user namespace or an equivalent mechanism. Namespace
+deletion refuses to proceed when it cannot inspect a live thread. `CAP_NET_ADMIN` alone cannot
+provide this procfs access.
 
 ## Transport
 

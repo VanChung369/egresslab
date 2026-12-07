@@ -11,6 +11,11 @@ import (
 func (r *LabRecovery) classifyLocked(ctx context.Context, name string) (LabRecoveryItem, *labMarker) {
 	item := LabRecoveryItem{Kind: "namespace", Name: name}
 
+	if _, retiring := r.manager.retiring[name]; retiring {
+		item.State, item.Detail = LabStateRetiring, "name still present while the recorded namespace retires"
+		return item, nil
+	}
+
 	if _, owned := r.manager.owned[name]; owned {
 		item.State, item.Detail = LabStateActive, "owned by this process"
 

@@ -19,14 +19,16 @@ import (
 
 const (
 	netNSCommandTimeout = 5 * time.Second
+	netNSCreateTimeout  = 2 * netNSCommandTimeout
 	netNSRunDir         = "/run/netns"
 )
 
 var labNamePattern = regexp.MustCompile(`^egresslab-lab-[0-9a-f]{16}$`)
 
 var (
-	ErrNetNSStateUncertain = errors.New("lab namespace state is uncertain")
-	ErrNetNSBusy           = errors.New("lab namespace is busy")
+	ErrNetNSStateUncertain   = errors.New("lab namespace state is uncertain")
+	ErrNetNSBusy             = errors.New("lab namespace is busy")
+	ErrNetNSCreateRolledBack = errors.New("lab namespace creation failed and was rolled back")
 )
 
 type netNSCommand func(context.Context, ...string) ([]byte, error)
@@ -63,7 +65,7 @@ type NetNSLabManager struct {
 	retiring    map[string]netnsIdentity // unlinked or replaced, kept until their death is proven
 	retireWait  time.Duration            // how long a deletion polls for that proof
 	lockNames   func(context.Context, string) (func(), error)
-	createNamed func(context.Context, string) error
+	createNamed func(context.Context, string, func(netnsIdentity) error) (netnsIdentity, error)
 	listLinks   func(context.Context, string, netnsIdentity) ([]byte, error)
 	listMembers func(context.Context, string, netnsIdentity) (bool, error)
 }
@@ -103,14 +105,7 @@ func NewNetNSLabManager() (*NetNSLabManager, error) {
 	m := newNetNSLabManager(run, generateLabName, namespaceExists, identity)
 	m.markers = markers
 	m.lockNames = lockNamespaceDirectory
-	m.createNamed = func(ctx context.Context, name string) error {
-		id, err := identity.create(ctx, name, func(id netnsIdentity) error { return m.markers.write(name, &id) })
-		if err == nil {
-			m.ids[name] = id
-			m.owned[name] = struct{}{}
-		}
-		return err
-	}
+	m.createNamed = identity.create
 	m.listLinks = identity.listLinks
 	m.listMembers = identity.hasProcesses
 
@@ -206,15 +201,39 @@ func (m *NetNSLabManager) createLocked(ctx context.Context, name string) error {
 		}
 	}
 
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+	commandCtx, cancel := context.WithTimeout(ctx, netNSCreateTimeout)
 	defer cancel()
 
-	err = m.createNamed(commandCtx, name)
-	if _, owned := m.owned[name]; err == nil || owned {
-		return err
+	recorded := false
+	_, err = m.createNamed(commandCtx, name, func(id netnsIdentity) error {
+		if m.markers != nil {
+			if err := m.markers.write(name, &id); err != nil {
+				return err
+			}
+		}
+		m.ids[name] = id
+		m.owned[name] = struct{}{}
+		recorded = true
+		return nil
+	})
+	if err == nil {
+		return nil
 	}
 
 	createErr := fmt.Errorf("create lab namespace %s: %w", name, err)
+	if recorded {
+		// The publisher has reaped its holder. Resolve a possibly published name against the
+		// recorded identity before unlinking, with a fresh deadline even if creation timed out.
+		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), netNSCommandTimeout)
+		defer stop()
+		if cleanupErr := m.deleteLocked(cleanupCtx, name); cleanupErr != nil {
+			return errors.Join(createErr, fmt.Errorf("%w: roll back %s: %w", ErrNetNSStateUncertain, name, cleanupErr))
+		}
+		return fmt.Errorf("%w: %w", ErrNetNSCreateRolledBack, createErr)
+	}
+	if _, owned := m.owned[name]; owned {
+		return err
+	}
 
 	exists, err = m.exists(name)
 	if err != nil {
@@ -245,6 +264,9 @@ func (m *NetNSLabManager) removeMarker(name string) error {
 func (m *NetNSLabManager) lockNameChanges(ctx context.Context) (func(), error) {
 	if m.lockNames == nil {
 		return func() {}, nil
+	}
+	if m.markers == nil {
+		return nil, fmt.Errorf("%w: namespace lock has no marker directory", ErrNetNSStateUncertain)
 	}
 
 	return m.lockNames(ctx, m.markers.dir)

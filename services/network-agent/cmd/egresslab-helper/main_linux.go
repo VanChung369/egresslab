@@ -5,7 +5,8 @@
 // signed operations has its own flag, nested in the usage text under the flags it requires. The
 // helper ID (epoch) is random at every start.
 //
-// It runs as root under sudo for now; the production design keeps only CAP_NET_ADMIN.
+// It runs as root under sudo. A reduced privilege set must retain access to other UIDs' process
+// namespace links for safe namespace cleanup, through CAP_SYS_PTRACE or equivalent procfs access.
 package main
 
 import (

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -70,6 +71,7 @@ func (k kernelNetNSIdentity) create(ctx context.Context, name string, record fun
 	}
 	defer func() {
 		_ = write.Close()
+		_ = holder.Process.Kill()
 		_ = holder.Wait()
 	}()
 
@@ -108,7 +110,9 @@ func (k kernelNetNSIdentity) create(ctx context.Context, name string, record fun
 		return id, err
 	}
 
-	cmd := exec.CommandContext(ctx, k.ip, "netns", "attach", name, fmt.Sprint(holder.Process.Pid))
+	attachCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(attachCtx, k.ip, "netns", "attach", name, fmt.Sprint(holder.Process.Pid))
 	isolateFromTerminalSignals(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return id, fmt.Errorf("publish pinned namespace: %w: %s", err, strings.TrimSpace(string(output)))
@@ -189,6 +193,8 @@ func (kernelNetNSIdentity) hasProcesses(ctx context.Context, name string, want n
 
 			for _, thread := range threads {
 				task := filepath.Join(path, thread)
+				// Reading other UIDs' namespace links requires ptrace access (CAP_SYS_PTRACE
+				// in the relevant user namespace or equivalent procfs access).
 				current, err := os.Stat(filepath.Join(task, "ns", "net"))
 				if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 					continue
@@ -288,23 +294,24 @@ func inodeOf(fd int) ([2]uint64, error) {
 }
 
 func (k kernelNetNSIdentity) runIP(ctx context.Context, file *os.File, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", k.ip}, args...)...)
 	cmd.ExtraFiles = []*os.File{file}
 	isolateFromTerminalSignals(cmd)
 
-	output, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("ip in pinned namespace: %w: %s", err, strings.TrimSpace(string(output)))
+		return nil, fmt.Errorf("ip in pinned namespace: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
 	return output, nil
 }
 
 func (k kernelNetNSIdentity) loopbackAlias(ctx context.Context, file *os.File) (string, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-	defer cancel()
-
-	output, err := k.runIP(commandCtx, file, "-j", "link", "show", "dev", "lo")
+	output, err := k.runIP(ctx, file, "-j", "link", "show", "dev", "lo")
 	if err != nil {
 		return "", err
 	}

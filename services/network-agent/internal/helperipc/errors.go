@@ -52,6 +52,7 @@ func ErrorCode(err error) string {
 // Sentinels a LabBackend wraps so the helper can classify kernel failures without parsing text.
 var (
 	ErrLabRecoveryRequired   = errors.New("leftover lab resources must be recovered first")
+	ErrLabCreationRolledBack = errors.New("failed lab creation left no namespace behind")
 	ErrLabKernelIncompatible = errors.New("kernel adds devices to new namespaces")
 	ErrLabFirewallDrift      = errors.New("lab firewall drifted")
 	ErrLabTopology           = errors.New("lab topology changed")

@@ -550,6 +550,7 @@ export const en = {
   'tunnels.import.stageUnavailable':
     'The WireGuard configuration you confirmed is no longer available. Import and review a configuration to connect.',
   'tunnels.import.reviewConfig': 'Import and review',
+  'tunnels.import.discardPending': 'Clear previous config',
   'tunnels.import.openTunnel': 'Open tunnel',
   'tunnels.import.endpoint': 'Peer endpoint',
   'tunnels.import.address': 'Interface address',

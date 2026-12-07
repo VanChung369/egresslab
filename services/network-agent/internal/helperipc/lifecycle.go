@@ -109,6 +109,7 @@ type LabBackend interface {
 	// Preflight runs before a capability is consumed. Implementations wrap
 	// ErrLabRecoveryRequired or ErrLabKernelIncompatible.
 	Preflight(context.Context) error
+	// Create can return ErrLabCreationRolledBack once the namespace and its ownership are settled.
 	Create(context.Context) (string, error)
 	Seal(context.Context, string) error
 	Verify(context.Context, string) error
@@ -486,6 +487,9 @@ func (l *LabLifecycle) createLocked(
 
 	name, err := l.backend.Create(ctx)
 	if err != nil {
+		if errors.Is(err, ErrLabCreationRolledBack) {
+			return LabInfo{}, err
+		}
 		l.blockNewAuthorizationLocked()
 		return LabInfo{}, fmt.Errorf("%w: create namespace: %w", errLabUncertain, err)
 	}

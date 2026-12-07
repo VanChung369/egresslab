@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +48,98 @@ func TestNamespaceDirectoryLock(t *testing.T) {
 	unlock, err = lockNamespaceDirectory(ctx, path)
 	if err != nil {
 		t.Fatalf("lock after release: %v", err)
+	}
+}
+
+func TestNamespaceDirectoryLockRejectsUnsafeParents(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, symlink := range []bool{false, true} {
+		parent := filepath.Join(root, "writable")
+		if symlink {
+			parent = filepath.Join(root, "linked")
+			if err := os.Symlink(root, parent); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := os.Mkdir(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(parent, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := filepath.Join(parent, "netns")
+		unlock, err := lockNamespaceDirectory(ctx, path)
+		if unlock != nil {
+			unlock()
+		}
+		if !errors.Is(err, ErrNetNSStateUncertain) {
+			t.Fatalf("unsafe parent %s was accepted: %v", parent, err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("lock touched an unsafe parent: %v", err)
+		}
+	}
+}
+
+func TestPinnedIPSeparatesJSONAndStderr(t *testing.T) {
+	fd, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fd.Close()
+	script := filepath.Join(t.TempDir(), "nsenter")
+	stub := "#!/bin/sh\nprintf '[]\\n'\nprintf 'warning from ip\\n' >&2\nexit \"$EGRESSLAB_TEST_IP_EXIT\"\n"
+	if err := os.WriteFile(script, []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k := kernelNetNSIdentity{nsenter: script}
+	t.Setenv("EGRESSLAB_TEST_IP_EXIT", "0")
+	out, err := k.runIP(context.Background(), fd, "-j", "link", "show")
+	if err != nil || string(out) != "[]\n" {
+		t.Fatalf("JSON output: %q, %v", out, err)
+	}
+	t.Setenv("EGRESSLAB_TEST_IP_EXIT", "1")
+	if _, err := k.runIP(context.Background(), fd, "-j", "link", "show"); err == nil || !strings.Contains(err.Error(), "warning from ip") {
+		t.Fatalf("failed ip command lost its stderr: %v", err)
+	}
+}
+
+func TestNetNSRollbackAfterAttachRealKernel(t *testing.T) {
+	requireDisposableKernel(t)
+	m, err := NewNetNSLabManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := generateLabName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.makeName = func() (string, error) { return name, nil }
+	creator := m.identity.(kernelNetNSIdentity)
+	t.Setenv("EGRESSLAB_TEST_REAL_IP", creator.ip)
+	creator.ip = filepath.Join(t.TempDir(), "ip")
+	script := `#!/bin/sh
+set -eu
+if [ "$1" = netns ] && [ "$2" = attach ]; then
+    "$EGRESSLAB_TEST_REAL_IP" "$@"
+    exit 42
+fi
+exec "$EGRESSLAB_TEST_REAL_IP" "$@"
+`
+	if err := os.WriteFile(creator.ip, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.createNamed = creator.create
+	if _, err := m.Create(context.Background()); !errors.Is(err, ErrNetNSCreateRolledBack) || !strings.Contains(err.Error(), "exit status 42") {
+		t.Fatalf("expected rollback after real attach took effect: %v", err)
+	}
+	if present, err := namespaceExists(name); present || err != nil {
+		t.Fatalf("namespace after rollback: present=%t, err=%v", present, err)
+	}
+	if _, found, err := m.markers.read(name); found || err != nil || len(m.owned) != 0 || len(m.ids) != 0 || len(m.retiring) != 0 {
+		t.Fatalf("ownership after rollback: marker=%t, err=%v, owned=%v, ids=%v, retiring=%v", found, err, m.owned, m.ids, m.retiring)
 	}
 }
 

@@ -548,6 +548,7 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.import.stageUnavailable':
     'Cấu hình WireGuard đã xác nhận không còn khả dụng. Hãy nhập và kiểm tra cấu hình trước khi kết nối.',
   'tunnels.import.reviewConfig': 'Nhập và kiểm tra cấu hình',
+  'tunnels.import.discardPending': 'Xóa cấu hình trước đó',
   'tunnels.import.openTunnel': 'Mở tunnel',
   'tunnels.import.endpoint': 'Endpoint của peer',
   'tunnels.import.address': 'Địa chỉ giao diện',

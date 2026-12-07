@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -35,25 +37,55 @@ func lockNamespaceDirectory(ctx context.Context, path string) (func(), error) {
 }
 
 func openNamespaceLockDirectory(path string) (int, error) {
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return -1, err
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+		return -1, errors.New("namespace marker directory must be a clean absolute path below /")
 	}
 
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	const flags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
+	fd, err := syscall.Open("/", flags, 0)
 	if err != nil {
 		return -1, err
 	}
 
-	var info syscall.Stat_t
-	if err := syscall.Fstat(fd, &info); err != nil {
+	owner := uint32(os.Geteuid())
+	if err := checkNamespaceLockDirectory(fd, owner, false); err != nil {
 		_ = syscall.Close(fd)
 		return -1, err
 	}
-
-	if info.Uid != uint32(os.Geteuid()) || info.Mode&0o022 != 0 {
+	components := strings.Split(path[1:], "/")
+	for i, component := range components {
+		next, err := syscall.Openat(fd, component, flags, 0)
+		if errors.Is(err, syscall.ENOENT) {
+			if err = syscall.Mkdirat(fd, component, 0o700); err == nil || errors.Is(err, syscall.EEXIST) {
+				next, err = syscall.Openat(fd, component, flags, 0)
+			}
+		}
 		_ = syscall.Close(fd)
-		return -1, errors.New("unsafe namespace marker directory owner or permissions")
+		if err != nil {
+			return -1, fmt.Errorf("open directory component %q: %w", component, err)
+		}
+		if err := checkNamespaceLockDirectory(next, owner, i == len(components)-1); err != nil {
+			_ = syscall.Close(next)
+			return -1, fmt.Errorf("directory component %q: %w", component, err)
+		}
+		fd = next
 	}
 
 	return fd, nil
+}
+
+func checkNamespaceLockDirectory(fd int, owner uint32, leaf bool) error {
+	var info syscall.Stat_t
+	if err := syscall.Fstat(fd, &info); err != nil {
+		return err
+	}
+
+	// In a root-owned sticky ancestor such as /tmp, an unprivileged user cannot replace a
+	// child owned by root or the helper. The marker directory itself must be non-writable by others.
+	stickyAncestor := !leaf && info.Uid == 0 && info.Mode&syscall.S_ISVTX != 0
+	if (info.Uid != owner && (leaf || info.Uid != 0)) || (info.Mode&0o022 != 0 && !stickyAncestor) {
+		return errors.New("unsafe namespace marker directory owner or permissions")
+	}
+
+	return nil
 }
