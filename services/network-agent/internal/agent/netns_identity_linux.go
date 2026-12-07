@@ -298,6 +298,10 @@ func (k kernelNetNSIdentity) runIP(ctx context.Context, file *os.File, args ...s
 }
 
 func (k kernelNetNSIdentity) runInNamespace(ctx context.Context, file *os.File, command string, args ...string) ([]byte, error) {
+	return k.runPinnedCommand(ctx, file, command, false, args...)
+}
+
+func (k kernelNetNSIdentity) runPinnedCommand(ctx context.Context, file *os.File, command string, requireQuiet bool, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", command}, args...)...)
@@ -309,6 +313,9 @@ func (k kernelNetNSIdentity) runInNamespace(ctx context.Context, file *os.File, 
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("%s in pinned namespace: %w: %s", filepath.Base(command), err, strings.TrimSpace(stderr.String()))
+	}
+	if requireQuiet && stderr.Len() != 0 {
+		return nil, fmt.Errorf("%s reported a diagnostic in pinned namespace: %s", filepath.Base(command), strings.TrimSpace(stderr.String()))
 	}
 
 	return output, nil

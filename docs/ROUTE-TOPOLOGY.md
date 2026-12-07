@@ -289,6 +289,30 @@ process or an older tool that bypasses the lock can change the mount between tho
 helper's guarantee requires exclusive administration of EgressLab namespace mounts and markers.
 Uncertain inventory or retirement leaves the affected resources tracked.
 
+## D2.1 WireGuard socket placement evidence
+
+The Linux backend can observe socket placement for a complete, tracked two-hop route while holding
+the topology lock. Both tunnels must belong to the same nonempty route generation.
+
+| Evidence | Entry | Exit |
+|---|---|---|
+| WireGuard interface | `wg0` in the hop namespace | `wg0` in the lab namespace |
+| UDP socket location | Helper root network namespace | Hop namespace |
+| Listen port | Kernel-assigned, read from the pinned hop namespace | Kernel-assigned, read from the pinned lab namespace |
+| Generation | Current route generation | Current route generation |
+| Namespace identity | Root device and inode, and the hop device, inode, NSID and loopback token | Hop and lab device, inode, NSID and loopback token |
+
+The collector verifies the route before and after the observation. It pins all three namespaces,
+checks the recorded hop and lab identities, and reads both numeric UDP port inventories in all three
+namespaces. Each listen port must appear only in its expected socket namespace, with one or two
+rows for IPv4 and IPv6. The collector rechecks both listen ports and namespace tokens. A failed or
+malformed inventory, a command diagnostic, missing sockets, extra placements, equal listen ports or
+a changed identity makes the observation unavailable.
+
+This is a snapshot of a live generation. The inventory matches by port. Reservation release still
+requires the existing retirement proof, and uncertain cleanup retains quarantine. D2.1 is exercised
+by the opt-in kernel test. [Implementation](../services/network-agent/internal/agent/managed_route_socket_evidence_linux.go), [test procedure and results](DEV-LINUX-VM.md#d21-wireguard-socket-placement-test)
+
 ## Gates before the route is wired (slice D)
 
 The WSL 6.6 and [Lima 6.8 runs](DEV-LINUX-VM.md#multi-hop-on-macos-and-lima-2026-12-07) cover part of

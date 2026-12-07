@@ -1083,6 +1083,61 @@ Fixes the `unbind-profile`/`create-lab` race; details in "Trusted runtimes and p
   evidence for unexpected resource disappearance, public egress through two VPN providers, the
   controller's reservation and recovery flow, and WSL 5.15 remain open.
 
+### D2.1 WireGuard socket placement test
+
+Run in a disposable Linux environment with `iproute2`, `nftables` and `wireguard-tools`. Use a clean
+Lima VM or an isolated WSL mount and network namespace for the privileged test. The kernel test uses
+local WireGuard peers and a private or disposable underlay.
+
+```bash
+cd services/network-agent
+gofmt -w internal/agent/managed_route_socket_evidence_linux*.go
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test ./internal/agent -run 'Test(ParseWireGuardListenPort|CountUDPPortRows|RouteSocketPlacement)$' -count=20
+go test -race -c -o /tmp/egresslab-agent.test ./internal/agent
+sudo env EGRESSLAB_TEST_REAL_KERNEL=1 /tmp/egresslab-agent.test -test.v -test.count=1 \
+  -test.run '^(TestManagedRouteRealKernel|TestManagedTunnelRegistryRealKernel|TestNetNSRollbackAfterAttachRealKernel|TestNetNSRetirementRealKernel)$'
+```
+
+The capture subtest runs after both peers handshake and before traffic windows open. It checks the
+generation, the namespace identities and the two kernel-assigned ports. It also checks that a
+mismatched generation or namespace token returns no observation. The mixed-route test exercises
+single-hop windows and double-hop cleanup. The retirement test keeps a hop namespace descriptor
+open while the two UDP sockets disappear, then confirms retirement after the descriptor closes.
+
+**WSL2 result (2026-12-07).** All four opt-in kernel tests passed under the race detector on
+`6.6.87.2-microsoft-standard-WSL2`. The repeat captured entry port 46875 in the root namespace and
+exit port 47670 in the hop namespace. The namespace inventory was empty after both runs. The
+[D2.1 scope](ROUTE-TOPOLOGY.md#d21-wireguard-socket-placement-evidence) is limited to observation.
+
+**Lima result (2026-12-07).** All four opt-in kernel tests passed under the race detector in a
+disposable Ubuntu 24.04 Lima guest with kernel `6.8.0-147-generic`. Lima 2.3.0 used QEMU/KVM inside
+the dedicated WSL test distro. The capture observed entry port 53656 in the root namespace and
+exit port 46430 in the hop namespace. The namespace inventory was empty after the run. The initial
+two-vCPU run passed capture and retirement but exceeded the existing mixed-traffic window budget.
+The four-vCPU rerun passed the full suite with the same test binary and budgets. [Lima release](https://github.com/lima-vm/lima/releases/tag/v2.3.0)
+
+The full network-agent `go vet`, regular and race suites passed on WSL2, along with 20 runs of the
+focused tests. An earlier full race run hit `WALL_CLOCK_STEPPED` in `TestManagedStickyIPLifecycle`.
+The full rerun passed. Logs are in the local `egresslab-d2-1` temporary directory.
+
+#### D2.1 acceptance checklist
+
+**Result — 10/10 for the socket observation scope.**
+
+- [x] Capture accepts valid nonzero listen ports.
+- [x] Evidence carries the tracked route generation and rejects a mismatched hop generation.
+- [x] Root, hop and lab identities are recorded and a mismatched token is refused.
+- [x] The entry UDP socket is observed in the root namespace only.
+- [x] The exit UDP socket is observed in the hop namespace only.
+- [x] Inventory errors, diagnostics and malformed rows are refused.
+- [x] Equal listen ports are refused.
+- [x] Existing quarantine and retirement checks pass.
+- [x] The single-hop kernel regression passes.
+- [x] Both Lima and WSL kernel runs pass.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

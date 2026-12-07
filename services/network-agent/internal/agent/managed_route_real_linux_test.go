@@ -98,6 +98,49 @@ func TestManagedRouteRealKernel(t *testing.T) {
 	}
 	requireRouteKernelHandshake(t, ctx, backend, lab)
 
+	t.Run("capture socket evidence", func(t *testing.T) {
+		manager := sealed.manager
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+
+		route := backend.trackedRoute(lab)
+		evidence, err := backend.captureRouteSocketEvidenceLocked(ctx, route)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if evidence.generation != route.generation {
+			t.Fatal("socket evidence generation mismatch")
+		}
+		if evidence.entryPort == 0 || evidence.exitPort == 0 || evidence.entryPort == evidence.exitPort {
+			t.Fatal("missing or ambiguous listen port evidence")
+		}
+		if evidence.rootIdentity[1] == 0 || !evidence.hopIdentity.valid() || !evidence.labIdentity.valid() ||
+			evidence.hopIdentity != manager.ids[route.hop] || evidence.labIdentity != manager.ids[lab] {
+			t.Fatal("missing or mismatched namespace identity evidence")
+		}
+		t.Logf("route socket evidence verified, entry port %d and exit port %d", evidence.entryPort, evidence.exitPort)
+
+		entryGeneration := route.entry.generation
+		route.entry.generation += "-unrelated"
+		got, err := backend.captureRouteSocketEvidenceLocked(ctx, route)
+		route.entry.generation = entryGeneration
+		if !errors.Is(err, ErrRouteSocketEvidence) || got != (routeSocketEvidence{}) {
+			t.Fatalf("mismatched generation produced evidence: %+v, %v", got, err)
+		}
+
+		hopID := manager.ids[route.hop]
+		defer func() { manager.ids[route.hop] = hopID }()
+		altered := hopID
+		altered.Token = "egresslab-" + strings.Repeat("0", 32)
+		if altered.Token == hopID.Token {
+			altered.Token = "egresslab-" + strings.Repeat("1", 32)
+		}
+		manager.ids[route.hop] = altered
+		if got, err := backend.captureRouteSocketEvidenceLocked(ctx, route); !errors.Is(err, ErrRouteSocketEvidence) || got != (routeSocketEvidence{}) {
+			t.Fatalf("mismatched namespace token produced evidence: %+v, %v", got, err)
+		}
+	})
+
 	// Exercise the gate without claiming a verified public address or running a client.
 	pin := netip.MustParseAddr("192.0.2.10")
 	m := sealed.manager
