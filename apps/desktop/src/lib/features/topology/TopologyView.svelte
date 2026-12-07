@@ -198,98 +198,97 @@
   </Card>
 {:else}
   <div class="topo-wrap" class:fullscreen>
-    {#if canvasNodes.length === 0}
-      <Card>
-        <EmptyState icon="check-circle" title={t('topology.noIssues')} />
-      </Card>
-    {:else}
-      {#snippet inspectorPanel()}
-        {#if selected}
-          <div class="panel-head">
-            <div class="panel-title">
-              <span class="text-overline">{t(`topology.kind.${selected.kind}`)}</span>
-              <strong class="text-truncate">{title(selected)}</strong>
-            </div>
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="close"
-              label={t('topology.clear')}
-              onclick={() => (selectedId = null)}
-            />
+    {#snippet inspectorPanel()}
+      {#if selected}
+        <div class="panel-head">
+          <div class="panel-title">
+            <span class="text-overline">{t(`topology.kind.${selected.kind}`)}</span>
+            <strong class="text-truncate">{title(selected)}</strong>
           </div>
-          <div class="panel-body">
-            <div>
-              <Badge tone={healthTone[selected.health]}>
-                {t(`observe.health.${selected.health}`)}
-              </Badge>
-            </div>
-            <KeyValueList items={details} />
-            {#if pathNodes.length > 0}
-              <section class="block">
-                <h3 class="text-overline">{t('topology.path')}</h3>
-                <ul class="path">
-                  {#each pathNodes as node (node.id)}
-                    <li>
-                      <button
-                        type="button"
-                        class="path-node"
-                        onclick={() => (selectedId = node.id)}
-                      >
-                        <Icon name={kindIcon[node.kind]} size={14} />
-                        <span class="text-truncate">{title(node)}</span>
-                        <span class="text-caption">{stateText(node)}</span>
-                      </button>
-                    </li>
-                  {/each}
-                </ul>
-              </section>
-            {/if}
+          <Button
+            size="xs"
+            variant="ghost"
+            icon="close"
+            label={t('topology.clear')}
+            onclick={() => (selectedId = null)}
+          />
+        </div>
+        <div class="panel-body">
+          <div>
+            <Badge tone={healthTone[selected.health]}>
+              {t(`observe.health.${selected.health}`)}
+            </Badge>
           </div>
-          {#if detailsLink(selected)}
-            <div class="panel-foot">
-              <a class="details-link" href={detailsLink(selected)}>
-                <Icon name="external-link" size={14} />
-                {t('topology.openResource')}
-              </a>
-            </div>
+          <KeyValueList items={details} />
+          {#if pathNodes.length > 0}
+            <section class="block">
+              <h3 class="text-overline">{t('topology.path')}</h3>
+              <ul class="path">
+                {#each pathNodes as node (node.id)}
+                  <li>
+                    <button type="button" class="path-node" onclick={() => (selectedId = node.id)}>
+                      <Icon name={kindIcon[node.kind]} size={14} />
+                      <span class="text-truncate">{title(node)}</span>
+                      <span class="text-caption">{stateText(node)}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </section>
           {/if}
+        </div>
+        {#if detailsLink(selected)}
+          <div class="panel-foot">
+            <a class="details-link" href={detailsLink(selected)}>
+              <Icon name="external-link" size={14} />
+              {t('topology.openResource')}
+            </a>
+          </div>
+        {/if}
+      {/if}
+    {/snippet}
+
+    {#snippet emptyState()}
+      <EmptyState icon="check-circle" title={t('topology.noIssues')}>
+        {#snippet actions()}
+          <Button onclick={() => (filter = 'all')}>{t('topology.filter.all')}</Button>
+        {/snippet}
+      </EmptyState>
+    {/snippet}
+
+    <TopologyCanvas
+      {columns}
+      nodes={canvasNodes}
+      edges={shownGraph?.edges ?? []}
+      selected={selected?.id ?? null}
+      highlighted={path}
+      focusMode={focusMode && Boolean(selected)}
+      label={t('topology.canvas')}
+      {legend}
+      sidePanel={selected ? inspectorPanel : undefined}
+      empty={emptyState}
+      onselect={(id) => (selectedId = id)}
+    >
+      {#snippet topBar()}
+        <SegmentedControl
+          bind:value={filter}
+          options={filterOptions}
+          label={t('topology.filter.label')}
+        />
+        <Chip selected={focusMode} disabled={!selected} onclick={() => (focusMode = !focusMode)}>
+          {t('topology.focus')}
+        </Chip>
+        {#if summary}
+          <span class="bar-div"></span>
+          <span class="sum-counts">
+            <span class="sum-chip"><StatusDot tone="success" />{summary.ok}</span>
+            <span class="sum-chip"><StatusDot tone="warning" />{summary.warn}</span>
+            <span class="sum-chip"><StatusDot tone="critical" />{summary.crit}</span>
+            <span class="sum-chip"><StatusDot tone="neutral" />{summary.idle}</span>
+          </span>
         {/if}
       {/snippet}
-
-      <TopologyCanvas
-        {columns}
-        nodes={canvasNodes}
-        edges={shownGraph?.edges ?? []}
-        selected={selected?.id ?? null}
-        highlighted={path}
-        focusMode={focusMode && Boolean(selected)}
-        label={t('topology.canvas')}
-        {legend}
-        sidePanel={selected ? inspectorPanel : undefined}
-        onselect={(id) => (selectedId = id)}
-      >
-        {#snippet topBar()}
-          <SegmentedControl
-            bind:value={filter}
-            options={filterOptions}
-            label={t('topology.filter.label')}
-          />
-          <Chip selected={focusMode} disabled={!selected} onclick={() => (focusMode = !focusMode)}>
-            {t('topology.focus')}
-          </Chip>
-          {#if summary}
-            <span class="bar-div"></span>
-            <span class="sum-counts">
-              <span class="sum-chip"><StatusDot tone="success" />{summary.ok}</span>
-              <span class="sum-chip"><StatusDot tone="warning" />{summary.warn}</span>
-              <span class="sum-chip"><StatusDot tone="critical" />{summary.crit}</span>
-              <span class="sum-chip"><StatusDot tone="neutral" />{summary.idle}</span>
-            </span>
-          {/if}
-        {/snippet}
-      </TopologyCanvas>
-    {/if}
+    </TopologyCanvas>
   </div>
 {/if}
 

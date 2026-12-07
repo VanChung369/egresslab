@@ -76,11 +76,15 @@ export type EndpointCredentials = {
   password: string;
 };
 
+export type EndpointAuthentication =
+  { mode: 'random' } | ({ mode: 'custom' } & EndpointCredentials);
+
 export type NewProxyEndpoint = {
   name: string;
   protocol: ProxyProtocol;
   profile_id: string;
   port: number;
+  authentication?: EndpointAuthentication;
 };
 
 export const proxyPortRange = { min: 1024, max: 65535 } as const;

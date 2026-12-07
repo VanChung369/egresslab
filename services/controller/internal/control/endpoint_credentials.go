@@ -1,9 +1,13 @@
 package control
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,14 +15,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
-// An endpoint's credentials are derived, never stored: both values are a hash of the controller
-// key's signature over the endpoint and a random rotation nonce (Ed25519 signs deterministically).
-// Only the nonce, worthless without the key, is kept on disk. The domain keeps the message from ever
-// reading as a helper capability, and the signature never leaves this process.
+// Generated credentials come from the controller key and a random rotation nonce.
+// Custom credentials are encrypted with a separate per-endpoint key derived from the same signer.
 const endpointCredentialDomain = "egresslab/endpoint-credentials/v1\x00"
+const customCredentialDomain = "egresslab/endpoint-credentials/custom/v1\x00"
+const customCredentialPrefix = "custom-v1:"
+const maxCredentialBytes = 255
 
 const (
 	endpointCredentialDir  = "endpoint-credentials"
@@ -32,7 +40,7 @@ var (
 	endpointCredentialLockWait = 10 * time.Second
 
 	ErrEndpointCredentialsBusy    = errors.New("endpoint credentials are locked by another process")
-	ErrEndpointCredentialsDamaged = errors.New("the endpoint's credential nonce is damaged; rotate its credentials")
+	ErrEndpointCredentialsDamaged = errors.New("the endpoint's credential record is damaged; rotate its credentials")
 	ErrEndpointNonceUnsynced      = errors.New("the endpoint's new credentials are in force, but their folder was not synced: a crash could undo them")
 	ErrEndpointServed             = errors.New("the endpoint is served; stop it first")
 	ErrEndpointPortChanged        = errors.New("the endpoint port changed during startup; start it again")
@@ -129,7 +137,6 @@ func endpointCredentials(dataDir string, signer LabSigner, endpointID string, us
 }
 
 func endpointNonceCredentials(dataDir string, signer LabSigner, endpointID string, rotate bool) (EndpointCredentials, error) {
-
 	dir := filepath.Join(dataDir, endpointCredentialDir)
 	path := filepath.Join(dir, endpointID)
 	nonce := ""
@@ -138,6 +145,8 @@ func endpointNonceCredentials(dataDir string, signer LabSigner, endpointID strin
 		data, err := readStateFile(path)
 
 		switch {
+		case err == nil && bytes.HasPrefix(data, []byte(customCredentialPrefix)):
+			return openCustomEndpointCredentials(signer, endpointID, data[len(customCredentialPrefix):])
 		case err == nil && !endpointNoncePattern.Match(data):
 			return EndpointCredentials{}, ErrEndpointCredentialsDamaged
 		case err == nil:
@@ -164,7 +173,7 @@ func endpointNonceCredentials(dataDir string, signer LabSigner, endpointID strin
 	}
 
 	if fresh {
-		if err := writeEndpointNonce(dataDir, dir, path, nonce); err != nil {
+		if err := writeEndpointCredentialRecord(dataDir, dir, path, nonce); err != nil {
 			return EndpointCredentials{}, err
 		}
 	}
@@ -173,20 +182,96 @@ func endpointNonceCredentials(dataDir string, signer LabSigner, endpointID strin
 }
 
 func deriveEndpointCredentials(signer LabSigner, endpointID, nonce string) (EndpointCredentials, error) {
-	signature, err := signer.Sign([]byte(endpointCredentialDomain + endpointID + "\x00" + nonce))
+	digest, err := endpointCredentialDigest(signer, endpointCredentialDomain+endpointID+"\x00"+nonce)
 	if err != nil {
 		return EndpointCredentials{}, err
+	}
+	defer clear(digest[:])
+
+	return EndpointCredentials{Username: hex.EncodeToString(digest[:8]), Password: hex.EncodeToString(digest[8:24])}, nil
+}
+
+func endpointCredentialDigest(signer LabSigner, message string) ([sha256.Size]byte, error) {
+	signature, err := signer.Sign([]byte(message))
+	if err != nil {
+		return [sha256.Size]byte{}, err
 	}
 	defer clear(signature)
 
 	if len(signature) != ed25519.SignatureSize {
-		return EndpointCredentials{}, errors.New("signer returned an invalid signature")
+		return [sha256.Size]byte{}, errors.New("signer returned an invalid signature")
 	}
 
-	digest := sha256.Sum256(signature)
-	defer clear(digest[:])
+	return sha256.Sum256(signature), nil
+}
 
-	return EndpointCredentials{Username: hex.EncodeToString(digest[:8]), Password: hex.EncodeToString(digest[8:24])}, nil
+func validCustomCredentials(credentials EndpointCredentials) bool {
+	valid := func(value string) bool {
+		return len(value) > 0 && len(value) <= maxCredentialBytes && utf8.ValidString(value) &&
+			!strings.ContainsFunc(value, unicode.IsControl)
+	}
+	// HTTP CONNECT Basic auth separates the username and password at the first colon.
+	return valid(credentials.Username) && valid(credentials.Password) && !strings.Contains(credentials.Username, ":")
+}
+
+func customCredentialCipher(signer LabSigner, endpointID string) (cipher.AEAD, error) {
+	key, err := endpointCredentialDigest(signer, customCredentialDomain+endpointID)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key[:])
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func writeCustomEndpointCredentials(dataDir string, signer LabSigner, endpointID string, credentials EndpointCredentials) error {
+	aead, err := customCredentialCipher(signer, endpointID)
+	if err != nil {
+		return err
+	}
+	plain := make([]byte, 1, 1+len(credentials.Username)+len(credentials.Password))
+	plain[0] = byte(len(credentials.Username))
+	plain = append(plain, credentials.Username...)
+	plain = append(plain, credentials.Password...)
+	defer clear(plain)
+
+	sealed := aead.Seal(nil, nil, plain, []byte(endpointID))
+	dir := filepath.Join(dataDir, endpointCredentialDir)
+	return writeEndpointCredentialRecord(dataDir, dir, filepath.Join(dir, endpointID),
+		customCredentialPrefix+base64.StdEncoding.EncodeToString(sealed))
+}
+
+func openCustomEndpointCredentials(signer LabSigner, endpointID string, encoded []byte) (EndpointCredentials, error) {
+	aead, err := customCredentialCipher(signer, endpointID)
+	if err != nil {
+		return EndpointCredentials{}, err
+	}
+	if len(encoded) > base64.StdEncoding.EncodedLen(1+2*maxCredentialBytes+aead.Overhead()) {
+		return EndpointCredentials{}, ErrEndpointCredentialsDamaged
+	}
+	sealed := make([]byte, base64.StdEncoding.DecodedLen(len(encoded)))
+	n, err := base64.StdEncoding.Decode(sealed, encoded)
+	if err != nil {
+		return EndpointCredentials{}, ErrEndpointCredentialsDamaged
+	}
+	plain, err := aead.Open(nil, nil, sealed[:n], []byte(endpointID))
+	if err != nil {
+		return EndpointCredentials{}, ErrEndpointCredentialsDamaged
+	}
+	defer clear(plain)
+
+	if len(plain) < 3 || int(plain[0])+1 >= len(plain) {
+		return EndpointCredentials{}, ErrEndpointCredentialsDamaged
+	}
+	boundary := 1 + int(plain[0])
+	credentials := EndpointCredentials{Username: string(plain[1:boundary]), Password: string(plain[boundary:])}
+	if !validCustomCredentials(credentials) {
+		return EndpointCredentials{}, ErrEndpointCredentialsDamaged
+	}
+	return credentials, nil
 }
 
 // lockEndpointServing waits as long as LockProfileRecovery does, for a lock a listener just closed.
@@ -241,9 +326,9 @@ func requireEndpointPort(dataDir, endpointID string, port int) error {
 	return ErrNotFound
 }
 
-// writeEndpointNonce replaces the nonce durably. Once the replace succeeded, a failure to sync is
+// writeEndpointCredentialRecord replaces the credential record durably. Once the replace succeeded, a failure to sync is
 // ErrEndpointNonceUnsynced: the new credentials are in force, but a crash could still undo them.
-func writeEndpointNonce(dataDir, dir, path, nonce string) error {
+func writeEndpointCredentialRecord(dataDir, dir, path, record string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -254,7 +339,7 @@ func writeEndpointNonce(dataDir, dir, path, nonce string) error {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(dir, ".nonce-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".credentials-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -265,7 +350,7 @@ func writeEndpointNonce(dataDir, dir, path, nonce string) error {
 		return err
 	}
 
-	if _, err := tmp.WriteString(nonce); err != nil {
+	if _, err := tmp.WriteString(record); err != nil {
 		tmp.Close()
 		return err
 	}

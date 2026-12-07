@@ -39,6 +39,7 @@
     legend = [],
     topBar,
     sidePanel,
+    empty,
     onselect
   }: {
     columns: readonly string[];
@@ -51,8 +52,11 @@
     legend?: readonly { health: CanvasHealth; label: string }[];
     topBar?: Snippet;
     sidePanel?: Snippet;
+    empty?: Snippet;
     onselect: (id: string | null) => void;
   } = $props();
+
+  const isEmpty = $derived(nodes.length === 0 && Boolean(empty));
 
   const prefs = preferences();
   const node = { width: 208, height: 52 };
@@ -105,7 +109,7 @@
   }
 
   function handlePointerDown(event: PointerEvent): void {
-    if (event.button !== 0) return;
+    if (isEmpty || event.button !== 0) return;
     const target = event.target as HTMLElement | null;
     if (
       target?.closest(
@@ -134,7 +138,7 @@
   }
 
   function handleWheel(event: WheelEvent): void {
-    if (!container) return;
+    if (isEmpty || !container) return;
     event.preventDefault();
     const rect = container.getBoundingClientRect();
     zoomAt(event.deltaY < 0 ? 1.1 : 1 / 1.1, event.clientX - rect.left, event.clientY - rect.top);
@@ -181,6 +185,7 @@
 <div
   class="topo"
   class:is-pan={Boolean(dragging)}
+  class:is-empty={isEmpty}
   bind:this={container}
   bind:clientWidth={containerWidth}
   bind:clientHeight={containerHeight}
@@ -191,77 +196,81 @@
   onpointerup={handlePointerUp}
   onwheel={handleWheel}
 >
-  <div
-    class="layer"
-    style:width="{width}px"
-    style:height="{height}px"
-    style:transform="translate({panX}px, {panY}px) scale({zoom})"
-  >
-    {#each columns as column, index (index)}
-      <span
-        class="column text-overline"
-        style:left="{columnX(index)}px"
-        style:width="{node.width}px">{column}</span
-      >
-    {/each}
-
-    <svg {width} {height} aria-hidden="true">
-      {#each curves as curve (curve.key)}
-        <path
-          class="edge {curve.health}"
-          class:lit={highlighted && curve.on}
-          class:dim={highlighted && !curve.on && !focusMode}
-          class:hide={highlighted && !curve.on && focusMode}
-          d={curve.d}
-        />
-        {#if prefs.motion && (curve.health === 'ok' || curve.health === 'warn') && (!highlighted || curve.on)}
-          <path class="flow-line {curve.health}" d={curve.d} />
-        {/if}
-      {/each}
-      {#each curves as curve (curve.key)}
-        {#if curve.health === 'crit' && curve.on}
-          <g class="cross" transform="translate({curve.middle.x} {curve.middle.y})">
-            <circle r="9" />
-            <path d="M-3,-3 L3,3 M3,-3 L-3,3" />
-          </g>
-        {/if}
-      {/each}
-    </svg>
-
-    {#each nodes as item (item.id)}
-      {@const at = placed.get(item.id)}
-      {#if at}
-        <button
-          type="button"
-          class="topology-node {item.health} {kindClass(item)}"
-          class:round={item.round}
-          class:on={item.id === selected}
-          class:dim={!lit(item.id) && !focusMode}
-          class:hide={!lit(item.id) && focusMode}
-          style:left="{at.x}px"
-          style:top="{at.y}px"
-          style:width="{node.width}px"
-          style:height="{node.height}px"
-          aria-pressed={item.id === selected}
-          title={item.status}
-          onclick={(event) => {
-            event.stopPropagation();
-            onselect(item.id === selected ? null : item.id);
-          }}
+  {#if !isEmpty}
+    <div
+      class="layer"
+      style:width="{width}px"
+      style:height="{height}px"
+      style:transform="translate({panX}px, {panY}px) scale({zoom})"
+    >
+      {#each columns as column, index (index)}
+        <span
+          class="column text-overline"
+          style:left="{columnX(index)}px"
+          style:width="{node.width}px">{column}</span
         >
-          <span class="icon"><Icon name={item.icon} size={15} /></span>
-          <span class="text">
-            <span class="title text-truncate">{item.title}</span>
-            {#if item.subtitle}
-              <span class="subtitle text-truncate" class:code={item.code}>{item.subtitle}</span>
-            {/if}
-          </span>
-          <span class="dot" aria-hidden="true"></span>
-          <span class="visually-hidden">{item.status}</span>
-        </button>
-      {/if}
-    {/each}
-  </div>
+      {/each}
+
+      <svg {width} {height} aria-hidden="true">
+        {#each curves as curve (curve.key)}
+          <path
+            class="edge {curve.health}"
+            class:lit={highlighted && curve.on}
+            class:dim={highlighted && !curve.on && !focusMode}
+            class:hide={highlighted && !curve.on && focusMode}
+            d={curve.d}
+          />
+          {#if prefs.motion && (curve.health === 'ok' || curve.health === 'warn') && (!highlighted || curve.on)}
+            <path class="flow-line {curve.health}" d={curve.d} />
+          {/if}
+        {/each}
+        {#each curves as curve (curve.key)}
+          {#if curve.health === 'crit' && curve.on}
+            <g class="cross" transform="translate({curve.middle.x} {curve.middle.y})">
+              <circle r="9" />
+              <path d="M-3,-3 L3,3 M3,-3 L-3,3" />
+            </g>
+          {/if}
+        {/each}
+      </svg>
+
+      {#each nodes as item (item.id)}
+        {@const at = placed.get(item.id)}
+        {#if at}
+          <button
+            type="button"
+            class="topology-node {item.health} {kindClass(item)}"
+            class:round={item.round}
+            class:on={item.id === selected}
+            class:dim={!lit(item.id) && !focusMode}
+            class:hide={!lit(item.id) && focusMode}
+            style:left="{at.x}px"
+            style:top="{at.y}px"
+            style:width="{node.width}px"
+            style:height="{node.height}px"
+            aria-pressed={item.id === selected}
+            title={item.status}
+            onclick={(event) => {
+              event.stopPropagation();
+              onselect(item.id === selected ? null : item.id);
+            }}
+          >
+            <span class="icon"><Icon name={item.icon} size={15} /></span>
+            <span class="text">
+              <span class="title text-truncate">{item.title}</span>
+              {#if item.subtitle}
+                <span class="subtitle text-truncate" class:code={item.code}>{item.subtitle}</span>
+              {/if}
+            </span>
+            <span class="dot" aria-hidden="true"></span>
+            <span class="visually-hidden">{item.status}</span>
+          </button>
+        {/if}
+      {/each}
+    </div>
+  {:else if empty}
+    <div class="topo-empty">{@render empty()}</div>
+  {/if}
 
   {#if topBar}
     <div class="topo-bar">{@render topBar()}</div>
@@ -271,40 +280,42 @@
     <aside class="topo-panel">{@render sidePanel()}</aside>
   {/if}
 
-  <div class="topo-tools">
-    <button
-      type="button"
-      class="tool-btn"
-      aria-label={t('topology.zoomOut')}
-      onclick={() => zoomAt(1 / 1.2)}
-    >
-      <Icon name="minus" size={14} />
-    </button>
-    <span class="zoom-pct text-code-small">{Math.round(zoom * 100)}%</span>
-    <button
-      type="button"
-      class="tool-btn"
-      aria-label={t('topology.zoomIn')}
-      onclick={() => zoomAt(1.2)}
-    >
-      <Icon name="plus" size={14} />
-    </button>
-    <button type="button" class="tool-btn fit-btn" aria-label={t('topology.fit')} onclick={fit}>
-      <Icon name="fit-view" size={14} />
-    </button>
-  </div>
+  {#if !isEmpty}
+    <div class="topo-tools">
+      <button
+        type="button"
+        class="tool-btn"
+        aria-label={t('topology.zoomOut')}
+        onclick={() => zoomAt(1 / 1.2)}
+      >
+        <Icon name="minus" size={14} />
+      </button>
+      <span class="zoom-pct text-code-small">{Math.round(zoom * 100)}%</span>
+      <button
+        type="button"
+        class="tool-btn"
+        aria-label={t('topology.zoomIn')}
+        onclick={() => zoomAt(1.2)}
+      >
+        <Icon name="plus" size={14} />
+      </button>
+      <button type="button" class="tool-btn fit-btn" aria-label={t('topology.fit')} onclick={fit}>
+        <Icon name="fit-view" size={14} />
+      </button>
+    </div>
 
-  {#if legend.length > 0}
-    <ul class="topo-legend">
-      {#each legend as item (item.health)}
-        <li>
-          <svg width="20" height="8" aria-hidden="true">
-            <path class="edge {item.health} lit" d="M1,4 L19,4" />
-          </svg>
-          {item.label}
-        </li>
-      {/each}
-    </ul>
+    {#if legend.length > 0}
+      <ul class="topo-legend">
+        {#each legend as item (item.health)}
+          <li>
+            <svg width="20" height="8" aria-hidden="true">
+              <path class="edge {item.health} lit" d="M1,4 L19,4" />
+            </svg>
+            {item.label}
+          </li>
+        {/each}
+      </ul>
+    {/if}
   {/if}
 </div>
 
@@ -325,6 +336,18 @@
 
   .topo.is-pan {
     cursor: grabbing;
+  }
+
+  .topo.is-empty {
+    cursor: default;
+  }
+
+  .topo-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 64px 24px 24px;
   }
 
   .layer {

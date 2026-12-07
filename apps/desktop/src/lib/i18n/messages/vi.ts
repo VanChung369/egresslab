@@ -433,7 +433,7 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.newProfileDraftBody':
     'Lưu hai bản nháp, rồi nhập WireGuard và kết nối trong Routing Profile.',
   'endpoints.authentication': 'Xác thực',
-  'endpoints.managedCredentials': 'Tên đăng nhập và mật khẩu do app quản lý',
+  'endpoints.managedCredentials': 'Tên đăng nhập + mật khẩu',
   'endpoints.checkConfirmed': 'Đã xác nhận',
   'endpoints.checkPending': 'Chờ dữ liệu xác minh',
   'endpoints.verifyRoute': 'Kiểm tra route',
@@ -492,8 +492,7 @@ export const vi: Record<MessageKey, string> = {
     'Endpoint và thông tin đăng nhập của nó bị xóa. Endpoint đang chạy phải được dừng trước.',
   'endpoints.credentials': 'Thông tin đăng nhập',
   'endpoints.credentialsTitle': 'Thông tin đăng nhập của {name}',
-  'endpoints.credentialsBody':
-    'Mọi client của endpoint này đăng nhập bằng thông tin này. Chúng được dẫn xuất từ khóa của controller và không bao giờ được lưu.',
+  'endpoints.credentialsBody': 'Client dùng thông tin này để đăng nhập vào proxy.',
   'endpoints.username': 'Tên đăng nhập',
   'endpoints.password': 'Mật khẩu',
   'endpoints.passwordHidden': '••••••••••••',
@@ -1043,10 +1042,14 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.wizard.bindHint': 'Các listener của controller chỉ lắng nghe trên loopback 127.0.0.1.',
   'endpoints.wizard.portInvalid': 'Dùng cổng từ 1024 đến 65535.',
   'endpoints.wizard.authPassword': 'Tên người dùng + mật khẩu',
-  'endpoints.wizard.authPasswordHint':
-    'Được quản lý riêng cho từng endpoint và lưu trong controller.',
-  'endpoints.wizard.authNone': 'Không xác thực',
-  'endpoints.wizard.authNoneHint': 'Đã tắt — controller bắt buộc xác thực theo từng endpoint.',
+  'endpoints.wizard.authRandom': 'Tạo ngẫu nhiên',
+  'endpoints.wizard.authRandomHint': 'App tạo tên đăng nhập và mật khẩu riêng khi bạn lưu.',
+  'endpoints.wizard.authCustom': 'Tự nhập',
+  'endpoints.wizard.authCustomHint': 'Tự chọn tên đăng nhập và mật khẩu cho endpoint này.',
+  'endpoints.wizard.authUsernameInvalid':
+    'Dùng tối đa 255 byte, không có dấu hai chấm hoặc ký tự điều khiển.',
+  'endpoints.wizard.authPasswordInvalid': 'Dùng tối đa 255 byte, không có ký tự điều khiển.',
+  'endpoints.wizard.keychain': 'Keychain',
   'endpoints.wizard.existingHint':
     'Dùng chung một route đã xác minh. Các endpoint cùng profile dùng chung IP thoát.',
   'endpoints.wizard.newHint':
@@ -1056,7 +1059,6 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.wizard.profileFree': 'Chưa có endpoint nào',
   'endpoints.wizard.killSwitchHint':
     'Nếu tunnel ngắt, lưu lượng của endpoint này bị chặn bên trong namespace. Không bao giờ đi qua kết nối thường.',
-  'endpoints.wizard.keychain': 'Keychain',
   'endpoints.wizard.checkNsPass': 'Namespace {ns} đang hoạt động',
   'endpoints.wizard.checkNsPending': 'Sẽ được tạo khi profile kết nối',
   'endpoints.wizard.checkNewProfile': 'Bản nháp profile — hãy kết nối sau khi tạo',
@@ -1080,7 +1082,7 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.wizard.hostnameNote':
     'Dùng socks5h:// để phân giải tên miền qua tunnel, không bao giờ qua máy cục bộ.',
   'endpoints.wizard.credentialsNote':
-    'Được quản lý theo từng endpoint; xem hoặc xoay vòng mật khẩu trong trình kiểm tra endpoint.',
+    'Mở Thông tin đăng nhập để xem và sao chép tên đăng nhập và mật khẩu.',
 
   'snippets.title': 'Sử dụng proxy',
   'snippets.copy': 'Sao chép đoạn mã',

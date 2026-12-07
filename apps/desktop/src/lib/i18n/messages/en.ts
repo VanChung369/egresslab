@@ -435,7 +435,7 @@ export const en = {
   'endpoints.newProfileDraftBody':
     'Save both drafts, then import WireGuard and connect from Routing Profiles.',
   'endpoints.authentication': 'Authentication',
-  'endpoints.managedCredentials': 'Managed username and password',
+  'endpoints.managedCredentials': 'Username + password',
   'endpoints.checkConfirmed': 'Confirmed',
   'endpoints.checkPending': 'Awaiting evidence',
   'endpoints.verifyRoute': 'Check route',
@@ -494,8 +494,7 @@ export const en = {
     'The endpoint and its credentials are removed. A served endpoint must be stopped first.',
   'endpoints.credentials': 'Credentials',
   'endpoints.credentialsTitle': 'Credentials of {name}',
-  'endpoints.credentialsBody':
-    'Every client of this endpoint signs in with these. They are derived from the controller key and never stored.',
+  'endpoints.credentialsBody': 'Clients use these credentials to sign in to this proxy.',
   'endpoints.username': 'Username',
   'endpoints.password': 'Password',
   'endpoints.passwordHidden': '••••••••••••',
@@ -1045,9 +1044,14 @@ export const en = {
   'endpoints.wizard.bindHint': 'Controller listeners bind to loopback 127.0.0.1 only.',
   'endpoints.wizard.portInvalid': 'Use a port between 1024 and 65535.',
   'endpoints.wizard.authPassword': 'Username + password',
-  'endpoints.wizard.authPasswordHint': 'Managed per endpoint and stored in the controller.',
-  'endpoints.wizard.authNone': 'No authentication',
-  'endpoints.wizard.authNoneHint': 'Disabled — controller enforces per-endpoint credentials.',
+  'endpoints.wizard.authRandom': 'Generate randomly',
+  'endpoints.wizard.authRandomHint': 'Get a unique username and password when you save.',
+  'endpoints.wizard.authCustom': 'Enter my own',
+  'endpoints.wizard.authCustomHint': 'Choose the username and password for this endpoint.',
+  'endpoints.wizard.authUsernameInvalid':
+    'Use up to 255 bytes. Colons and control characters are unavailable.',
+  'endpoints.wizard.authPasswordInvalid': 'Use up to 255 bytes without control characters.',
+  'endpoints.wizard.keychain': 'Keychain',
   'endpoints.wizard.existingHint':
     'Share a verified route. Endpoints on the same profile share its exit IP.',
   'endpoints.wizard.newHint':
@@ -1057,7 +1061,6 @@ export const en = {
   'endpoints.wizard.profileFree': 'No endpoints yet',
   'endpoints.wizard.killSwitchHint':
     'If the tunnel drops, this endpoint traffic is dropped inside its namespace. It never uses your regular connection.',
-  'endpoints.wizard.keychain': 'Keychain',
   'endpoints.wizard.checkNsPass': 'Namespace {ns} active',
   'endpoints.wizard.checkNsPending': 'Created when the profile connects',
   'endpoints.wizard.checkNewProfile': 'Draft profile — connect after creation',
@@ -1081,7 +1084,7 @@ export const en = {
   'endpoints.wizard.hostnameNote':
     'Use socks5h:// so names resolve inside the tunnel, never on this PC.',
   'endpoints.wizard.credentialsNote':
-    'Managed per endpoint; reveal or rotate from the endpoint inspector.',
+    'Open Credentials to view and copy the username and password.',
 
   'snippets.title': 'Use your proxy',
   'snippets.copy': 'Copy snippet',

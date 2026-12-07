@@ -27,7 +27,7 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 	var profiles profileStore
 	if store != nil {
 		profiles = store
-		base = control.DesktopEndpointHandler(store, base)
+		base = control.DesktopEndpointHandler(store, base, endpointCredentialSigner)
 	}
 
 	gate := &sync.Mutex{}
@@ -64,6 +64,24 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 
 	return newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.Open,
 		credentialsWait: 5 * time.Second, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
+}
+
+func endpointCredentialSigner(dataDir string) (control.LabSigner, error) {
+	keys, err := keystore.Open(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	_, err = keys.PublicKey()
+	if errors.Is(err, keystore.ErrNoKey) {
+		err = keys.Initialize()
+		if errors.Is(err, keystore.ErrKeyExists) {
+			_, err = keys.PublicKey()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 // endpointAccess reads an endpoint's credentials only on its own request.

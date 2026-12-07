@@ -219,11 +219,13 @@
           ? tabParam
           : 'overview';
       const shouldTest = params.get('test') === '1';
+      const showCredentials = params.get('credentials') === '1';
       handledUrl = url;
       replaceState('/endpoints', page.state);
       inspectorId = matched.endpoint_id;
       inspectorTab = nextTab;
-      if (shouldTest) untrack(() => check(matched));
+      if (showCredentials) untrack(() => void reveal(matched));
+      else if (shouldTest) untrack(() => check(matched));
     } else if (params.get('new') === '1' && profiles.loaded && !profiles.profilesError) {
       handledUrl = url;
       replaceState('/endpoints', page.state);

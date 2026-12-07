@@ -2,12 +2,14 @@ package control
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -39,7 +41,7 @@ func TestDesktopEndpointPortEdit(t *testing.T) {
 	if _, err := api.Store.CreateEndpoint("Other", ProxyProtocolHTTPConnect, profile.ID, 1081); err != nil {
 		t.Fatal(err)
 	}
-	handler := DesktopEndpointHandler(api.Store, api.Handler())
+	handler := DesktopEndpointHandler(api.Store, api.Handler(), nil)
 	path := `{"method":"PATCH","path":"/endpoints/` + endpoint.ID + `","body":`
 	replies := desktopExchange(t, handler,
 		path+`{"port":1081}}`,
@@ -58,6 +60,75 @@ func TestDesktopEndpointPortEdit(t *testing.T) {
 	// A CLI start that read the old settings must not open the old port after the edit.
 	if _, lock, err := ServedEndpointCredentialsForPort(filepath.Dir(api.Store.path), nil, endpoint.ID, 1080); !errors.Is(err, ErrEndpointPortChanged) || lock != nil {
 		t.Fatalf("stale listener plan: lock %v, error %v", lock, err)
+	}
+}
+
+func TestDesktopCreatesEndpointsWithRandomAndCustomCredentials(t *testing.T) {
+	api := desktopTestAPI(t)
+	profile, err := api.Store.CreateProfile("Credential test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := newSeedSigner()
+	handler := DesktopEndpointHandler(api.Store, api.Handler(), func(string) (LabSigner, error) {
+		return signer, nil
+	})
+	makeRequest := func(name, protocol string, port int, auth string) string {
+		return fmt.Sprintf(`{"method":"POST","path":"/endpoints","body":{"name":%q,"protocol":%q,"profile_id":%q,"port":%d,"authentication":%s}}`,
+			name, protocol, profile.ID, port, auth)
+	}
+	custom := EndpointCredentials{Username: "manual-user", Password: "a local secret: ✓"}
+	replies := desktopExchange(t, handler,
+		makeRequest("Random", ProxyProtocolSOCKS5, 1080, `{"mode":"random"}`),
+		makeRequest("Custom", ProxyProtocolHTTPConnect, 8080, fmt.Sprintf(`{"mode":"custom","username":%q,"password":%q}`, custom.Username, custom.Password)),
+		makeRequest("Invalid", ProxyProtocolSOCKS5, 1081, `{"mode":"custom","username":"invalid:user","password":"x"}`))
+	for i, status := range []int{http.StatusCreated, http.StatusCreated, http.StatusBadRequest} {
+		if replies[i].Status != status {
+			t.Fatalf("creation reply %d: HTTP %d", i, replies[i].Status)
+		}
+		if bytes.Contains(replies[i].Body, []byte(custom.Password)) {
+			t.Fatal("creation response exposed the password")
+		}
+	}
+	dir := filepath.Dir(api.Store.path)
+	reloaded, err := NewStore(api.Store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var randomID, customID string
+	for _, endpoint := range reloaded.Endpoints() {
+		switch endpoint.Name {
+		case "Random":
+			randomID = endpoint.ID
+		case "Custom":
+			customID = endpoint.ID
+		}
+	}
+	random, err := LoadEndpointCredentials(dir, signer, randomID)
+	if err != nil || len(random.Username) != 16 || len(random.Password) != 32 {
+		t.Fatalf("random credentials unavailable: %v", err)
+	}
+	sealed := readNonce(t, dir, customID)
+	if !strings.HasPrefix(sealed, customCredentialPrefix) ||
+		strings.Contains(sealed, custom.Username) || strings.Contains(sealed, custom.Password) {
+		t.Fatal("the custom record was not encrypted")
+	}
+	state, err := os.ReadFile(api.Store.path)
+	if err != nil || bytes.Contains(state, []byte(custom.Username)) || bytes.Contains(state, []byte(custom.Password)) {
+		t.Fatalf("endpoint state contains credentials or could not be read: %v", err)
+	}
+	got, serving, err := ServedEndpointCredentials(dir, signer, customID)
+	if err != nil || got != custom {
+		t.Fatalf("listener did not receive the saved credentials: %v", err)
+	}
+	_ = serving.Close()
+	otherKey := &seedSigner{private: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))}
+	if _, err := LoadEndpointCredentials(dir, otherKey, customID); !errors.Is(err, ErrEndpointCredentialsDamaged) {
+		t.Fatalf("accepted a different controller key: %v", err)
+	}
+	rotated, err := RotateEndpointCredentials(dir, signer, customID)
+	if err != nil || rotated == custom || !credentialHex.MatchString(rotated.Password) {
+		t.Fatalf("rotation did not replace the custom credentials: %v", err)
 	}
 }
 

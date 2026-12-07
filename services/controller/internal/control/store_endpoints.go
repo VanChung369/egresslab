@@ -3,12 +3,18 @@ package control
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
 )
 
 func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (ProxyEndpoint, error) {
+	return s.createEndpoint(name, protocol, profileID, port, nil)
+}
+
+// prepareCredentials runs after validation, before the new ID becomes visible to a listener.
+func (s *Store) createEndpoint(name, protocol, profileID string, port int, prepareCredentials func(string) error) (ProxyEndpoint, error) {
 	name, err := validateName(name)
 	if err != nil {
 		return ProxyEndpoint{}, err
@@ -34,6 +40,7 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 		CreatedAt:  time.Now().UTC(),
 	}
 
+	credentialsAttempted := false
 	err = s.mutate(func() error {
 		if !slices.ContainsFunc(s.profiles, func(p RoutingProfile) bool { return p.ID == profileID }) {
 			return fmt.Errorf("%w: select a valid routing profile", ErrValidation)
@@ -49,11 +56,20 @@ func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (Prox
 			}
 		}
 
+		if prepareCredentials != nil {
+			credentialsAttempted = true
+			if err := prepareCredentials(endpoint.ID); err != nil {
+				return err
+			}
+		}
 		s.proxies = append(s.proxies, endpoint)
 
 		return nil
 	})
 
+	if credentialsAttempted && err != nil && !errors.Is(err, ErrUnsynced) {
+		_ = os.Remove(filepath.Join(filepath.Dir(s.path), endpointCredentialDir, endpoint.ID))
+	}
 	return visibleResult(endpoint, err)
 }
 

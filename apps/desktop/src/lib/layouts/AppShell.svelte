@@ -668,6 +668,10 @@
     closeModal();
     void goto(`/endpoints?endpoint=${encodeURIComponent(id)}&test=1`);
   }}
+  oncredentials={(id) => {
+    closeModal();
+    void goto(`/endpoints?endpoint=${encodeURIComponent(id)}&credentials=1`);
+  }}
 />
 
 {#if modal?.kind === 'wireguard'}
