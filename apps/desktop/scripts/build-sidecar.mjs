@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const moduleDir = fileURLToPath(new URL('../../../services/controller/', import.meta.url));
 const outputDir = fileURLToPath(new URL('../src-tauri/binaries/', import.meta.url));
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 // Tauri names the target it builds for its hooks; a standalone run builds for the Rust host.
 const triple =
@@ -31,26 +32,53 @@ function refuseAcceptanceHook(output) {
 }
 
 const build = (goos, goarch, output) => {
-  execFileSync('go', ['build', '-trimpath', '-o', output, './cmd/egresslab-controller'], {
-    cwd: moduleDir,
-    env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: '0' },
-    stdio: 'inherit'
-  });
+  execFileSync(
+    'go',
+    [
+      'build',
+      '-trimpath',
+      '-ldflags',
+      `-X github.com/VanChung369/egresslab/services/controller/internal/control.Version=${version}`,
+      '-o',
+      output,
+      './cmd/egresslab-controller'
+    ],
+    {
+      cwd: moduleDir,
+      env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: '0' },
+      stdio: 'inherit'
+    }
+  );
   refuseAcceptanceHook(output);
 };
+
+function stageSidecars(buildArtifacts) {
+  const stage = mkdtempSync(join(outputDir, '.controller-'));
+  try {
+    const names = buildArtifacts(stage);
+    const paths = names.map((name) => {
+      const path = join(outputDir, basename(name));
+      renameSync(name, path);
+      return path;
+    });
+    console.log(`Controller sidecar built: ${paths.join(', ')}`);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
 
 // A universal macOS app needs one sidecar holding both architectures, and Tauri builds the Rust
 // app once per architecture, each needing its own sidecar too.
 if (triple === 'universal-apple-darwin') {
-  const arm64 = join(outputDir, 'egresslab-controller-aarch64-apple-darwin');
-  const amd64 = join(outputDir, 'egresslab-controller-x86_64-apple-darwin');
-  const binary = join(outputDir, `egresslab-controller-${triple}`);
-
-  build('darwin', 'arm64', arm64);
-  build('darwin', 'amd64', amd64);
-  execFileSync('lipo', ['-create', '-output', binary, arm64, amd64]);
-
-  console.log(`Controller sidecars built: ${arm64}, ${amd64}, ${binary}`);
+  stageSidecars((stage) => {
+    const arm64 = join(stage, 'egresslab-controller-aarch64-apple-darwin');
+    const amd64 = join(stage, 'egresslab-controller-x86_64-apple-darwin');
+    const binary = join(stage, `egresslab-controller-${triple}`);
+    build('darwin', 'arm64', arm64);
+    build('darwin', 'amd64', amd64);
+    execFileSync('lipo', ['-create', '-output', binary, arm64, amd64]);
+    return [arm64, amd64, binary];
+  });
   process.exit(0);
 }
 
@@ -73,8 +101,8 @@ if (!goos || !goarch) {
 }
 
 const extension = goos === 'windows' ? '.exe' : '';
-const binary = join(outputDir, `egresslab-controller-${triple}${extension}`);
-
-build(goos, goarch, binary);
-
-console.log(`Controller sidecar built: ${binary}`);
+stageSidecars((stage) => {
+  const binary = join(stage, `egresslab-controller-${triple}${extension}`);
+  build(goos, goarch, binary);
+  return [binary];
+});

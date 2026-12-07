@@ -323,6 +323,8 @@ export const vi: Record<MessageKey, string> = {
   'profiles.unbindBody':
     'Profile được gỡ khỏi {runtime}, để lần kết nối sau có thể chọn runtime. Không tạo hay xoá gì; bị từ chối khi profile còn giữ IP hoặc còn lab ở đó.',
   'profiles.boundUntrusted': 'Runtime của profile không còn được tin cậy.',
+  'profiles.importUnconfirmed':
+    'Chưa xác nhận được việc nhập WireGuard. Hãy kiểm tra kết quả hoặc thử lại.',
   'profiles.importNeedsUpdate':
     'Helper của runtime này quá cũ để nhập cấu hình; hãy cập nhật helper trước.',
   'profiles.disconnectTitle': 'Ngắt kết nối {name}?',
@@ -543,6 +545,10 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.import.saveStopped': 'Lưu khi chưa kết nối',
   'tunnels.import.connect': 'Kết nối tunnel',
   'tunnels.import.retry': 'Thử kết nối lại',
+  'tunnels.import.stageUnavailable':
+    'Cấu hình WireGuard đã xác nhận không còn khả dụng. Hãy nhập và kiểm tra cấu hình trước khi kết nối.',
+  'tunnels.import.reviewConfig': 'Nhập và kiểm tra cấu hình',
+  'tunnels.import.discardPending': 'Xóa cấu hình trước đó',
   'tunnels.import.openTunnel': 'Mở tunnel',
   'tunnels.import.endpoint': 'Endpoint của peer',
   'tunnels.import.address': 'Địa chỉ giao diện',

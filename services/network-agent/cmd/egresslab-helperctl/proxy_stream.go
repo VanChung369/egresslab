@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -37,7 +38,18 @@ func runProxyStream(stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 
-	conn, ack, err := helperipc.OpenProxyStream(context.Background(), socketPath, capability)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	input := bufio.NewReader(stdin)
+	inputReady := make(chan struct{})
+	go func() {
+		defer close(inputReady)
+		// Peek preserves the first frame. An EOF during admission closes the pending helper socket.
+		if _, err := input.Peek(1); err != nil {
+			cancel()
+		}
+	}()
+	conn, ack, err := helperipc.OpenProxyStream(ctx, socketPath, capability)
 	if err != nil {
 		if ack.Operation == "" {
 			ack = helperipc.ProxyStreamAck{
@@ -105,7 +117,8 @@ func runProxyStream(stdin io.Reader, stdout io.Writer) error {
 	}()
 
 	// The stream lives until the controller closes stdin or the helper refuses an upload.
-	relayStreamFrames(stdin, conn)
+	<-inputReady
+	relayStreamFrames(input, conn)
 	<-downstream
 	end()
 

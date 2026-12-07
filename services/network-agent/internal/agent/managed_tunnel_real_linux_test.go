@@ -82,7 +82,11 @@ func TestManagedTunnelRegistryRealKernel(t *testing.T) {
 
 		// Reuse the same inner address to prove that namespace-local network
 		// configuration can overlap. The outer endpoint and keys are distinct.
-		config := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.2.0.2/32\nMTU = 1280\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n", demoKey(key), demoKey(key+1), endpoint)
+		mtu := 1280
+		if profile == vaultProfileB {
+			mtu = 1200
+		}
+		config := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.2.0.2/32\nMTU = %d\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n", demoKey(key), mtu, demoKey(key+1), endpoint)
 		path := filepath.Join(t.TempDir(), "vpn.conf")
 		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 			t.Fatal(err)

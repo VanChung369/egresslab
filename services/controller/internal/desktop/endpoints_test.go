@@ -61,7 +61,7 @@ func (k fakeKeys) Sign(message []byte) ([]byte, error) { return ed25519.Sign(k.k
 
 func testEndpointAccess(t *testing.T) endpointAccess {
 	return endpointAccess{dataDir: t.TempDir(), registry: newEndpointRegistry(),
-		openKeys: func(string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil }, credentialsWait: time.Second}
+		openKeys: func(context.Context, string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil }, credentialsWait: time.Second}
 }
 
 // endpointFixture's listener is a stand-in: labops serves the real one.
@@ -261,6 +261,25 @@ func TestEndpointStopThatOutlastsItsWaitIsUncertain(t *testing.T) {
 	waitFor(t, "the listener to end", func() bool { return !f.engine.endpoints.active(f.endpointID) })
 }
 
+func TestEndpointShutdownWaitsForStartingListener(t *testing.T) {
+	registry := newEndpointRegistry()
+	if err := registry.claim(control.ProxyEndpoint{ID: testEndpoint}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := registry.shutdown(ctx); code(err) != labruntime.CodeStateUncertain {
+		t.Fatalf("shutdown with a starting listener: %v", err)
+	}
+
+	registry.serve(testEndpoint, &fakeListener{}, time.Now())
+	wait, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if err := registry.shutdown(wait); err != nil || registry.active(testEndpoint) {
+		t.Fatalf("the late listener did not stop: %v", err)
+	}
+}
+
 // Even one admitted before the endpoint started is refused under the gate.
 func TestServedEndpointBlocksConnectAndImport(t *testing.T) {
 	f := newEndpointFixture(t)
@@ -383,15 +402,18 @@ func TestDeleteKeepsStartsOut(t *testing.T) {
 		go func() { claimed <- r.claim(claimedEndpoint) }()
 
 		select {
-		case <-claimed:
-			t.Error("a start claimed the endpoint while it was being deleted")
-		case <-time.After(50 * time.Millisecond):
+		case err := <-claimed:
+			if code(err) != CodeEndpointActive {
+				t.Errorf("a start during deletion: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("a start waited for deletion I/O")
 		}
 	}) {
 		t.Fatal("an idle endpoint refused")
 	}
 
-	if err := <-claimed; err != nil {
+	if err := r.claim(claimedEndpoint); err != nil {
 		t.Fatal(err)
 	}
 
@@ -755,15 +777,11 @@ func TestCredentialsReadIsBounded(t *testing.T) {
 	m := NewManager(t.TempDir(), &fakeEngine{}, gate, time.Now, nil)
 	t.Cleanup(m.Wait)
 
-	blocked, release := blocker()
-	t.Cleanup(release)
-
 	access := testEndpointAccess(t)
 	access.credentialsWait = 50 * time.Millisecond
-	// Released at cleanup, the abandoned read must touch no file while the temp folder is removed.
-	access.openKeys = func(string) (keystore.KeyStore, error) {
-		<-blocked
-		return nil, errors.New("answered after the wait")
+	access.openKeys = func(ctx context.Context, _ string) (keystore.KeyStore, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 
 	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, http.NotFoundHandler())

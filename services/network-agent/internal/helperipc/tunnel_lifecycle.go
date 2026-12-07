@@ -160,7 +160,7 @@ func (l *LabLifecycle) clearTunnelLocked(ctx context.Context, lab LabInfo) error
 	// a contradiction seen now or by any earlier read does.
 	if generation != "" {
 		if l.generationProbes != nil {
-			_, _ = l.currentGenerationLocked(lab)
+			_, _ = l.currentGenerationLocked(ctx, lab)
 		}
 
 		proofAllowed = l.generationProbes != nil && !state.candidateGenerationContradicted

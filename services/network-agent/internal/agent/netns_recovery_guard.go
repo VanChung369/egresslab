@@ -17,12 +17,20 @@ var (
 // WireGuard interface, even down, blocks automatic deletion: its encrypted socket may live in the root
 // namespace, so a dead owner process is not enough to call it safe.
 // The caller must hold r.manager.mu.
-func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespace string) error {
-	if r.env.inspectLinks == nil {
+func (r *LabRecovery) requireRecoverableLinksLocked(ctx context.Context, namespace string, identity netnsIdentity) error {
+	var data []byte
+	var err error
+	switch {
+	case r.manager.listLinks != nil:
+		commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
+		defer cancel()
+		data, err = r.manager.listLinks(commandCtx, namespace, identity)
+	case r.env.inspectLinks != nil:
+		data, err = r.env.inspectLinks(ctx, namespace)
+	default:
 		return fmt.Errorf("%w: link inspector unavailable", ErrRecoveryUnsafeLinks)
 	}
 
-	data, err := r.env.inspectLinks(ctx, namespace)
 	if err != nil {
 		return fmt.Errorf("%w: read links: %w", ErrRecoveryUnsafeLinks, err)
 	}
@@ -82,6 +90,12 @@ func (r *LabRecovery) removeStaleMarker(ctx context.Context, name string) error 
 
 	r.manager.mu.Lock()
 	defer r.manager.mu.Unlock()
+
+	unlock, err := r.manager.lockNameChanges(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	if _, owned := r.manager.owned[name]; owned {
 		return fmt.Errorf("%w: owned by this session", ErrRecoveryMarkerNotStale)

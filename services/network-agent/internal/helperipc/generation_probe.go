@@ -21,7 +21,7 @@ var errVerifiedEvidenceExpired = errors.New("verified multi-source evidence expi
 type GenerationProbeTunnelBackend interface {
 	MultiProbeTunnelBackend
 
-	CurrentTunnelGeneration(namespace string) (string, error)
+	CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error)
 	ProbeConfiguredMultiForGeneration(ctx context.Context, namespace, generation string) (MultiProbeObservation, error)
 }
 
@@ -163,7 +163,7 @@ func (l *LabLifecycle) readMultiProbeTarget(
 		return MultiProbeTargetInfo{}, err
 	}
 
-	generation, err := l.currentGenerationLocked(lab)
+	generation, err := l.currentGenerationLocked(ctx, lab)
 	if err != nil {
 		return MultiProbeTargetInfo{}, errLabUncertain
 	}

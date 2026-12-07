@@ -22,9 +22,16 @@ func main() {
 	desktopIPC := flag.Bool("desktop", false, "Serve private desktop IPC over stdin/stdout")
 	flag.Parse()
 
-	host, _, err := net.SplitHostPort(*address)
+	host, port, err := net.SplitHostPort(*address)
 	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
 		log.Fatal("control API must listen on loopback only")
+	}
+	if host == "localhost" {
+		*address = net.JoinHostPort("127.0.0.1", port)
+	}
+	controlToken := os.Getenv("EGRESSLAB_CONTROL_TOKEN")
+	if !*desktopIPC && controlToken == "" {
+		log.Fatal("set EGRESSLAB_CONTROL_TOKEN to use the loopback HTTP control API")
 	}
 
 	root := os.Getenv("EGRESSLAB_DATA_DIR")
@@ -76,9 +83,16 @@ func main() {
 	if *desktopIPC {
 		profiles := control.DesktopProfileHandler(store, control.DesktopRuntimeHandler(root, api.Handler()),
 			labops.ProfileConfigurationGuard(deps, root))
-		handler := desktop.Start(context.Background(), root, store, profiles)
+		handler, shutdown := desktop.Start(context.Background(), root, store, profiles)
 
-		if err := control.ServeDesktopIPC(os.Stdin, os.Stdout, handler); err != nil {
+		err := control.ServeDesktopIPCWithShutdown(os.Stdin, os.Stdout, handler, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+			defer cancel()
+			if stopErr := shutdown(ctx); stopErr != nil {
+				log.Print("Desktop shutdown: ", stopErr)
+			}
+		})
+		if err != nil {
 			log.Fatal("Desktop IPC: ", err)
 		}
 
@@ -87,9 +101,10 @@ func main() {
 
 	server := &http.Server{
 		Addr:              *address,
-		Handler:           api.Handler(),
+		Handler:           api.HTTPHandler(controlToken),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

@@ -671,7 +671,7 @@ func newListenFixture(t *testing.T) *listenFixture {
 	}
 
 	f.endpointID = endpoint.ID
-	f.access = endpointAccess{dataDir: f.dataDir, registry: f.engine.endpoints, openKeys: f.engine.deps.OpenKeys,
+	f.access = endpointAccess{dataDir: f.dataDir, registry: f.engine.endpoints, openKeys: func(_ context.Context, dir string) (keystore.KeyStore, error) { return f.engine.deps.OpenKeys(dir) },
 		credentialsWait: time.Second}
 
 	// Before TempDir's removal: a served endpoint keeps its serving lock open.
@@ -722,7 +722,7 @@ func (f *listenFixture) item(t *testing.T, snapshot Snapshot) EndpointStatus {
 func (f *listenFixture) credentials(t *testing.T, endpointID string) control.EndpointCredentials {
 	t.Helper()
 
-	read := f.access.credentials(endpointID)
+	read := f.access.credentials(t.Context(), endpointID)
 	if read.err != nil {
 		t.Fatal(read.err)
 	}

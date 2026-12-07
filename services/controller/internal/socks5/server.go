@@ -22,6 +22,8 @@ import (
 // itself is bounded by the transport.
 var handshakeTimeout = time.Minute
 
+const authenticationTimeout = 5 * time.Second
+
 // uploadIdleAfterFin bounds a client that keeps its side open after the destination finished.
 var uploadIdleAfterFin = 30 * time.Second
 
@@ -66,11 +68,13 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 		stop()
 	}()
 
-	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
+	started := time.Now()
+	_ = client.SetDeadline(started.Add(min(authenticationTimeout, handshakeTimeout)))
 
 	if err := authenticate(client, username, password); err != nil {
 		return err
 	}
+	_ = client.SetDeadline(started.Add(handshakeTimeout))
 
 	var header [4]byte
 	if _, err := io.ReadFull(client, header[:]); err != nil {

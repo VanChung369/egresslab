@@ -132,7 +132,15 @@ func (b *SealedLabBackend) requireOnlyLoopbackLocked(ctx context.Context, name s
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
-	output, err := b.manager.run(commandCtx, "-n", name, "-details", "-json", "link", "show")
+	m := b.manager
+	var output []byte
+	var err error
+	if m.listLinks != nil {
+		output, err = m.listLinks(commandCtx, name, m.ids[name])
+	} else {
+		output, err = m.run(commandCtx, "-n", name, "-details", "-json", "link", "show")
+	}
+
 	if err != nil {
 		return fmt.Errorf("%w: inspect kernel links: %w", ErrLabNotLoopbackOnly, err)
 	}
@@ -190,6 +198,12 @@ func (b *SealedLabBackend) deleteSealedLocked(ctx context.Context, name string) 
 func (b *SealedLabBackend) deleteNamespaceLocked(ctx context.Context, name string) error {
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
+
+	unlock, err := b.manager.lockNameChanges(commandCtx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	if _, retiring := b.manager.retiring[name]; retiring {
 		return b.manager.settleLocked(commandCtx, name)

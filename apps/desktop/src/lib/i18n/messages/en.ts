@@ -336,6 +336,8 @@ export const en = {
   'profiles.unbindBody':
     'The profile is released from {runtime}, so that its next connect can choose a runtime. Nothing is created or deleted; it is refused while the profile holds an IP or a lab there.',
   'profiles.boundUntrusted': 'Its runtime is no longer trusted.',
+  'profiles.importUnconfirmed':
+    'The WireGuard import was not confirmed. Check the result or retry.',
   'profiles.importNeedsUpdate':
     'The helper on this runtime is too old to import a config; update the helper first.',
   'profiles.disconnectTitle': 'Disconnect {name}?',
@@ -545,6 +547,10 @@ export const en = {
   'tunnels.import.saveStopped': 'Save without connecting',
   'tunnels.import.connect': 'Connect tunnel',
   'tunnels.import.retry': 'Retry connection',
+  'tunnels.import.stageUnavailable':
+    'The WireGuard configuration you confirmed is no longer available. Import and review a configuration to connect.',
+  'tunnels.import.reviewConfig': 'Import and review',
+  'tunnels.import.discardPending': 'Clear previous config',
   'tunnels.import.openTunnel': 'Open tunnel',
   'tunnels.import.endpoint': 'Peer endpoint',
   'tunnels.import.address': 'Interface address',

@@ -73,19 +73,14 @@ func NewLabRecovery(m *NetNSLabManager) (*LabRecovery, error) {
 			commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 			defer cancel()
 
-			output, err := exec.CommandContext(commandCtx, nftPath, "-j", "list", "tables").Output()
+			cmd := exec.CommandContext(commandCtx, nftPath, "-j", "list", "tables")
+			isolateFromTerminalSignals(cmd)
+			output, err := cmd.Output()
 			if err != nil {
 				return nil, fmt.Errorf("nft list tables: %w", err)
 			}
 
 			return underlayTablesFromJSON(output)
-		},
-		// Read-only: the namespace manager's validated iproute2 runner lists the links.
-		inspectLinks: func(ctx context.Context, namespace string) ([]byte, error) {
-			commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-			defer cancel()
-
-			return m.run(commandCtx, "-n", namespace, "-details", "-json", "link", "show")
 		},
 	}
 
@@ -247,7 +242,9 @@ func (r *LabRecovery) scanLocked(ctx context.Context) ([]LabRecoveryItem, error)
 // Clean refuses an orphan with processes still running inside. Active, unmarked, unreadable and unsafe
 // resources are preserved, and root underlay tables are never removed automatically.
 func (r *LabRecovery) Clean(ctx context.Context) ([]LabRecoveryItem, error) {
-	r.settleRetired(ctx)
+	if err := r.settleRetired(ctx); err != nil {
+		return nil, err
+	}
 
 	items, err := r.Scan(ctx)
 	if err != nil {
@@ -295,6 +292,12 @@ func (r *LabRecovery) deleteOrphanNamespace(ctx context.Context, name string) er
 	r.manager.mu.Lock()
 	defer r.manager.mu.Unlock()
 
+	unlock, err := r.manager.lockNameChanges(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Re-check under the lock: the owner must still be gone and the name hold the recorded namespace.
 	item, checked := r.classifyLocked(ctx, name)
 	if item.State != LabStateOrphan {
@@ -303,7 +306,7 @@ func (r *LabRecovery) deleteOrphanNamespace(ctx context.Context, name string) er
 
 	// The owner is gone, but the namespace may still hold a WireGuard interface or an
 	// unexpected device. Refuse unless the kernel's own link listing is safe.
-	if err := r.requireRecoverableLinksLocked(ctx, name); err != nil {
+	if err := r.requireRecoverableLinksLocked(ctx, name, *checked.Identity); err != nil {
 		return fmt.Errorf("refuse orphan cleanup for %s: %w", name, err)
 	}
 

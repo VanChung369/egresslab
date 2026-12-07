@@ -97,6 +97,15 @@ func (s *session) superviseEndpoint(ctx context.Context, endpointID string, auth
 
 		// Nothing new is admitted until the route is replaced; the helper already closed the streams.
 		current.Store(nil)
+		if clients := live.Route.Clients; clients != nil {
+			clients.End()
+			wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := clients.WaitIdle(wait)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("the faulted hold was kept because its clients did not drain: %w", err)
+			}
+		}
 
 		// With no attempt left, nothing is released or deleted: the operator decides.
 		if budget.Exhausted(time.Now()) {

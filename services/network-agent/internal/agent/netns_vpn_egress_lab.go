@@ -344,7 +344,8 @@ func (l *VPNEgressLab) Connect(ctx context.Context, name string, cfg *ImportedWi
 	}
 
 	// The underlay policy exists before the link, so the first encrypted packet is already confined.
-	if err := l.installUnderlayLocked(ctx, name, underlayTunnel{table: table, mark: mark, endpoint: plan.endpoint}); err != nil {
+	underlay := underlayTunnel{table: table, mark: mark, endpoint: plan.endpoint, linkUncertain: true}
+	if err := l.installUnderlayLocked(ctx, name, underlay); err != nil {
 		return fmt.Errorf("install underlay policy: %w", err)
 	}
 
@@ -358,13 +359,26 @@ func (l *VPNEgressLab) Connect(ctx context.Context, name string, cfg *ImportedWi
 		if delErr := l.ip(context.WithoutCancel(ctx), "link", "del", link); delErr != nil {
 			return errors.Join(moveErr, fmt.Errorf("remove tunnel link %s from the VM: %w", link, delErr))
 		}
+		underlay.linkUncertain = false
+		l.underlay[name] = underlay
 
 		return moveErr
 	}
+	underlay.link, underlay.linkUncertain = link, false
+	l.underlay[name] = underlay
+
+	alias := "egresslab-vpn-" + link
+	if err := l.ip(ctx, "-n", name, "link", "set", "dev", link, "alias", alias); err != nil {
+		return fmt.Errorf("mark diagnostic tunnel link: %w", err)
+	}
+	underlay.linkAlias = alias
+	l.underlay[name] = underlay
 
 	if err := l.ip(ctx, "-n", name, "link", "set", link, "name", labWGInterface); err != nil {
 		return fmt.Errorf("rename tunnel link: %w", err)
 	}
+	underlay.link = labWGInterface
+	l.underlay[name] = underlay
 
 	return l.configureVPNLinkLocked(ctx, name, cfg, plan, mark, nil)
 }

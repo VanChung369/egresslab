@@ -135,6 +135,10 @@ func TestNetNSLabRejectsRunningProcesses(t *testing.T) {
 	fake := newFakeNetNS()
 	fake.pidsOut = "123\n"
 	manager := fake.manager()
+	manager.abortClosingTCP = func(context.Context, string, netnsIdentity) error {
+		t.Fatal("touched sockets while a process remained in the namespace")
+		return nil
+	}
 
 	name, err := manager.Create(context.Background())
 	if err != nil {
@@ -153,6 +157,32 @@ func TestNetNSLabRejectsRunningProcesses(t *testing.T) {
 
 	if !reflect.DeepEqual(fake.calls, expected) {
 		t.Fatalf("unexpected commands: %#v", fake.calls)
+	}
+}
+
+func TestNetNSLabAbortsClosingTCPBeforeUnlink(t *testing.T) {
+	fake := newFakeNetNS()
+	m := fake.manager()
+	ctx := context.Background()
+	name, err := m.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := m.ids[name]
+	m.abortClosingTCP = func(_ context.Context, namespace string, want netnsIdentity) error {
+		if namespace != name || want != id || !fake.present[name] {
+			t.Fatalf("TCP cleanup got namespace %q and identity %+v before unlink", namespace, want)
+		}
+		fake.calls = append(fake.calls, []string{"abort-closing-tcp", namespace})
+		return errors.New("kernel did not support socket destruction")
+	}
+	if err := m.Delete(ctx, name); err != nil {
+		t.Fatalf("kernel retirement proof still succeeds when the optional socket abort fails: %v", err)
+	}
+	if want := [][]string{
+		{"netns", "add", name}, {"netns", "pids", name}, {"abort-closing-tcp", name}, {"netns", "delete", name},
+	}; !reflect.DeepEqual(fake.calls, want) {
+		t.Fatalf("unexpected deletion order: %v", fake.calls)
 	}
 }
 
@@ -208,6 +238,70 @@ func TestNetNSLabLeavesUncertainNamespaceAlone(t *testing.T) {
 
 	if err := manager.Delete(context.Background(), sampleLabName); err == nil {
 		t.Fatal("namespace with uncertain ownership must not be claimed")
+	}
+}
+
+func TestNetNSLabRollsBackRecordedCreationAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake := newFakeNetNS()
+	m := fake.manager()
+	m.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return fake.run(ctx, args...)
+	}
+	m.createNamed = func(ctx context.Context, name string, record func(netnsIdentity) error) (netnsIdentity, error) {
+		id := *fakeIdentityOf(m).recorded(name)
+		if err := record(id); err != nil {
+			return id, err
+		}
+		fake.present[name] = true
+		cancel()
+		return id, ctx.Err()
+	}
+	if _, err := m.Create(ctx); !errors.Is(err, ErrNetNSCreateRolledBack) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected a confirmed rollback on cancellation: %v", err)
+	}
+	if fake.present[sampleLabName] || len(m.owned) != 0 || len(m.ids) != 0 || len(m.retiring) != 0 {
+		t.Fatal("failed creation left a namespace or ownership record")
+	}
+}
+
+func TestNetNSLabRollbackPreservesReplacement(t *testing.T) {
+	fake := newFakeNetNS()
+	m := fake.manager()
+	m.createNamed = func(_ context.Context, name string, record func(netnsIdentity) error) (netnsIdentity, error) {
+		identity := fakeIdentityOf(m)
+		id := *identity.recorded(name)
+		if err := record(id); err != nil {
+			return id, err
+		}
+		fake.present[name] = true
+		identity.replace(name, true)
+		return id, errors.New("published name verification failed")
+	}
+	if _, err := m.Create(context.Background()); !errors.Is(err, ErrNetNSStateUncertain) || errors.Is(err, ErrNetNSCreateRolledBack) {
+		t.Fatalf("rollback with a replacement must remain uncertain: %v", err)
+	}
+	if !fake.present[sampleLabName] {
+		t.Fatal("rollback removed a replacement namespace")
+	}
+	recovery := &LabRecovery{manager: m}
+	if item, _ := recovery.classifyLocked(context.Background(), sampleLabName); item.State != LabStateRetiring {
+		t.Fatalf("replacement appeared as an active lab: %+v", item)
+	}
+}
+
+func TestNetNSLabRejectsLockWithoutMarkers(t *testing.T) {
+	m := newFakeNetNS().manager()
+	m.lockNames = func(context.Context, string) (func(), error) {
+		t.Fatal("acquired the namespace lock without a marker directory")
+		return nil, nil
+	}
+	if _, err := m.Create(context.Background()); !errors.Is(err, ErrNetNSStateUncertain) {
+		t.Fatalf("namespace lock without markers: %v", err)
 	}
 }
 

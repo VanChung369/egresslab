@@ -3,6 +3,7 @@ package control
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -128,14 +129,14 @@ func desktopRouteAllowed(method, path string) bool {
 	return false
 }
 
-func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopResponse, error) {
+func desktopDispatch(ctx context.Context, handler http.Handler, request DesktopRequest) (DesktopResponse, error) {
 	recorder := httptest.NewRecorder()
 
 	// The allowlist comes first: httptest.NewRequest panics on a malformed method or target.
 	if !desktopRouteAllowed(request.Method, request.Path) {
 		fail(recorder, http.StatusForbidden, CodeIPCOperationDenied, "Operation is not available through desktop IPC")
 	} else {
-		req := httptest.NewRequest(request.Method, "http://127.0.0.1/api/v1"+request.Path,
+		req := httptest.NewRequestWithContext(ctx, request.Method, "http://127.0.0.1/api/v1"+request.Path,
 			bytes.NewReader(request.Body))
 
 		if request.Method == http.MethodPost || request.Method == http.MethodPatch || request.Method == http.MethodPut {
@@ -172,7 +173,14 @@ func desktopDispatch(handler http.Handler, request DesktopRequest) (DesktopRespo
 // its pipe. A malformed request, or a reply that cannot be sent, ends the session once the requests
 // still running are answered; the malformed request gets no reply.
 func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) error {
-	session := &desktopSession{handler: handler, encoder: json.NewEncoder(output),
+	return ServeDesktopIPCWithShutdown(input, output, handler, nil)
+}
+
+// ServeDesktopIPCWithShutdown cancels the requests and starts shutdown when the pipe ends,
+// before waiting for in-flight replies.
+func ServeDesktopIPCWithShutdown(input io.Reader, output io.Writer, handler http.Handler, shutdown func()) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &desktopSession{ctx: ctx, handler: handler, encoder: json.NewEncoder(output),
 		slots: make(chan struct{}, maxDesktopInFlight), failed: make(chan error, 1)}
 
 	read := make(chan error, 1)
@@ -185,6 +193,10 @@ func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) er
 	}
 
 	session.close()
+	cancel()
+	if shutdown != nil {
+		shutdown()
+	}
 	session.running.Wait()
 
 	if err == nil {
@@ -198,6 +210,7 @@ func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) er
 }
 
 type desktopSession struct {
+	ctx      context.Context
 	handler  http.Handler
 	encoder  *json.Encoder
 	writing  sync.Mutex
@@ -265,7 +278,7 @@ func (s *desktopSession) serve(request DesktopRequest) {
 		defer s.changing.Unlock()
 	}
 
-	response, err := desktopDispatch(s.handler, request)
+	response, err := desktopDispatch(s.ctx, s.handler, request)
 	if err == nil {
 		response.ID = request.ID
 

@@ -429,6 +429,19 @@ func TestLabLifecycleRejectsUncertainCreation(t *testing.T) {
 	}
 }
 
+func TestLabLifecycleAllowsRetryAfterConfirmedCreationRollback(t *testing.T) {
+	labs, backend, v, mint := newLifecycleFixture(t)
+	backend.createErr = ErrLabCreationRolledBack
+	if _, err := labs.execute(context.Background(), mint(lifecycleProfile), v); !errors.Is(err, ErrLabCreationRolledBack) {
+		t.Fatalf("confirmed creation rollback: %v", err)
+	}
+
+	backend.createErr = nil
+	if _, err := labs.execute(context.Background(), mint(lifecycleProfile), v); err != nil {
+		t.Fatalf("could not retry after confirmed rollback: %v", err)
+	}
+}
+
 func TestValidLabResponse(t *testing.T) {
 	const ns = "egresslab-lab-0123456789abcdef"
 

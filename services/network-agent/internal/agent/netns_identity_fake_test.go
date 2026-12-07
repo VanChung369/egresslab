@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -29,11 +30,42 @@ func newFakeIdentity(exists netNSExists) *fakeIdentity {
 }
 
 func newTestLabManager(run netNSCommand, makeName labNameGenerator, exists netNSExists) *NetNSLabManager {
-	return newNetNSLabManager(run, makeName, exists, newFakeIdentity(exists))
+	m := newNetNSLabManager(run, makeName, exists, newFakeIdentity(exists))
+	m.createNamed = func(ctx context.Context, name string, _ func(netnsIdentity) error) (netnsIdentity, error) {
+		if _, err := m.run(ctx, "netns", "add", name); err != nil {
+			return netnsIdentity{}, err
+		}
+		m.owned[name] = struct{}{}
+		err := recordTestIdentity(ctx, m, name)
+		return m.ids[name], err
+	}
+	return m
 }
 
 func fakeIdentityOf(m *NetNSLabManager) *fakeIdentity {
 	return m.identity.(*fakeIdentity)
+}
+
+func recordTestIdentity(ctx context.Context, m *NetNSLabManager, name string) error {
+	identity := fakeIdentityOf(m)
+	token, err := identity.mark(ctx, name)
+	var id netnsIdentity
+	if err == nil {
+		id, err = identity.identify(ctx, name, true)
+	}
+	if err == nil && (!id.valid() || id.Token != token) {
+		err = errors.New("identity is not the one marked")
+	}
+	if err == nil {
+		m.ids[name] = id
+		if m.markers != nil {
+			err = m.markers.write(name, &id)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: record identity of %s: %w", ErrNetNSStateUncertain, name, err)
+	}
+	return nil
 }
 
 func (f *fakeIdentity) mark(_ context.Context, name string) (string, error) {
@@ -149,7 +181,7 @@ func ownForTest(t *testing.T, m *NetNSLabManager, name string) {
 
 	m.owned[name] = struct{}{}
 
-	if err := m.recordIdentityLocked(context.Background(), name); err != nil {
+	if err := recordTestIdentity(context.Background(), m, name); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -164,7 +196,7 @@ func identifyByHand(m *NetNSLabManager) *NetNSLabManager {
 	m.ids, m.retiring, m.retireWait = map[string]netnsIdentity{}, map[string]netnsIdentity{}, time.Second
 
 	for name := range m.owned {
-		if err := m.recordIdentityLocked(context.Background(), name); err != nil {
+		if err := recordTestIdentity(context.Background(), m, name); err != nil {
 			panic(err)
 		}
 	}

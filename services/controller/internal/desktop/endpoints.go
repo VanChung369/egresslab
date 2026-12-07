@@ -90,11 +90,14 @@ type servedEndpoint struct {
 
 // endpointRegistry has its own lock: no CONNECT or status read waits for the operation gate.
 type endpointRegistry struct {
-	mu       sync.Mutex
-	served   map[string]*servedEndpoint
-	faults   map[string]string
-	left     map[string]string // the profile of each endpoint whose listener ended; served is read first
-	profiles map[string]*profileServe
+	mu               sync.Mutex
+	served           map[string]*servedEndpoint
+	faults           map[string]string
+	left             map[string]string // the profile of each endpoint whose listener ended; served is read first
+	profiles         map[string]*profileServe
+	editingEndpoints map[string]struct{}
+	editingProfiles  map[string]struct{}
+	closed           bool
 
 	// Every running supervisor, including one whose profile's last endpoint already ended.
 	supervisors map[*profileSupervisor]struct{}
@@ -137,11 +140,13 @@ func (r *endpointRegistry) claim(endpoint control.ProxyEndpoint) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.served[endpoint.ID]; ok {
+	_, endpointEdit := r.editingEndpoints[endpoint.ID]
+	_, profileEdit := r.editingProfiles[endpoint.ProfileID]
+	if _, served := r.served[endpoint.ID]; served || endpointEdit || profileEdit || r.closed {
 		return labruntime.Errorf(CodeEndpointActive, "the endpoint is already served")
 	}
 
-	r.served[endpoint.ID] = &servedEndpoint{endpoint: endpoint}
+	r.served[endpoint.ID] = &servedEndpoint{endpoint: endpoint, done: make(chan struct{})}
 	delete(r.faults, endpoint.ID)
 
 	return nil
@@ -150,15 +155,32 @@ func (r *endpointRegistry) claim(endpoint control.ProxyEndpoint) error {
 // whileIdle runs fn only while endpointID is idle; no start can claim it until fn returns.
 func (r *endpointRegistry) whileIdle(endpointID string, fn func()) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if _, ok := r.served[endpointID]; ok {
+	_, editing := r.editingEndpoints[endpointID]
+	if _, served := r.served[endpointID]; served || editing {
+		r.mu.Unlock()
 		return false
 	}
+	if r.editingEndpoints == nil {
+		r.editingEndpoints = make(map[string]struct{})
+	}
+	r.editingEndpoints[endpointID] = struct{}{}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.editingEndpoints, endpointID)
+		r.mu.Unlock()
+	}()
 
 	fn()
 
 	return true
+}
+
+func (r *endpointRegistry) forgetEndpoint(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.left, id)
+	delete(r.faults, id)
 }
 
 func (r *endpointRegistry) unclaim(endpointID string) {
@@ -167,16 +189,19 @@ func (r *endpointRegistry) unclaim(endpointID string) {
 
 	if s, ok := r.served[endpointID]; ok && !s.serving {
 		delete(r.served, endpointID)
+		close(s.done)
 	}
 }
 
 func (r *endpointRegistry) serve(endpointID string, listener endpointListener, now time.Time) {
 	ctx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
 
 	r.mu.Lock()
 	s := r.served[endpointID]
-	s.reservationID, s.startedAt, s.serving, s.stop, s.done = listener.ReservationID(), now, true, stop, done
+	s.reservationID, s.startedAt, s.serving, s.stop = listener.ReservationID(), now, true, stop
+	if r.closed {
+		stop()
+	}
 	s.listenerID, s.runtimeID = newListenerID(), r.runtimeOfLocked(s.endpoint.ProfileID, endpointID)
 
 	if measured, ok := listener.(measuredListener); ok {
@@ -188,7 +213,7 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 	r.mu.Unlock()
 
 	go func() {
-		defer close(done)
+		defer close(s.done)
 
 		err := listener.Serve(ctx, func(err error) {
 			log.Printf("endpoint %s client: %s", endpointID, labruntime.ErrorCode(err))
@@ -233,8 +258,7 @@ func (r *endpointRegistry) serve(endpointID string, listener endpointListener, n
 	}()
 }
 
-func (r *endpointRegistry) signalStop(ids []string) ([]*servedEndpoint, []string) {
-	stopping, starting := []*servedEndpoint{}, []string{}
+func (r *endpointRegistry) signalStop(ids []string) (stopping, starting []*servedEndpoint) {
 
 	r.mu.Lock()
 	for _, id := range ids {
@@ -243,7 +267,7 @@ func (r *endpointRegistry) signalStop(ids []string) ([]*servedEndpoint, []string
 		switch {
 		case !ok:
 		case !s.serving:
-			starting = append(starting, id)
+			starting = append(starting, s)
 		default:
 			s.stopping = true
 			stopping = append(stopping, s)
@@ -261,10 +285,30 @@ func (r *endpointRegistry) signalStop(ids []string) ([]*servedEndpoint, []string
 // stopAll stops every listener at once and waits for them together, so a slow one never keeps the
 // others serving.
 func (r *endpointRegistry) stopAll(ids []string, wait time.Duration) error {
-	stopping, starting := r.signalStop(ids)
-
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
+	return r.stopAllContext(ctx, ids, false)
+}
+
+func (r *endpointRegistry) shutdown(ctx context.Context) error {
+	r.mu.Lock()
+	r.closed = true
+	ids := make([]string, 0, len(r.served))
+	for id := range r.served {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+	return r.stopAllContext(ctx, ids, true)
+}
+
+func (r *endpointRegistry) stopAllContext(ctx context.Context, ids []string, shuttingDown bool) error {
+	stopping, starting := r.signalStop(ids)
+	if shuttingDown {
+		// The operation context was cancelled. Wait for a start to remove its record or for its
+		// listener to finish after serve sees that the registry is closed.
+		stopping = append(stopping, starting...)
+		starting = nil
+	}
 
 	late := []string{}
 
@@ -288,7 +332,11 @@ func (r *endpointRegistry) stopAll(ids []string, wait time.Duration) error {
 		return labruntime.Errorf(labruntime.CodeStateUncertain,
 			"the clients of "+strings.Join(late, ", ")+" did not end in time")
 	case len(starting) > 0:
-		return labruntime.Errorf(CodeEndpointActive, strings.Join(starting, ", ")+" is starting")
+		ids := make([]string, len(starting))
+		for i, s := range starting {
+			ids[i] = s.endpoint.ID
+		}
+		return labruntime.Errorf(CodeEndpointActive, strings.Join(ids, ", ")+" is starting")
 	}
 
 	return nil
@@ -484,13 +532,12 @@ func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step S
 
 	listener, err := e.listen(ctx, endpointID, step)
 	if err != nil {
-		e.endpoints.unclaim(endpointID)
-
 		if record := e.endpoints.record; record != nil {
 			if err := record.remove(endpointID); err != nil {
 				log.Printf("endpoint %s: failed start not recorded: %v", endpointID, err)
 			}
 		}
+		e.endpoints.unclaim(endpointID)
 
 		return err
 	}

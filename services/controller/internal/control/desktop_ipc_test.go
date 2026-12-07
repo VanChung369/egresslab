@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,6 +65,61 @@ func TestDesktopEndpointPortEdit(t *testing.T) {
 	}
 }
 
+func TestEndpointCreateRechecksStoreAfterSigning(t *testing.T) {
+	api := desktopTestAPI(t)
+	profile, err := api.Store.CreateProfile("Credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	handler := DesktopEndpointHandler(api.Store, api.Handler(), func(ctx context.Context, _ string) (LabSigner, error) {
+		close(entered)
+		select {
+		case <-resume:
+			return newSeedSigner(), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/endpoints", strings.NewReader(fmt.Sprintf(
+		`{"name":"Signed","protocol":"socks5","profile_id":%q,"port":1080,"authentication":{"mode":"random"}}`, profile.ID)))
+	request.Header.Set("Content-Type", "application/json")
+	reply := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { handler.ServeHTTP(reply, request); close(done) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("signing did not start")
+	}
+
+	created := make(chan error, 1)
+	go func() {
+		_, err := api.Store.CreateEndpoint("Other", ProxyProtocolSOCKS5, profile.ID, 1080)
+		created <- err
+	}()
+	select {
+	case err := <-created:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("signing blocked the store")
+	}
+	release()
+	<-done
+	if reply.Code != http.StatusConflict || len(api.Store.Endpoints()) != 1 {
+		t.Fatalf("creation did not recheck the port: %d %s", reply.Code, reply.Body)
+	}
+	files, err := os.ReadDir(filepath.Join(filepath.Dir(api.Store.path), endpointCredentialDir))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("rejected creation left credentials: %v, %v", files, err)
+	}
+}
+
 func TestDesktopCreatesEndpointsWithRandomAndCustomCredentials(t *testing.T) {
 	api := desktopTestAPI(t)
 	profile, err := api.Store.CreateProfile("Credential test")
@@ -70,7 +127,7 @@ func TestDesktopCreatesEndpointsWithRandomAndCustomCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	signer := newSeedSigner()
-	handler := DesktopEndpointHandler(api.Store, api.Handler(), func(string) (LabSigner, error) {
+	handler := DesktopEndpointHandler(api.Store, api.Handler(), func(context.Context, string) (LabSigner, error) {
 		return signer, nil
 	})
 	makeRequest := func(name, protocol string, port int, auth string) string {
@@ -652,6 +709,40 @@ func TestDesktopIPCAnswersWhatRunsAtEOF(t *testing.T) {
 	}
 
 	if err := p.end(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDesktopIPCStartsShutdownBeforeWaitingForReplies(t *testing.T) {
+	input, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	replied := make(chan error, 1)
+	ended := make(chan error, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-stopped
+		replied <- r.Context().Err()
+		respond(w, http.StatusOK, nil)
+	})
+	go func() {
+		ended <- ServeDesktopIPCWithShutdown(input, io.Discard, handler, func() { close(stopped) })
+	}()
+	if _, err := io.WriteString(writer, `{"version":2,"id":1,"method":"GET","path":"/health"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	_ = writer.Close()
+	select {
+	case err := <-replied:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("request context: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not start while an IPC request was running")
+	}
+	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
 }

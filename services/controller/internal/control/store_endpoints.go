@@ -3,7 +3,6 @@ package control
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -40,8 +39,7 @@ func (s *Store) createEndpoint(name, protocol, profileID string, port int, prepa
 		CreatedAt:  time.Now().UTC(),
 	}
 
-	credentialsAttempted := false
-	err = s.mutate(func() error {
+	validate := func() error {
 		if !slices.ContainsFunc(s.profiles, func(p RoutingProfile) bool { return p.ID == profileID }) {
 			return fmt.Errorf("%w: select a valid routing profile", ErrValidation)
 		}
@@ -56,20 +54,37 @@ func (s *Store) createEndpoint(name, protocol, profileID string, port int, prepa
 			}
 		}
 
-		if prepareCredentials != nil {
-			credentialsAttempted = true
-			if err := prepareCredentials(endpoint.ID); err != nil {
-				return err
-			}
+		return nil
+	}
+
+	if prepareCredentials != nil {
+		if err := s.Reload(); err != nil {
+			return ProxyEndpoint{}, err
+		}
+		s.mu.RLock()
+		err := validate()
+		s.mu.RUnlock()
+		if err != nil {
+			return ProxyEndpoint{}, err
+		}
+
+		if err := prepareCredentials(endpoint.ID); err != nil {
+			removeEndpointCredentials(filepath.Dir(s.path), endpoint.ID)
+			return ProxyEndpoint{}, err
+		}
+	}
+
+	err = s.mutate(func() error {
+		if err := validate(); err != nil {
+			return err
 		}
 		s.proxies = append(s.proxies, endpoint)
-
 		return nil
 	})
-
-	if credentialsAttempted && err != nil && !errors.Is(err, ErrUnsynced) {
-		_ = os.Remove(filepath.Join(filepath.Dir(s.path), endpointCredentialDir, endpoint.ID))
+	if prepareCredentials != nil && err != nil && !errors.Is(err, ErrUnsynced) {
+		removeEndpointCredentials(filepath.Dir(s.path), endpoint.ID)
 	}
+
 	return visibleResult(endpoint, err)
 }
 

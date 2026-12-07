@@ -194,6 +194,8 @@
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
+  onpointercancel={() => (dragging = null)}
+  onlostpointercapture={() => (dragging = null)}
   onwheel={handleWheel}
 >
   {#if !isEmpty}

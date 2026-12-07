@@ -164,9 +164,9 @@ func (b slowGenerationBackend) ProbeConfiguredMultiForGeneration(
 	return MultiProbeObservation{}, errTestSourceNoAnswer
 }
 
-func (b slowGenerationBackend) CurrentTunnelGeneration(namespace string) (string, error) {
+func (b slowGenerationBackend) CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error) {
 	time.Sleep(*b.slow)
-	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(namespace)
+	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(ctx, namespace)
 }
 
 func TestEgressMonitorSourceNoAnswerPastExpiry(t *testing.T) {

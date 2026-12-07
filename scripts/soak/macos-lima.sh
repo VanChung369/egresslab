@@ -52,10 +52,13 @@ journal_start=$(stat -f %z "$journal")
 exit_reason=completed
 helper_pid="" serve_pid="" download_pid="" clock_pid="" created_endpoint="" api_pid=""
 
+api_token=$(openssl rand -hex 32) || exit 1
+api_curl() { printf 'header = "Authorization: Bearer %s"\n' "$api_token" | curl -q --config - "$@"; }
+
 api_up() {
-  env -u EGRESSLAB_DATA_DIR "$api" -listen 127.0.0.1:8787 > /dev/null 2>&1 < /dev/null &
+  env -u EGRESSLAB_DATA_DIR EGRESSLAB_CONTROL_TOKEN="$api_token" "$api" -listen 127.0.0.1:8787 > /dev/null 2>&1 < /dev/null &
   api_pid=$!
-  for _ in $(seq 1 30); do curl -q -s -o /dev/null http://127.0.0.1:8787/api/v1/health && return 0; sleep 0.3; done
+  for _ in $(seq 1 30); do api_curl -fs -o /dev/null http://127.0.0.1:8787/api/v1/health && return 0; sleep 0.3; done
   return 1
 }
 api_down() { [ -n "$api_pid" ] && kill -TERM "$api_pid" 2>/dev/null; wait "$api_pid" 2>/dev/null; api_pid=""; }
@@ -88,7 +91,7 @@ for l in json.load(open(sys.argv[1]))["labs"]:
   done
 
   if [ -n "$created_endpoint" ] && api_up; then
-    status=$(curl -q -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:8787/api/v1/endpoints/$created_endpoint")
+    status=$(api_curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:8787/api/v1/endpoints/$created_endpoint")
     event "endpoint delete: http $status"
   fi
   api_down
@@ -176,7 +179,7 @@ event "hold prepared"
 
 if [ -z "$endpoint_id" ]; then
   api_up || fail "controller API did not start"
-  endpoint_id=$(curl -q -s -X POST -H 'Content-Type: application/json' \
+  endpoint_id=$(api_curl -fs -X POST -H 'Content-Type: application/json' \
     -d "{\"name\":\"Soak $stamp\",\"protocol\":\"socks5\",\"profile_id\":\"$profile\",\"port\":$port}" \
     http://127.0.0.1:8787/api/v1/endpoints | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null)
   api_down

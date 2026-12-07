@@ -58,6 +58,11 @@ func (b labBackend) Preflight(ctx context.Context) error {
 	return classifyLabError(b.SealedLabBackend.Preflight(ctx))
 }
 
+func (b labBackend) Create(ctx context.Context) (string, error) {
+	name, err := b.SealedLabBackend.Create(ctx)
+	return name, classifyLabError(err)
+}
+
 func (b labBackend) Seal(ctx context.Context, name string) error {
 	return classifyLabError(b.SealedLabBackend.Seal(ctx, name))
 }
@@ -90,6 +95,8 @@ func classifyLabError(err error) error {
 		sentinel = helperipc.ErrLabKernelIncompatible
 	case errors.Is(err, agent.ErrRecoveryRequired):
 		sentinel = helperipc.ErrLabRecoveryRequired
+	case errors.Is(err, agent.ErrNetNSCreateRolledBack):
+		sentinel = helperipc.ErrLabCreationRolledBack
 	case errors.Is(err, agent.ErrFirewallDrift):
 		sentinel = helperipc.ErrLabFirewallDrift
 	case errors.Is(err, agent.ErrLabNotLoopbackOnly):

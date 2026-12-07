@@ -136,6 +136,16 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 
 	ctx, stop := context.WithCancel(signalled)
 	defer stop()
+	serving := *s
+	serving.ctx = ctx
+	listener, err := serving.ops().ListenProxy(plan.Port, plan.Protocol, credentials, authority, keys, route)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err := s.announceProxy(listener, plan.Protocol); err != nil {
+		return err
+	}
 
 	var (
 		supervisor sync.WaitGroup
@@ -155,9 +165,7 @@ func (s *session) serveEndpoint(endpointID string, policy recoveryPolicy) error 
 		}
 	}()
 
-	serving := *s
-	serving.ctx = ctx
-	err = serving.serveProxy(strconv.Itoa(plan.Port), plan.Protocol, credentials, authority, keys, route)
+	err = s.serveProxyListener(ctx, listener)
 
 	stop()
 	supervisor.Wait()

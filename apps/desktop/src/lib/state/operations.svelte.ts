@@ -222,6 +222,9 @@ export async function waitForOperation(
     signal.throwIfAborted();
     operation = await getOperation(operation.id);
   }
+  signal.throwIfAborted();
+  upsert(operation);
+  finished(operation);
   return operation;
 }
 
@@ -279,8 +282,8 @@ function finished(op: Operation): void {
   void settle(op);
 }
 
-// An operation ends before the controller reconciles and reads its runtimes again: wait for reads
-// observed after it. A failed read ends the wait, and the pages show the routes unread.
+// Wait for the relevant read to report an observation after the operation completed. A failed
+// read ends the wait, and the affected views report the observation error.
 async function settle(op: Operation): Promise<void> {
   const ended = Date.parse(op.completed_at ?? new Date().toISOString());
   const deadline = Date.now() + apiConfig.settleTimeoutMs;
@@ -297,15 +300,13 @@ async function settle(op: Operation): Promise<void> {
       const endpoints = endpointsState();
       const trust = runtimeKinds.includes(op.kind);
       const proxy = endpointKinds.includes(op.kind);
+      const observation = trust ? runtimes.status : proxy ? endpoints.view : routes.routes;
       const failed = trust ? runtimes.statusError : proxy ? endpoints.error : routes.routesError;
-      if (failed || Date.now() > deadline) return;
+      if (failed || observation?.error_code || fresh(observation?.observed_at)) return;
 
-      const settled = trust
-        ? fresh(runtimes.status?.observed_at)
-        : fresh((proxy ? endpoints.view : routes.routes)?.observed_at);
-      if (settled) return;
-
-      await delay(apiConfig.operationPollMs);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      await delay(Math.min(apiConfig.operationPollMs, remaining));
     }
   } finally {
     settles -= 1;

@@ -4,6 +4,7 @@ package keystore
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
@@ -28,7 +29,7 @@ type fileStore struct {
 	uid  uint32
 }
 
-func platformStore(dataDir string) (seedStore, error) {
+func platformStore(_ context.Context, dataDir string) (seedStore, error) {
 	if !filepath.IsAbs(dataDir) {
 		return nil, errors.New("data directory must be absolute")
 	}

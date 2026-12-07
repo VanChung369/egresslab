@@ -53,6 +53,54 @@ func TestVPNQuarantineFallbackOnDeleteFailure(t *testing.T) {
 	}
 }
 
+func TestVPNQuarantineFindsLinkAfterAmbiguousRename(t *testing.T) {
+	for _, correctAlias := range []bool{true, false} {
+		name := "owned link"
+		if !correctAlias {
+			name = "unrelated link"
+		}
+		t.Run(name, func(t *testing.T) {
+			lab, rec := testVPNLab(true)
+			alias := "egresslab-vpn-" + vpnTestLink
+			if !correctAlias {
+				alias = "other"
+			}
+			lab.manager.listLinks = func(context.Context, string, netnsIdentity) ([]byte, error) {
+				return []byte(`[{"ifname":"lo","ifindex":1},{"ifname":"wg0","ifindex":2,"ifalias":"` + alias +
+					`","linkinfo":{"info_kind":"wireguard"}}]`), nil
+			}
+			var removed bool
+			rec.failIP = func(args []string) error {
+				switch {
+				case reflect.DeepEqual(args, []string{"-n", vpnTestNS, "link", "set", vpnTestLink, "name", "wg0"}):
+					return context.DeadlineExceeded
+				case reflect.DeepEqual(args, []string{"-n", vpnTestNS, "link", "del", "wg0"}):
+					removed = true
+				}
+				return nil
+			}
+			lab.runWG = func(context.Context, string, []byte, ...string) (string, error) {
+				if removed {
+					return "", nil
+				}
+				return "wg0\n", nil
+			}
+			ctx := context.Background()
+			if err := lab.Connect(ctx, vpnTestNS, vpnTestConfig(t)); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("connect: %v", err)
+			}
+			err := lab.Quarantine(ctx, vpnTestNS)
+			_, kept := lab.underlay[vpnTestNS]
+			if correctAlias && (err != nil || !removed || kept) {
+				t.Fatalf("owned link was not cleaned up: removed=%t kept=%t err=%v", removed, kept, err)
+			}
+			if !correctAlias && (!errors.Is(err, ErrNetNSStateUncertain) || removed || !kept) {
+				t.Fatalf("unrelated link was not preserved: removed=%t kept=%t err=%v", removed, kept, err)
+			}
+		})
+	}
+}
+
 func TestVPNQuarantineReportsFailedFallback(t *testing.T) {
 	lab, rec := newProbeGuardTestLab(t)
 

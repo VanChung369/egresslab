@@ -127,9 +127,12 @@ func (u underlayNFT) apply(ctx context.Context, script string) error {
 }
 
 type underlayTunnel struct {
-	table    string
-	mark     uint32
-	endpoint netip.AddrPort
+	table         string
+	mark          uint32
+	endpoint      netip.AddrPort
+	link          string
+	linkAlias     string
+	linkUncertain bool
 }
 
 // verifyUnderlayRuleset checks `nft -j list table inet <table>` output against the policy.
@@ -292,7 +295,11 @@ func (l *VPNEgressLab) Disconnect(ctx context.Context, name string) error {
 
 	l.manager.mu.Lock()
 	defer l.manager.mu.Unlock()
+	return l.disconnectLocked(ctx, name)
+}
 
+// The caller holds manager.mu through link removal and any emergency fallback.
+func (l *VPNEgressLab) disconnectLocked(ctx context.Context, name string) error {
 	tunnel, ok := l.underlay[name]
 	if !ok {
 		return nil
@@ -302,15 +309,33 @@ func (l *VPNEgressLab) Disconnect(ctx context.Context, name string) error {
 	if l.manager.unsettled(name) {
 		return fmt.Errorf("%w: %s is not settled; underlay policy kept", ErrNetNSStateUncertain, name)
 	}
+	if tunnel.linkUncertain {
+		return fmt.Errorf("%w: the diagnostic tunnel link location is uncertain; underlay policy kept", ErrNetNSStateUncertain)
+	}
 
 	if _, owned := l.manager.owned[name]; owned {
 		if err := l.manager.requireSameLocked(ctx, name, true); err != nil {
 			return err
 		}
 
-		if err := l.ip(ctx, "-n", name, "link", "del", labWGInterface); err != nil && !linkMissing(err) {
-			return fmt.Errorf("remove tunnel link before its underlay policy: %w", err)
+		link, err := l.diagnosticLinkNameLocked(ctx, name, tunnel)
+		if err != nil {
+			return err
 		}
+		if link != "" {
+			if err := l.ip(ctx, "-n", name, "link", "del", link); err != nil && !linkMissing(err) {
+				return fmt.Errorf("remove tunnel link before its underlay policy: %w", err)
+			}
+		}
+		if tunnel.link != "" && tunnel.link != labWGInterface {
+			// Verify that no WireGuard link survived the incomplete connect.
+			links, err := l.runWG(ctx, name, nil, "show", "interfaces")
+			if err != nil || strings.TrimSpace(links) != "" {
+				return errors.Join(ErrNetNSStateUncertain, err)
+			}
+		}
+	} else if tunnel.link != "" {
+		return fmt.Errorf("%w: the namespace is no longer owned; underlay policy kept", ErrNetNSStateUncertain)
 	}
 
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
@@ -323,6 +348,29 @@ func (l *VPNEgressLab) Disconnect(ctx context.Context, name string) error {
 	delete(l.underlay, name)
 
 	return nil
+}
+
+// A rename can succeed in the kernel even when ip reports failure. The alias survives it. The
+// caller holds manager.mu and has verified namespace ownership.
+func (l *VPNEgressLab) diagnosticLinkNameLocked(ctx context.Context, namespace string, tunnel underlayTunnel) (string, error) {
+	if tunnel.link == "" || tunnel.link == labWGInterface || tunnel.linkAlias == "" {
+		return tunnel.link, nil
+	}
+	links, err := l.manager.listKernelLinksLocked(ctx, namespace)
+	if err != nil {
+		return "", errors.Join(ErrNetNSStateUncertain, err)
+	}
+	name := ""
+	for _, link := range links {
+		if link.Alias != tunnel.linkAlias {
+			continue
+		}
+		if name != "" || link.LinkInfo.Kind != "wireguard" || (link.Name != labWGInterface && link.Name != tunnel.link) {
+			return "", ErrNetNSStateUncertain
+		}
+		name = link.Name
+	}
+	return name, nil
 }
 
 func linkMissing(err error) bool {

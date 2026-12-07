@@ -184,7 +184,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, errLabUncertain
 	}
 
-	generation, err := l.currentGenerationLocked(lab)
+	generation, err := l.currentGenerationLocked(ctx, lab)
 	if err != nil {
 		return CandidateInfo{}, errLabUncertain
 	}
@@ -241,7 +241,7 @@ func (l *LabLifecycle) reserveEgressCandidate(
 		return CandidateInfo{}, err
 	}
 
-	current, err := l.currentGenerationLocked(lab)
+	current, err := l.currentGenerationLocked(ctx, lab)
 	if err == nil && current != generation {
 		err = errors.New("tunnel generation changed during the reservation")
 	}

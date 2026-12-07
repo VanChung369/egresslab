@@ -4,6 +4,7 @@
 package keystore
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -28,7 +29,12 @@ type seedStore interface {
 }
 
 func Open(dataDir string) (KeyStore, error) {
-	store, err := platformStore(dataDir)
+	return OpenContext(context.Background(), dataDir)
+}
+
+// OpenContext uses ctx for key operations that can block on a platform service.
+func OpenContext(ctx context.Context, dataDir string) (KeyStore, error) {
+	store, err := platformStore(ctx, dataDir)
 	if err != nil {
 		return nil, err
 	}

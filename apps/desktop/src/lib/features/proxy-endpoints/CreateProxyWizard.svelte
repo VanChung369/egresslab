@@ -439,7 +439,7 @@
               value={option.value}
               title={option.label}
               description={option.description}
-              bind:group={draft.protocol}
+              checked={draft.protocol === option.value}
               onchange={() => chooseProtocol(option.value)}
             />
           {/each}

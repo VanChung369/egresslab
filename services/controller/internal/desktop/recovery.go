@@ -133,13 +133,26 @@ func (r *endpointRegistry) leave(profileID, endpointID string) {
 // claim one until fn returns.
 func (r *endpointRegistry) whileProfileIdle(profileID string, fn func()) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
+	if _, editing := r.editingProfiles[profileID]; editing {
+		r.mu.Unlock()
+		return false
+	}
 	for _, s := range r.served {
 		if s.endpoint.ProfileID == profileID {
+			r.mu.Unlock()
 			return false
 		}
 	}
+	if r.editingProfiles == nil {
+		r.editingProfiles = make(map[string]struct{})
+	}
+	r.editingProfiles[profileID] = struct{}{}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.editingProfiles, profileID)
+		r.mu.Unlock()
+	}()
 
 	fn()
 

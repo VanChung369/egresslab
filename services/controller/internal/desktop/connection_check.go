@@ -3,6 +3,8 @@ package desktop
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	_ "embed"
 	"errors"
 	"io"
 	"net"
@@ -11,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
@@ -27,6 +30,21 @@ const (
 
 // Go's transport sends names to a "socks5" proxy unresolved.
 var checkProxySchemes = map[string]string{control.ProxyProtocolSOCKS5: "socks5", control.ProxyProtocolHTTPConnect: "http"}
+
+// The Mozilla public root bundle from https://curl.se/docs/caextract.html, dated 2026-12-03
+// and distributed under MPL 2.0. A private pool keeps hostname and chain verification in Go,
+// so the macOS and Windows platform verifiers cannot fetch certificates outside the tunnel.
+//
+//go:embed check-roots.pem
+var checkRootPEM []byte
+
+var connectionCheckRoots = sync.OnceValues(func() (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(checkRootPEM) {
+		return nil, errors.New("the connection check's built-in trust store is unreadable")
+	}
+	return pool, nil
+})
 
 // validCheckURL accepts HTTPS only, with nothing that could carry a credential.
 func validCheckURL(raw string) bool {
@@ -139,6 +157,14 @@ func (e *labEngine) askThroughEndpoint(ctx context.Context, endpoint control.Pro
 		return netip.Addr{}, errors.New("unsupported proxy protocol")
 	}
 
+	roots := e.checkRoots
+	if roots == nil {
+		var err error
+		if roots, err = connectionCheckRoots(); err != nil {
+			return netip.Addr{}, err
+		}
+	}
+
 	proxy := &url.URL{Scheme: scheme, User: url.UserPassword(credentials.Username, credentials.Password), Host: listener}
 	dialer := &net.Dialer{Timeout: e.checkTimeout}
 
@@ -151,7 +177,7 @@ func (e *labEngine) askThroughEndpoint(ctx context.Context, endpoint control.Pro
 
 			return dialer.DialContext(ctx, "tcp4", address)
 		},
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: e.checkRoots},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		DisableKeepAlives: true,
 	}
 	defer transport.CloseIdleConnections()
@@ -163,17 +189,17 @@ func (e *labEngine) askThroughEndpoint(ctx context.Context, endpoint control.Pro
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
 	if err != nil {
-		return netip.Addr{}, err
+		return netip.Addr{}, errors.New("the check URL could not be used")
 	}
 
 	response, err := client.Do(request)
 	if err != nil {
-		return netip.Addr{}, errors.New("the check request failed: " + strings.ReplaceAll(err.Error(), credentials.Password, "***"))
+		return netip.Addr{}, errors.New("the check request failed")
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return netip.Addr{}, errors.New("the check answered " + response.Status)
+		return netip.Addr{}, errors.New("the check answered HTTP " + strconv.Itoa(response.StatusCode))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCheckReply+1))

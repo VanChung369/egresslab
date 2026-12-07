@@ -12,7 +12,7 @@
   import Modal from '$lib/components/overlays/Modal.svelte';
   import SettingRow from '$lib/components/patterns/SettingRow.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
-  import { toApiError, type ApiError } from '$lib/api/errors';
+  import { ApiError, toApiError } from '$lib/api/errors';
   import { codeText, operationTone } from '$lib/features/presentation';
   import { t } from '$lib/i18n/index.svelte';
   import {
@@ -57,7 +57,7 @@
     type RecoveryPolicy
   } from '$lib/types/recovery-policies';
   import { observedStatus } from '$lib/types/runtime-status';
-  import { isActive, operationStatus } from '$lib/types/operations';
+  import { operationStatus } from '$lib/types/operations';
 
   type StageSlot = 'single' | RouteStageRole;
   const slotOf = (role?: RouteStageRole): StageSlot => role ?? 'single';
@@ -135,6 +135,18 @@
         resetPending();
       });
     }
+  });
+
+  $effect(() => {
+    if (!open || !profile || originalRecovery) return;
+    const policy = policyFor(profile.id);
+    if (!policy) return;
+    originalRecovery = policy;
+    recoveryDraft = {
+      enabled: policy.enabled,
+      sameIp: policy.same_ip,
+      attempts: String(policy.max_attempts)
+    };
   });
 
   $effect(() => {
@@ -375,18 +387,23 @@
         stageAbort?.abort();
         const controller = new AbortController();
         stageAbort = controller;
-        for (let index = 0; index < rolesToStage.length; index++) {
-          const role = rolesToStage[index];
-          const op = await stagePreparedConfig(saved.id, runtimeId, role);
-          clearPending(role);
-          if (op?.status === operationStatus.failed) {
-            return;
-          }
-          if (index < rolesToStage.length - 1 && op && isActive(op)) {
-            const done = await waitForOperation(op, controller.signal);
-            if (done.status === operationStatus.failed) {
-              return;
+        for (const role of rolesToStage) {
+          try {
+            const op = await stagePreparedConfig(saved.id, runtimeId, role);
+            const done = op && (await waitForOperation(op, controller.signal));
+            if (done?.status !== operationStatus.succeeded) {
+              throw new ApiError(
+                done?.error_code ?? 'CONFIG_IMPORT_UNCONFIRMED',
+                t('profiles.importUnconfirmed'),
+                0
+              );
             }
+            clearPending(role);
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            nameError = toApiError(error);
+            editorStep = 'routing';
+            return;
           }
         }
       }

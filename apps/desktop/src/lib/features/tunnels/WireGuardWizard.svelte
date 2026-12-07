@@ -17,7 +17,7 @@
   import Lifecycle from '$lib/components/patterns/Lifecycle.svelte';
   import SettingRow from '$lib/components/patterns/SettingRow.svelte';
   import { lifecycleState } from '$lib/components/patterns/lifecycle';
-  import { toApiError, type ApiError } from '$lib/api/errors';
+  import { controllerErrorCodes, toApiError, type ApiError } from '$lib/api/errors';
   import {
     discardWireGuardConfig,
     prepareWireGuardConfig,
@@ -67,6 +67,7 @@
   let busy = $state(false);
   let error = $state<ApiError | null>(null);
   let pollAbort: AbortController | null = null;
+  let pendingConfig = $state(false);
 
   const profiles = profilesState();
   const runtimes = runtimeState();
@@ -81,6 +82,14 @@
   const runtime = $derived(runtimeId ? observation(runtimeId) : undefined);
   const importOp = $derived(operations.items.find((operation) => operation.id === importId));
   const connectOp = $derived(operations.items.find((operation) => operation.id === connectId));
+  const connectFailure = $derived(
+    connectOp && !isActive(connectOp) && connectOp.status !== operationStatus.succeeded
+      ? connectOp
+      : undefined
+  );
+  const stageUnavailable = $derived(
+    connectFailure?.error_code === controllerErrorCodes.stageNotFound
+  );
   const staged = $derived(Boolean(stagedId) || importOp?.status === operationStatus.succeeded);
   const connected = $derived(profileId ? routeStateOf(profileId) === routeState.ready : false);
   const route = $derived(profileId ? profileRoute(profileId) : undefined);
@@ -197,7 +206,6 @@
   );
 
   const connectLifecycle = $derived.by(() => {
-    const failed = connectOp?.status === operationStatus.failed;
     const active = connectOp ? isActive(connectOp) : false;
     const labels = [
       t('tunnels.imported'),
@@ -221,7 +229,7 @@
         index < doneCount
           ? lifecycleState.done
           : index === doneCount
-            ? failed
+            ? connectFailure
               ? lifecycleState.failed
               : active || !connected
                 ? lifecycleState.current
@@ -232,8 +240,26 @@
 
   onDestroy(() => {
     pollAbort?.abort();
-    if (summary) void discardWireGuardConfig().catch(() => undefined);
+    if (pendingConfig) void discardWireGuardConfig().catch(() => undefined);
   });
+
+  async function discardPendingConfig(): Promise<void> {
+    if (!pendingConfig) return;
+    try {
+      await discardWireGuardConfig();
+      pendingConfig = false;
+    } catch (cause) {
+      error = toApiError(cause);
+    }
+  }
+
+  async function retryDiscardPendingConfig(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    error = null;
+    await discardPendingConfig();
+    busy = false;
+  }
 
   async function load(next: ConfigSource): Promise<void> {
     busy = true;
@@ -241,10 +267,12 @@
     try {
       const loaded = await prepareWireGuardConfig(next);
       if (loaded) {
+        pendingConfig = true;
         summary = loaded;
         source = next;
         importId = undefined;
         stagedId = undefined;
+        connectId = undefined;
       }
     } catch (cause) {
       error = toApiError(cause);
@@ -254,9 +282,13 @@
   }
 
   async function ensureStaged(): Promise<boolean> {
-    if (stagedId) return true;
+    if (stagedId) {
+      await discardPendingConfig();
+      return true;
+    }
     if (!summary || !runtimeId || !runtimeReady || mutationsLocked()) return false;
     const id = runtimeId;
+    chosenRuntime = id;
     if (!profileId) {
       const profile = await addProfile(name.trim(), undefined, id);
       profileId = profile?.id ?? profiles.profiles.find((item) => item.name === name.trim())?.id;
@@ -270,6 +302,7 @@
     pollAbort = controller;
     const finished = await waitForOperation(operation, controller.signal);
     stagedId = finished.status === operationStatus.succeeded ? finished.stage_id : undefined;
+    if (stagedId) await discardPendingConfig();
     return Boolean(stagedId);
   }
 
@@ -279,7 +312,7 @@
     error = null;
     try {
       const ok = await ensureStaged();
-      if (ok) onclose();
+      if (ok && !pendingConfig) onclose();
     } catch (cause) {
       if (!pollAbort?.signal.aborted) error = toApiError(cause);
     } finally {
@@ -287,13 +320,13 @@
     }
   }
 
-  async function importAndConnect(): Promise<void> {
-    if (busy || mutationsLocked()) return;
+  async function connect(): Promise<void> {
+    if (busy || mutationsLocked() || stageUnavailable) return;
     busy = true;
     error = null;
     try {
-      const ok = await ensureStaged();
-      if (!ok || !profileId || !runtimeId || !stagedId) return;
+      if (phase === 'validate' && !(await ensureStaged())) return;
+      if (!profileId || !runtimeId || !stagedId) return;
       connectId = (
         await submit({
           kind: operationKind.connectProfile,
@@ -310,20 +343,17 @@
     }
   }
 
-  async function retryConnect(): Promise<void> {
-    if (!profileId || !runtimeId || mutationsLocked()) return;
-    error = null;
-    try {
-      connectId = (
-        await submit({
-          kind: operationKind.connectProfile,
-          profile_id: profileId,
-          runtime_id: runtimeId
-        })
-      ).id;
-    } catch (cause) {
-      error = toApiError(cause);
-    }
+  async function reviewConfig(): Promise<void> {
+    if (busy) return;
+    pollAbort?.abort();
+    pollAbort = null;
+    summary = null;
+    source = undefined;
+    importId = undefined;
+    stagedId = undefined;
+    connectId = undefined;
+    phase = 'paste';
+    await retryDiscardPendingConfig();
   }
 </script>
 
@@ -477,9 +507,16 @@
       <p class="text-caption">{t('tunnels.import.connectHint')}</p>
     {/if}
 
-    {#if connectOp?.status === operationStatus.failed}
-      <Banner tone="critical" title={t(`operations.status.${connectOp.status}`)}>
-        {connectOp.error_code ? codeText(connectOp.error_code) : stepText(connectOp.step)}
+    {#if connectFailure}
+      <Banner
+        tone={operationTone(connectFailure.status)}
+        title={t(`operations.status.${connectFailure.status}`)}
+      >
+        {stageUnavailable
+          ? t('tunnels.import.stageUnavailable')
+          : connectFailure.error_code
+            ? codeText(connectFailure.error_code)
+            : stepText(connectFailure.step)}
       </Banner>
     {/if}
 
@@ -506,6 +543,11 @@
         {t('tunnels.import.backToEdit')}
       </Button>
     {/if}
+    {#if pendingConfig && (stagedId || !summary)}
+      <Button variant="ghost" disabled={busy} onclick={() => void retryDiscardPendingConfig()}>
+        {t('tunnels.import.discardPending')}
+      </Button>
+    {/if}
   {/snippet}
 
   {#snippet footer()}
@@ -530,12 +572,12 @@
         variant="primary"
         {busy}
         disabled={mutationsLocked() || validationErrors > 0}
-        onclick={() => void importAndConnect()}
+        onclick={() => void connect()}
       >
         {t('tunnels.import.importAndConnect')}
       </Button>
     {:else}
-      <Button onclick={onclose}>{t('common.close')}</Button>
+      <Button disabled={busy} onclick={onclose}>{t('common.close')}</Button>
       {#if profileId && connected}
         {@const id = profileId}
         <Button icon="lock" onclick={() => ondetails(id)}>
@@ -544,12 +586,17 @@
         <Button variant="primary" icon="plus" onclick={() => openCreateProxy(id)}>
           {t('tunnels.import.createProxyOnTunnel')}
         </Button>
+      {:else if stageUnavailable}
+        <Button variant="primary" {busy} onclick={() => void reviewConfig()}>
+          {t('tunnels.import.reviewConfig')}
+        </Button>
       {:else if !connectOp || !isActive(connectOp)}
         <Button
           variant="primary"
           icon="refresh"
+          {busy}
           disabled={mutationsLocked()}
-          onclick={() => void retryConnect()}
+          onclick={() => void connect()}
         >
           {t('tunnels.import.retry')}
         </Button>

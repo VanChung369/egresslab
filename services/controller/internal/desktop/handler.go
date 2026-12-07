@@ -22,7 +22,8 @@ import (
 )
 
 // Start is called by the -desktop controller only; the HTTP API has none of this.
-func Start(ctx context.Context, dataDir string, store *control.Store, base http.Handler) http.Handler {
+func Start(ctx context.Context, dataDir string, store *control.Store, base http.Handler) (http.Handler, func(context.Context) error) {
+	ctx, cancel := context.WithCancel(ctx)
 	// A nil *Store in the interface would pass every nil check.
 	var profiles profileStore
 	if store != nil {
@@ -55,19 +56,23 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 	}, obs.interval)
 	go obs.collector.Run(ctx)
 
-	manager := newManager(dataDir, engine, gate, time.Now, observer.Refresh, obs.events, obs.ips)
+	manager := newManagerContext(ctx, dataDir, engine, gate, time.Now, observer.Refresh, obs.events, obs.ips)
 	observer.after = manager.RefreshRoutes
 
 	engine.gate, engine.tracker = gate, manager.track
 
 	go observer.run(ctx)
 
-	return newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.Open,
-		credentialsWait: 5 * time.Second, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
+	handler := newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.OpenContext,
+		credentialsWait: control.EndpointCredentialRequestTimeout, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
+	return handler, func(shutdownCtx context.Context) error {
+		cancel()
+		return engine.endpoints.shutdown(shutdownCtx)
+	}
 }
 
-func endpointCredentialSigner(dataDir string) (control.LabSigner, error) {
-	keys, err := keystore.Open(dataDir)
+func endpointCredentialSigner(ctx context.Context, dataDir string) (control.LabSigner, error) {
+	keys, err := keystore.OpenContext(ctx, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +93,7 @@ func endpointCredentialSigner(dataDir string) (control.LabSigner, error) {
 type endpointAccess struct {
 	dataDir  string
 	registry *endpointRegistry
-	openKeys func(dataDir string) (keystore.KeyStore, error)
+	openKeys func(context.Context, string) (keystore.KeyStore, error)
 
 	// credentialsWait bounds a credentials read well under the supervisor's 15 s per request: a
 	// request it gives up on restarts the controller, and every listener with it.
@@ -166,13 +171,18 @@ type credentialsRead struct {
 	err         error
 }
 
-func (a endpointAccess) credentials(endpointID string) credentialsRead {
-	keys, err := a.openKeys(a.dataDir)
+func (a endpointAccess) credentials(ctx context.Context, endpointID string) credentialsRead {
+	keys, err := a.openKeys(ctx, a.dataDir)
 	if err != nil {
 		return credentialsRead{err: labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")}
 	}
 
-	credentials, err := control.LoadEndpointCredentials(a.dataDir, keys, endpointID)
+	credentials, err := control.LoadEndpointCredentialsContext(ctx, a.dataDir, keys, endpointID)
+	if errors.Is(err, keystore.ErrNoKey) {
+		if err = keys.Initialize(); err == nil || errors.Is(err, keystore.ErrKeyExists) {
+			credentials, err = control.LoadEndpointCredentialsContext(ctx, a.dataDir, keys, endpointID)
+		}
+	}
 
 	switch {
 	case errors.Is(err, control.ErrNotFound):
@@ -201,24 +211,14 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 			return
 		}
 
-		read := make(chan credentialsRead, 1)
-		go func() { read <- endpoints.credentials(id) }()
-
-		timer := time.NewTimer(endpoints.credentialsWait)
-		defer timer.Stop()
-
-		select {
-		case result := <-read:
-			if result.err != nil {
-				fail(w, result.err)
-				return
-			}
-
-			respond(w, http.StatusOK, result.credentials)
-
-		case <-timer.C:
-			fail(w, labruntime.Errorf(CodeKeysUnavailable, "the controller key did not answer in time"))
+		ctx, cancel := context.WithTimeout(r.Context(), endpoints.credentialsWait)
+		defer cancel()
+		result := endpoints.credentials(ctx, id)
+		if result.err != nil {
+			fail(w, result.err)
+			return
 		}
+		respond(w, http.StatusOK, result.credentials)
 	})
 
 	mux.HandleFunc("DELETE /api/v1/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -239,8 +239,10 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 
 			switch {
 			case reply.status >= 200 && reply.status < 300:
+				endpoints.registry.forgetEndpoint(id)
 				endpoints.registry.events.emit(LevelInfo, EventEndpointDeleted, deleted)
 			case reply.errorCode() == control.CodeStateUnsynced:
+				endpoints.registry.forgetEndpoint(id)
 				// In force, not confirmed on disk: a crash could bring the endpoint back.
 				deleted.ErrorCode = control.CodeStateUnsynced
 				endpoints.registry.events.emit(LevelWarning, EventEndpointDeleted, deleted)

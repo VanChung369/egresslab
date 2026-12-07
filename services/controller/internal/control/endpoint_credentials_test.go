@@ -300,8 +300,14 @@ func TestDeleteEndpointForgetsItsCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, b)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a busy lock kept the nonce: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir, b)); err != nil {
+		t.Fatalf("cleanup touched a record held by another credential operation: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadEndpointCredentials(dir, signer, b); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the deleted endpoint's credential record remained usable: %v", err)
 	}
 }
 

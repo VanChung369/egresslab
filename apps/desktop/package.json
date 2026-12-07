@@ -9,7 +9,7 @@
     "brand:icons": "node scripts/brand-icons.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node scripts/check-i18n.mjs",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --experimental-strip-types scripts/check-i18n.mjs",
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

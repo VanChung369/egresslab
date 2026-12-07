@@ -83,7 +83,7 @@ func prepareIsolationLease(
 		t.Fatal(err)
 	}
 
-	generation, err := backend.CurrentTunnelGeneration(lab.Namespace)
+	generation, err := backend.CurrentTunnelGeneration(context.Background(), lab.Namespace)
 	if err != nil {
 		t.Fatal(err)
 	}

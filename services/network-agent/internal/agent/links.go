@@ -49,7 +49,13 @@ func discoverLinuxLinks(ctx context.Context) ([]ClassifiedLink, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	output, err := exec.CommandContext(ctx, "ip", "-details", "-json", "link", "show").Output()
+	ip, err := findSystemBinary("ip")
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, ip, "-details", "-json", "link", "show")
+	isolateFromTerminalSignals(cmd)
+	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("read link info with iproute2: %w", err)
 	}

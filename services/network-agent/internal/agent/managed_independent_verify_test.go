@@ -82,7 +82,7 @@ func TestManagedVerificationBesideTraffic(t *testing.T) {
 
 				switch mode {
 				case "generation":
-					generation, err := f.b.CurrentTunnelGeneration(registryNSA)
+					generation, err := f.b.CurrentTunnelGeneration(context.Background(), registryNSA)
 					if err == nil && generation != generationA {
 						err = fmt.Errorf("unexpected generation: %s", generation)
 					}
@@ -216,7 +216,7 @@ func TestManagedGenerationWaitsForOwnGuard(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := f.b.CurrentTunnelGeneration(registryNSA)
+		_, err := f.b.CurrentTunnelGeneration(context.Background(), registryNSA)
 		done <- err
 	}()
 

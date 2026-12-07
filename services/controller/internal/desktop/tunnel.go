@@ -5,9 +5,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
+	"io"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -22,7 +21,6 @@ type labEngine struct {
 	profiles   profileStore
 	deps       labops.Deps
 	newRuntime func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error)
-	listening  func(port int) bool
 	open       func(ctx context.Context, provider labruntime.RuntimeProvider) labOps
 	endpoints  *endpointRegistry
 	listen     func(ctx context.Context, endpointID string, step Step) (endpointListener, error)
@@ -34,7 +32,7 @@ type labEngine struct {
 	recoveryTimings labops.RecoveryTimings
 	drainWait       time.Duration
 
-	// A connection check's timeout and HTTPS roots (nil: the system's).
+	// A connection check's timeout and HTTPS roots (nil: the embedded public roots).
 	checkTimeout time.Duration
 	checkRoots   *x509.CertPool
 	ips          *ipHistory // nil: checks are not kept
@@ -61,7 +59,6 @@ func newLabEngine(dataDir string, deps labops.Deps, profiles profileStore) *labE
 		profiles:      profiles,
 		deps:          deps,
 		newRuntime:    labruntime.New,
-		listening:     portListening,
 		stepTimeout:   300 * time.Second,
 		readTimeout:   45 * time.Second,
 		probeAttempts: 4,
@@ -85,18 +82,6 @@ func newLabEngine(dataDir string, deps labops.Deps, profiles profileStore) *labE
 	e.listen = e.listenEndpoint
 
 	return e
-}
-
-// portListening: a port that cannot be bound counts as served, whatever the reason.
-func portListening(port int) bool {
-	listener, err := net.Listen("tcp4", net.JoinHostPort(control.EndpointListenHost, strconv.Itoa(port)))
-	if err != nil {
-		return true
-	}
-
-	_ = listener.Close()
-
-	return false
 }
 
 // labOps lets tests stand in for labops.Session.
@@ -1075,7 +1060,12 @@ func (e *labEngine) holdRecovery(profileID string) (func(), error) {
 		return nil, err
 	}
 
-	release := func() { _ = supervisor.Close() }
+	servingLocks := []io.Closer{supervisor}
+	release := func() {
+		for i := len(servingLocks) - 1; i >= 0; i-- {
+			_ = servingLocks[i].Close()
+		}
+	}
 
 	store, err := control.NewStore(filepath.Join(e.dataDir, "state.json"))
 	if err != nil {
@@ -1084,10 +1074,18 @@ func (e *labEngine) holdRecovery(profileID string) (func(), error) {
 	}
 
 	for _, endpoint := range store.Endpoints() {
-		if endpoint.ProfileID == profileID && e.listening(endpoint.Port) {
-			release()
-			return nil, labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is listening; stop it first", endpoint.ID))
+		if endpoint.ProfileID != profileID {
+			continue
 		}
+		lock, err := control.LockEndpointServing(e.dataDir, endpoint.ID)
+		if err != nil {
+			release()
+			if errors.Is(err, control.ErrEndpointServed) {
+				return nil, labruntime.Errorf(CodeEndpointActive, fmt.Sprintf("endpoint %s is listening; stop it first", endpoint.ID))
+			}
+			return nil, err
+		}
+		servingLocks = append(servingLocks, lock)
 	}
 
 	return release, nil

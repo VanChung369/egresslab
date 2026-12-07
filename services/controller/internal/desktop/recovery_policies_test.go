@@ -24,7 +24,7 @@ func policyHandler(t *testing.T, f *engineFixture) http.Handler {
 	t.Cleanup(m.Wait)
 
 	access := endpointAccess{dataDir: f.dataDir, registry: f.engine.endpoints,
-		openKeys:        func(string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil },
+		openKeys:        func(context.Context, string) (keystore.KeyStore, error) { return fakeKeys{seed: 7}, nil },
 		credentialsWait: time.Second, policies: f.engine.policies, profiles: f.store}
 
 	return newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), access, testTargets(), nil, http.NotFoundHandler())

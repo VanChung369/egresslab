@@ -14,6 +14,7 @@ use std::{
 };
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_shell::ShellExt;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024 + 1024;
@@ -34,6 +35,7 @@ pub(crate) const MAIN_WINDOW: &str = "main";
 const EXIT_CONTROLLER_RUNNING: i32 = 3;
 const EXIT_STATUS_WAIT: Duration = Duration::from_millis(500);
 const EXIT_STATUS_POLL: Duration = Duration::from_millis(20);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) const WINDOW_NOT_AUTHORIZED: &str = "Window is not authorized";
 const REQUEST_EXPIRED: &str = "Controller busy; the request expired before it was sent";
@@ -45,7 +47,7 @@ const SUPERVISOR_UNAVAILABLE: &str = "Controller supervisor unavailable";
 const SHUTTING_DOWN: &str = "Application is shutting down";
 
 type Reply = Result<Value, String>;
-type Job = (u64, Vec<u8>, Instant);
+type Job = (u64, Zeroizing<Vec<u8>>, Instant);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,16 +71,33 @@ impl DesktopRequest {
         self.body
     }
 
-    fn encode(self, id: u64) -> Result<Vec<u8>, String> {
-        let payload = json!({
+    fn encode(self, id: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+        let mut payload = json!({
             "version": IPC_VERSION,
             "id": id,
             "method": self.method,
-            "path": self.path,
-            "body": self.body
+            "path": self.path
         });
+        payload["body"] = self.body;
 
-        let mut bytes = serde_json::to_vec(&payload).map_err(|_| "Could not encode request")?;
+        let body = &payload["body"];
+        let sensitive = body.get("config").is_some() || body.get("authentication").is_some();
+        let mut bytes = Zeroizing::new(Vec::with_capacity(if sensitive {
+            MAX_REQUEST
+        } else {
+            512
+        }));
+        let encoded = serde_json::to_writer(&mut *bytes, &payload);
+        if let Some(Value::String(config)) = payload["body"].get_mut("config") {
+            config.zeroize();
+        }
+        if let Some(Value::String(password)) = payload["body"]
+            .get_mut("authentication")
+            .and_then(|auth| auth.get_mut("password"))
+        {
+            password.zeroize();
+        }
+        encoded.map_err(|_| "Could not encode request")?;
 
         if bytes.len() + 1 >= MAX_REQUEST {
             return Err("Request too large".into());
@@ -149,6 +168,11 @@ impl Shared {
         let Ok(mut pending) = self.pending.lock() else {
             return false;
         };
+
+        // Keep stdout open while the controller finishes responding and tears down its listeners.
+        if pending.ended.is_some() {
+            return true;
+        }
 
         if !pending.waiters.get(&id).is_some_and(|waiter| waiter.sent) {
             return false;
@@ -345,7 +369,7 @@ impl ControllerSession {
         }
     }
 
-    fn send(&self, id: u64, request: Vec<u8>, deadline: Instant) -> Outcome {
+    fn send(&self, id: u64, request: Zeroizing<Vec<u8>>, deadline: Instant) -> Outcome {
         let (reply, outcome) = mpsc::channel();
 
         {
@@ -449,6 +473,16 @@ impl ControllerSession {
 
         if let Some(child) = &self.child {
             if let Ok(mut child) = child.lock() {
+                let deadline = Instant::now() + SHUTDOWN_GRACE;
+                while let Ok(None) = child.try_wait() {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    thread::sleep(EXIT_STATUS_POLL);
+                }
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
                 let _ = child.kill();
                 let _ = child.wait();
             }

@@ -112,7 +112,16 @@ fn preview(config: &[u8]) -> ConfigPreview {
                     && STANDARD.decode_slice(value, &mut decoded[..]) == Ok(32);
                 private_key_seen = true;
             }
-            ("[Interface]", "Address") => result.address = safe_prefixes(value),
+            ("[Interface]", "Address") => {
+                if let Some(prefixes) = safe_prefixes(value) {
+                    if let Some(existing) = &mut result.address {
+                        existing.push_str(", ");
+                        existing.push_str(&prefixes);
+                    } else {
+                        result.address = Some(prefixes);
+                    }
+                }
+            }
             ("[Peer]", "Endpoint") => {
                 if let Some((host, port)) = value.rsplit_once(':') {
                     if !host.is_empty()
@@ -312,8 +321,8 @@ fn import_request(
         "kind": IMPORT_KIND,
         "profile_id": profile_id,
         "runtime_id": runtime_id,
-        "config": STANDARD.encode(config),
     });
+    body["config"] = Value::String(STANDARD.encode(config));
     if let Some(role) = stage_role {
         body["stage_role"] = json!(role);
     }

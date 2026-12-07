@@ -252,6 +252,12 @@ func (k *managedTestKernel) runIP(_ context.Context, args ...string) ([]byte, er
 	}
 
 	command := strings.Join(args, " ")
+	if command == "-json link show dev wg0" && namespace == k.labNamespace() && k.name == labWGInterface {
+		return fmt.Appendf(nil, `[{"ifname":"wg0","mtu":%s}]`, k.mtu), nil
+	}
+	if command == "-json -6 netconf show" && namespace == k.labNamespace() {
+		return []byte(`[{"family":"inet6","interface":"lo"},{"family":"inet6","interface":"all"},{"family":"inet6","interface":"default"}]`), nil
+	}
 
 	if fixture, exists := managedNetworkReadbacks[command]; exists {
 		if namespace != k.labNamespace() || k.name != labWGInterface || k.namespace != namespace {

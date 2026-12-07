@@ -11,6 +11,11 @@ import (
 func (r *LabRecovery) classifyLocked(ctx context.Context, name string) (LabRecoveryItem, *labMarker) {
 	item := LabRecoveryItem{Kind: "namespace", Name: name}
 
+	if _, retiring := r.manager.retiring[name]; retiring {
+		item.State, item.Detail = LabStateRetiring, "name still present while the recorded namespace retires"
+		return item, nil
+	}
+
 	if _, owned := r.manager.owned[name]; owned {
 		item.State, item.Detail = LabStateActive, "owned by this process"
 
@@ -85,9 +90,18 @@ func (r *LabRecovery) namelessMarkerLocked(ctx context.Context, name string, pre
 
 // settleRetired retries the retirements an earlier Clean left pending. One still pending is left for
 // the scan to report.
-func (r *LabRecovery) settleRetired(ctx context.Context) {
+func (r *LabRecovery) settleRetired(ctx context.Context) error {
 	r.manager.mu.Lock()
 	defer r.manager.mu.Unlock()
+
+	if len(r.unlinked) == 0 {
+		return nil
+	}
+	unlock, err := r.manager.lockNameChanges(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	for name, id := range r.unlinked {
 		// Another retirement under the name: settled by someone else, then reused.
@@ -100,6 +114,7 @@ func (r *LabRecovery) settleRetired(ctx context.Context) {
 			delete(r.unlinked, name)
 		}
 	}
+	return nil
 }
 
 // requireLabGoneLocked: the lab has no name, is not retiring, and has no marker that may still stand

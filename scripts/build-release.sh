@@ -29,6 +29,7 @@ fi
 # Inherited archiver settings could drop or add members; macOS tar could add AppleDouble files.
 unset TAR_OPTIONS ZIPOPT ZIP GZIP
 export COPYFILE_DISABLE=1
+export GOENV=off GOFLAGS= GOWORK=off
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
@@ -151,6 +152,7 @@ build_package() {
             CGO_ENABLED=0 \
             go build \
                 -trimpath \
+                -mod=readonly \
                 -buildvcs=true \
                 -ldflags "-X github.com/VanChung369/egresslab/services/controller/internal/control.Version=${VERSION#v}" \
                 -o "$dir/$cmd$ext" \

@@ -134,7 +134,7 @@ func TestProfileAwareGenerationReadRefusesWrongOwner(t *testing.T) {
 	state.namespace += "-wrong"
 
 	f.labs.mu.Lock()
-	_, err := f.labs.currentGenerationLocked(f.lab)
+	_, err := f.labs.currentGenerationLocked(context.Background(), f.lab)
 	f.labs.mu.Unlock()
 
 	if !errors.Is(err, errLabUncertain) || state.candidateGenerationContradicted {

@@ -115,18 +115,25 @@ func (s *session) serveProxy(portArg, protocol string, credentials func() (contr
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if err := s.announceProxy(listener, protocol); err != nil {
+		return err
+	}
+	return s.serveProxyListener(ctx, listener)
+}
+
+func (s *session) announceProxy(listener *labops.ProxyListener, protocol string) error {
 	served := listener.Credentials()
 
-	if err := s.print(struct {
+	return s.print(struct {
 		Listen        string `json:"listen"`
 		Protocol      string `json:"protocol"`
 		Username      string `json:"username"`
 		Password      string `json:"password"`
 		ReservationID string `json:"reservation_id"`
 		NetworkReady  bool   `json:"network_ready"`
-	}{listener.Addr(), protocol, served.Username, served.Password, listener.ReservationID(), false}); err != nil {
-		return err
-	}
+	}{listener.Addr(), protocol, served.Username, served.Password, listener.ReservationID(), false})
+}
 
+func (s *session) serveProxyListener(ctx context.Context, listener *labops.ProxyListener) error {
 	return listener.Serve(ctx, func(err error) { fmt.Fprintln(os.Stderr, "proxy client:", err) })
 }

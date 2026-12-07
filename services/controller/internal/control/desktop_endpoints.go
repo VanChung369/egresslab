@@ -1,13 +1,19 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"path/filepath"
+	"time"
 )
 
+const EndpointCredentialRequestTimeout = 5 * time.Second
+
+var errEndpointSigningKey = errors.New("the controller signing key is unavailable")
+
 // DesktopEndpointHandler accepts credentials and edits ports over private controller IPC.
-func DesktopEndpointHandler(store *Store, base http.Handler, openSigner func(string) (LabSigner, error)) http.Handler {
+func DesktopEndpointHandler(store *Store, base http.Handler, openSigner func(context.Context, string) (LabSigner, error)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/endpoints", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -39,19 +45,36 @@ func DesktopEndpointHandler(store *Store, base http.Handler, openSigner func(str
 			}
 			dataDir := filepath.Dir(store.path)
 			prepare = func(id string) error {
-				signer, err := openSigner(dataDir)
+				ctx, cancel := context.WithTimeout(r.Context(), EndpointCredentialRequestTimeout)
+				defer cancel()
+				signer, err := openSigner(ctx, dataDir)
 				if err != nil {
-					return err
+					return errEndpointSigningKey
 				}
+				var record string
 				if custom {
-					return writeCustomEndpointCredentials(dataDir, signer, id, auth.EndpointCredentials)
+					record, err = sealCustomEndpointCredentials(signer, id, auth.EndpointCredentials)
+				} else {
+					_, record, err = prepareEndpointCredentials(signer, id, nil)
 				}
-				_, err = endpointNonceCredentials(dataDir, signer, id, false)
-				return err
+				if err != nil || ctx.Err() != nil {
+					return errEndpointSigningKey
+				}
+				lock, err := lockEndpointCredentialsContext(ctx, dataDir, EndpointCredentialRequestTimeout)
+				if err != nil {
+					return errors.Join(errEndpointSigningKey, err)
+				}
+				defer lock.Close()
+				dir := filepath.Join(dataDir, endpointCredentialDir)
+				return writeEndpointCredentialRecord(dataDir, dir, filepath.Join(dir, id), record)
 			}
 		}
 
 		item, err := store.createEndpoint(input.Name, input.Protocol, input.ProfileID, input.Port, prepare)
+		if errors.Is(err, errEndpointSigningKey) {
+			fail(w, http.StatusServiceUnavailable, "KEYS_UNAVAILABLE", "The controller key is unavailable")
+			return
+		}
 		if err != nil {
 			errorFor(w, err)
 			return

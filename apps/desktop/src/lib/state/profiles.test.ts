@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/errors';
 
 const refusals: ApiError[] = [];
+const readRefusals: ApiError[] = [];
 const calls = { mutations: 0, reads: 0 };
 const profile = { id: 'profile_000000000000000a', name: 'Office' };
 
@@ -17,6 +18,8 @@ vi.mock('$lib/api/services/profiles', () => ({
   updateProfile: async () => mutate(),
   getProfiles: async () => {
     calls.reads++;
+    const refusal = readRefusals.shift();
+    if (refusal) throw refusal;
     return [];
   }
 }));
@@ -25,10 +28,20 @@ vi.mock('$lib/api/services/routes', () => ({
   getRoutes: async () => ({ tunnels: [], reservations: [], leases: [] })
 }));
 
-const { addProfile, changeProfile } = await import('./profiles.svelte');
+const { addProfile, changeProfile, profilesState } = await import('./profiles.svelte');
 const { dismissUnconfirmed, unconfirmed } = await import('./unconfirmed.svelte');
 
 describe('profile changes', () => {
+  it('returns the created profile to the WireGuard wizard when the list refresh fails', async () => {
+    const failure = new ApiError('CONTROLLER_UNREACHABLE', 'refresh failed', 0);
+    readRefusals.push(failure);
+    const before = { ...calls };
+
+    expect(await addProfile('Office', undefined, 'runtime_0000000000000001')).toEqual(profile);
+    expect(profilesState().profilesError).toBe(failure);
+    expect(calls).toEqual({ mutations: before.mutations + 1, reads: before.reads + 1 });
+  });
+
   for (const [name, change] of [
     ['add', () => addProfile('Office')],
     ['edit', () => changeProfile(profile.id, 'Office')]

@@ -109,6 +109,7 @@ type LabBackend interface {
 	// Preflight runs before a capability is consumed. Implementations wrap
 	// ErrLabRecoveryRequired or ErrLabKernelIncompatible.
 	Preflight(context.Context) error
+	// Create can return ErrLabCreationRolledBack once the namespace and its ownership are settled.
 	Create(context.Context) (string, error)
 	Seal(context.Context, string) error
 	Verify(context.Context, string) error
@@ -163,6 +164,7 @@ type LabLifecycle struct {
 	// Helper-wide even with several tunnels: each stream holds one of the server's general slots.
 	proxySlots    proxyStreamCapacity
 	proxyReleases proxyReleaseBarriers
+	proxyKeepers  sync.WaitGroup
 }
 
 // labRegistry changes under l.mu, exclusive or shared with the profile's guard (a shared operation
@@ -485,6 +487,9 @@ func (l *LabLifecycle) createLocked(
 
 	name, err := l.backend.Create(ctx)
 	if err != nil {
+		if errors.Is(err, ErrLabCreationRolledBack) {
+			return LabInfo{}, err
+		}
 		l.blockNewAuthorizationLocked()
 		return LabInfo{}, fmt.Errorf("%w: create namespace: %w", errLabUncertain, err)
 	}
@@ -586,6 +591,7 @@ func (l *LabLifecycle) Close() error {
 
 	// Before waiting for the lock: from here, nothing new is authorized.
 	l.safety.beginShutdown()
+	defer l.proxyKeepers.Wait()
 
 	l.mu.Lock()
 	// An ownership failure in the cleanup below is finalized before the lock is let go.
