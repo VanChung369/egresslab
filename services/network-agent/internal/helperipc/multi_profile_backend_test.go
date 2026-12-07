@@ -29,8 +29,8 @@ func (b *multiProfileTestBackend) CleanupStage(ctx context.Context, namespace st
 	return b.byNamespace[namespace].CleanupStage(ctx, namespace)
 }
 
-func (b *multiProfileTestBackend) CurrentTunnelGeneration(namespace string) (string, error) {
-	return b.byNamespace[namespace].CurrentTunnelGeneration(namespace)
+func (b *multiProfileTestBackend) CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error) {
+	return b.byNamespace[namespace].CurrentTunnelGeneration(ctx, namespace)
 }
 
 func (b *multiProfileTestBackend) ProbeConfiguredMulti(ctx context.Context, namespace string) (MultiProbeObservation, error) {

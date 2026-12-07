@@ -18,7 +18,7 @@ func TestKeychainKeyStore(t *testing.T) {
 
 	dir := t.TempDir()
 
-	store, err := platformStore(dir)
+	store, err := platformStore(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

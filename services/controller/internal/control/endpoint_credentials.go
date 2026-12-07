@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ed25519"
@@ -54,15 +55,77 @@ type EndpointCredentials struct {
 type credentialUse int
 
 const (
-	credentialsRead credentialUse = iota
-	credentialsRotate
+	credentialsRotate credentialUse = iota
 	credentialsServe
 )
 
 // LoadEndpointCredentials chooses the endpoint's first nonce if it has none.
 func LoadEndpointCredentials(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
-	credentials, _, err := endpointCredentials(dataDir, signer, endpointID, credentialsRead, 0)
-	return credentials, err
+	return LoadEndpointCredentialsContext(context.Background(), dataDir, signer, endpointID)
+}
+
+// Sign outside the credential lock. Before using the result, confirm the endpoint still exists and
+// the record is unchanged. A concurrent rotate or first read can require another signature.
+func LoadEndpointCredentialsContext(ctx context.Context, dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
+	if !ValidEndpointID(endpointID) {
+		return EndpointCredentials{}, ErrValidation
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return EndpointCredentials{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, endpointCredentialLockWait)
+	defer cancel()
+	dir := filepath.Join(dataDir, endpointCredentialDir)
+	path := filepath.Join(dir, endpointID)
+
+	for {
+		before, err := readStoredEndpointCredential(ctx, dataDir, endpointID, path)
+		if err != nil {
+			return EndpointCredentials{}, err
+		}
+		credentials, record, err := prepareEndpointCredentials(signer, endpointID, before)
+		if err != nil {
+			return EndpointCredentials{}, err
+		}
+		current, err := confirmEndpointCredential(ctx, dataDir, endpointID, dir, path, before, record)
+		if err != nil {
+			return EndpointCredentials{}, err
+		}
+		if current {
+			return credentials, nil
+		}
+	}
+}
+
+func readStoredEndpointCredential(ctx context.Context, dataDir, endpointID, path string) ([]byte, error) {
+	lock, err := lockEndpointCredentialsContext(ctx, dataDir, endpointCredentialLockWait)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+		return nil, err
+	}
+	return readEndpointCredentialRecord(path)
+}
+
+func confirmEndpointCredential(ctx context.Context, dataDir, endpointID, dir, path string, before []byte, record string) (bool, error) {
+	lock, err := lockEndpointCredentialsContext(ctx, dataDir, endpointCredentialLockWait)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+		return false, err
+	}
+	current, err := readEndpointCredentialRecord(path)
+	if err != nil || (current == nil) != (before == nil) || !bytes.Equal(current, before) {
+		return false, err
+	}
+	if record != "" {
+		return true, writeEndpointCredentialRecord(dataDir, dir, path, record)
+	}
+	return true, nil
 }
 
 // RotateEndpointCredentials is refused with ErrEndpointServed while any process serves the endpoint.
@@ -88,9 +151,8 @@ func ServedEndpointCredentialsForPort(dataDir string, signer LabSigner, endpoint
 	return credentials, serving, nil
 }
 
-// endpointCredentials works under the credentials lock: the endpoint must still be stored, and a new
-// nonce is written only once its credentials are derived, so a failed signature changes nothing. A
-// rotation and a listener take the serving lock under it too; only a listener keeps it.
+// Rotation and serving take the serving lock before the credentials lock, as deletion does. Only
+// serving keeps it after deriving the credentials.
 func endpointCredentials(dataDir string, signer LabSigner, endpointID string, use credentialUse, port int) (EndpointCredentials, *os.File, error) {
 	if !ValidEndpointID(endpointID) {
 		return EndpointCredentials{}, nil, ErrValidation
@@ -100,85 +162,83 @@ func endpointCredentials(dataDir string, signer LabSigner, endpointID string, us
 		return EndpointCredentials{}, nil, err
 	}
 
-	lock, err := lockEndpointCredentials(dataDir, endpointCredentialLockWait)
-	if err != nil {
-		return EndpointCredentials{}, nil, err
-	}
-	defer lock.Close()
-
-	// Checked under the lock: a deletion either comes first, or removes the nonce after this.
 	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
 		return EndpointCredentials{}, nil, err
 	}
 
-	var serving *os.File
-
-	if use != credentialsRead {
-		if serving, err = lockEndpointServing(dataDir, endpointID); err != nil {
-			return EndpointCredentials{}, nil, err
-		}
-
-		// A deletion takes the serving lock before this lock: one that held it while this waited has
-		// removed the endpoint by now.
-		if err := requireEndpointPort(dataDir, endpointID, port); err != nil {
+	serving, err := lockEndpointServing(dataDir, endpointID)
+	if err != nil {
+		return EndpointCredentials{}, nil, err
+	}
+	defer func() {
+		if serving != nil {
 			_ = serving.Close()
-			return EndpointCredentials{}, nil, err
 		}
+	}()
+
+	// Once the serving lock is held, the endpoint and its credential can neither be deleted nor
+	// rotated. The optimistic read also handles a concurrent first credential lookup.
+	if err := requireEndpointPort(dataDir, endpointID, port); err != nil {
+		return EndpointCredentials{}, nil, err
 	}
-
-	credentials, err := endpointNonceCredentials(dataDir, signer, endpointID, use == credentialsRotate)
-
-	if serving != nil && (err != nil || use != credentialsServe) {
-		_ = serving.Close()
-		serving = nil
+	if use == credentialsRotate {
+		credentials, err := rotateEndpointCredential(dataDir, signer, endpointID)
+		return credentials, nil, err
 	}
-
-	return credentials, serving, err
+	credentials, err := LoadEndpointCredentials(dataDir, signer, endpointID)
+	if err != nil {
+		return EndpointCredentials{}, nil, err
+	}
+	retained := serving
+	serving = nil
+	return credentials, retained, nil
 }
 
-func endpointNonceCredentials(dataDir string, signer LabSigner, endpointID string, rotate bool) (EndpointCredentials, error) {
-	dir := filepath.Join(dataDir, endpointCredentialDir)
-	path := filepath.Join(dir, endpointID)
-	nonce := ""
-
-	if !rotate {
-		data, err := readStateFile(path)
-
-		switch {
-		case err == nil && bytes.HasPrefix(data, []byte(customCredentialPrefix)):
-			return openCustomEndpointCredentials(signer, endpointID, data[len(customCredentialPrefix):])
-		case err == nil && !endpointNoncePattern.Match(data):
-			return EndpointCredentials{}, ErrEndpointCredentialsDamaged
-		case err == nil:
-			nonce = string(data)
-		case !errors.Is(err, os.ErrNotExist):
-			return EndpointCredentials{}, err
-		}
+func readEndpointCredentialRecord(path string) ([]byte, error) {
+	data, err := readStateFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
+	return data, err
+}
 
-	fresh := nonce == ""
-
-	if fresh {
-		var raw [16]byte
-		if _, err := rand.Read(raw[:]); err != nil {
-			return EndpointCredentials{}, err
-		}
-
-		nonce = hex.EncodeToString(raw[:])
-	}
-
-	credentials, err := deriveEndpointCredentials(signer, endpointID, nonce)
+func rotateEndpointCredential(dataDir string, signer LabSigner, endpointID string) (EndpointCredentials, error) {
+	credentials, record, err := prepareEndpointCredentials(signer, endpointID, nil)
 	if err != nil {
 		return EndpointCredentials{}, err
 	}
+	lock, err := lockEndpointCredentials(dataDir, endpointCredentialLockWait)
+	if err != nil {
+		return EndpointCredentials{}, err
+	}
+	defer lock.Close()
+	dir := filepath.Join(dataDir, endpointCredentialDir)
+	if err := writeEndpointCredentialRecord(dataDir, dir, filepath.Join(dir, endpointID), record); err != nil {
+		return EndpointCredentials{}, err
+	}
+	return credentials, nil
+}
 
-	if fresh {
-		if err := writeEndpointCredentialRecord(dataDir, dir, path, nonce); err != nil {
-			return EndpointCredentials{}, err
+func prepareEndpointCredentials(signer LabSigner, endpointID string, data []byte) (EndpointCredentials, string, error) {
+	if data != nil {
+		if bytes.HasPrefix(data, []byte(customCredentialPrefix)) {
+			credentials, err := openCustomEndpointCredentials(signer, endpointID, data[len(customCredentialPrefix):])
+			return credentials, "", err
 		}
+		if !endpointNoncePattern.Match(data) {
+			return EndpointCredentials{}, "", ErrEndpointCredentialsDamaged
+		}
+		credentials, err := deriveEndpointCredentials(signer, endpointID, string(data))
+		return credentials, "", err
 	}
 
-	return credentials, nil
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return EndpointCredentials{}, "", err
+	}
+	nonce := hex.EncodeToString(raw[:])
+	credentials, err := deriveEndpointCredentials(signer, endpointID, nonce)
+	return credentials, nonce, err
 }
 
 func deriveEndpointCredentials(signer LabSigner, endpointID, nonce string) (EndpointCredentials, error) {
@@ -227,10 +287,10 @@ func customCredentialCipher(signer LabSigner, endpointID string) (cipher.AEAD, e
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
-func writeCustomEndpointCredentials(dataDir string, signer LabSigner, endpointID string, credentials EndpointCredentials) error {
+func sealCustomEndpointCredentials(signer LabSigner, endpointID string, credentials EndpointCredentials) (string, error) {
 	aead, err := customCredentialCipher(signer, endpointID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	plain := make([]byte, 1, 1+len(credentials.Username)+len(credentials.Password))
 	plain[0] = byte(len(credentials.Username))
@@ -239,9 +299,7 @@ func writeCustomEndpointCredentials(dataDir string, signer LabSigner, endpointID
 	defer clear(plain)
 
 	sealed := aead.Seal(nil, nil, plain, []byte(endpointID))
-	dir := filepath.Join(dataDir, endpointCredentialDir)
-	return writeEndpointCredentialRecord(dataDir, dir, filepath.Join(dir, endpointID),
-		customCredentialPrefix+base64.StdEncoding.EncodeToString(sealed))
+	return customCredentialPrefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
 func openCustomEndpointCredentials(signer LabSigner, endpointID string, encoded []byte) (EndpointCredentials, error) {
@@ -275,6 +333,14 @@ func openCustomEndpointCredentials(signer LabSigner, endpointID string, encoded 
 }
 
 // lockEndpointServing waits as long as LockProfileRecovery does, for a lock a listener just closed.
+// LockEndpointServing excludes a listener until the caller closes the lock.
+func LockEndpointServing(dataDir, endpointID string) (io.Closer, error) {
+	if !ValidEndpointID(endpointID) {
+		return nil, ErrNotFound
+	}
+	return lockEndpointServing(dataDir, endpointID)
+}
+
 func lockEndpointServing(dataDir, endpointID string) (*os.File, error) {
 	dir := filepath.Join(dataDir, endpointServingDir)
 
@@ -291,9 +357,13 @@ func lockEndpointServing(dataDir, endpointID string) (*os.File, error) {
 }
 
 func lockEndpointCredentials(dataDir string, wait time.Duration) (*os.File, error) {
+	return lockEndpointCredentialsContext(context.Background(), dataDir, wait)
+}
+
+func lockEndpointCredentialsContext(ctx context.Context, dataDir string, wait time.Duration) (*os.File, error) {
 	path := filepath.Join(dataDir, endpointCredentialLock)
 
-	lock, err := lockNamedFileWithin(path, wait, 20*time.Millisecond)
+	lock, err := lockNamedFileContext(ctx, path, wait, 20*time.Millisecond)
 	switch {
 	case errors.Is(err, ErrReservationBusy):
 		return nil, ErrEndpointCredentialsBusy
@@ -388,9 +458,11 @@ func removeEndpointCredentials(dataDir, endpointID string) {
 		return
 	}
 
-	if lock, err := lockEndpointCredentials(dataDir, endpointCredentialRemoveWait); err == nil {
-		defer lock.Close()
+	lock, err := lockEndpointCredentials(dataDir, endpointCredentialRemoveWait)
+	if err != nil {
+		return
 	}
+	defer lock.Close()
 
 	_ = os.Remove(filepath.Join(dataDir, endpointCredentialDir, endpointID))
 }

@@ -107,6 +107,11 @@ type managedLinkLocation struct {
 
 // The caller must hold manager.mu.
 func (b *ManagedTunnelBackend) listLinksLocked(ctx context.Context, namespace string) ([]managedLink, error) {
+	return b.sealed.manager.listKernelLinksLocked(ctx, namespace)
+}
+
+// The caller must hold manager.mu.
+func (m *NetNSLabManager) listKernelLinksLocked(ctx context.Context, namespace string) ([]managedLink, error) {
 	args := []string{"-details", "-json", "link", "show"}
 	if namespace != "" {
 		args = append([]string{"-n", namespace}, args...)
@@ -115,7 +120,6 @@ func (b *ManagedTunnelBackend) listLinksLocked(ctx context.Context, namespace st
 	commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 
-	m := b.sealed.manager
 	var data []byte
 	var err error
 	if namespace != "" && m.listLinks != nil {

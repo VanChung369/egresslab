@@ -35,12 +35,12 @@ type unreadableGenerationBackend struct {
 	unreadable bool
 }
 
-func (b *unreadableGenerationBackend) CurrentTunnelGeneration(namespace string) (string, error) {
+func (b *unreadableGenerationBackend) CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error) {
 	if b.unreadable {
 		return "", errors.New("managed tunnel faulted")
 	}
 
-	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(namespace)
+	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(ctx, namespace)
 }
 
 func TestRevokePreparedLease(t *testing.T) {
@@ -760,7 +760,7 @@ func TestContradictedGenerationGetsNoAuthorization(t *testing.T) {
 		f, backend, preparation := newPreparedLeaseFixture(t)
 		backend.generation = ipcGenerationB
 
-		if _, err := f.labs.currentGenerationLocked(f.lab); err != nil || !f.labs.tunnelStates.current().candidateGenerationContradicted {
+		if _, err := f.labs.currentGenerationLocked(context.Background(), f.lab); err != nil || !f.labs.tunnelStates.current().candidateGenerationContradicted {
 			t.Fatal("contradiction not recorded")
 		}
 

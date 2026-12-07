@@ -279,7 +279,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		return nil, nil
 	}
 
-	generation, err := l.currentGenerationLocked(lab)
+	generation, err := l.currentGenerationLocked(ctx, lab)
 	if err != nil {
 		return fail(err)
 	}
@@ -379,7 +379,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 		return nil, l.monitorUnansweredLocked(ctx, state, p, lab, expected.TunnelGeneration, deadline, errClockStepped)
 	}
 
-	current, err := l.currentGenerationLocked(lab)
+	current, err := l.currentGenerationLocked(ctx, lab)
 	if err != nil {
 		return fail(err)
 	}
@@ -429,7 +429,7 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 // egressMonitorRecheck. The caller holds l.mu, exclusive or shared with the profile's guard.
 func (l *LabLifecycle) monitorUnansweredLocked(ctx context.Context, state *profileTunnelState, p *preparedEgressLease,
 	lab LabInfo, generation string, deadline time.Time, cause error) error {
-	current, err := l.currentGenerationLocked(lab)
+	current, err := l.currentGenerationLocked(ctx, lab)
 	if err != nil {
 		return l.faultMonitoredTunnelLocked(lab, err)
 	}

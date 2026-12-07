@@ -86,7 +86,7 @@ func (r *candidateRetirementRecord) bind(authorityID, reservationID string) {
 // currentGenerationLocked remembers a generation that contradicts the candidate-bearing one, so a
 // later unreadable (faulted) tunnel cannot turn the contradiction into retirement proof. The caller
 // must hold l.mu exclusively, or shared with lab's profile guard.
-func (l *LabLifecycle) currentGenerationLocked(lab LabInfo) (string, error) {
+func (l *LabLifecycle) currentGenerationLocked(ctx context.Context, lab LabInfo) (string, error) {
 	if l.generationProbes == nil {
 		return "", errLabUnavailable
 	}
@@ -96,7 +96,7 @@ func (l *LabLifecycle) currentGenerationLocked(lab LabInfo) (string, error) {
 		return "", err
 	}
 
-	current, err := l.generationProbes.CurrentTunnelGeneration(lab.Namespace)
+	current, err := l.generationProbes.CurrentTunnelGeneration(ctx, lab.Namespace)
 	if err == nil && state.candidateGeneration != "" && current != state.candidateGeneration {
 		state.candidateGenerationContradicted = true
 	}
@@ -283,7 +283,7 @@ func (l *LabLifecycle) revokeEgressLease(
 
 		// The helper tracks this generation, so a backend naming another one, now or earlier, is a
 		// contradiction no cleanup can turn into proof.
-		_, err = l.currentGenerationLocked(lab)
+		_, err = l.currentGenerationLocked(ctx, lab)
 		if state.candidateGenerationContradicted {
 			return RevokedLeaseInfo{}, fmt.Errorf("%w: backend reported another tunnel generation", errLabUncertain)
 		}

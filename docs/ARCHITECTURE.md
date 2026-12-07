@@ -98,7 +98,7 @@ The desktop app starts and owns its controller; nothing listens on 127.0.0.1:878
   - A second controller exits with status 3 ("another EgressLab controller is using this data directory").
   - After a failed request the supervisor waits up to 0.5 s for that status and shows "Another EgressLab controller is using this data directory. Stop it, then retry."
   - The lock ends with its handle. Controllers older than Step 37 take no lock.
-- **Browser.** Under `yarn dev`, `transport/http.ts` uses the HTTP API on 8787, 15 s per request. The desktop build never falls back to it. Desktop-only routes answer 404 there.
+- **Browser.** Under `yarn dev`, `transport/http.ts` uses the HTTP API on 8787, 15 s per request. Set `VITE_EGRESSLAB_CONTROL_TOKEN` in the local Vite process to match the controller's `EGRESSLAB_CONTROL_TOKEN`. Desktop-only routes answer 404 there.
 
 ### Desktop app on the network engine (Batch 1)
 
@@ -452,6 +452,7 @@ Profile delete, credential rotation, per-profile recovery, restart reporting, pr
   - A rotation changes credentials on disk but stays in memory like other endpoint operations, so a crash during one is not reported after a restart (open item).
 - **Connection check** (`check_connection`).
   - `check_url`: HTTPS, at most 2048 bytes, no user info or fragment. The app uses `https://api4.ipify.org/` (`apiConfig.connectionCheckUrl`). ident.me and the probe addresses are refused by the proxy.
+  - TLS uses the embedded Mozilla public CA bundle. This keeps certificate verification offline and requires a chain to those public roots, including when an operator enters a custom check URL.
   - The controller sends a `GET` through the endpoint's own listener with its credentials. The transport dials only the endpoint's `listen_host:port` (always `127.0.0.1`), verifies the certificate against the system roots, and gives up after 30 s.
   - The answer must be at most 64 bytes, one IPv4 address, equal to the hold's. Otherwise `EGRESS_MISMATCH` (other address) or `CONNECTION_CHECK_FAILED`; a stopped endpoint is `ENDPOINT_NOT_SERVED`, a recovering one `PROFILE_RECOVERING`. On success the in-memory operation records `egress_ip`.
 - **Metrics.** Per listener: active and accepted connections, failures (full queue, slot timeout, client error), and bytes sent and received on every stream it opened, DNS included. Shown in `endpoint-status` while served; reset with each start.

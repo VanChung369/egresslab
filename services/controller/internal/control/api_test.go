@@ -63,6 +63,29 @@ func TestCreateAndPersist(t *testing.T) {
 	}
 }
 
+func TestLoopbackHTTPControlRequiresBearer(t *testing.T) {
+	api := desktopTestAPI(t)
+	h := api.HTTPHandler("test-token")
+	for _, tc := range []struct {
+		method, authorization string
+		status                int
+	}{
+		{http.MethodGet, "", http.StatusUnauthorized},
+		{http.MethodGet, "Bearer wrong", http.StatusUnauthorized},
+		{http.MethodGet, "Bearer test-token", http.StatusOK},
+		{http.MethodOptions, "", http.StatusNoContent},
+	} {
+		r := httptest.NewRequest(tc.method, "http://127.0.0.1/api/v1/profiles", nil)
+		r.Header.Set("Origin", "http://127.0.0.1:5173")
+		r.Header.Set("Authorization", tc.authorization)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status || w.Header().Get("Access-Control-Allow-Origin") == "" {
+			t.Fatalf("%s got %d, want %d", tc.method, w.Code, tc.status)
+		}
+	}
+}
+
 func TestAPI(t *testing.T) {
 	store, err := NewStore(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

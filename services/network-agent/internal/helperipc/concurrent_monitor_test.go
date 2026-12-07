@@ -52,12 +52,12 @@ func (b *blockingMonitorBackend) ProbeConfiguredMultiForGeneration(
 	return b.multiProfileTestBackend.ProbeConfiguredMultiForGeneration(ctx, namespace, generation)
 }
 
-func (b *blockingMonitorBackend) CurrentTunnelGeneration(namespace string) (string, error) {
+func (b *blockingMonitorBackend) CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error) {
 	if b.generationRead != nil {
 		b.generationRead(namespace, b.probed.Load())
 	}
 
-	return b.multiProfileTestBackend.CurrentTunnelGeneration(namespace)
+	return b.multiProfileTestBackend.CurrentTunnelGeneration(ctx, namespace)
 }
 
 type monitorTestResult struct {

@@ -55,6 +55,17 @@ param(
 # Not Stop: in Windows PowerShell 5.1, 2>&1 on a native command turns its stderr into terminating errors.
 $ErrorActionPreference = 'Continue'
 
+$controlToken = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+$controlHeaders = @{ Authorization = "Bearer $controlToken" }
+function Start-ControlApi {
+    $previous = $env:EGRESSLAB_CONTROL_TOKEN
+    try {
+        $env:EGRESSLAB_CONTROL_TOKEN = $controlToken
+        return (Start-Process $api -WindowStyle Hidden -PassThru)
+    } finally { $env:EGRESSLAB_CONTROL_TOKEN = $previous }
+}
+
+
 $catalog = [ordered]@{
     'smoke'          = $null
     'T1-close-4x4'   = @{ layout = '4:4'; mode = 'close'; bytes = 65536; rate = 0; rounds = 1; after = 0 }
@@ -186,9 +197,9 @@ function Remove-OwnedLabs([hashtable]$owned, [string[]]$uncertain) {
 }
 
 function Invoke-Api([scriptblock]$body) {
-    $p = Start-Process $api -WindowStyle Hidden -PassThru
+    $p = Start-ControlApi
     try {
-        for ($i = 0; $i -lt 50; $i++) { try { Invoke-RestMethod http://127.0.0.1:8787/api/v1/profiles -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Milliseconds 200 } }
+        for ($i = 0; $i -lt 50; $i++) { try { Invoke-RestMethod -Headers $controlHeaders -Uri http://127.0.0.1:8787/api/v1/profiles -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Milliseconds 200 } }
         & $body
     } finally { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit(5000) | Out-Null }
 }
@@ -336,7 +347,7 @@ try {
 
     Invoke-Api {
         foreach ($pair in @(@($ProfileA, 1080, 'A'), @($ProfileB, 1081, 'B'))) {
-            $e = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/api/v1/endpoints -ContentType 'application/json' `
+            $e = Invoke-RestMethod -Headers $controlHeaders -Method Post -Uri http://127.0.0.1:8787/api/v1/endpoints -ContentType 'application/json' `
                 -Body (@{ name = "Dual $($pair[2]) $stamp"; protocol = 'socks5'; profile_id = $pair[0]; port = $pair[1] } | ConvertTo-Json)
             $script:endpointIds[$pair[2]] = $e.id
             Write-Event "endpoint $($pair[2]): $($e.id) on $($pair[1])"
@@ -486,7 +497,7 @@ try {
             Invoke-Api {
                 foreach ($k in @($endpointIds.Keys)) {
                     try {
-                        Invoke-RestMethod -Method Delete -Uri "http://127.0.0.1:8787/api/v1/endpoints/$($endpointIds[$k])" | Out-Null
+                        Invoke-RestMethod -Headers $controlHeaders -Method Delete -Uri "http://127.0.0.1:8787/api/v1/endpoints/$($endpointIds[$k])" | Out-Null
                         Write-Event "endpoint $k deleted"
                     } catch { $script:cleanupFailures += "endpoint $k"; Write-Event "endpoint $k delete failed: $($_.Exception.Message)" }
                 }

@@ -104,6 +104,20 @@ func (c *RouteClients) Count() int64 {
 	return c.count
 }
 
+// WaitIdle waits for the clients admitted before Close or End to leave the route.
+func (c *RouteClients) WaitIdle(ctx context.Context) error {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for c.Count() != 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+	return nil
+}
+
 // ProxyMetrics counts on this side of the tunnel, the resolver's DNS streams included.
 type ProxyMetrics struct {
 	active, accepted, failed, sent, received atomic.Int64

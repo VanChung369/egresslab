@@ -52,10 +52,13 @@ Each step is detailed in [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md), which als
 1. **Install.** Verify the release archives, install the controller on the host and the runtime in an Ubuntu 24.04 Lima VM named `egresslab` ("Installing a release", "Install Linux Networking Tools").
 2. **Key.** On the host run `egresslab-controller-lab init-key`, then install the output of `egresslab-controller-lab public-key` as `/etc/egresslab/helper-auth.pub` in the VM ("Controller lab CLI").
 3. **Runtime setup, once, in the VM:** the `egresslab-probe` and `egresslab-proxy` system users ("Managed probe worker", "Kernel traffic gate test"), the ident.me pin ("Multi-source helper"), and `egresslab-helper vault-init` ("Managed WireGuard vault").
-4. **Profile and endpoint.** The desktop app creates both, but the release archives do not include it yet (build it from `apps/desktop`). Without it, start `egresslab-controller` (it listens on `127.0.0.1:8787`) and use its API:
+4. **Profile and endpoint.** The desktop app creates both, but the release archives do not include it yet (build it from `apps/desktop`). For the loopback HTTP API, set a control token and start `egresslab-controller` at `127.0.0.1:8787`.
    ```sh
-   curl -sS -X POST -H 'Content-Type: application/json' -d '{"name":"Main"}' http://127.0.0.1:8787/api/v1/profiles
-   curl -sS -X POST -H 'Content-Type: application/json' \
+   export EGRESSLAB_CONTROL_TOKEN=$(openssl rand -hex 32)
+   egresslab-controller &
+   api_curl() { printf 'header = "Authorization: Bearer %s"\n' "$EGRESSLAB_CONTROL_TOKEN" | curl -q --config - "$@"; }
+   api_curl -sS -X POST -H 'Content-Type: application/json' -d '{"name":"Main"}' http://127.0.0.1:8787/api/v1/profiles
+   api_curl -sS -X POST -H 'Content-Type: application/json' \
      -d '{"name":"Main","protocol":"socks5","profile_id":"PROFILE_ID","port":1080}' http://127.0.0.1:8787/api/v1/endpoints
    ```
    The first prints the profile's `id` (`PROFILE_ID` below), the second the endpoint's `ENDPOINT_ID`. `protocol` is `socks5` or `http-connect`; `port` is 1024 to 65535.

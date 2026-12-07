@@ -323,6 +323,8 @@ export const vi: Record<MessageKey, string> = {
   'profiles.unbindBody':
     'Profile được gỡ khỏi {runtime}, để lần kết nối sau có thể chọn runtime. Không tạo hay xoá gì; bị từ chối khi profile còn giữ IP hoặc còn lab ở đó.',
   'profiles.boundUntrusted': 'Runtime của profile không còn được tin cậy.',
+  'profiles.importUnconfirmed':
+    'Chưa xác nhận được việc nhập WireGuard. Hãy kiểm tra kết quả hoặc thử lại.',
   'profiles.importNeedsUpdate':
     'Helper của runtime này quá cũ để nhập cấu hình; hãy cập nhật helper trước.',
   'profiles.disconnectTitle': 'Ngắt kết nối {name}?',

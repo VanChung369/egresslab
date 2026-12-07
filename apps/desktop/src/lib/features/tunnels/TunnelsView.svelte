@@ -57,7 +57,7 @@
       if (tunnel.state !== routeState.disconnected) rows.set(tunnel.profile_id, tunnel);
     }
     const existing = new Map(profiles.profiles.map((profile) => [profile.id, profile]));
-    for (const entry of (profiles.routes?.tunnel_imports ?? []).toReversed()) {
+    for (const entry of (routes?.tunnel_imports ?? []).toReversed()) {
       const profile = existing.get(entry.profile_id);
       if (!profile || rows.has(profile.id)) continue;
       if (Boolean(entry.stage_role) !== (profile.route?.topology === 'double_hop')) continue;

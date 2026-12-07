@@ -157,6 +157,7 @@ func TestVPNEgressLabConnectSequence(t *testing.T) {
 	expectedIP := [][]string{
 		{"link", "add", vpnTestLink, "type", "wireguard"},
 		{"link", "set", vpnTestLink, "netns", vpnTestNS},
+		{"-n", vpnTestNS, "link", "set", "dev", vpnTestLink, "alias", "egresslab-vpn-" + vpnTestLink},
 		{"-n", vpnTestNS, "link", "set", vpnTestLink, "name", "wg0"},
 		{"-n", vpnTestNS, "addr", "add", "10.2.0.2/32", "dev", "wg0"},
 		{"-n", vpnTestNS, "link", "set", "wg0", "mtu", "1280"},
@@ -247,6 +248,14 @@ func TestVPNEgressLabRemovesRootLinkWhenMoveFails(t *testing.T) {
 	last := rec.ipCalls[len(rec.ipCalls)-1]
 	if !reflect.DeepEqual(last, []string{"link", "del", vpnTestLink}) {
 		t.Fatalf("root link was not removed: %v", rec.ipCalls)
+	}
+
+	ipBefore, rootBefore := len(rec.ipCalls), len(rec.root)
+	if err := lab.Disconnect(context.Background(), vpnTestNS); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.ipCalls) != ipBefore || len(rec.root) != rootBefore+1 {
+		t.Fatal("disconnect must remove only the policy when no WireGuard link reached the lab")
 	}
 }
 

@@ -30,11 +30,9 @@ func loadAuthVerifierOwnedBy(path string, owner uint32, root string) (*helperaut
 		return nil, nil
 	}
 
-	if !filepath.IsAbs(path) {
-		return nil, errors.New("authorization public key path must be absolute")
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("authorization public key path must be clean and absolute")
 	}
-
-	path = filepath.Clean(path)
 
 	// No directory on the way to the file may let anyone else swap it.
 	if err := checkDirChain(filepath.Dir(path), root, owner); err != nil {
@@ -50,7 +48,7 @@ func loadAuthVerifierOwnedBy(path string, owner uint32, root string) (*helperaut
 		return nil, err
 	}
 
-	file, err := os.Open(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

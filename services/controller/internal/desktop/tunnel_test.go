@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,7 +201,6 @@ type engineFixture struct {
 	dataDir   string
 	root      string
 	store     *control.Store
-	listening map[int]bool
 	steps     []string
 	profileID string
 }
@@ -227,7 +228,7 @@ func (f *engineFixture) hold(namespace string) control.EgressReservation {
 func newEngineFixture(t *testing.T, namespace string) *engineFixture {
 	t.Helper()
 
-	f := &engineFixture{dataDir: t.TempDir(), root: t.TempDir(), listening: map[int]bool{}}
+	f := &engineFixture{dataDir: t.TempDir(), root: t.TempDir()}
 
 	store, err := control.NewStore(filepath.Join(f.dataDir, "state.json"))
 	if err != nil {
@@ -272,7 +273,6 @@ func newEngineFixture(t *testing.T, namespace string) *engineFixture {
 	f.engine.newRuntime = func(kind string, opts labruntime.Options) (labruntime.RuntimeProvider, error) {
 		return fakeProvider{kind: kind, target: opts.WSLDistro}, nil
 	}
-	f.engine.listening = func(port int) bool { return f.listening[port] }
 	f.engine.probeGap, f.engine.busyGap, f.engine.healthGap = time.Millisecond, time.Millisecond, time.Millisecond
 	f.engine.labBusyGap = time.Millisecond
 	f.engine.healthWait = 50 * time.Millisecond
@@ -579,7 +579,7 @@ func TestDisconnectNeverDeletesWithoutAConfirmedRelease(t *testing.T) {
 
 func TestDisconnectRefusesARunningListener(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
-	f.listening[1080] = true
+	f.holdServing(t)
 
 	if err := f.disconnect(); code(err) != CodeEndpointActive {
 		t.Fatalf("disconnect: %v", err)
@@ -827,7 +827,7 @@ func TestUnbindRefusals(t *testing.T) {
 		{"journal unreadable", func(_ *testing.T, f *engineFixture) {
 			f.ops.errs["ListReservations"] = []error{labruntime.Errorf(labops.CodeReservationBusy, "x")}
 		}, labops.CodeReservationBusy, "check_route"},
-		{"a listener", func(_ *testing.T, f *engineFixture) { f.listening[1080] = true }, CodeEndpointActive, "check_route"},
+		{"a listener", func(t *testing.T, f *engineFixture) { f.holdServing(t) }, CodeEndpointActive, "check_route"},
 		{"a supervisor", func(t *testing.T, f *engineFixture) {
 			lock, err := control.LockProfileRecovery(f.root, f.profileID)
 			if err != nil {
@@ -1441,4 +1441,22 @@ func TestUntrustAdmission(t *testing.T) {
 			t.Errorf("%s: %v, want %s", runtime, err, want)
 		}
 	}
+}
+
+func (f *engineFixture) holdServing(t *testing.T) {
+	t.Helper()
+	lock, err := control.LockEndpointServing(f.dataDir, f.store.Endpoints()[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+}
+
+func portListening(port int) bool {
+	listener, err := net.Listen("tcp4", net.JoinHostPort(control.EndpointListenHost, strconv.Itoa(port)))
+	if err != nil {
+		return true
+	}
+	_ = listener.Close()
+	return false
 }

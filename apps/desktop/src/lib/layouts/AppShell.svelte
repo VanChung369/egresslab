@@ -317,6 +317,13 @@
       event.preventDefault();
       openCommands();
     } else if (event.altKey && !event.ctrlKey && !event.metaKey) {
+      const target = event.target;
+      if (
+        commandOpen ||
+        (target instanceof HTMLElement &&
+          (target.isContentEditable || target.closest('input, textarea, select')))
+      )
+        return;
       const pages = [
         '/',
         '/endpoints',

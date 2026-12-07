@@ -44,6 +44,8 @@ func OpenProxyStream(
 			_ = conn.Close()
 		}
 	}()
+	stopWatching := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatching()
 
 	if socketPath == SocketPath {
 		if err := verifyProductionPeer(conn); err != nil {
@@ -79,6 +81,9 @@ func OpenProxyStream(
 		return nil, ack, &Error{Code: ack.Code, Message: "proxy stream refused"}
 	}
 
+	if !stopWatching() {
+		return nil, ack, ctx.Err()
+	}
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return nil, ProxyStreamAck{}, err
 	}

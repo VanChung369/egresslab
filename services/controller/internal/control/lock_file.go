@@ -31,15 +31,28 @@ func lockNamedFile(path string) (*os.File, error) {
 }
 
 func lockNamedFileWithin(path string, wait, poll time.Duration) (*os.File, error) {
+	return lockNamedFileContext(context.Background(), path, wait, poll)
+}
+
+func lockNamedFileContext(ctx context.Context, path string, wait, poll time.Duration) (*os.File, error) {
 	deadline := time.Now().Add(wait)
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		file, err := lockNamedFile(path)
 		if !errors.Is(err, ErrReservationBusy) || !time.Now().Before(deadline) {
 			return file, err
 		}
 
-		time.Sleep(poll)
+		timer := time.NewTimer(min(poll, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

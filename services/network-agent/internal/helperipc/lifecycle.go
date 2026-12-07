@@ -163,6 +163,7 @@ type LabLifecycle struct {
 	// Helper-wide even with several tunnels: each stream holds one of the server's general slots.
 	proxySlots    proxyStreamCapacity
 	proxyReleases proxyReleaseBarriers
+	proxyKeepers  sync.WaitGroup
 }
 
 // labRegistry changes under l.mu, exclusive or shared with the profile's guard (a shared operation
@@ -586,6 +587,7 @@ func (l *LabLifecycle) Close() error {
 
 	// Before waiting for the lock: from here, nothing new is authorized.
 	l.safety.beginShutdown()
+	defer l.proxyKeepers.Wait()
 
 	l.mu.Lock()
 	// An ownership failure in the cleanup below is finalized before the lock is let go.

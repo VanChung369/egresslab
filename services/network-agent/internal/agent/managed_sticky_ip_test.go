@@ -391,7 +391,7 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 	observedIP := "8.8.4.4"
 	installStickyTestRunner(t, b, kernel, window, &observedIP)
 
-	old, err := b.CurrentTunnelGeneration(vpnTestNS)
+	old, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS)
 	if err != nil || old != b.tunnels[vpnTestNS].generation {
 		t.Fatalf("missing tunnel generation: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := b.CurrentTunnelGeneration(vpnTestNS); !errors.Is(err, ErrNoManagedTunnel) {
+	if _, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS); !errors.Is(err, ErrNoManagedTunnel) {
 		t.Fatalf("removed generation still reported: %v", err)
 	}
 
@@ -408,7 +408,7 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	current, err := b.CurrentTunnelGeneration(vpnTestNS)
+	current, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS)
 	if err != nil || current == "" || current == old {
 		t.Fatalf("generation reused after reconnect: %v", err)
 	}
@@ -445,14 +445,14 @@ func TestManagedProbeGenerationBinding(t *testing.T) {
 func TestCurrentTunnelGenerationRefusals(t *testing.T) {
 	b, _, _, _ := multiProbeFixture(t)
 
-	if _, err := b.CurrentTunnelGeneration(vpnTestNS); !errors.Is(err, ErrManagedProbeUnavailable) {
+	if _, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS); !errors.Is(err, ErrManagedProbeUnavailable) {
 		t.Fatalf("generation of a backend without the multi-source probe: %v", err)
 	}
 
 	observedIP := "8.8.4.4"
 	installStickyTestRunner(t, b, nil, nil, &observedIP)
 
-	if _, err := b.CurrentTunnelGeneration("egresslab-lab-00000000000000bb"); !errors.Is(err, ErrNoManagedTunnel) {
+	if _, err := b.CurrentTunnelGeneration(context.Background(), "egresslab-lab-00000000000000bb"); !errors.Is(err, ErrNoManagedTunnel) {
 		t.Fatalf("generation of another namespace: %v", err)
 	}
 
@@ -464,7 +464,7 @@ func TestCurrentTunnelGenerationRefusals(t *testing.T) {
 		saved := *b.tunnels[vpnTestNS]
 		edit(b.tunnels[vpnTestNS])
 
-		if _, err := b.CurrentTunnelGeneration(vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) {
+		if _, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) {
 			t.Errorf("%s tunnel: %v", name, err)
 		}
 
@@ -473,13 +473,13 @@ func TestCurrentTunnelGenerationRefusals(t *testing.T) {
 
 	delete(b.sealed.manager.owned, vpnTestNS)
 
-	if _, err := b.CurrentTunnelGeneration(vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) {
+	if _, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS); !errors.Is(err, ErrManagedTunnelUncertain) {
 		t.Errorf("tunnel of an unowned namespace: %v", err)
 	}
 
 	b.sealed.manager.owned[vpnTestNS] = struct{}{}
 
-	if generation, err := b.CurrentTunnelGeneration(vpnTestNS); err != nil || generation != b.tunnels[vpnTestNS].generation {
+	if generation, err := b.CurrentTunnelGeneration(context.Background(), vpnTestNS); err != nil || generation != b.tunnels[vpnTestNS].generation {
 		t.Fatalf("healthy tunnel: %v", err)
 	}
 }

@@ -248,6 +248,7 @@ func newOperationID() string {
 type Manager struct {
 	engine Engine
 	now    func() time.Time
+	ctx    context.Context
 
 	// gate is shared with the runtime observer: runtime commands come from one of them at a time.
 	gate *sync.Mutex
@@ -275,7 +276,12 @@ func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time
 
 func newManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func(), events *eventLog,
 	ips *ipHistory) *Manager {
-	m := &Manager{engine: engine, now: now, gate: gate, reconcileTimeout: 2 * time.Minute, done: done, events: events, ips: ips}
+	return newManagerContext(context.Background(), dataDir, engine, gate, now, done, events, ips)
+}
+
+func newManagerContext(ctx context.Context, dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func(), events *eventLog,
+	ips *ipHistory) *Manager {
+	m := &Manager{engine: engine, now: now, ctx: ctx, gate: gate, reconcileTimeout: 2 * time.Minute, done: done, events: events, ips: ips}
 
 	store, interrupted, err := openOperationStore(dataDir, now().UTC())
 	if err != nil {
@@ -303,6 +309,9 @@ func newManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time
 }
 
 func (m *Manager) Submit(r OperationRequest) (Operation, error) {
+	if err := m.ctx.Err(); err != nil {
+		return Operation{}, err
+	}
 	if err := r.validate(); err != nil {
 		return Operation{}, err
 	}
@@ -395,6 +404,10 @@ func (m *Manager) save(op storedOperation) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	return m.saveLocked(op)
+}
+
+func (m *Manager) saveLocked(op storedOperation) error {
 	err := m.store.put(op)
 	if err != nil {
 		m.store.keep(op)
@@ -441,7 +454,7 @@ func (m *Manager) run(op storedOperation, config []byte) {
 			return nil
 		}
 
-		ctx := context.Background()
+		ctx := m.ctx
 
 		switch op.Kind {
 		case OpTrustRuntime:
@@ -518,10 +531,15 @@ func (m *Manager) run(op storedOperation, config []byte) {
 		log.Printf("desktop operation %s %s at %s: %v", op.Kind, op.Status, op.Step, err)
 	}
 
-	_ = m.save(op)
-	m.events.operation(op.Operation)
+	// Reconciliation observes the effects after CompletedAt. Publish the terminal status and
+	// reopen admission together so a caller can start its next step once it sees success.
+	m.reconcile()
+	m.mu.Lock()
+	_ = m.saveLocked(op)
+	m.active = false
+	m.mu.Unlock()
 
-	m.finish()
+	m.events.operation(op.Operation)
 }
 
 // RefreshRoutes skips the runtimes the observer just found down. The caller holds the gate.
@@ -562,7 +580,7 @@ func (m *Manager) RefreshRoutes(ctx context.Context, runtimes RuntimeSnapshot) {
 
 // reconcile never reads the operation history. The caller holds the gate.
 func (m *Manager) reconcile() {
-	ctx, cancel := context.WithTimeout(context.Background(), m.reconcileTimeout)
+	ctx, cancel := context.WithTimeout(m.ctx, m.reconcileTimeout)
 	snapshot := m.engine.Reconcile(ctx)
 	cancel()
 

@@ -25,9 +25,12 @@ const (
 	securityTimeout = 15 * time.Second
 )
 
-type keychainStore struct{ account string }
+type keychainStore struct {
+	ctx     context.Context
+	account string
+}
 
-func platformStore(dataDir string) (seedStore, error) {
+func platformStore(ctx context.Context, dataDir string) (seedStore, error) {
 	if !filepath.IsAbs(dataDir) {
 		return nil, errors.New("data directory must be absolute")
 	}
@@ -35,7 +38,7 @@ func platformStore(dataDir string) (seedStore, error) {
 	// One item per data directory; hex keeps the account free of spaces for "security -i".
 	digest := sha256.Sum256([]byte(filepath.Clean(dataDir)))
 
-	return keychainStore{account: "data-" + hex.EncodeToString(digest[:16])}, nil
+	return keychainStore{ctx: ctx, account: "data-" + hex.EncodeToString(digest[:16])}, nil
 }
 
 type limitedBuffer struct{ bytes.Buffer }
@@ -61,7 +64,7 @@ func (s keychainStore) load() ([]byte, error) {
 	defer func() { clear(stdout.Bytes()) }()
 
 	// A locked Keychain can wait for a confirmation that never comes.
-	ctx, cancel := context.WithTimeout(context.Background(), securityTimeout)
+	ctx, cancel := context.WithTimeout(s.ctx, securityTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, securityPath, "find-generic-password", "-a", s.account, "-s", keychainService, "-w")
@@ -110,7 +113,7 @@ func (s keychainStore) create(seed []byte) error {
 	output := newSecretBuffer()
 	defer func() { clear(output.Bytes()) }()
 
-	ctx, cancel := context.WithTimeout(context.Background(), securityTimeout)
+	ctx, cancel := context.WithTimeout(s.ctx, securityTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, securityPath, "-i")

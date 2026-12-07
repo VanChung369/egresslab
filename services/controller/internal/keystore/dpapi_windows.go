@@ -3,6 +3,7 @@
 package keystore
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -29,7 +30,7 @@ type dataBlob struct {
 
 type dpapiStore struct{ path string }
 
-func platformStore(dataDir string) (seedStore, error) {
+func platformStore(_ context.Context, dataDir string) (seedStore, error) {
 	if !filepath.IsAbs(dataDir) {
 		return nil, errors.New("data directory must be absolute")
 	}

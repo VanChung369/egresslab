@@ -259,11 +259,18 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 	}
 
 	state, plane, created, err := l.joinProxyPlaneLocked(ctx, r, k.uid)
+	if created {
+		// Register while holding the coordinator so Close cannot start waiting before this add.
+		l.proxyKeepers.Add(1)
+	}
 	releaseOperation()
 
 	// Started after the unlock, so its first window does not find the lock taken.
 	if created {
-		go l.runProxyPlane(state, plane, k)
+		go func() {
+			defer l.proxyKeepers.Done()
+			l.runProxyPlane(state, plane, k)
+		}()
 	}
 
 	return plane, err

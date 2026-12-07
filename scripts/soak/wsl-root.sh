@@ -79,6 +79,51 @@ helper_start() {
   echo "$start"
 }
 
+# Pin the process before checking its identity, so a PID reused after the check cannot receive a signal.
+signal_syncount() {
+  python3 -I - "$1" "$2" "$3" "${4:-TERM}" <<'PY'
+import os
+from pathlib import Path
+import select
+import signal
+import sys
+
+pid, start, boot, first_signal = sys.argv[1:]
+if Path('/proc/sys/kernel/random/boot_id').read_text().strip() != boot:
+    sys.exit(0)
+try:
+    fd = os.pidfd_open(int(pid))
+except ProcessLookupError:
+    sys.exit(0)
+try:
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+    except FileNotFoundError:
+        sys.exit(0)
+    if fields[19] != start or fields[0] == 'Z':
+        sys.exit(0)
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    if first_signal == 'TERM':
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        if poll.poll(10000):
+            sys.exit(0)
+    signal.pidfd_send_signal(fd, signal.SIGKILL)
+    if not poll.poll(1000):
+        sys.exit(2)
+    sys.exit(3)
+except ProcessLookupError:
+    sys.exit(0)
+finally:
+    os.close(fd)
+PY
+}
+
+read_syncount() {
+  read -r pid start boot extra < "$pidfile" || return 1
+  [[ ${pid:-} =~ ^[1-9][0-9]*$ && ${start:-} =~ ^[0-9]+$ && -n ${boot:-} && -z ${extra:-} ]]
+}
+
 case "${1:-}" in
 lock)
   # lock RUN_ID: refused while any run holds the lock.
@@ -191,32 +236,39 @@ syncount-start)
   # time; it holds the namespaces until syncount-stop, which must come before the labs are deleted.
   out=${2:?OUT}
   pidfile=/run/egresslab-syncount.pid
-  if [ -e "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then echo "refused: already counting"; exit 1; fi
+  [ -n "$BOOT_ID" ] || { echo "refused: boot ID unavailable"; exit 1; }
+  if [ -e "$pidfile" ]; then
+    read_syncount || { echo "refused: invalid counter identity"; exit 1; }
+    if [ "$boot" = "$BOOT_ID" ] && [ "$(live_start "$pid")" = "$start" ]; then echo "refused: already counting"; exit 1; fi
+  fi
   shift
   setsid nohup python3 -I "$(dirname "$0")/syn-count.py" lab "$@" > "$out.log" 2>&1 < /dev/null &
-  echo $! > "$pidfile"
+  pid=$!
+  start=$(live_start "$pid") || { cat "$out.log"; exit 1; }
+  printf '%s %s %s\n' "$pid" "$start" "$BOOT_ID" > "$pidfile" || exit 1
   for _ in $(seq 1 50); do
     if grep -q '^ready' "$out.log" 2>/dev/null; then cat "$out.log"; exit 0; fi
-    kill -0 "$(cat "$pidfile")" 2>/dev/null || break
+    [ "$(live_start "$pid")" = "$start" ] || break
     sleep 0.1
   done
   # Not ready: it must not stay, holding the namespaces.
-  kill -KILL "$(cat "$pidfile")" 2>/dev/null
-  rm -f "$pidfile"
+  signal_syncount "$pid" "$start" "$BOOT_ID" KILL
+  result=$?
+  if [ "$result" -eq 0 ] || [ "$result" -eq 3 ]; then rm -f "$pidfile"; fi
   cat "$out.log"; exit 1 ;;
 
 syncount-stop)
   pidfile=/run/egresslab-syncount.pid
   [ -e "$pidfile" ] || { echo "not counting"; exit 0; }
-  pid=$(cat "$pidfile")
-  kill -TERM "$pid" 2>/dev/null
-  for _ in $(seq 1 100); do
-    if ! kill -0 "$pid" 2>/dev/null; then rm -f "$pidfile"; echo "stopped"; exit 0; fi
-    sleep 0.1
-  done
-  kill -KILL "$pid" 2>/dev/null
-  rm -f "$pidfile"
-  echo "killed after 10 s"; exit 1 ;;
+  [ -n "$BOOT_ID" ] && read_syncount || { echo "refused: invalid counter identity"; exit 1; }
+  signal_syncount "$pid" "$start" "$boot"
+  result=$?
+  if [ "$result" -eq 0 ] || [ "$result" -eq 3 ]; then rm -f "$pidfile"; fi
+  case "$result" in
+    0) echo "stopped" ;;
+    3) echo "killed after 10 s"; exit 1 ;;
+    *) echo "counter shutdown could not be confirmed"; exit 1 ;;
+  esac ;;
 
 syncount-show)
   # syncount-show OUT: the count (times only, no address or port).

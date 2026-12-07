@@ -27,7 +27,7 @@ type fakeGenerationProbeBackend struct {
 	probeDeadline   time.Time // of the last generation-bound probe's context; zero if it had none
 }
 
-func (f *fakeGenerationProbeBackend) CurrentTunnelGeneration(string) (string, error) {
+func (f *fakeGenerationProbeBackend) CurrentTunnelGeneration(context.Context, string) (string, error) {
 	if f.generation == "" {
 		return "", errors.New("no current generation")
 	}

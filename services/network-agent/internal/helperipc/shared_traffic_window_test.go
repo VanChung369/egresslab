@@ -237,7 +237,7 @@ type containingGenerationBackend struct {
 	skip    int // generation reads before the one that contains
 }
 
-func (b *containingGenerationBackend) CurrentTunnelGeneration(namespace string) (string, error) {
+func (b *containingGenerationBackend) CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error) {
 	if b.skip > 0 {
 		b.skip--
 	} else if b.contain != nil {
@@ -245,7 +245,7 @@ func (b *containingGenerationBackend) CurrentTunnelGeneration(namespace string) 
 		b.contain = nil
 	}
 
-	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(namespace)
+	return b.fakeGenerationProbeBackend.CurrentTunnelGeneration(ctx, namespace)
 }
 
 func TestCleanupStopsAtContainment(t *testing.T) {

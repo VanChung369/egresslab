@@ -1013,3 +1013,45 @@ func TestImportConfigOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationIsTerminalOnlyAfterReconciliation(t *testing.T) {
+	engine := &fakeEngine{}
+	m := NewManager(t.TempDir(), engine, &sync.Mutex{}, time.Now, nil)
+	m.Wait()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	engine.reconcile = func() {
+		close(entered)
+		<-release
+	}
+	request := OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: testRuntime}
+	op, err := m.Submit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("reconciliation did not start")
+	}
+	running, _, err := m.Operation(op.ID)
+	if err != nil || running.Status != OpRunning {
+		t.Fatalf("operation became terminal during reconciliation: %+v (%v)", running, err)
+	}
+	if _, err := m.Submit(request); !errors.Is(err, errOperationActive) {
+		t.Fatalf("admitted another operation during reconciliation: %v", err)
+	}
+	unblock()
+	m.Wait()
+	done, _, err := m.Operation(op.ID)
+	if err != nil || done.Status != OpSucceeded {
+		t.Fatalf("operation did not succeed: %+v (%v)", done, err)
+	}
+	engine.reconcile = nil
+	if _, err := m.Submit(request); err != nil {
+		t.Fatalf("could not submit after success: %v", err)
+	}
+	m.Wait()
+}

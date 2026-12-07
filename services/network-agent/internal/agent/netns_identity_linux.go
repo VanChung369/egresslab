@@ -411,25 +411,30 @@ func nsidRoundTrip(msgType, flags uint16, attrs ...nsidAttr) (int32, int32, erro
 	}
 	defer syscall.Close(fd)
 
-	limit := syscall.NsecToTimeval(int64(netlinkLimit))
+	deadline := time.Now().Add(netlinkLimit)
 	kernel := &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}
 	seq := nsidSeq.Add(1)
 
-	if err := errors.Join(
-		syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &limit),
-		syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &limit),
-		syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}),
-	); err != nil {
+	if err := syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return 0, 0, err
 	}
 
-	if err := syscall.Sendto(fd, nsidRequest(msgType, flags, seq, attrs...), 0, kernel); err != nil {
+	request := nsidRequest(msgType, flags, seq, attrs...)
+	if err := netlinkIO(fd, syscall.SO_SNDTIMEO, deadline, func() error {
+		return syscall.Sendto(fd, request, 0, kernel)
+	}); err != nil {
 		return 0, 0, err
 	}
 
 	buf := make([]byte, 4096)
 
-	n, _, recvFlags, from, err := syscall.Recvmsg(fd, buf, nil, 0)
+	var n, recvFlags int
+	var from syscall.Sockaddr
+	err = netlinkIO(fd, syscall.SO_RCVTIMEO, deadline, func() error {
+		var err error
+		n, _, recvFlags, from, err = syscall.Recvmsg(fd, buf, nil, 0)
+		return err
+	})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -439,4 +444,20 @@ func nsidRoundTrip(msgType, flags uint16, attrs ...nsidAttr) (int32, int32, erro
 	}
 
 	return parseNSIDReply(buf[:n], seq)
+}
+
+func netlinkIO(fd, option int, deadline time.Time, call func() error) error {
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+		timeout := syscall.NsecToTimeval(remaining.Nanoseconds())
+		if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, option, &timeout); err != nil {
+			return err
+		}
+		if err := call(); !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
 }

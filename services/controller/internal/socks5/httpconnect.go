@@ -38,7 +38,8 @@ func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, passwo
 		stop()
 	}()
 
-	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
+	started := time.Now()
+	_ = client.SetDeadline(started.Add(min(authenticationTimeout, handshakeTimeout)))
 
 	// The limit is on what is read from the client, so whatever the buffer holds past the head is
 	// the client's own early data.
@@ -69,6 +70,7 @@ func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, passwo
 		_ = httpConnectReply(client, http.StatusProxyAuthRequired, "Proxy-Authenticate: Basic realm=\"EgressLab\"\r\n")
 		return errHTTPConnectDenied
 	}
+	_ = client.SetDeadline(started.Add(handshakeTimeout))
 
 	if req.method != http.MethodConnect {
 		_ = httpConnectReply(client, http.StatusMethodNotAllowed, "Allow: CONNECT\r\n")

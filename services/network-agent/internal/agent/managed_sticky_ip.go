@@ -26,12 +26,9 @@ func newManagedTunnelGeneration() (string, error) {
 	return managedTunnelGenerationPrefix + hex.EncodeToString(id[:]), nil
 }
 
-// CurrentTunnelGeneration is metadata, not proof of egress. It waits without a deadline for namespace's
-// guard and answers no new busy error. Besides that namespace's own holder, it waits behind a topology
-// writer holding or queued for manager.mu, which waits for the lock without a deadline too, and behind
-// each cleanup waiting for it in turn, bounded by that cleanup's timeout.
-func (b *ManagedTunnelBackend) CurrentTunnelGeneration(namespace string) (string, error) {
-	release, err := b.sealed.manager.lockProbeNamespace(context.Background(), namespace)
+// CurrentTunnelGeneration reads metadata under the namespace guard within the caller's context.
+func (b *ManagedTunnelBackend) CurrentTunnelGeneration(ctx context.Context, namespace string) (string, error) {
+	release, err := b.sealed.manager.lockProbeNamespace(ctx, namespace)
 	if err != nil {
 		return "", err
 	}

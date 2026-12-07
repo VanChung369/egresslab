@@ -21,6 +21,17 @@ param(
 
 # Not Stop: in Windows PowerShell 5.1, 2>&1 on a native command turns its stderr into terminating errors.
 $ErrorActionPreference = 'Continue'
+
+$controlToken = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+$controlHeaders = @{ Authorization = "Bearer $controlToken" }
+function Start-ControlApi {
+    $previous = $env:EGRESSLAB_CONTROL_TOKEN
+    try {
+        $env:EGRESSLAB_CONTROL_TOKEN = $controlToken
+        return (Start-Process $api -WindowStyle Hidden -PassThru)
+    } finally { $env:EGRESSLAB_CONTROL_TOKEN = $previous }
+}
+
 $lab = Join-Path $ControllerDir 'egresslab-controller-lab.exe'
 $api = Join-Path $ControllerDir 'egresslab-controller.exe'
 $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
@@ -103,9 +114,9 @@ try {
     Write-Event 'hold prepared'
 
     # The endpoint through the HTTP controller, which then stops: serve-endpoint reads state.json.
-    $apiProc = Start-Process $api -WindowStyle Hidden -PassThru
+    $apiProc = Start-ControlApi
     Start-Sleep -Seconds 2
-    $endpoint = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/api/v1/endpoints -ContentType 'application/json' `
+    $endpoint = Invoke-RestMethod -Headers $controlHeaders -Method Post -Uri http://127.0.0.1:8787/api/v1/endpoints -ContentType 'application/json' `
         -Body (@{ name = "Soak $stamp"; protocol = 'socks5'; profile_id = $ProfileId; port = $Port } | ConvertTo-Json) -ErrorAction Stop
     $endpointId = $endpoint.id
     Stop-Process -Id $apiProc.Id
@@ -208,9 +219,9 @@ try {
     }
 
     if ($endpointId) {
-        $apiProc = Start-Process $api -WindowStyle Hidden -PassThru
+        $apiProc = Start-ControlApi
         Start-Sleep -Seconds 2
-        try { Invoke-RestMethod -Method Delete -Uri "http://127.0.0.1:8787/api/v1/endpoints/$endpointId" -ErrorAction Stop | Out-Null; Write-Event 'endpoint deleted' }
+        try { Invoke-RestMethod -Headers $controlHeaders -Method Delete -Uri "http://127.0.0.1:8787/api/v1/endpoints/$endpointId" -ErrorAction Stop | Out-Null; Write-Event 'endpoint deleted' }
         catch { Write-Event "endpoint delete failed: $($_.Exception.Message)" }
         Stop-Process -Id $apiProc.Id -ErrorAction SilentlyContinue
     }

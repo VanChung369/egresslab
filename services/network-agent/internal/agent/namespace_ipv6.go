@@ -93,10 +93,10 @@ func (b *SealedLabBackend) verifyIPv6Locked(ctx context.Context, namespace strin
 }
 
 // Linux removes a link's IPv6 configuration when its MTU drops below 1280, including the
-// per-interface sysctl. For such a route hop, verify the installed MTU and the absence of IPv6
+// per-interface sysctl. For such a link, verify the installed MTU and the absence of IPv6
 // state on wg0 directly. The namespace's default and loopback switches must still be disabled.
 func (b *ManagedTunnelBackend) verifyManagedIPv6Locked(ctx context.Context, t *managedTunnel) error {
-	if t.route == nil || t.network.mtu >= ipv6MinimumMTU {
+	if t.network.mtu >= ipv6MinimumMTU {
 		return b.sealed.verifyIPv6Locked(ctx, t.namespace, true)
 	}
 

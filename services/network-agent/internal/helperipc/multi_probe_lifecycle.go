@@ -287,7 +287,7 @@ func (l *LabLifecycle) executeMultiProbe(
 	var expected helperauth.Intent
 
 	if generationBound {
-		generation, readErr := l.currentGenerationLocked(lab)
+		generation, readErr := l.currentGenerationLocked(ctx, lab)
 		if readErr != nil {
 			return MultiProbeInfo{}, errLabUncertain
 		}
@@ -408,7 +408,7 @@ func (l *LabLifecycle) executeMultiProbe(
 
 	// A source gave no answer, or the clock stepped, and the backend verified the tunnel unchanged: the
 	// lab is restored and can be probed again with a new capability.
-	if unanswered && ctx.Err() == nil && l.unansweredProbeIntactLocked(lab, expected.TunnelGeneration) {
+	if unanswered && ctx.Err() == nil && l.unansweredProbeIntactLocked(ctx, lab, expected.TunnelGeneration) {
 		if restoreErr := l.safety.commitAuthorization(func() error {
 			if ctx.Err() != nil {
 				return errLabUnavailable
@@ -475,7 +475,7 @@ func ProbeEgressMulti(
 }
 
 // The caller holds l.mu.
-func (l *LabLifecycle) unansweredProbeIntactLocked(lab LabInfo, generation string) bool {
+func (l *LabLifecycle) unansweredProbeIntactLocked(ctx context.Context, lab LabInfo, generation string) bool {
 	state, err := l.tunnelStates.requireLocked(lab)
 	if err != nil || state.candidateGenerationContradicted {
 		return false
@@ -485,7 +485,7 @@ func (l *LabLifecycle) unansweredProbeIntactLocked(lab LabInfo, generation strin
 		return true
 	}
 
-	current, err := l.currentGenerationLocked(lab)
+	current, err := l.currentGenerationLocked(ctx, lab)
 
 	return err == nil && current == generation
 }

@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +77,7 @@ func requestJSON(r *http.Request, into any) error {
 	}
 
 	data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 32768))
+	defer clear(data)
 	if err != nil {
 		return err
 	}
@@ -146,6 +148,20 @@ func respondPage[T any](w http.ResponseWriter, r *http.Request, items []T) {
 }
 
 func (a *API) Handler() http.Handler {
+	return a.handler("")
+}
+
+// HTTPHandler is for the loopback HTTP process. Private desktop IPC uses Handler instead.
+func (a *API) HTTPHandler(token string) http.Handler {
+	if token == "" {
+		return protectBrowserAccess(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fail(w, http.StatusServiceUnavailable, "CONTROL_TOKEN_REQUIRED", "The HTTP control token is not configured")
+		}))
+	}
+	return a.handler(token)
+}
+
+func (a *API) handler(token string) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -291,11 +307,23 @@ func (a *API) Handler() http.Handler {
 		})
 	})
 
-	return protectBrowserAccess(mux)
+	var handler http.Handler = mux
+	if token != "" {
+		expected := []byte("Bearer " + token)
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expected) != 1 {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				fail(w, http.StatusUnauthorized, "CONTROL_UNAUTHORIZED", "The HTTP control token is invalid or missing")
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+	return protectBrowserAccess(handler)
 }
 
 func protectBrowserAccess(next http.Handler) http.Handler {
-	// Development allowlist only. Replace with authenticated IPC before privileged control.
+	// Browser origins allowed to use the loopback HTTP development server.
 	allowed := map[string]bool{
 		"http://127.0.0.1:5173":   true,
 		"http://localhost:5173":   true,
@@ -323,7 +351,7 @@ func protectBrowserAccess(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 		}
 
 		w.Header().Set("X-Content-Type-Options", "nosniff")

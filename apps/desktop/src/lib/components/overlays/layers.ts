@@ -58,26 +58,37 @@ function keepsActive(element: Element): boolean {
   );
 }
 
-export function inertOutside(element: Element): () => void {
-  const changed: HTMLElement[] = [];
+const modalStack: Element[] = [];
+let inertSiblings: HTMLElement[] = [];
+
+function refreshInertSiblings(): void {
+  for (const sibling of inertSiblings) sibling.inert = false;
+  inertSiblings = [];
+
+  const element = modalStack.at(-1);
+  if (!element) return;
   for (
     let node = element;
     node.parentElement && node !== document.body;
     node = node.parentElement
   ) {
     for (const sibling of node.parentElement.children) {
-      if (
-        sibling === node ||
-        !(sibling instanceof HTMLElement) ||
-        sibling.inert ||
-        keepsActive(sibling)
-      )
-        continue;
+      if (sibling === node || !(sibling instanceof HTMLElement) || keepsActive(sibling)) continue;
+      if (sibling.inert) continue;
       sibling.inert = true;
-      changed.push(sibling);
+      inertSiblings.push(sibling);
     }
   }
+}
+
+export function inertOutside(element: Element): () => void {
+  modalStack.push(element);
+  refreshInertSiblings();
   return () => {
-    for (const sibling of changed) sibling.inert = false;
+    const index = modalStack.lastIndexOf(element);
+    if (index < 0) return;
+    const wasTop = index === modalStack.length - 1;
+    modalStack.splice(index, 1);
+    if (wasTop) refreshInertSiblings();
   };
 }

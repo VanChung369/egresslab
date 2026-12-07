@@ -169,7 +169,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
 
-	generation, err := l.currentGenerationLocked(lab)
+	generation, err := l.currentGenerationLocked(ctx, lab)
 	if err != nil || state.candidateGenerationContradicted {
 		return PreparedLeaseInfo{}, errLabUncertain
 	}
@@ -230,7 +230,7 @@ func (l *LabLifecycle) prepareEgressLease(
 		return PreparedLeaseInfo{}, err
 	}
 
-	current, err := l.currentGenerationLocked(lab)
+	current, err := l.currentGenerationLocked(ctx, lab)
 	if err == nil && current != generation {
 		err = errors.New("tunnel generation changed during lease preparation")
 	}

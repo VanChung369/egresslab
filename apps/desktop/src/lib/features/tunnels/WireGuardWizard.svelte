@@ -275,6 +275,7 @@
     pollAbort = controller;
     const finished = await waitForOperation(operation, controller.signal);
     stagedId = finished.status === operationStatus.succeeded ? finished.stage_id : undefined;
+    if (stagedId) await discardWireGuardConfig().catch(() => undefined);
     return Boolean(stagedId);
   }
 

@@ -69,11 +69,18 @@
     const main = panel.querySelector<HTMLElement>('.modal-main') ?? panel;
     (focusableIn(main)[0] ?? main).focus();
     return () => {
+      panel.close();
       restoreOutside();
       releaseLayer();
       backdrop?.removeEventListener('click', onBackdropClick);
       panel.removeEventListener('keydown', onKeydown);
-      previous?.focus();
+      queueMicrotask(() => {
+        if (!previous?.isConnected || previous.closest('[inert]')) return;
+        const activeModal = [...document.querySelectorAll('dialog[open][aria-modal="true"]')]
+          .filter((candidate) => !candidate.closest('[inert]'))
+          .at(-1);
+        if (!activeModal || activeModal.contains(previous)) previous.focus();
+      });
     };
   });
 </script>

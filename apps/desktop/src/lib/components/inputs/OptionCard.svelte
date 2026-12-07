@@ -62,7 +62,11 @@
   </button>
 {:else}
   <label class="option" class:center={align === 'center'}>
-    <input {...rest} type="radio" class="radio" {value} bind:group />
+    {#if checked === undefined}
+      <input {...rest} type="radio" class="radio" {value} bind:group />
+    {:else}
+      <input {...rest} type="radio" class="radio" {value} {checked} />
+    {/if}
     <span class="text">
       <span class="title">{title}</span>
       {#if description}
