@@ -1466,6 +1466,42 @@ faulted-route retirement test each passed 50 repetitions. Public HTTPS recovery 
 remains open.
 [Recovery design](ROUTE-TOPOLOGY.md#f06-double-hop-recovery).
 
+### G1 Opt-in Double-hop helper startup
+
+Use the [F02.8 disposable kernel procedure](#f028-to-f0210-restricted-entry-worker-and-combined-evidence).
+Build `egresslab-helper`, `egresslab-helperctl`, `egresslab-probe`, and `egresslab-proxy-dial`
+from the same checkout. In a private mount and network namespace, give the helper private
+mounts for `/etc/egresslab`, `/var/lib/egresslab`, `/run/egresslab`, `/run/netns` and
+`/usr/local/bin`. Use a test authorization key, an isolated vault, a test IPv4 pin, and
+distinct unprivileged agent, probe and proxy IDs.
+
+With the full generation-bound setup, two configured tunnel slots and the Entry worker
+missing, `-experimental-route-validation` must fail before publishing the socket. Install
+the worker in the private mount and start the helper first with the flag off, then with
+it on. Query `egresslab-helperctl helper-interface` as the agent UID. Each startup must
+commit a boot-bound epoch witness. Each shutdown must remove its socket. Run the same
+five opt-in kernel regressions as F06 in the isolated environment.
+
+The WSL run passed startup refusal with a missing Entry worker, both interface
+reports, and all five race-instrumented kernel tests. Both Go modules passed
+`go vet`, the regular suite and the race suite. The focused controller, startup
+flag and helper IPC suites also passed 50 repetitions. The IPC suite verified
+preparation, lease status, retirement and refusal of Double-hop application traffic.
+
+The two initial Lima runs verified startup at interfaces 3 and 5 and passed the
+restricted worker, monitoring overlay, and retirement subtests. The mixed-traffic
+subtest failed first on a killed IPv6 read and then on a deadline during nftables
+readback. A third run, after the VM had settled and with the same binaries and
+timeouts, passed both startup checks and all five race-instrumented kernel tests.
+Both WSL and the passing Lima run ended with an empty named namespace inventory.
+
+The live gate requires two authorized VPN configurations. Record two-source consensus
+for distinct Entry and Exit public IPv4 addresses, time through preparation, and Exit
+monitor duration against its 30-second budget. Check separate Entry and Exit connectivity
+failures, retention of the durable hold when cleanup is uncertain, and refusal of
+application traffic.
+[Provisioning contract](ROUTE-TOPOLOGY.md#g1-opt-in-double-hop-validation).
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

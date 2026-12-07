@@ -70,6 +70,8 @@ func main() {
 		"enable two managed tunnels for experimental validation (requires the multi-probe and proxy setup)")
 	experimentalTunnelSlots := flag.Int("experimental-tunnel-slots", 1,
 		"managed tunnel slots: 1, 2, 4 or 8 (more than 1 requires the multi-probe and proxy setup)")
+	experimentalRouteValidation := flag.Bool("experimental-route-validation", false,
+		"enable controlled double-hop evidence and monitoring; application traffic remains disabled for double-hop")
 	flag.Parse()
 
 	if os.Geteuid() != 0 || *uid <= 0 || *gid <= 0 || flag.NArg() != 0 {
@@ -77,7 +79,7 @@ func main() {
 			"[-auth-public-key-file <path> [-enable-lab-lifecycle [-enable-vault [-enable-tunnel\n" +
 			"       [(-enable-probe | -enable-multi-probe) -probe-uid <UID> -probe-gid <GID>\n" +
 			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-trace-proxy-dial]\n" +
-			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel]]]]]]\n" +
+			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel] [-experimental-route-validation]]]]]]\n" +
 			"       sudo egresslab-helper vault-init | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
 			"       sudo egresslab-helper check-multi-probe-pin PATH")
 	}
@@ -97,7 +99,7 @@ func main() {
 
 	if err := run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
 		*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID, *traceProxyDial},
-		tunnelSlots); err != nil {
+		tunnelSlots, *experimentalRouteValidation); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -212,7 +214,12 @@ func run(
 	enableMultiProbe bool,
 	proxy proxyFlags,
 	tunnelSlots int,
+	routeValidation bool,
 ) error {
+	if err := validateRouteValidationFlags(routeValidation, tunnelSlots, publicKeyFile, enableLifecycle, enableVault,
+		enableTunnel, enableProbe, enableMultiProbe, proxy.enable); err != nil {
+		return err
+	}
 	if err := validateExperimentalTunnelSlots(tunnelSlots, publicKeyFile, enableLifecycle, enableVault,
 		enableTunnel, enableProbe, enableMultiProbe, proxy.enable); err != nil {
 		return err
@@ -314,6 +321,9 @@ func run(
 			var tunnels *agent.ManagedTunnelBackend
 
 			switch {
+			case routeValidation:
+				tunnels, err = agent.NewManagedRouteValidationTunnelBackend(backend.SealedLabBackend,
+					vault.WireGuardConfigVault, probeUID, probeGID, identPin)
 			case enableMultiProbe:
 				tunnels, err = agent.NewManagedMultiProbeTunnelBackend(backend.SealedLabBackend,
 					vault.WireGuardConfigVault, probeUID, probeGID, identPin)
@@ -329,22 +339,26 @@ func run(
 			}
 
 			managedLabs := managedLabBackend{labBackend: backend, managed: tunnels}
+			adapter := tunnelBackend{tunnels}
 
 			switch {
+			case routeValidation:
+				labs, err = helperipc.NewRouteMonitorLifecycleWithSlots(managedLabs, adapter, adapter, adapter, tunnelSlots)
 			case enableMultiProbe:
-				labs, err = helperipc.NewGenerationProbeLifecycleWithSlots(managedLabs, tunnelBackend{tunnels},
-					tunnelSlots)
-				if err != nil {
-					return err
-				}
-
-				if tunnelSlots > 1 {
-					log.Printf("EXPERIMENTAL: multi-tunnel runtime enabled; maximum %d tunnels", tunnelSlots)
-				}
+				labs, err = helperipc.NewGenerationProbeLifecycleWithSlots(managedLabs, adapter, tunnelSlots)
 			case enableProbe:
-				labs = helperipc.NewProbeLifecycle(managedLabs, tunnelBackend{tunnels})
+				labs = helperipc.NewProbeLifecycle(managedLabs, adapter)
 			default:
-				labs = helperipc.NewTunnelLifecycle(managedLabs, tunnelBackend{tunnels})
+				labs = helperipc.NewTunnelLifecycle(managedLabs, adapter)
+			}
+			if err != nil {
+				return err
+			}
+			if tunnelSlots > 1 {
+				log.Printf("EXPERIMENTAL: multi-tunnel runtime enabled; maximum %d tunnels", tunnelSlots)
+			}
+			if routeValidation {
+				log.Print("EXPERIMENTAL: double-hop validation and monitoring enabled; double-hop application traffic disabled")
 			}
 		}
 	}

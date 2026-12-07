@@ -40,7 +40,45 @@ func TestRouteMonitorExplicitProvisioning(t *testing.T) {
 	}
 }
 
-func newPreparedRouteMonitorFixture(t *testing.T, monitor RouteMonitorTunnelBackend) (*tunnelFixture, *routeIPCBackend, Request) {
+func TestRouteMonitorInterfaceAdvertisement(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		level int
+	}{
+		{"default", HelperInterface},
+		{"combined evidence", RouteProbeInterface},
+		{"monitored lease", RouteMonitorInterface},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, generation := newGenerationProbeFixture(t)
+			backend := struct {
+				*fakeGenerationProbeBackend
+				routeProbeTestBackend
+				routeMonitorTestBackend
+			}{fakeGenerationProbeBackend: generation}
+
+			var err error
+			switch tt.level {
+			case HelperInterface:
+				f.labs, err = NewGenerationProbeLifecycleWithSlots(f.backend, backend, 2)
+			case RouteProbeInterface:
+				f.labs, err = NewRouteProbeLifecycleWithSlots(f.backend, backend, backend, 2)
+			case RouteMonitorInterface:
+				f.labs, err = NewRouteMonitorLifecycleWithSlots(f.backend, backend, backend, backend, 2)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			socket := serveCandidateTest(t, f)
+			response := rawRequest(t, socket, Request{Version: Version, Operation: OpHelperInfo})
+			if !response.OK || response.Info == nil || response.Info.Interface != tt.level {
+				t.Fatalf("expected interface %d: %+v", tt.level, response.Info)
+			}
+		})
+	}
+}
+
+func newRouteMonitorCandidateFixture(t *testing.T, monitor RouteMonitorTunnelBackend) (*tunnelFixture, *routeIPCBackend, Request) {
 	t.Helper()
 	f, backend, lab := configureRouteIPCFixture(t)
 	template, _, _ := routeProbeEvidenceFixture(t)
@@ -63,13 +101,18 @@ func newPreparedRouteMonitorFixture(t *testing.T, monitor RouteMonitorTunnelBack
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := f.labs.tunnelStates.current()
-	evidence := state.localCandidate.evidence
 	intent, err = prepareLeaseIntent(candidate, testLeaseAuthority, testLeaseReservation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := f.mint(intent)
+	return f, backend, f.mint(intent)
+}
+
+func newPreparedRouteMonitorFixture(t *testing.T, monitor RouteMonitorTunnelBackend) (*tunnelFixture, *routeIPCBackend, Request) {
+	t.Helper()
+	f, backend, req := newRouteMonitorCandidateFixture(t, monitor)
+	state := f.labs.tunnelStates.current()
+	evidence := state.localCandidate.evidence
 	if _, err := runPrepareLease(f, req); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +122,35 @@ func newPreparedRouteMonitorFixture(t *testing.T, monitor RouteMonitorTunnelBack
 		t.Fatal("preparation changed the initial evidence or health lifetime")
 	}
 	return f, backend, req
+}
+
+func TestRouteMonitorPreparationIPC(t *testing.T) {
+	monitor := routeMonitorTestBackend(func(context.Context, string, string, netip.Addr, *MonitorTrafficOverlay) (MultiProbeObservation, error) {
+		t.Error("a preparation or lease read unexpectedly ran the monitor")
+		return MultiProbeObservation{}, errLabInvalid
+	})
+	f, _, prepare := newRouteMonitorCandidateFixture(t, monitor)
+	socket := serveCandidateTest(t, f)
+	profile, namespace := prepare.Intent.ProfileID, prepare.Intent.Namespace
+	ctx := t.Context()
+
+	response, err := PrepareEgressLease(ctx, socket, profile, namespace, *prepare.Capability)
+	if err != nil || response.NetworkReady || response.PreparedLease == nil ||
+		response.PreparedLease.Topology != LabDoubleHop || response.PreparedLease.Policy != helperauth.OpPermitRouteProbe {
+		t.Fatalf("invalid monitored lease receipt: %+v %v", response, err)
+	}
+	status, err := ReadLeaseInfo(ctx, socket, profile, namespace)
+	if err != nil || status.NetworkReady || status.Lease == nil || !status.Lease.Prepared || !status.Lease.Healthy ||
+		status.Lease.Topology != LabDoubleHop || status.Lease.ReservationID != response.PreparedLease.ReservationID {
+		t.Fatalf("invalid monitored lease status: %+v %v", status, err)
+	}
+
+	revoke := revokeRequest(t, f, prepare)
+	retired, err := RevokeEgressLease(ctx, socket, profile, namespace, *revoke.Capability)
+	if err != nil || retired.RevokedLease == nil || !retired.RevokedLease.GenerationRetired ||
+		retired.RevokedLease.Intent.TunnelGeneration != prepare.Intent.TunnelGeneration {
+		t.Fatalf("invalid route retirement receipt: %+v %v", retired, err)
+	}
 }
 
 func TestRouteMonitorRenewsHealthOnly(t *testing.T) {

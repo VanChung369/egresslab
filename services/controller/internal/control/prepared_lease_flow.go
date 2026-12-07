@@ -31,7 +31,7 @@ type PreparedEgressResult struct {
 func preparationHoldValid(authority ReservationAuthorityInfo, hold EgressReservation, trust ReservationContext,
 	now time.Time) bool {
 	return authority.valid() &&
-		trust.Profile.SingleHop() &&
+		preparationTopologyAllowed(trust) &&
 		trust.validAt(now) &&
 		validateStoredReservation(hold) &&
 		hold.FreshAt(now.Add(labPreparationBudget)) &&
@@ -131,7 +131,18 @@ func (a *ReservationAuthority) reserveAndPrepareEgressAt(
 	if !trust.Profile.SingleHop() {
 		return PreparedEgressResult{}, ErrReservationCandidateInvalid
 	}
+	return a.reserveAndPrepareTopologyAt(ctx, transport, signer, trust, now)
+}
 
+func (a *ReservationAuthority) reserveAndPrepareTopologyAt(ctx context.Context, transport LeasePreparationTransport,
+	signer LabSigner, trust ReservationContext, now func() time.Time,
+) (PreparedEgressResult, error) {
+	if ctx == nil || transport == nil || signer == nil || now == nil {
+		return PreparedEgressResult{}, ErrReservationUnavailable
+	}
+	if !preparationTopologyAllowed(trust) {
+		return PreparedEgressResult{}, ErrReservationCandidateInvalid
+	}
 	journal, err := a.journal()
 	if err != nil {
 		return PreparedEgressResult{}, err
@@ -197,7 +208,8 @@ func prepareCommittedEgressLease(
 		return LabPreparedLeaseInfo{}, fmt.Errorf("prepare egress lease: %w", err)
 	}
 
-	if !receipt.MatchesCapability(capability) || !receipt.matchesReservation(*journal.authority, hold) {
+	if receipt.Topology != trust.Lab.Topology ||
+		!receipt.MatchesCapability(capability) || !receipt.matchesReservation(*journal.authority, hold) {
 		return LabPreparedLeaseInfo{}, ErrReservationCandidateInvalid
 	}
 

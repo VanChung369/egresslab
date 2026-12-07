@@ -363,8 +363,13 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		// Identity handles a nil verifier: an unconfigured helper still answers.
 		helperID, fingerprint := v.Identity()
 		level := HelperInterface
-		if v != nil && labs.routeProbeOperationEnabled() {
-			level = RouteProbeInterface
+		if v != nil {
+			switch {
+			case labs.routeMonitorEnabled():
+				level = RouteMonitorInterface
+			case labs.routeProbeOperationEnabled():
+				level = RouteProbeInterface
+			}
 		}
 
 		resp.Info = &HelperInfo{

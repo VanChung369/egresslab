@@ -388,6 +388,30 @@ and rebuild. [Kernel acceptance](DEV-LINUX-VM.md#f06-double-hop-recovery-kernel-
 
 Agy's read-only review timed out after 90 seconds without a result.
 
+#### G1 Opt-in Double-hop validation
+
+The Linux helper provisions the Entry worker, Exit worker and route monitor at startup
+when launched with `-experimental-route-validation`. It requires the authorized
+lifecycle, WireGuard vault, managed tunnel, generation-bound multi-probe and proxy
+setup, with at least two configured tunnel slots. The existing UID and GID separation
+rules apply. Worker initialization must succeed before the helper serves IPC.
+
+| Helper interface | Double-hop operations |
+| --- | --- |
+| 3 | Stage and connect a route. This is the default. |
+| 4 | Discover the route target, verify both public egress observations and issue an Exit candidate. |
+| 5 | Prepare and monitor the verified Exit lease. |
+
+The explicit controller workflow requires interface 5 and discovers the route probe
+policy before signing. It reserves the Exit address through the shared authority before
+preparing the lease from the same live hold. Preparation uses the original evidence
+deadline. A missing, invalid or late receipt leaves the committed hold in the journal
+for reconciliation. The prepared route can renew monitor health. Application traffic,
+production deployment, and recovery supervisor integration remain outside G1.
+[Startup and kernel acceptance](DEV-LINUX-VM.md#g1-opt-in-double-hop-helper-startup).
+
+Agy's read-only G1 review timed out after 90 seconds without a result.
+
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).

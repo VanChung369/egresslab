@@ -8,7 +8,8 @@ import (
 const (
 	LabRouteProbeOp = "PermitRouteProbeV1"
 	// Discovery must confirm operation support in addition to the interface level.
-	LabRouteProbeInterface = 4
+	LabRouteProbeInterface   = 4
+	LabRouteMonitorInterface = 5
 )
 
 // NewLabRouteProbeIntent must match the helper's signed route probe intent.
