@@ -218,8 +218,41 @@ admission remain separate work.
 The restricted-worker test uses local WireGuard peers and a TCP listener at the source pin inside
 the isolated runtime. It observes the real worker's privileges and namespace during the connection,
 then cancels it and checks process, descriptor and firewall cleanup. The listener holds the
-connection during TLS and returns no public IP evidence. Public egress acceptance and measurement
-of the two-source HTTPS budget remain open. [Worker test procedure](DEV-LINUX-VM.md#f028-to-f0210-restricted-entry-worker-and-combined-evidence).
+connection during TLS and returns no public IP evidence. F02 completes the backend and controlled
+test scope. Public egress acceptance, HTTPS latency and production entry runner enablement remain
+open. Keep the current timeouts and capacity while the Lima mixed-load readback failures are
+investigated. [Worker and kernel acceptance](DEV-LINUX-VM.md#f028-to-f0210-restricted-entry-worker-and-combined-evidence).
+
+### Batch F F03 route probe authorization foundation
+
+The helper refuses double-hop labs on single-source probe, legacy multi-source probe and
+`ReserveEgressCandidateV1` before consuming a capability. Single-hop continues to use
+`PermitMultiProbeV2` and the existing candidate authority. Revocation, deletion and retirement
+recovery retain their existing scope. A future double-hop candidate will use the verified exit
+address for the existing global uniqueness contract.
+
+`PermitRouteProbeV1` binds the profile, lab, ident.me pin and generation to the current helper epoch
+and one attempt nonce. Its operation name distinguishes the combined policy in the signed intent.
+The existing JSON fields, signing domain and Ed25519 implementation carry that intent. Helper
+authorization must verify the lab's actual topology before accepting it. The controller signer
+requires the proposed interface level 4. Production discovery must confirm the operation itself
+before using the signer, and the helper still advertises interface 3.
+
+The backend retains both complete observations. The helper's diagnostic envelope verifies both
+sets of sources, public IPv4s, generations, handshake times, source timestamps, ordering and the
+oldest observation time. The response nonce must match the accepted capability. The signature
+authenticates the request claims. The evidence comes from the trusted helper and backend.
+
+The capability is valid for up to 30 seconds at acceptance. The backend budget remains 80 seconds.
+Like V2, route evidence expires at the earlier of 60 seconds from acceptance and 60 seconds from
+the oldest observation. A future route IPC handler must use the acceptance deadline for its probe
+context. The in-memory route record owns both source slices and remains separate from V2 evidence.
+Route IPC dispatch, evidence publication, candidate integration and interface 4 advertisement
+remain open.
+
+On 2026-12-07, `go vet`, the full regular and race suites, and 50 repetitions of each focused
+authorization, helper IPC and controller signer test passed on Linux. The route signing message
+and signature match between the helper and controller. The existing golden vectors passed as well.
 
 ## Per-hop verification
 

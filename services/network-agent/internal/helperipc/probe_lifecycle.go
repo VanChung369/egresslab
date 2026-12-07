@@ -144,6 +144,9 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 	if lab.Namespace != intent.Namespace {
 		return ProbeInfo{}, errLabOwnership
 	}
+	if lab.Topology != "" {
+		return ProbeInfo{}, errLabInvalid
+	}
 
 	if lab.State != LabTunnelConfigured {
 		return ProbeInfo{}, errLabFaulted

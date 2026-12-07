@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -130,14 +131,21 @@ func TestCombinedRouteProbe(t *testing.T) {
 				t.Fatal("incorrect entry pin or route fault state")
 			}
 			if tt.wantErr != nil {
-				if result != (routeEgressObservation{}) || route.exit.expectedIPv4.IsValid() {
+				if !reflect.DeepEqual(result, routeEgressObservation{}) || route.exit.expectedIPv4.IsValid() {
 					t.Fatal("failed attempt returned evidence or pinned exit IP")
 				}
 				return
 			}
-			if result.generation != generation || result.entryIPv4.String() != "8.8.8.8" || result.exitIPv4.String() != routeEgressIP ||
-				!result.observedAt.Equal(startedAt.Add(time.Millisecond)) || route.exit.expectedIPv4 != result.exitIPv4 {
+			if result.generation != generation || result.entry.IPv4.String() != "8.8.8.8" || result.exit.IPv4.String() != routeEgressIP ||
+				!result.observedAt.Equal(startedAt.Add(time.Millisecond)) || route.exit.expectedIPv4 != result.exit.IPv4 {
 				t.Fatalf("invalid combined evidence or exit pin: %+v", result)
+			}
+			for _, hop := range []ManagedMultiProbeObservation{result.entry, result.exit} {
+				if hop.TunnelGeneration != generation || hop.HandshakeAt.IsZero() || len(hop.Sources) != 2 ||
+					hop.Sources[0].Source != managedCloudflareSourceID || hop.Sources[1].Source != managedIdentSourceID ||
+					hop.Sources[1].DestinationIPv4 != b.multiProbe.identPin || !hop.Sources[0].ObservedAt.Equal(hop.ObservedAt) {
+					t.Fatalf("incomplete hop evidence: %+v", hop)
+				}
 			}
 		})
 	}

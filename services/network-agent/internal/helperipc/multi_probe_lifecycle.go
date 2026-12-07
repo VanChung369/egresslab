@@ -19,7 +19,7 @@ type MultiProbeSourceObservation struct {
 
 // MultiProbeObservation activates no lease and no traffic.
 type MultiProbeObservation struct {
-	// Set by the generation-bound (V2) probe only, from the agent's own tunnel.
+	// Generation-bound observations carry the generation from the agent's own tunnel.
 	TunnelGeneration string `json:"tunnel_generation,omitempty"`
 
 	IPv4        netip.Addr `json:"ipv4"`
@@ -261,6 +261,9 @@ func (l *LabLifecycle) executeMultiProbe(
 
 	if lab.Namespace != requested.Namespace {
 		return MultiProbeInfo{}, errLabOwnership
+	}
+	if lab.Topology != "" {
+		return MultiProbeInfo{}, errLabInvalid
 	}
 
 	if lab.State != LabTunnelConfigured {

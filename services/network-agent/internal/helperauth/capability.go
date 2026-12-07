@@ -32,6 +32,8 @@ const (
 
 	// OpPermitMultiProbeV2 is the V1 policy bound to one tunnel generation as well.
 	OpPermitMultiProbeV2 = "PermitMultiProbeV2"
+	// OpPermitRouteProbe identifies the generation-bound policy for combined double-hop evidence.
+	OpPermitRouteProbe = "PermitRouteProbeV1"
 
 	// OpReserveEgressCandidate names one PermitMultiProbeV2 attempt, never an address: the address
 	// comes from the helper's own evidence.
@@ -225,9 +227,9 @@ func validateIntent(in Intent) error {
 		return ErrInvalidCapability
 	}
 
-	// Only V2 and the reservation, preparation and revocation built on it carry a generation.
+	// Generation-bound probes and reservation lifecycle intents carry a generation.
 	switch in.Operation {
-	case OpPermitMultiProbeV2, OpReserveEgressCandidate, OpPrepareEgressLease, OpRevokeEgressLease:
+	case OpPermitMultiProbeV2, OpPermitRouteProbe, OpReserveEgressCandidate, OpPrepareEgressLease, OpRevokeEgressLease:
 	default:
 		if in.TunnelGeneration != "" {
 			return ErrInvalidCapability
@@ -291,7 +293,7 @@ func validateIntent(in Intent) error {
 			return ErrInvalidCapability
 		}
 
-	case OpPermitMultiProbeV2:
+	case OpPermitMultiProbeV2, OpPermitRouteProbe:
 		if in.StageID != "" || !ValidMultiProbePin(in.ProbeIPv4) || !ValidTunnelGeneration(in.TunnelGeneration) {
 			return ErrInvalidCapability
 		}

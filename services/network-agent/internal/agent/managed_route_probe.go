@@ -9,30 +9,31 @@ import (
 // probeRouteEntryLocked observes entry egress under the route's lab guard and manager read lock.
 func (b *ManagedTunnelBackend) probeRouteEntryLocked(
 	ctx context.Context, route *managedRoute, clock *routeProbeClock,
-) (routeEntryObservation, error) {
+) (ManagedMultiProbeObservation, error) {
 	config := b.multiProbe
 	if config == nil || config.entryRun == nil {
-		return routeEntryObservation{}, ErrManagedProbeUnavailable
+		return ManagedMultiProbeObservation{}, ErrManagedProbeUnavailable
 	}
 	sources, err := managedProbeHTTPSources(config.identPin)
 	if err != nil {
-		return routeEntryObservation{}, err
+		return ManagedMultiProbeObservation{}, err
 	}
 	specs := make([]managedProbeSourceSpec, 0, len(sources))
 	samples := make([]managedProbeSample, 0, len(sources))
+	evidence := make([]ManagedProbeSourceObservation, 0, len(sources))
 	for _, source := range sources {
 		specs = append(specs, source.managedProbeSourceSpec)
 		if err := ctx.Err(); err != nil {
-			return routeEntryObservation{}, err
+			return ManagedMultiProbeObservation{}, err
 		}
 		if err := b.verifyConfiguredLocked(ctx, route.exit); err != nil {
-			return routeEntryObservation{}, err
+			return ManagedMultiProbeObservation{}, err
 		}
 		if err := b.requireIdleProbeNamespaceLocked(ctx, route.lab); err != nil {
-			return routeEntryObservation{}, err
+			return ManagedMultiProbeObservation{}, err
 		}
 		if err := b.verifyRouteSelectionLocked(ctx, route.entry, source.destination); err != nil {
-			return routeEntryObservation{}, err
+			return ManagedMultiProbeObservation{}, err
 		}
 
 		var sample managedProbeSample
@@ -60,38 +61,45 @@ func (b *ManagedTunnelBackend) probeRouteEntryLocked(
 				return nil
 			})
 		if err != nil {
-			return routeEntryObservation{}, fmt.Errorf("entry source %s: %w", source.id, err)
+			return ManagedMultiProbeObservation{}, fmt.Errorf("entry source %s: %w", source.id, err)
 		}
 		if err := b.verifyConfiguredLocked(ctx, route.exit); err != nil {
-			return routeEntryObservation{}, err
+			return ManagedMultiProbeObservation{}, err
 		}
 		samples = append(samples, sample)
+		evidence = append(evidence, ManagedProbeSourceObservation{
+			Source: source.id, DestinationIPv4: source.destination, IPv4: sample.ipv4, ObservedAt: sample.observedAt,
+		})
 	}
 
 	// Use the same checked clock for the entry handshake and source observations.
 	raw, err := b.vpn.runWG(ctx, route.hop, nil, "show", labWGInterface, "latest-handshakes")
 	if err != nil {
-		return routeEntryObservation{}, errors.Join(ErrManagedHandshake, ctx.Err())
+		return ManagedMultiProbeObservation{}, errors.Join(ErrManagedHandshake, ctx.Err())
 	}
 	finishedAt, err := clock.stamp()
 	if err != nil {
-		return routeEntryObservation{}, err
+		return ManagedMultiProbeObservation{}, err
 	}
-	if _, err := parseManagedHandshake(raw, route.entry.peer.peerPublicKey, finishedAt); err != nil {
-		return routeEntryObservation{}, err
+	handshake, err := parseManagedHandshake(raw, route.entry.peer.peerPublicKey, finishedAt)
+	if err != nil {
+		return ManagedMultiProbeObservation{}, err
 	}
 	consensus, err := verifyManagedProbeConsensus(specs, samples, clock.startedAt, finishedAt)
 	if err != nil {
-		return routeEntryObservation{}, err
+		return ManagedMultiProbeObservation{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return routeEntryObservation{}, err
+		return ManagedMultiProbeObservation{}, err
 	}
-	return routeEntryObservation{
-		generation: route.generation,
-		consensus:  consensus,
-		startedAt:  clock.startedAt,
-		finishedAt: finishedAt,
+	return ManagedMultiProbeObservation{
+		TunnelGeneration: route.generation,
+		IPv4:             consensus.ipv4,
+		StartedAt:        clock.startedAt,
+		FinishedAt:       finishedAt,
+		ObservedAt:       consensus.observedAt,
+		HandshakeAt:      handshake,
+		Sources:          evidence,
 	}, nil
 }
 

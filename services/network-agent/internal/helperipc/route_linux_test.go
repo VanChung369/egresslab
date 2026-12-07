@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
@@ -28,7 +30,7 @@ func (b *routeIPCBackend) ConnectRouteStage(_ context.Context, _, _ string, entr
 func routeIPCFixture(t *testing.T, slots int) (*tunnelFixture, *routeIPCBackend) {
 	t.Helper()
 	f := newTunnelFixture(t)
-	multi := &fakeMultiProbeTunnelBackend{fakeTunnelBackend: f.tunnels}
+	multi := &fakeMultiProbeTunnelBackend{fakeTunnelBackend: f.tunnels, pin: netip.MustParseAddr("9.9.9.9")}
 	probes := &fakeGenerationProbeBackend{fakeMultiProbeTunnelBackend: multi, generation: ipcGenerationA}
 	backend := &routeIPCBackend{fakeGenerationProbeBackend: probes}
 	f.labs.tunnels = backend
@@ -36,6 +38,103 @@ func routeIPCFixture(t *testing.T, slots int) (*tunnelFixture, *routeIPCBackend)
 	f.labs.generationProbes = backend
 	f.labs.tunnelStates.maxSlots = slots
 	return f, backend
+}
+
+func configureRouteIPCFixture(t *testing.T) (*tunnelFixture, *routeIPCBackend, LabInfo) {
+	t.Helper()
+	f, backend := routeIPCFixture(t, 2)
+	connect := helperauth.Intent{Operation: helperauth.OpConnectRoute, ProfileID: f.lab.ProfileID,
+		Namespace: f.lab.Namespace, EntryStageID: tunnelTestStage, ExitStageID: "wgstage_ffffffffffffffffffffffffffffffff"}
+	if _, err := f.execute(f.mint(connect)); err != nil {
+		t.Fatal(err)
+	}
+	lab, exists := f.labs.labs.get(f.lab.ProfileID)
+	if !exists || lab.Topology != LabDoubleHop || lab.State != LabTunnelConfigured {
+		t.Fatalf("double-hop route not configured: %+v", lab)
+	}
+	return f, backend, lab
+}
+
+func TestRouteRefusesLegacyProbe(t *testing.T) {
+	ctx := context.Background()
+	f, backend, lab := configureRouteIPCFixture(t)
+	before := backend.calls
+	v2 := generationProbeIntent(t, lab, backend.pin.String(), backend.generation)
+	req := f.mint(v2)
+	if _, err := f.labs.executeMultiProbe(ctx, req, f.verifier); !errors.Is(err, errLabInvalid) || backend.calls != before {
+		t.Fatalf("V2 reached the double-hop route: %v", err)
+	}
+	if err := f.verifier.VerifyAndConsume(*req.Capability, v2); err != nil {
+		t.Fatalf("V2 refusal consumed its capability: %v", err)
+	}
+
+	// Exercise each legacy lifecycle policy with the same configured double-hop lab.
+	f.labs.generationProbes = nil
+	v1 := multiProbeIntent(lab, backend.pin.String())
+	req = f.mint(v1)
+	if _, err := f.labs.executeMultiProbe(ctx, req, f.verifier); !errors.Is(err, errLabInvalid) || backend.calls != before {
+		t.Fatalf("V1 reached the double-hop route: %v", err)
+	}
+	if err := f.verifier.VerifyAndConsume(*req.Capability, v1); err != nil {
+		t.Fatalf("V1 refusal consumed its capability: %v", err)
+	}
+	f.labs.multiProbes = nil
+	probe := &fakeProbeTunnelBackend{fakeTunnelBackend: f.tunnels}
+	f.labs.probes = probe
+	single := probeIntent(lab)
+	req = f.mint(single)
+	if _, err := f.labs.executeProbe(ctx, req, f.verifier); !errors.Is(err, errLabInvalid) || probe.probeCalls != 0 {
+		t.Fatalf("single-source probe reached the double-hop route: %v", err)
+	}
+	if err := f.verifier.VerifyAndConsume(*req.Capability, single); err != nil {
+		t.Fatalf("single-source refusal consumed its capability: %v", err)
+	}
+	if after, exists := f.labs.labs.get(lab.ProfileID); !exists || after != lab {
+		t.Fatal("refused probes changed lab state")
+	}
+
+	t.Run("single-hop V2 control", func(t *testing.T) {
+		f, backend := newGenerationProbeFixture(t)
+		intent := generationProbeIntent(t, f.lab, backend.pin.String(), backend.generation)
+		if _, err := f.labs.executeMultiProbe(ctx, f.mint(intent), f.verifier); err != nil || backend.calls != 1 {
+			t.Fatalf("single-hop V2 path failed: %v", err)
+		}
+	})
+}
+
+func TestRouteRefusesLegacyCandidate(t *testing.T) {
+	f, backend, lab := configureRouteIPCFixture(t)
+	// Emulate previously recorded V2 evidence. The topology guard must win even with fresh evidence.
+	probe := f.mint(generationProbeIntent(t, lab, backend.pin.String(), backend.generation))
+	now := time.Now()
+	evidence := &verifiedMultiProbeEvidence{
+		intent: *probe.Intent, helperID: probe.Capability.Claims.HelperID, nonce: probe.Capability.Claims.Nonce,
+		ipv4: netip.MustParseAddr("8.8.4.4"), observedAt: now, recordedAt: now, expiresAt: now.Add(verifiedProbeEvidenceTTL),
+	}
+	state := f.labs.tunnelStates.current()
+	state.verifiedEvidence = evidence
+	intent, err := candidateIntentFromEvidence(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := f.mint(intent)
+	before := backend.verifies
+	if _, err := runCandidateRequest(f, req); !errors.Is(err, errLabInvalid) {
+		t.Fatalf("legacy candidate accepted for double hop: %v", err)
+	}
+	if backend.verifies != before || state.verifiedEvidence != evidence || state.localCandidate != nil {
+		t.Fatal("refused candidate reached the backend or changed evidence")
+	}
+	if err := f.verifier.VerifyAndConsume(*req.Capability, intent); err != nil {
+		t.Fatalf("candidate refusal consumed its capability: %v", err)
+	}
+
+	t.Run("single-hop control", func(t *testing.T) {
+		f, _, req := newVerifiedCandidateFixture(t)
+		if candidate, err := runCandidateRequest(f, req); err != nil || !candidate.valid() {
+			t.Fatalf("single-hop candidate failed: %v", err)
+		}
+	})
 }
 
 func TestRouteNamespaceCapacity(t *testing.T) {

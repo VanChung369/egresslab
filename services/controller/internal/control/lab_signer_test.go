@@ -72,6 +72,12 @@ func TestLabSignerGolden(t *testing.T) {
 				TunnelGeneration: "tunnelgen_0123456789abcdef0123456789abcdef"},
 			"sRRT76f9zHhm22LwX3wRFj1qqP2ug7YzPXCTXaBL3B50bwejThRjeVWLt6Kk33HRkLC3ugajV3ksNo2MUxONCw",
 		},
+		"PermitRouteProbeV1": {
+			LabIntent{Operation: LabRouteProbeOp, ProfileID: "profile_0123456789abcdef",
+				Namespace: "egresslab-lab-0123456789abcdef", ProbeIPv4: "9.9.9.9",
+				TunnelGeneration: "tunnelgen_0123456789abcdef0123456789abcdef"},
+			"88lvbwVVIVg3f5E-wYMtW84l4qBxCFi8DsPUmdqkQPq5rwIMDVxy4FVktxjjyyn4RL9ySvNiiYfxYNUAd2ABBQ",
+		},
 		// From TestReserveEgressCandidateSigningMessageGolden in the network agent (cross-checked with
 		// OpenSSL 3).
 		"ReserveEgressCandidateV1": {

@@ -251,18 +251,9 @@ func newVerifiedMultiProbeEvidence(
 		return nil, errLabUncertain
 	}
 
-	age := now.Sub(info.ObservedAt)
-	if age < 0 || age >= verifiedProbeEvidenceTTL {
-		return nil, errVerifiedEvidenceExpired
-	}
-
-	expiresAt := acceptedAt.Add(verifiedProbeEvidenceTTL)
-	if observedDeadline := now.Add(verifiedProbeEvidenceTTL - age); observedDeadline.Before(expiresAt) {
-		expiresAt = observedDeadline
-	}
-
-	if !now.Before(expiresAt) {
-		return nil, errVerifiedEvidenceExpired
+	expiresAt, err := verifiedProbeExpiry(acceptedAt, info.ObservedAt, now)
+	if err != nil {
+		return nil, err
 	}
 
 	return &verifiedMultiProbeEvidence{
@@ -274,6 +265,23 @@ func newVerifiedMultiProbeEvidence(
 		recordedAt: now,
 		expiresAt:  expiresAt,
 	}, nil
+}
+
+// verifiedProbeExpiry keeps the earlier of the acceptance and oldest observation deadlines.
+func verifiedProbeExpiry(acceptedAt, observedAt, now time.Time) (time.Time, error) {
+	age := now.Sub(observedAt)
+	if age < 0 || age >= verifiedProbeEvidenceTTL {
+		return time.Time{}, errVerifiedEvidenceExpired
+	}
+
+	expiresAt := acceptedAt.Add(verifiedProbeEvidenceTTL)
+	if observedDeadline := now.Add(verifiedProbeEvidenceTTL - age); observedDeadline.Before(expiresAt) {
+		expiresAt = observedDeadline
+	}
+	if !now.Before(expiresAt) {
+		return time.Time{}, errVerifiedEvidenceExpired
+	}
+	return expiresAt, nil
 }
 
 // now must come from time.Now.

@@ -142,6 +142,10 @@ func (l *LabLifecycle) reserveEgressCandidate(
 	if lab.Namespace != requested.Namespace {
 		return CandidateInfo{}, errLabOwnership
 	}
+	// This candidate operation consumes single-hop evidence only.
+	if lab.Topology != "" {
+		return CandidateInfo{}, errLabInvalid
+	}
 
 	switch lab.State {
 	case LabTunnelConfigured:
