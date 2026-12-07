@@ -1138,6 +1138,54 @@ The full rerun passed. Logs are in the local `egresslab-d2-1` temporary director
 - [x] The single-hop kernel regression passes.
 - [x] Both Lima and WSL kernel runs pass.
 
+### D2.2 Persistent socket observation test
+
+Run the regular checks from `services/network-agent`. Use the disposable WSL or Lima environment
+and the same opt-in kernel test command as in [D2.1](#d21-wireguard-socket-placement-test).
+
+```bash
+cd services/network-agent
+gofmt -w internal/agent/managed_route_socket_record*.go
+gofmt -w internal/agent/netns_markers.go internal/agent/managed_route_real_linux_test.go
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test ./internal/agent -run '^TestRouteSocket(Record|Marker)' -count=20 -v
+```
+
+The kernel subtest persists the observation after the D2.1 capture. A fresh marker reader opens the
+lab file and checks the generation, current boot ID, namespace identities and original ownership
+metadata. The hop marker stays at v2. The regular tests exercise all three marker versions,
+duplicate keys, readback through a separate reader configured with a different owner identity,
+changes within one generation, and updates for a new generation. The opt-in kernel test exercises
+the write path. [D2.2 design](ROUTE-TOPOLOGY.md#d22-persistent-socket-observation).
+
+**Kernel results (2026-12-07).** All four opt-in tests passed with race instrumentation on isolated
+WSL2 `6.6.87.2-microsoft-standard-WSL2` and the disposable Ubuntu 24.04 Lima guest
+`6.8.0-147-generic`. Both runs reloaded the saved v3 observation and kept the original lab ownership
+and v2 hop marker. The mixed-route single-hop and retirement tests passed, and both namespace
+inventories were empty after cleanup.
+
+The full network-agent `go vet`, regular and race suites passed on WSL2. The focused record and
+marker suite passed 20 runs on WSL2 and passed on native Windows. The Lima guest was stopped after
+verification. Logs are in the local `egresslab-d2-2` temporary directory.
+
+#### D2.2 acceptance checklist
+
+**Result — 11/11 for the test-only persistence scope.**
+
+- [x] Read v1 markers.
+- [x] Read v2 markers, including those awaiting an identity.
+- [x] Save and read back a v3 lab marker.
+- [x] Refuse duplicate JSON keys, including nested and case-insensitive duplicates.
+- [x] Refuse an invalid generation.
+- [x] Refuse a mismatched namespace identity.
+- [x] Preserve lab ownership metadata and the hop's marker.
+- [x] Refuse changes to an observation within one generation.
+- [x] Read back the saved observation on a real kernel.
+- [x] Preserve the existing retirement and reservation authorization paths.
+- [x] Pass the single-hop kernel regression.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

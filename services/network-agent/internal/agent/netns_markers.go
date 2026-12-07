@@ -2,10 +2,10 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,7 +18,7 @@ import (
 // a namespace, so a later run can tell one left by a crashed session from one still in use.
 const defaultLabMarkerDir = "/run/egresslab/netns"
 
-// Version 2 adds the namespace's identity, written once it is recorded; version 1 is read as legacy.
+// New namespaces use version 2. Version 1 is read as legacy and a socket observation upgrades the lab to version 3.
 const (
 	labMarkerVersion       = 2
 	legacyLabMarkerVersion = 1
@@ -31,12 +31,32 @@ type labMarker struct {
 	PIDStart  string         `json:"pid_start"`
 	CreatedAt time.Time      `json:"created_at"`
 	Identity  *netnsIdentity `json:"identity,omitempty"`
+
+	SocketObservation *routeSocketRecord `json:"socket_observation,omitempty"`
 }
 
-// sameRecord: the same owner recorded the same namespace.
+// sameRecord detects changes to the ownership record, including any diagnostic observation.
 func (m labMarker) sameRecord(o labMarker) bool {
-	return m.PID == o.PID && m.PIDStart == o.PIDStart && m.CreatedAt.Equal(o.CreatedAt) &&
-		m.Identity != nil && o.Identity != nil && *m.Identity == *o.Identity
+	return m.Version == o.Version && m.Name == o.Name && m.PID == o.PID && m.PIDStart == o.PIDStart &&
+		m.CreatedAt.Equal(o.CreatedAt) && m.Identity != nil && o.Identity != nil && *m.Identity == *o.Identity &&
+		sameRouteSocketRecord(m.SocketObservation, o.SocketObservation)
+}
+
+func (m labMarker) validForName(name string) bool {
+	if !managedNamespace(name) || m.Name != name || m.PID <= 0 || m.PIDStart == "" {
+		return false
+	}
+
+	switch m.Version {
+	case legacyLabMarkerVersion:
+		return m.Identity == nil && m.SocketObservation == nil
+	case labMarkerVersion:
+		return m.SocketObservation == nil && (m.Identity == nil || m.Identity.valid())
+	case routeSocketMarkerVersion:
+		return m.SocketObservation != nil && m.SocketObservation.validForMarker(m)
+	default:
+		return false
+	}
 }
 
 type labMarkers struct {
@@ -72,22 +92,64 @@ func (m *labMarkers) write(name string, id *netnsIdentity) error {
 }
 
 func (m *labMarkers) publish(name string, id *netnsIdentity, publish func(string, []byte) error) error {
-	data, err := json.Marshal(labMarker{
+	return m.writeRecord(labMarker{
 		Version:   labMarkerVersion,
 		Name:      name,
 		PID:       m.pid,
 		PIDStart:  m.start,
 		CreatedAt: m.now().UTC(),
 		Identity:  id,
-	})
+	}, publish)
+}
+
+func (m *labMarkers) writeRecord(marker labMarker, publish func(string, []byte) error) error {
+	data, err := json.Marshal(marker)
 	if err != nil {
 		return err
 	}
 
-	if err := publish(m.path(name), append(data, '\n')); err != nil {
-		return fmt.Errorf("write ownership marker for %s: %w", name, err)
+	if err := publish(m.path(marker.Name), append(data, '\n')); err != nil {
+		return fmt.Errorf("write ownership marker for %s: %w", marker.Name, err)
 	}
 
+	return nil
+}
+
+// persistSocketObservation upgrades a lab's existing marker. The caller holds the namespace
+// ownership lock through the read, atomic replacement and readback.
+func (m *labMarkers) persistSocketObservation(ctx context.Context, record routeSocketRecord) error {
+	if !labNamePattern.MatchString(record.Lab) {
+		return errRouteSocketRecord
+	}
+	marker, found, err := m.read(record.Lab)
+	if err != nil {
+		return err
+	}
+	if !found || marker.PID != m.pid || marker.PIDStart != m.start {
+		return errRouteSocketRecord
+	}
+	if previous := marker.SocketObservation; previous != nil && previous.Generation == record.Generation && *previous != record {
+		return fmt.Errorf("%w: observation changed within generation", errRouteSocketRecord)
+	}
+	marker.Version = routeSocketMarkerVersion
+	marker.SocketObservation = &record
+	if !marker.validForName(record.Lab) {
+		return errRouteSocketRecord
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.writeRecord(marker, writePrivateFile); err != nil {
+		return err
+	}
+
+	saved, found, err := m.read(record.Lab)
+	if err != nil {
+		return err
+	}
+	if !found || !marker.sameRecord(saved) {
+		return fmt.Errorf("%w: observation readback mismatch", errRouteSocketRecord)
+	}
 	return nil
 }
 
@@ -109,6 +171,9 @@ func (m *labMarkers) read(name string) (labMarker, bool, error) {
 	if err != nil {
 		return labMarker{}, false, err
 	}
+	if err := requireUniqueKeys(data); err != nil {
+		return labMarker{}, false, fmt.Errorf("parse marker for %s: %w", name, err)
+	}
 
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -118,15 +183,7 @@ func (m *labMarkers) read(name string) (labMarker, bool, error) {
 		return labMarker{}, false, fmt.Errorf("parse marker for %s: %w", name, err)
 	}
 
-	var extra json.RawMessage
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return labMarker{}, false, fmt.Errorf("parse marker for %s: trailing data", name)
-	}
-
-	legacy := marker.Version == legacyLabMarkerVersion && marker.Identity == nil
-	current := marker.Version == labMarkerVersion && (marker.Identity == nil || marker.Identity.valid())
-
-	if !legacy && !current || marker.Name != name || marker.PID <= 0 || marker.PIDStart == "" {
+	if !marker.validForName(name) {
 		return labMarker{}, false, fmt.Errorf("marker for %s is malformed", name)
 	}
 

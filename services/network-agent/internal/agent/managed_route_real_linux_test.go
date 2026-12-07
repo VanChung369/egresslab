@@ -141,6 +141,51 @@ func TestManagedRouteRealKernel(t *testing.T) {
 		}
 	})
 
+	t.Run("persist socket observation", func(t *testing.T) {
+		manager := sealed.manager
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+
+		route := backend.trackedRoute(lab)
+		if route == nil {
+			t.Fatal("route is not tracked")
+		}
+		before, found, err := manager.markers.read(lab)
+		if err != nil || !found || before.Version != labMarkerVersion || before.Identity == nil {
+			t.Fatalf("read original lab marker: %+v, %v", before, err)
+		}
+		hop, found, err := manager.markers.read(route.hop)
+		if err != nil || !found || hop.Version != labMarkerVersion || hop.Identity == nil {
+			t.Fatalf("read original hop marker: %+v, %v", hop, err)
+		}
+
+		if err := backend.persistRouteSocketObservationLocked(ctx, route); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := newLabMarkers(manager.markers.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker, found, err := reader.read(lab)
+		if err != nil || !found || marker.Version != routeSocketMarkerVersion || marker.SocketObservation == nil {
+			t.Fatalf("read persisted lab observation: %+v, %v", marker, err)
+		}
+		observation := marker.SocketObservation
+		bootID, err := readRouteSocketBootID()
+		if err != nil || observation.BootID != bootID || observation.Generation != route.generation ||
+			!observation.validForMarker(marker) || observation.HopIdentity != *hop.Identity {
+			t.Fatalf("observation does not match the live route and kernel boot: %v", err)
+		}
+		before.Version, before.SocketObservation = routeSocketMarkerVersion, observation
+		if !before.sameRecord(marker) {
+			t.Fatal("socket observation changed lab ownership metadata")
+		}
+		if got, found, err := reader.read(route.hop); err != nil || !found || !hop.sameRecord(got) {
+			t.Fatalf("persisting the lab observation changed the hop marker: %v", err)
+		}
+		t.Logf("lab marker v%d preserved ownership and reloaded both socket ports for the current boot", marker.Version)
+	})
+
 	// Exercise the gate without claiming a verified public address or running a client.
 	pin := netip.MustParseAddr("192.0.2.10")
 	m := sealed.manager

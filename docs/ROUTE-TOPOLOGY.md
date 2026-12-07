@@ -313,6 +313,34 @@ This is a snapshot of a live generation. The inventory matches by port. Reservat
 requires the existing retirement proof, and uncertain cleanup retains quarantine. D2.1 is exercised
 by the opt-in kernel test. [Implementation](../services/network-agent/internal/agent/managed_route_socket_evidence_linux.go), [test procedure and results](DEV-LINUX-VM.md#d21-wireguard-socket-placement-test)
 
+## D2.2 Persistent socket observation
+
+Socket observations use the lab's ownership marker under `/run/egresslab/netns/`. The hop keeps its
+own ownership marker, and only the lab marker is rewritten when an observation is saved. Files
+in `/run` can outlive a helper process within one kernel boot. The observation records the kernel
+boot ID and has no persistence guarantee across a reboot.
+
+| Marker version | Contents |
+|---|---|
+| 1 | Legacy process ownership |
+| 2 | Process ownership and the namespace identity once recorded. New namespaces start at this version. |
+| 3 | Process ownership, lab namespace identity and a socket observation for that lab |
+
+The v3 observation pairs the lab and hop names, records both namespace identities and the root
+device and inode, and carries two distinct listen ports and a valid generation. Its lab identity
+must match the ownership marker. The reader rejects duplicate JSON keys at any depth, including
+case-insensitive duplicates, for all three versions.
+
+The writer holds the namespace ownership lock while capturing evidence and updating the marker.
+It checks the marker owner by PID and process start time, preserves the creation timestamp and
+namespace identity, and uses the private atomic file writer followed by readback. A conflicting
+observation for the same generation is refused. A fresh observation for a different generation
+can replace a previous one on the same owned lab.
+
+The opt-in kernel test is the sole caller of the persistence path. Lease preparation, retirement
+and reservation release keep their existing authorization rules. Socket identity beyond port
+placement remains a D2.3 item. [Record model](../services/network-agent/internal/agent/managed_route_socket_record.go), [acceptance tests](DEV-LINUX-VM.md#d22-persistent-socket-observation-test).
+
 ## Gates before the route is wired (slice D)
 
 The WSL 6.6 and [Lima 6.8 runs](DEV-LINUX-VM.md#multi-hop-on-macos-and-lima-2026-12-07) cover part of
