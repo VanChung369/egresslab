@@ -61,7 +61,8 @@ type harness struct {
 	cancel  context.CancelFunc
 	resolve ResolveFunc // nil: domain names refused, as ServeConn does
 
-	httpConnect bool
+	httpConnect      bool
+	noAuthentication bool
 }
 
 func serve(t *testing.T, h *harness) *net.TCPConn {
@@ -103,10 +104,18 @@ func serve(t *testing.T, h *harness) *net.TCPConn {
 		}
 
 		if h.httpConnect {
+			if h.noAuthentication {
+				h.done <- ServeLocalHTTPConnectWithoutAuthentication(ctx, c, dial, h.resolve)
+				return
+			}
 			h.done <- ServeHTTPConnect(ctx, c, testUser, testPass, dial, h.resolve)
 			return
 		}
 
+		if h.noAuthentication {
+			h.done <- ServeLocalConnWithoutAuthentication(ctx, c, dial, h.resolve)
+			return
+		}
 		if h.resolve == nil {
 			h.done <- ServeConn(ctx, c, testUser, testPass, dial)
 			return
@@ -124,6 +133,45 @@ func serve(t *testing.T, h *harness) *net.TCPConn {
 	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
 
 	return client
+}
+
+func TestLocalProxyWithoutAuthentication(t *testing.T) {
+	for _, protocol := range []string{"SOCKS5", "HTTP CONNECT"} {
+		t.Run(protocol, func(t *testing.T) {
+			h := &harness{echo: echoServer(t), noAuthentication: true, httpConnect: protocol == "HTTP CONNECT"}
+			c := serve(t, h)
+			if h.httpConnect {
+				if _, err := io.WriteString(c, connectHead("93.184.216.34:443")); err != nil {
+					t.Fatal(err)
+				}
+				if head := readHead(t, c); !strings.HasPrefix(head, "HTTP/1.1 200 ") {
+					t.Fatalf("unexpected response %q", head)
+				}
+			} else {
+				if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+					t.Fatal(err)
+				}
+				expect(t, c, []byte{5, 0})
+				if _, err := c.Write([]byte{5, 1, 0, 1, 93, 184, 216, 34, 1, 187}); err != nil {
+					t.Fatal(err)
+				}
+				expect(t, c, []byte{5, 0, 0, 1, 10, 0, 0, 2, 0x9c, 0x40})
+			}
+			if _, err := io.WriteString(c, "local proxy"); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, c, []byte("local proxy"))
+			if err := c.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadAll(c); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-h.done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 // endAfterRefusal closes the client's side once it has read the refusal, as a client does, so that

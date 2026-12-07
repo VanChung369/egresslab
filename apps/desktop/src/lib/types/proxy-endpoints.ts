@@ -36,6 +36,7 @@ export type ProxyEndpoint = {
   name: string;
   protocol: ProxyProtocol;
   listen_host: string;
+  no_authentication?: boolean;
   port: number;
   profile_id: string;
   status: string;
@@ -48,6 +49,7 @@ export type EndpointStatus = {
   profile_id: string;
   protocol: string;
   listen_host: string;
+  no_authentication?: boolean;
   port: number;
   state: EndpointState;
   listener_id?: string;
@@ -77,7 +79,7 @@ export type EndpointCredentials = {
 };
 
 export type EndpointAuthentication =
-  { mode: 'random' } | ({ mode: 'custom' } & EndpointCredentials);
+  { mode: 'none' | 'random' } | ({ mode: 'custom' } & EndpointCredentials);
 
 export type NewProxyEndpoint = {
   name: string;

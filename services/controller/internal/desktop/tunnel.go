@@ -251,8 +251,12 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 		return "", err
 
 	case OpRotateCredentials:
-		if _, err := labops.LookupEndpoint(e.dataDir, r.EndpointID); err != nil {
+		endpoint, err := labops.LookupEndpoint(e.dataDir, r.EndpointID)
+		if err != nil {
 			return "", labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
+		}
+		if endpoint.NoAuthentication {
+			return "", labruntime.Errorf(CodeCredentialsDisabled, "the endpoint does not use credentials")
 		}
 
 		if e.endpoints.active(r.EndpointID) {

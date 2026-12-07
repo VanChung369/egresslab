@@ -187,6 +187,8 @@ func (a endpointAccess) credentials(ctx context.Context, endpointID string) cred
 	switch {
 	case errors.Is(err, control.ErrNotFound):
 		return credentialsRead{err: labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")}
+	case errors.Is(err, control.ErrEndpointAuthenticationDisabled):
+		return credentialsRead{err: endpointCredentialsError(err)}
 	case err != nil:
 		return credentialsRead{err: labruntime.Errorf(CodeKeysUnavailable, "the endpoint's credentials could not be derived")}
 	}
@@ -544,6 +546,8 @@ func message(code string) string {
 		return "Profile has no runtime binding"
 	case CodeEndpointNotFound:
 		return "Endpoint not found"
+	case CodeCredentialsDisabled:
+		return "This endpoint does not use login credentials"
 	case CodeEndpointActive:
 		return "The endpoint is served or the profile has a served endpoint; stop it first"
 	case CodeKeysUnavailable:

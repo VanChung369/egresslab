@@ -99,22 +99,25 @@ func (e *labEngine) CheckConnection(ctx context.Context, endpointID, checkURL st
 		return "", err
 	}
 
-	if e.deps.OpenKeys == nil {
-		return "", labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")
-	}
+	var credentials control.EndpointCredentials
+	if !target.endpoint.NoAuthentication {
+		if e.deps.OpenKeys == nil {
+			return "", labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")
+		}
 
-	keys, err := e.deps.OpenKeys(e.dataDir)
-	if err != nil {
-		return "", labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")
-	}
+		keys, err := e.deps.OpenKeys(e.dataDir)
+		if err != nil {
+			return "", labruntime.Errorf(CodeKeysUnavailable, "the controller key could not be opened")
+		}
 
-	credentials, err := control.LoadEndpointCredentials(e.dataDir, keys, endpointID)
-	if errors.Is(err, control.ErrNotFound) {
-		return "", labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
-	}
+		credentials, err = control.LoadEndpointCredentials(e.dataDir, keys, endpointID)
+		if errors.Is(err, control.ErrNotFound) {
+			return "", labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
+		}
 
-	if err != nil {
-		return "", labruntime.Errorf(CodeKeysUnavailable, "the endpoint's credentials could not be derived")
+		if err != nil {
+			return "", labruntime.Errorf(CodeKeysUnavailable, "the endpoint's credentials could not be derived")
+		}
 	}
 
 	if err := step("request", false); err != nil {
@@ -165,7 +168,10 @@ func (e *labEngine) askThroughEndpoint(ctx context.Context, endpoint control.Pro
 		}
 	}
 
-	proxy := &url.URL{Scheme: scheme, User: url.UserPassword(credentials.Username, credentials.Password), Host: listener}
+	proxy := &url.URL{Scheme: scheme, Host: listener}
+	if !endpoint.NoAuthentication {
+		proxy.User = url.UserPassword(credentials.Username, credentials.Password)
+	}
 	dialer := &net.Dialer{Timeout: e.checkTimeout}
 
 	transport := &http.Transport{

@@ -125,13 +125,14 @@ func (s *session) announceProxy(listener *labops.ProxyListener, protocol string)
 	served := listener.Credentials()
 
 	return s.print(struct {
-		Listen        string `json:"listen"`
-		Protocol      string `json:"protocol"`
-		Username      string `json:"username"`
-		Password      string `json:"password"`
-		ReservationID string `json:"reservation_id"`
-		NetworkReady  bool   `json:"network_ready"`
-	}{listener.Addr(), protocol, served.Username, served.Password, listener.ReservationID(), false})
+		Listen           string `json:"listen"`
+		Protocol         string `json:"protocol"`
+		Username         string `json:"username,omitempty"`
+		Password         string `json:"password,omitempty"`
+		NoAuthentication bool   `json:"no_authentication,omitempty"`
+		ReservationID    string `json:"reservation_id"`
+		NetworkReady     bool   `json:"network_ready"`
+	}{listener.Addr(), protocol, served.Username, served.Password, served.NoAuthentication, listener.ReservationID(), false})
 }
 
 func (s *session) serveProxyListener(ctx context.Context, listener *labops.ProxyListener) error {

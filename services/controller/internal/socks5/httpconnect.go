@@ -30,7 +30,20 @@ var (
 // to forward, say), IPv6 literals and a request with content are refused. Bytes the client sends
 // after its request, before the answer, reach the destination first.
 func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
-	resolve ResolveFunc) (err error) {
+	resolve ResolveFunc) error {
+	return serveHTTPConnect(ctx, client, username, password, dial, resolve, false)
+}
+
+func ServeLocalHTTPConnectWithoutAuthentication(ctx context.Context, client *net.TCPConn, dial DialFunc, resolve ResolveFunc) error {
+	if !loopbackClient(client) {
+		_ = client.Close()
+		return ErrNotAllowed
+	}
+	return serveHTTPConnect(ctx, client, "", "", dial, resolve, true)
+}
+
+func serveHTTPConnect(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
+	resolve ResolveFunc, noAuthentication bool) (err error) {
 	// The callback stays registered through closeClient's drain, so a cancel ends that too.
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer func() {
@@ -66,7 +79,7 @@ func ServeHTTPConnect(ctx context.Context, client *net.TCPConn, username, passwo
 		return errHTTPConnectHead
 	}
 
-	if !validProxyAuthorization(req.fields["proxy-authorization"], username, password) {
+	if !noAuthentication && !validProxyAuthorization(req.fields["proxy-authorization"], username, password) {
 		_ = httpConnectReply(client, http.StatusProxyAuthRequired, "Proxy-Authenticate: Basic realm=\"EgressLab\"\r\n")
 		return errHTTPConnectDenied
 	}

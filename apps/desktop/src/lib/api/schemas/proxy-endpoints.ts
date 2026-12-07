@@ -7,13 +7,14 @@ import {
   type EndpointView,
   type ProxyEndpoint
 } from '$lib/types/proxy-endpoints';
-import { array, integer, object, oneOf, optional, string, timestamp } from '../decode';
+import { array, boolean, integer, object, oneOf, optional, string, timestamp } from '../decode';
 
 export const decodeProxyEndpoint = object<ProxyEndpoint>({
   id: string,
   name: string,
   protocol: oneOf(proxyProtocols),
   listen_host: string,
+  no_authentication: optional(boolean),
   port: integer,
   profile_id: string,
   status: string,
@@ -34,6 +35,7 @@ const decodeEndpointStatus = object<EndpointStatus>({
   profile_id: string,
   protocol: string,
   listen_host: string,
+  no_authentication: optional(boolean),
   port: integer,
   state: oneOf(endpointStates),
   listener_id: optional(string),

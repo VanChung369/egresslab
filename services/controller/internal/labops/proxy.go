@@ -215,11 +215,13 @@ type ProxyListener struct {
 func (s *Session) ListenProxy(port int, protocol string, credentials func() (control.EndpointCredentials, error),
 	authority *control.ReservationAuthority, keys control.LabSigner, route func() *ProxyRoute) (*ProxyListener, error) {
 	serveConn := socks5.ServeConnWithResolver
+	serveWithoutAuthentication := socks5.ServeLocalConnWithoutAuthentication
 
 	switch protocol {
 	case control.ProxyProtocolSOCKS5:
 	case control.ProxyProtocolHTTPConnect:
 		serveConn = socks5.ServeHTTPConnect
+		serveWithoutAuthentication = socks5.ServeLocalHTTPConnectWithoutAuthentication
 	default:
 		return nil, errors.New("unsupported proxy protocol")
 	}
@@ -253,7 +255,11 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 		return nil, err
 	}
 
-	if served.Username == "" || served.Password == "" {
+	if served.NoAuthentication {
+		serveConn = func(ctx context.Context, conn *net.TCPConn, _, _ string, dial socks5.DialFunc, resolve socks5.ResolveFunc) error {
+			return serveWithoutAuthentication(ctx, conn, dial, resolve)
+		}
+	} else if served.Username == "" || served.Password == "" {
 		_ = listener.Close()
 		return nil, errors.New("listener credentials are missing")
 	}

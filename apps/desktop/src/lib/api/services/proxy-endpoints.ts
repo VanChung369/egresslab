@@ -15,7 +15,7 @@ export const getEndpointStatus = () => request(endpoints.endpointStatus, decodeE
 
 export async function createProxyEndpoint({ authentication, ...input }: NewProxyEndpoint) {
   const desktop = isTauri();
-  if (!desktop && authentication?.mode === 'custom')
+  if (!desktop && authentication && authentication.mode !== 'random')
     throw new ApiError(clientErrorCodes.desktopRequired, '', 0);
   const body = desktop && authentication ? { ...input, authentication } : input;
   return request(endpoints.proxyEndpoints, decodeProxyEndpoint, { method: httpMethod.post, body });

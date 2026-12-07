@@ -100,6 +100,7 @@ export const vi: Record<MessageKey, string> = {
   'errors.ENDPOINT_FAILED': 'Endpoint đã tự ngừng lắng nghe. Hãy bắt đầu lại.',
   'errors.STATE_UNAVAILABLE': 'Không đọc được profile và endpoint đã lưu.',
   'errors.KEYS_UNAVAILABLE': 'Không dùng được khóa của controller để dẫn xuất thông tin đăng nhập.',
+  'errors.ENDPOINT_AUTHENTICATION_DISABLED': 'Endpoint này không dùng thông tin đăng nhập.',
   'errors.MONITOR_UNHEALTHY': 'Lease đã được chuẩn bị nhưng monitor không báo khỏe kịp thời.',
   'errors.PROFILE_NOT_FOUND': 'Không tìm thấy profile.',
   'errors.HELPER_INCOMPATIBLE':
@@ -1050,12 +1051,12 @@ export const vi: Record<MessageKey, string> = {
   'endpoints.wizard.authPassword': 'Tên người dùng + mật khẩu',
   'endpoints.wizard.authPasswordHint': 'Yêu cầu thông tin đăng nhập khi kết nối với endpoint này.',
   'endpoints.wizard.authNone': 'Không xác thực',
-  'endpoints.wizard.authNoneHint': 'Đã tắt vì controller yêu cầu xác thực cho từng endpoint.',
+  'endpoints.wizard.authNoneHint':
+    'Chỉ trên loopback. Ứng dụng trên máy này có thể kết nối mà không cần đăng nhập.',
   'endpoints.wizard.credentialSetup': 'Cách tạo thông tin đăng nhập',
   'endpoints.wizard.authRandom': 'Tạo ngẫu nhiên',
   'endpoints.wizard.authRandomHint': 'App tạo tên đăng nhập và mật khẩu riêng khi bạn lưu.',
   'endpoints.wizard.authCustom': 'Tự nhập',
-  'endpoints.wizard.authCustomHint': 'Tự chọn tên đăng nhập và mật khẩu cho endpoint này.',
   'endpoints.wizard.authUsernameInvalid':
     'Dùng tối đa 255 byte, không có dấu hai chấm hoặc ký tự điều khiển.',
   'endpoints.wizard.authPasswordInvalid': 'Dùng tối đa 255 byte, không có ký tự điều khiển.',

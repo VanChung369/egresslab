@@ -40,16 +40,18 @@ var (
 
 	endpointCredentialLockWait = 10 * time.Second
 
-	ErrEndpointCredentialsBusy    = errors.New("endpoint credentials are locked by another process")
-	ErrEndpointCredentialsDamaged = errors.New("the endpoint's credential record is damaged; rotate its credentials")
-	ErrEndpointNonceUnsynced      = errors.New("the endpoint's new credentials are in force, but their folder was not synced: a crash could undo them")
-	ErrEndpointServed             = errors.New("the endpoint is served; stop it first")
-	ErrEndpointPortChanged        = errors.New("the endpoint port changed during startup; start it again")
+	ErrEndpointCredentialsBusy        = errors.New("endpoint credentials are locked by another process")
+	ErrEndpointCredentialsDamaged     = errors.New("the endpoint's credential record is damaged; rotate its credentials")
+	ErrEndpointNonceUnsynced          = errors.New("the endpoint's new credentials are in force, but their folder was not synced: a crash could undo them")
+	ErrEndpointServed                 = errors.New("the endpoint is served; stop it first")
+	ErrEndpointPortChanged            = errors.New("the endpoint port changed during startup; start it again")
+	ErrEndpointAuthenticationDisabled = errors.New("the endpoint does not use credentials")
 )
 
 type EndpointCredentials struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username         string `json:"username"`
+	Password         string `json:"password"`
+	NoAuthentication bool   `json:"-"`
 }
 
 type credentialUse int
@@ -103,7 +105,7 @@ func readStoredEndpointCredential(ctx context.Context, dataDir, endpointID, path
 		return nil, err
 	}
 	defer lock.Close()
-	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+	if err := requireEndpointPassword(dataDir, endpointID); err != nil {
 		return nil, err
 	}
 	return readEndpointCredentialRecord(path)
@@ -115,7 +117,7 @@ func confirmEndpointCredential(ctx context.Context, dataDir, endpointID, dir, pa
 		return false, err
 	}
 	defer lock.Close()
-	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+	if err := requireEndpointPassword(dataDir, endpointID); err != nil {
 		return false, err
 	}
 	current, err := readEndpointCredentialRecord(path)
@@ -162,8 +164,12 @@ func endpointCredentials(dataDir string, signer LabSigner, endpointID string, us
 		return EndpointCredentials{}, nil, err
 	}
 
-	if err := requireStoredEndpoint(dataDir, endpointID); err != nil {
+	endpoint, err := readCredentialEndpoint(dataDir, endpointID)
+	if err != nil {
 		return EndpointCredentials{}, nil, err
+	}
+	if endpoint.NoAuthentication && use != credentialsServe {
+		return EndpointCredentials{}, nil, ErrEndpointAuthenticationDisabled
 	}
 
 	serving, err := lockEndpointServing(dataDir, endpointID)
@@ -178,16 +184,27 @@ func endpointCredentials(dataDir string, signer LabSigner, endpointID string, us
 
 	// Once the serving lock is held, the endpoint and its credential can neither be deleted nor
 	// rotated. The optimistic read also handles a concurrent first credential lookup.
-	if err := requireEndpointPort(dataDir, endpointID, port); err != nil {
+	endpoint, err = readCredentialEndpoint(dataDir, endpointID)
+	if err != nil {
 		return EndpointCredentials{}, nil, err
 	}
+	if port != 0 && endpoint.Port != port {
+		return EndpointCredentials{}, nil, ErrEndpointPortChanged
+	}
 	if use == credentialsRotate {
+		if endpoint.NoAuthentication {
+			return EndpointCredentials{}, nil, ErrEndpointAuthenticationDisabled
+		}
 		credentials, err := rotateEndpointCredential(dataDir, signer, endpointID)
 		return credentials, nil, err
 	}
-	credentials, err := LoadEndpointCredentials(dataDir, signer, endpointID)
-	if err != nil {
-		return EndpointCredentials{}, nil, err
+
+	credentials := EndpointCredentials{NoAuthentication: endpoint.NoAuthentication}
+	if !endpoint.NoAuthentication {
+		credentials, err = LoadEndpointCredentials(dataDir, signer, endpointID)
+		if err != nil {
+			return EndpointCredentials{}, nil, err
+		}
 	}
 	retained := serving
 	serving = nil
@@ -378,25 +395,31 @@ func lockEndpointCredentialsContext(ctx context.Context, dataDir string, wait ti
 }
 
 func requireStoredEndpoint(dataDir, endpointID string) error {
-	return requireEndpointPort(dataDir, endpointID, 0)
+	_, err := readCredentialEndpoint(dataDir, endpointID)
+	return err
 }
 
-func requireEndpointPort(dataDir, endpointID string, port int) error {
+func requireEndpointPassword(dataDir, endpointID string) error {
+	endpoint, err := readCredentialEndpoint(dataDir, endpointID)
+	if err == nil && endpoint.NoAuthentication {
+		return ErrEndpointAuthenticationDisabled
+	}
+	return err
+}
+
+func readCredentialEndpoint(dataDir, endpointID string) (ProxyEndpoint, error) {
 	store, err := NewStore(filepath.Join(dataDir, "state.json"))
 	if err != nil {
-		return err
+		return ProxyEndpoint{}, err
 	}
 
 	for _, endpoint := range store.Endpoints() {
 		if endpoint.ID == endpointID {
-			if port != 0 && endpoint.Port != port {
-				return ErrEndpointPortChanged
-			}
-			return nil
+			return endpoint, nil
 		}
 	}
 
-	return ErrNotFound
+	return ProxyEndpoint{}, ErrNotFound
 }
 
 // writeEndpointCredentialRecord replaces the credential record durably. Once the replace succeeded, a failure to sync is

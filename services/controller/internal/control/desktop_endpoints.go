@@ -32,45 +32,50 @@ func DesktopEndpointHandler(store *Store, base http.Handler, openSigner func(con
 		}
 
 		var prepare func(string) error
+		noAuthentication := false
 		if auth := input.Authentication; auth != nil {
 			custom := auth.Mode == "custom"
-			if custom && !validCustomCredentials(auth.EndpointCredentials) ||
-				!custom && (auth.Mode != "random" || auth.EndpointCredentials != (EndpointCredentials{})) {
+			noAuthentication = auth.Mode == "none"
+			valid := custom && validCustomCredentials(auth.EndpointCredentials) ||
+				(auth.Mode == "random" || noAuthentication) && auth.EndpointCredentials == (EndpointCredentials{})
+			if !valid {
 				fail(w, http.StatusBadRequest, CodeValidation, "Invalid proxy authentication settings")
 				return
 			}
-			if openSigner == nil {
-				fail(w, http.StatusServiceUnavailable, "KEYS_UNAVAILABLE", "The controller key is unavailable")
-				return
-			}
-			dataDir := filepath.Dir(store.path)
-			prepare = func(id string) error {
-				ctx, cancel := context.WithTimeout(r.Context(), EndpointCredentialRequestTimeout)
-				defer cancel()
-				signer, err := openSigner(ctx, dataDir)
-				if err != nil {
-					return errEndpointSigningKey
+			if !noAuthentication {
+				if openSigner == nil {
+					fail(w, http.StatusServiceUnavailable, "KEYS_UNAVAILABLE", "The controller key is unavailable")
+					return
 				}
-				var record string
-				if custom {
-					record, err = sealCustomEndpointCredentials(signer, id, auth.EndpointCredentials)
-				} else {
-					_, record, err = prepareEndpointCredentials(signer, id, nil)
+				dataDir := filepath.Dir(store.path)
+				prepare = func(id string) error {
+					ctx, cancel := context.WithTimeout(r.Context(), EndpointCredentialRequestTimeout)
+					defer cancel()
+					signer, err := openSigner(ctx, dataDir)
+					if err != nil {
+						return errEndpointSigningKey
+					}
+					var record string
+					if custom {
+						record, err = sealCustomEndpointCredentials(signer, id, auth.EndpointCredentials)
+					} else {
+						_, record, err = prepareEndpointCredentials(signer, id, nil)
+					}
+					if err != nil || ctx.Err() != nil {
+						return errEndpointSigningKey
+					}
+					lock, err := lockEndpointCredentialsContext(ctx, dataDir, EndpointCredentialRequestTimeout)
+					if err != nil {
+						return errors.Join(errEndpointSigningKey, err)
+					}
+					defer lock.Close()
+					dir := filepath.Join(dataDir, endpointCredentialDir)
+					return writeEndpointCredentialRecord(dataDir, dir, filepath.Join(dir, id), record)
 				}
-				if err != nil || ctx.Err() != nil {
-					return errEndpointSigningKey
-				}
-				lock, err := lockEndpointCredentialsContext(ctx, dataDir, EndpointCredentialRequestTimeout)
-				if err != nil {
-					return errors.Join(errEndpointSigningKey, err)
-				}
-				defer lock.Close()
-				dir := filepath.Join(dataDir, endpointCredentialDir)
-				return writeEndpointCredentialRecord(dataDir, dir, filepath.Join(dir, id), record)
 			}
 		}
 
-		item, err := store.createEndpoint(input.Name, input.Protocol, input.ProfileID, input.Port, prepare)
+		item, err := store.createEndpoint(input.Name, input.Protocol, input.ProfileID, input.Port, noAuthentication, prepare)
 		if errors.Is(err, errEndpointSigningKey) {
 			fail(w, http.StatusServiceUnavailable, "KEYS_UNAVAILABLE", "The controller key is unavailable")
 			return

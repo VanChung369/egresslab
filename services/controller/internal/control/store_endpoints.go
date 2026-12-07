@@ -9,11 +9,11 @@ import (
 )
 
 func (s *Store) CreateEndpoint(name, protocol, profileID string, port int) (ProxyEndpoint, error) {
-	return s.createEndpoint(name, protocol, profileID, port, nil)
+	return s.createEndpoint(name, protocol, profileID, port, false, nil)
 }
 
 // prepareCredentials runs after validation, before the new ID becomes visible to a listener.
-func (s *Store) createEndpoint(name, protocol, profileID string, port int, prepareCredentials func(string) error) (ProxyEndpoint, error) {
+func (s *Store) createEndpoint(name, protocol, profileID string, port int, noAuthentication bool, prepareCredentials func(string) error) (ProxyEndpoint, error) {
 	name, err := validateName(name)
 	if err != nil {
 		return ProxyEndpoint{}, err
@@ -29,14 +29,15 @@ func (s *Store) createEndpoint(name, protocol, profileID string, port int, prepa
 	}
 
 	endpoint := ProxyEndpoint{
-		ID:         newID("proxy"),
-		Name:       name,
-		Protocol:   protocol,
-		ListenHost: EndpointListenHost,
-		Port:       port,
-		ProfileID:  profileID,
-		Status:     EndpointDraft,
-		CreatedAt:  time.Now().UTC(),
+		ID:               newID("proxy"),
+		Name:             name,
+		Protocol:         protocol,
+		ListenHost:       EndpointListenHost,
+		NoAuthentication: noAuthentication,
+		Port:             port,
+		ProfileID:        profileID,
+		Status:           EndpointDraft,
+		CreatedAt:        time.Now().UTC(),
 	}
 
 	validate := func() error {

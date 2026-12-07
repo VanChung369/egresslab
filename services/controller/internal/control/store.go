@@ -60,14 +60,15 @@ func ValidProxyProtocol(protocol string) bool {
 }
 
 type ProxyEndpoint struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Protocol   string    `json:"protocol"`
-	ListenHost string    `json:"listen_host"`
-	Port       int       `json:"port"`
-	ProfileID  string    `json:"profile_id"`
-	Status     string    `json:"status"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Protocol         string    `json:"protocol"`
+	NoAuthentication bool      `json:"no_authentication,omitempty"`
+	ListenHost       string    `json:"listen_host"`
+	Port             int       `json:"port"`
+	ProfileID        string    `json:"profile_id"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type snapshot struct {

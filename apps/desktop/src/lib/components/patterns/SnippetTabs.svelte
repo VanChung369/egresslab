@@ -12,13 +12,15 @@
     host,
     port,
     endpointId,
-    username = '<username>'
+    username = '<username>',
+    noAuthentication = false
   }: {
     protocol: ProxyProtocol | string;
     host: string;
     port: number;
     endpointId: string;
     username?: string;
+    noAuthentication?: boolean;
   } = $props();
 
   let active = $state<SnippetTab>('curl');
@@ -30,25 +32,30 @@
       : proxyUrlSchemes[proxyProtocol.socks5]
   );
   const hp = $derived(`${host}:${port}`);
-  const authUrl = $derived(`${scheme}://${username}:$EGRESS_PASS@${hp}`);
+  const proxyUrl = $derived(
+    noAuthentication ? `${scheme}://${hp}` : `${scheme}://${username}:$EGRESS_PASS@${hp}`
+  );
 
   const code = $derived.by(() => {
-    const header = `# ${t('snippets.secretComment', { id: endpointId })}\nexport EGRESS_PASS="<password>"\n\n`;
+    const header = noAuthentication
+      ? ''
+      : `# ${t('snippets.secretComment', { id: endpointId })}\nexport EGRESS_PASS="<password>"\n\n`;
     if (active === 'curl') {
-      return isSocks
-        ? `${header}curl --proxy "${authUrl}" https://example.com/`
+      return isSocks || noAuthentication
+        ? `${header}curl --proxy "${proxyUrl}" https://example.com/`
         : `${header}curl --proxy "http://${hp}" \\\n     --proxy-user "${username}:$EGRESS_PASS" \\\n     https://example.com/`;
     }
     if (active === 'env') {
       return isSocks
-        ? `${header}export ALL_PROXY="${authUrl}"\nexport NO_PROXY="localhost,127.0.0.1"`
-        : `${header}export HTTPS_PROXY="${authUrl}"\nexport HTTP_PROXY="${authUrl}"\nexport NO_PROXY="localhost,127.0.0.1"`;
+        ? `${header}export ALL_PROXY="${proxyUrl}"\nexport NO_PROXY="localhost,127.0.0.1"`
+        : `${header}export HTTPS_PROXY="${proxyUrl}"\nexport HTTP_PROXY="${proxyUrl}"\nexport NO_PROXY="localhost,127.0.0.1"`;
     }
     if (active === 'python') {
       return (
-        `# pip install "requests[socks]"\nimport os, requests\n\n` +
-        `secret = os.environ["EGRESS_PASS"]\n` +
-        `proxy = f"${scheme}://${username}:{secret}@${hp}"\n` +
+        `# pip install "requests[socks]"\n` +
+        (noAuthentication
+          ? `import requests\n\nproxy = "${proxyUrl}"\n`
+          : `import os, requests\n\nsecret = os.environ["EGRESS_PASS"]\nproxy = f"${scheme}://${username}:{secret}@${hp}"\n`) +
         `r = requests.get("https://example.com/", proxies={"http": proxy, "https": proxy}, timeout=15)\n` +
         `print(r.status_code)`
       );

@@ -33,26 +33,28 @@ const (
 )
 
 const (
-	CodeEndpointNotFound = "ENDPOINT_NOT_FOUND"
-	CodeEndpointFailed   = "ENDPOINT_FAILED"
-	CodeStateUnavailable = "STATE_UNAVAILABLE"
-	CodeKeysUnavailable  = "KEYS_UNAVAILABLE"
-	CodeCredentialsBusy  = "CREDENTIALS_BUSY"
+	CodeEndpointNotFound    = "ENDPOINT_NOT_FOUND"
+	CodeEndpointFailed      = "ENDPOINT_FAILED"
+	CodeStateUnavailable    = "STATE_UNAVAILABLE"
+	CodeKeysUnavailable     = "KEYS_UNAVAILABLE"
+	CodeCredentialsBusy     = "CREDENTIALS_BUSY"
+	CodeCredentialsDisabled = "ENDPOINT_AUTHENTICATION_DISABLED"
 )
 
 // EndpointStatus never carries credentials.
 type EndpointStatus struct {
-	EndpointID    string     `json:"endpoint_id"`
-	Name          string     `json:"name"`
-	ProfileID     string     `json:"profile_id"`
-	Protocol      string     `json:"protocol"`
-	ListenHost    string     `json:"listen_host"`
-	Port          int        `json:"port"`
-	State         string     `json:"state"`
-	ListenerID    string     `json:"listener_id,omitempty"` // one per start: a restarted endpoint's counters start again
-	ReservationID string     `json:"reservation_id,omitempty"`
-	StartedAt     *time.Time `json:"started_at,omitempty"`
-	ErrorCode     string     `json:"error_code,omitempty"`
+	EndpointID       string     `json:"endpoint_id"`
+	Name             string     `json:"name"`
+	ProfileID        string     `json:"profile_id"`
+	Protocol         string     `json:"protocol"`
+	ListenHost       string     `json:"listen_host"`
+	NoAuthentication bool       `json:"no_authentication,omitempty"`
+	Port             int        `json:"port"`
+	State            string     `json:"state"`
+	ListenerID       string     `json:"listener_id,omitempty"` // one per start: a restarted endpoint's counters start again
+	ReservationID    string     `json:"reservation_id,omitempty"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	ErrorCode        string     `json:"error_code,omitempty"`
 
 	Metrics *labops.ProxyMetricsView `json:"metrics,omitempty"`
 }
@@ -366,7 +368,8 @@ func (r *endpointRegistry) activeFor(profileID string) (string, bool) {
 
 func endpointItem(endpoint control.ProxyEndpoint) EndpointStatus {
 	return EndpointStatus{EndpointID: endpoint.ID, Name: endpoint.Name, ProfileID: endpoint.ProfileID,
-		Protocol: endpoint.Protocol, ListenHost: endpoint.ListenHost, Port: endpoint.Port, State: EndpointStopped}
+		Protocol: endpoint.Protocol, ListenHost: endpoint.ListenHost, NoAuthentication: endpoint.NoAuthentication,
+		Port: endpoint.Port, State: EndpointStopped}
 }
 
 // view lists every served endpoint even when the store could not be read. A served one is ready only
@@ -696,6 +699,8 @@ func endpointCredentialsError(err error) error {
 		return labruntime.Errorf(CodeEndpointActive, "another process serves the endpoint")
 	case errors.Is(err, control.ErrEndpointCredentialsBusy):
 		return labruntime.Errorf(CodeCredentialsBusy, "the endpoint credentials are locked by another process")
+	case errors.Is(err, control.ErrEndpointAuthenticationDisabled):
+		return labruntime.Errorf(CodeCredentialsDisabled, err.Error())
 	case errors.Is(err, control.ErrEndpointPortChanged):
 		return labruntime.Errorf(labruntime.CodeInvalidRequest, err.Error())
 	}

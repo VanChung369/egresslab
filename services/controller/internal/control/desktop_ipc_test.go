@@ -189,6 +189,43 @@ func TestDesktopCreatesEndpointsWithRandomAndCustomCredentials(t *testing.T) {
 	}
 }
 
+func TestDesktopCreatesLoopbackEndpointWithoutAuthentication(t *testing.T) {
+	api := desktopTestAPI(t)
+	profile, err := api.Store.CreateProfile("Local proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := DesktopEndpointHandler(api.Store, api.Handler(), nil)
+	request := fmt.Sprintf(`{"method":"POST","path":"/endpoints","body":{"name":"Local","protocol":"socks5","profile_id":%q,"port":1080,"authentication":{"mode":"none"}}}`, profile.ID)
+	reply := desktopExchange(t, handler, request)[0]
+	if reply.Status != http.StatusCreated {
+		t.Fatalf("creation returned %d: %s", reply.Status, reply.Body)
+	}
+	dir := filepath.Dir(api.Store.path)
+	reloaded, err := NewStore(api.Store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := reloaded.Endpoints()[0]
+	if !endpoint.NoAuthentication || endpoint.ListenHost != EndpointListenHost {
+		t.Fatalf("unexpected saved endpoint: %+v", endpoint)
+	}
+	served, serving, err := ServedEndpointCredentialsForPort(dir, nil, endpoint.ID, endpoint.Port)
+	if err != nil || served != (EndpointCredentials{NoAuthentication: true}) {
+		t.Fatalf("listener setup: %+v %v", served, err)
+	}
+	defer serving.Close()
+	if _, err := LoadEndpointCredentials(dir, nil, endpoint.ID); !errors.Is(err, ErrEndpointAuthenticationDisabled) {
+		t.Fatalf("credentials could be read for an unauthenticated endpoint: %v", err)
+	}
+	if _, err := RotateEndpointCredentials(dir, nil, endpoint.ID); !errors.Is(err, ErrEndpointAuthenticationDisabled) {
+		t.Fatalf("credentials could be rotated for an unauthenticated endpoint: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, endpointCredentialDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a credential record was created: %v", err)
+	}
+}
+
 // desktopPipe is a desktop IPC session over pipes, as the supervisor holds it.
 type desktopPipe struct {
 	t       *testing.T

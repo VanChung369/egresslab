@@ -60,7 +60,24 @@ func ServeConn(ctx context.Context, client *net.TCPConn, username, password stri
 // ServeConnWithResolver: a resolved address goes through dial like any IPv4 destination, and a name
 // that is an IPv4 address is dialed without a lookup. Without resolve, domain names are refused.
 func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
-	resolve ResolveFunc) (err error) {
+	resolve ResolveFunc) error {
+	return serveSOCKS5(ctx, client, username, password, dial, resolve, false)
+}
+
+func ServeLocalConnWithoutAuthentication(ctx context.Context, client *net.TCPConn, dial DialFunc, resolve ResolveFunc) error {
+	if !loopbackClient(client) {
+		_ = client.Close()
+		return ErrNotAllowed
+	}
+	return serveSOCKS5(ctx, client, "", "", dial, resolve, true)
+}
+
+func loopbackClient(client *net.TCPConn) bool {
+	return client.LocalAddr().(*net.TCPAddr).IP.IsLoopback() && client.RemoteAddr().(*net.TCPAddr).IP.IsLoopback()
+}
+
+func serveSOCKS5(ctx context.Context, client *net.TCPConn, username, password string, dial DialFunc,
+	resolve ResolveFunc, noAuthentication bool) (err error) {
 	// The callback stays registered through closeClient's drain, so a cancel ends that too.
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer func() {
@@ -71,7 +88,7 @@ func ServeConnWithResolver(ctx context.Context, client *net.TCPConn, username, p
 	started := time.Now()
 	_ = client.SetDeadline(started.Add(min(authenticationTimeout, handshakeTimeout)))
 
-	if err := authenticate(client, username, password); err != nil {
+	if err := authenticate(client, username, password, noAuthentication); err != nil {
 		return err
 	}
 	_ = client.SetDeadline(started.Add(handshakeTimeout))
@@ -462,8 +479,7 @@ func relay(client *net.TCPConn, target Stream, early []byte) {
 	wg.Wait()
 }
 
-// authenticate offers only username/password and compares both in constant time.
-func authenticate(conn net.Conn, username, password string) error {
+func authenticate(conn net.Conn, username, password string, noAuthentication bool) error {
 	var greeting [2]byte
 	if _, err := io.ReadFull(conn, greeting[:]); err != nil {
 		return err
@@ -478,21 +494,28 @@ func authenticate(conn net.Conn, username, password string) error {
 		return err
 	}
 
+	method := byte(2)
+	if noAuthentication {
+		method = 0
+	}
 	supported := false
 
-	for _, method := range methods {
-		if method == 2 {
+	for _, offered := range methods {
+		if offered == method {
 			supported = true
 		}
 	}
 
 	if !supported {
 		_, _ = conn.Write([]byte{5, 255})
-		return errors.New("username/password authentication required")
+		return errors.New("the client did not offer the required SOCKS5 authentication method")
 	}
 
-	if _, err := conn.Write([]byte{5, 2}); err != nil {
+	if _, err := conn.Write([]byte{5, method}); err != nil {
 		return err
+	}
+	if noAuthentication {
+		return nil
 	}
 
 	var authHeader [2]byte

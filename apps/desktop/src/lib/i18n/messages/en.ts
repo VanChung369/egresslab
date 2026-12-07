@@ -98,6 +98,7 @@ export const en = {
   'errors.ENDPOINT_FAILED': 'The endpoint stopped listening on its own. Start it again.',
   'errors.STATE_UNAVAILABLE': 'The saved profiles and endpoints could not be read.',
   'errors.KEYS_UNAVAILABLE': 'The controller key could not be used to derive the credentials.',
+  'errors.ENDPOINT_AUTHENTICATION_DISABLED': 'This endpoint does not use login credentials.',
   'errors.MONITOR_UNHEALTHY':
     'The lease is prepared, but its monitor did not report healthy in time.',
   'errors.PROFILE_NOT_FOUND': 'Profile not found.',
@@ -1052,12 +1053,12 @@ export const en = {
   'endpoints.wizard.authPassword': 'Username + password',
   'endpoints.wizard.authPasswordHint': 'Require credentials to connect to this endpoint.',
   'endpoints.wizard.authNone': 'No authentication',
-  'endpoints.wizard.authNoneHint': 'Disabled because the controller requires endpoint credentials.',
+  'endpoints.wizard.authNoneHint':
+    'Loopback only. Apps on this PC can connect without credentials.',
   'endpoints.wizard.credentialSetup': 'Credential setup',
   'endpoints.wizard.authRandom': 'Generate randomly',
   'endpoints.wizard.authRandomHint': 'Get a unique username and password when you save.',
   'endpoints.wizard.authCustom': 'Enter my own',
-  'endpoints.wizard.authCustomHint': 'Choose the username and password for this endpoint.',
   'endpoints.wizard.authUsernameInvalid':
     'Use up to 255 bytes. Colons and control characters are unavailable.',
   'endpoints.wizard.authPasswordInvalid': 'Use up to 255 bytes without control characters.',

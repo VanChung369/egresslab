@@ -224,7 +224,7 @@
       replaceState('/endpoints', page.state);
       inspectorId = matched.endpoint_id;
       inspectorTab = nextTab;
-      if (showCredentials) untrack(() => void reveal(matched));
+      if (showCredentials && !matched.no_authentication) untrack(() => void reveal(matched));
       else if (shouldTest) untrack(() => check(matched));
     } else if (params.get('new') === '1' && profiles.loaded && !profiles.profilesError) {
       handledUrl = url;
@@ -380,6 +380,10 @@
     deleting = null;
     if (!item) return;
     void act(item.endpoint_id, () => removeProxyEndpoint(item.endpoint_id));
+  }
+
+  function authenticationText(item: EndpointStatus): string {
+    return t(item.no_authentication ? 'endpoints.wizard.authNone' : 'endpoints.managedCredentials');
   }
 
   async function reveal(item: EndpointStatus): Promise<void> {
@@ -693,13 +697,15 @@
                   <MenuItem icon="shuffle" onselect={() => inspect(item)}>
                     {t('endpoints.detail.overview')}
                   </MenuItem>
-                  <MenuItem
-                    icon="key"
-                    disabled={!item.name ||
-                      item.error_code === controllerErrorCodes.endpointNotFound ||
-                      rotatingNow(item)}
-                    onselect={() => void reveal(item)}>{t('endpoints.credentials')}</MenuItem
-                  >
+                  {#if !item.no_authentication}
+                    <MenuItem
+                      icon="key"
+                      disabled={!item.name ||
+                        item.error_code === controllerErrorCodes.endpointNotFound ||
+                        rotatingNow(item)}
+                      onselect={() => void reveal(item)}>{t('endpoints.credentials')}</MenuItem
+                    >
+                  {/if}
                   <MenuItem icon="activity" onselect={() => inspect(item, 'diagnostics')}>
                     {t('endpoints.detail.diagnostics')}
                   </MenuItem>
@@ -854,7 +860,7 @@
           items={[
             { label: t('endpoints.protocol'), value: protocolText(item.protocol) },
             { label: t('endpoints.listen'), value: listen(item), mono: true },
-            { label: t('endpoints.authentication'), value: t('endpoints.managedCredentials') },
+            { label: t('endpoints.authentication'), value: authenticationText(item) },
             {
               label: t('endpoints.started'),
               value: item.started_at ? formatDateTime(item.started_at) : t('common.empty')
@@ -869,25 +875,28 @@
         host={item.listen_host}
         port={item.port}
         endpointId={item.endpoint_id}
+        noAuthentication={item.no_authentication}
       />
       <KeyValueList
         items={[
           { label: t('endpoints.listen'), value: listen(item), mono: true },
           { label: t('endpoints.protocol'), value: protocolText(item.protocol) },
-          { label: t('endpoints.authentication'), value: t('endpoints.managedCredentials') }
+          { label: t('endpoints.authentication'), value: authenticationText(item) }
         ]}
       />
       <div class="drawer-state">
         <Button icon="sliders" disabled={!canEditPort(item)} onclick={() => openPortEditor(item)}>
           {t('endpoints.editPort')}
         </Button>
-        <Button
-          icon="key"
-          disabled={!item.name ||
-            item.error_code === controllerErrorCodes.endpointNotFound ||
-            rotatingNow(item)}
-          onclick={() => void reveal(item)}>{t('endpoints.credentials')}</Button
-        >
+        {#if !item.no_authentication}
+          <Button
+            icon="key"
+            disabled={!item.name ||
+              item.error_code === controllerErrorCodes.endpointNotFound ||
+              rotatingNow(item)}
+            onclick={() => void reveal(item)}>{t('endpoints.credentials')}</Button
+          >
+        {/if}
         <CopyButton value={listen(item)} label={t('endpoints.listen')} />
       </div>
     {:else if inspectorTab === 'traffic'}
