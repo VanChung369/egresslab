@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 var errSocketCookieInventory = errors.New("invalid socket cookie inventory")
@@ -218,4 +219,65 @@ func TestObservedSocketRetirement(t *testing.T) {
 	if err := requireCookiesAbsent(nil, udpCookieInventory{}); !errors.Is(err, errSocketCookieInventory) {
 		t.Fatalf("missing observation was accepted: %v", err)
 	}
+}
+
+func TestUDPCookiePortReuseRealKernel(t *testing.T) {
+	requireDisposableKernel(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	ip, err := findSystemBinary("ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel, err := newKernelNetNSIdentity(ip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.Open("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	address := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	first, err := net.ListenUDP("udp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	address.Port = first.LocalAddr().(*net.UDPAddr).Port
+	port := uint16(address.Port)
+
+	before, err := readUDPCookieInventory(ctx, kernel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := cookiesAtPort(before, port)
+	if err != nil || len(original) != 1 {
+		t.Fatalf("original socket inventory: got %d cookies, error %v", len(original), err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := net.ListenUDP("udp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	after, err := readUDPCookieInventory(ctx, kernel, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := cookiesAtPort(after, port)
+	if err != nil || len(replacement) != 1 {
+		t.Fatalf("replacement socket inventory: got %d cookies, error %v", len(replacement), err)
+	}
+	// This searches every port, including the one now occupied by the replacement.
+	if err := requireCookiesAbsent(original, after); err != nil {
+		t.Fatalf("original socket cookie remains after rebinding port %d: %v", port, err)
+	}
+	t.Log("same UDP port, different socket identity")
 }

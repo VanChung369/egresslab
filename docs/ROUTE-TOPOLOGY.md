@@ -357,6 +357,19 @@ design would need to establish the inventory source and completeness explicitly.
 reservation authorization continue to use the existing retirement checks. D2.3 keeps cookies in
 test memory. [Linux socket diagnostics](https://github.com/torvalds/linux/blob/v6.8/net/core/sock_diag.c), [iproute2 UDP inventory](https://github.com/iproute2/iproute2/blob/v6.1.0/misc/ss.c#L3771), [test procedure and results](DEV-LINUX-VM.md#d23-socket-cookie-retirement-observation-test).
 
+## D2.4 Quarantine after unexpected resource loss
+
+A link missing outside the managed deletion lifecycle leaves both hops faulted and the generation
+tracked. Cleanup retries keep both marks reserved and reopen no traffic window. A guard remains for
+every link whose retirement is unproven. If the entry link disappears, cleanup can first retire the
+still-present exit link and remove its drop table after confirming retirement. Cleanup checks the
+identity behind a reused namespace name and leaves the replacement's links and namespace untouched.
+
+A v3 marker provides diagnostic evidence for the observed generation. Cleanup still requires its
+managed retirement checks, and a helper with an old marker still requires recovery before activation.
+The loopback port reuse test demonstrates that an absent cookie can coexist with a socket on the
+same port. Reservation release continues to require the existing authorization checks. [Test procedure and results](DEV-LINUX-VM.md#d24-unexpected-route-resource-loss).
+
 ## Gates before the route is wired (slice D)
 
 The WSL 6.6 and [Lima 6.8 runs](DEV-LINUX-VM.md#multi-hop-on-macos-and-lima-2026-12-07) cover part of

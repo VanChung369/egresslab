@@ -1235,6 +1235,64 @@ The full race suite passed on retry after `TestManagedMultiProbeWithOverlay` rep
 - [x] Reservation authorization continues to use the existing retirement checks.
 - [x] The real-kernel suite passed on WSL and Lima.
 
+### D2.4 Unexpected route resource loss
+
+Run the route quarantine and reservation regressions from `services/network-agent`.
+
+```bash
+cd services/network-agent
+gofmt -w internal/agent/managed_route_quarantine_test.go internal/agent/managed_route_socket_cookie_linux_test.go
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test ./internal/agent -run '^TestRoute(UnexpectedLinkDisappearance|ObservationDoesNotAuthorizeRetirement|ReplacementNamespaceStaysUntouched)$' -count=50 -v
+go test ./internal/helperipc -run '^Test(RevokeLeaseCleanupFailure|ContradictionSurvivesCleanupRetry|RevocationUncertainKeepsRecoveryPath|RecoveredGenerationIPC)$' -count=20 -v
+```
+
+The route fixture removes entry, exit or both links outside helper cleanup. Across three attempts,
+both hops stay faulted, the route and generation stay tracked, both marks stay allocated, and the
+guards still needed for unproven retirement keep their original rules. A traffic window opens before
+the injected failure. Subsequent attempts run no callback and open no window. A separate case
+replaces the lab or hop namespace and verifies that cleanup never inspects links in the replacement,
+even after the original namespace dies. The marker test confirms that a matching v3 socket
+observation leaves the drop guard and quarantine intact. A simulated helper restart with the old
+marker still requires recovery and refuses traffic for the old generation.
+
+Use the same disposable WSL and Lima setup as in [D2.1](#d21-wireguard-socket-placement-test). To
+run the opt-in port reuse test by itself, use the following in the isolated guest with loopback up.
+
+```bash
+go test -race -c -o /tmp/egresslab-agent-d24.test ./internal/agent
+sudo env EGRESSLAB_TEST_REAL_KERNEL=1 /tmp/egresslab-agent-d24.test \
+  -test.run '^TestUDPCookiePortReuseRealKernel$' -test.v
+```
+
+The test closes a loopback UDP socket, binds another socket to the same port and requires the old
+cookie to be absent from the full UDP inventory. The quarantine cases exercise the existing route
+fixture, and the reservation cases exercise the existing helper IPC tests. [D2.4 design](ROUTE-TOPOLOGY.md#d24-quarantine-after-unexpected-resource-loss).
+
+On 2026-12-07, all three focused route tests passed 50 repetitions each, and all four reservation
+regressions passed 20 repetitions each. The opt-in port reuse test passed with the race detector on
+WSL 2 (`6.6.87.2-microsoft-standard-WSL2`, iproute2 5.15.0) and Lima QEMU/KVM (`6.8.0-147-generic`,
+iproute2 6.1.0). Both kernels reported a different cookie for the replacement socket on the same
+port. The four existing opt-in kernel tests also passed on both systems, and both runs left the
+list of named test namespaces empty. `go vet`, the full regular suite and the full race suite
+passed on Linux.
+
+#### D2.4 acceptance
+
+- [x] Entry link disappearance quarantines the route.
+- [x] Exit link disappearance quarantines the route.
+- [x] The route stays tracked when both links disappear.
+- [x] Cleanup retries preserve the quarantined generation.
+- [x] Marks stay allocated while the generation is quarantined.
+- [x] Firewall guards keep their rules where retirement remains unproven.
+- [x] The quarantined generation cannot open another traffic window.
+- [x] The v3 marker grants no retirement authority.
+- [x] The port reuse test passed on WSL and Lima kernels.
+- [x] Reservation regressions passed.
+- [x] The full Go race suite passed.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView
