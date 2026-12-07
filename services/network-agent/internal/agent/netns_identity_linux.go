@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,10 +303,16 @@ func (k kernelNetNSIdentity) runInNamespace(ctx context.Context, file *os.File, 
 }
 
 func (k kernelNetNSIdentity) runPinnedCommand(ctx context.Context, file *os.File, command string, requireQuiet bool, args ...string) ([]byte, error) {
+	return k.runPinnedCommandWithInput(ctx, file, command, requireQuiet, nil, args...)
+}
+
+func (k kernelNetNSIdentity) runPinnedCommandWithInput(ctx context.Context, file *os.File, command string, requireQuiet bool,
+	input io.Reader, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", command}, args...)...)
 	cmd.ExtraFiles = []*os.File{file}
+	cmd.Stdin = input
 	isolateFromTerminalSignals(cmd)
 
 	var stderr bytes.Buffer
@@ -319,6 +326,21 @@ func (k kernelNetNSIdentity) runPinnedCommand(ctx context.Context, file *os.File
 	}
 
 	return output, nil
+}
+
+func (k kernelNetNSIdentity) runHopProbeNFT(ctx context.Context, name string, want netnsIdentity, nft, script string, checkOnly bool) error {
+	return withOwnedNamespace(ctx, name, want, func(file *os.File) error {
+		token, err := k.loopbackAlias(ctx, file)
+		if err != nil || token != want.Token {
+			return errors.Join(fmt.Errorf("%w: %s does not hold the recorded namespace token", ErrNetNSStateUncertain, name), err)
+		}
+		args := []string{"-f", "-"}
+		if checkOnly {
+			args = append([]string{"--check"}, args...)
+		}
+		_, err = k.runPinnedCommandWithInput(ctx, file, nft, true, strings.NewReader(script), args...)
+		return err
+	})
 }
 
 // Once a lab has no processes, its closed clients may still be retransmitting FINs. If the

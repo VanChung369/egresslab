@@ -22,13 +22,14 @@ const (
 type nftLabRunner func(ctx context.Context, namespace, script string, checkOnly bool) error
 
 type LabFirewall struct {
-	manager  *NetNSLabManager
-	run      nftLabRunner
-	list     nftRulesetLister // nil only in tests that do not model kernel readback
-	sealed   map[string]bool
-	applied  map[string][]string
-	baseline map[string]string
-	drifted  map[string]bool // only through firewall_drift_state.go: windows of two labs write at once
+	manager     *NetNSLabManager
+	run         nftLabRunner
+	runHopProbe nftLabRunner     // pinned to the recorded hop on the real kernel
+	list        nftRulesetLister // nil only in tests that do not model kernel readback
+	sealed      map[string]bool
+	applied     map[string][]string
+	baseline    map[string]string
+	drifted     map[string]bool // only through firewall_drift_state.go: windows of two labs write at once
 
 	driftMu sync.RWMutex
 }
@@ -104,7 +105,15 @@ func NewLabFirewall(manager *NetNSLabManager) (*LabFirewall, error) {
 		return output, nil
 	}
 
-	return newVerifyingLabFirewall(manager, run, list), nil
+	f := newVerifyingLabFirewall(manager, run, list)
+	f.runHopProbe = func(ctx context.Context, namespace, script string, checkOnly bool) error {
+		kernel, ok := manager.identity.(kernelNetNSIdentity)
+		if !ok {
+			return ErrNetNSStateUncertain
+		}
+		return kernel.runHopProbeNFT(ctx, namespace, manager.ids[namespace], nftPath, script, checkOnly)
+	}
+	return f, nil
 }
 
 func newLabFirewall(manager *NetNSLabManager, run nftLabRunner) *LabFirewall {
@@ -222,9 +231,13 @@ func labHost(prefix string) string {
 }
 
 func (f *LabFirewall) apply(ctx context.Context, namespace, script string) error {
+	return applyLabNFT(ctx, f.run, namespace, script)
+}
+
+func applyLabNFT(ctx context.Context, run nftLabRunner, namespace, script string) error {
 	for _, checkOnly := range []bool{true, false} {
 		commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
-		err := f.run(commandCtx, namespace, script, checkOnly)
+		err := run(commandCtx, namespace, script, checkOnly)
 		cancel()
 
 		if err != nil {

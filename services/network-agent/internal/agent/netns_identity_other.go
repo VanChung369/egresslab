@@ -30,6 +30,10 @@ func (kernelNetNSIdentity) abortClosingTCP(context.Context, string, netnsIdentit
 	return ErrLinuxRequired
 }
 
+func (kernelNetNSIdentity) runHopProbeNFT(context.Context, string, netnsIdentity, string, string, bool) error {
+	return ErrLinuxRequired
+}
+
 func (kernelNetNSIdentity) identify(context.Context, string, bool) (netnsIdentity, error) {
 	return netnsIdentity{}, ErrLinuxRequired
 }

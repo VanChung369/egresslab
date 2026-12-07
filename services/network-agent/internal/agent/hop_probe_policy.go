@@ -26,14 +26,8 @@ func verifyHopProbePolicy(data []byte, permits hopPermits, destination netip.Add
 	if _, err := parseCandidateIPv4(destination.String()); err != nil {
 		return nil, hopProbePolicyState{}, errors.Join(ErrHopProbePolicy, err)
 	}
-	if err := requireUniqueKeys(data); err != nil {
-		return nil, hopProbePolicyState{}, errors.Join(ErrHopProbePolicy, err)
-	}
-	var doc struct {
-		Nftables []map[string]json.RawMessage `json:"nftables"`
-	}
-	if err := decodeProbeJSON(data, &doc); err != nil || len(doc.Nftables) == 0 {
-		return nil, hopProbePolicyState{}, ErrHopProbePolicy
+	if err := validateHopProbeRulesetDocument(data); err != nil {
+		return nil, hopProbePolicyState{}, err
 	}
 
 	remaining, probe, err := stripTimedWindow(data, managedProbeSet, expectedProbeRules, func(raw []byte) error {
@@ -61,6 +55,19 @@ func verifyHopProbePolicy(data []byte, permits hopPermits, destination netip.Add
 		seen[handle] = struct{}{}
 	}
 	return sealed, hopProbePolicyState{permits: hop, probe: probe}, nil
+}
+
+func validateHopProbeRulesetDocument(data []byte) error {
+	if err := requireUniqueKeys(data); err != nil {
+		return errors.Join(ErrHopProbePolicy, err)
+	}
+	var doc struct {
+		Nftables []map[string]json.RawMessage `json:"nftables"`
+	}
+	if err := decodeProbeJSON(data, &doc); err != nil || len(doc.Nftables) == 0 {
+		return ErrHopProbePolicy
+	}
+	return nil
 }
 
 // sameRules compares rule identities while allowing the exit permit's counter to change.

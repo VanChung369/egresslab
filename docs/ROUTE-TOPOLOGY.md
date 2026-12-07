@@ -173,11 +173,29 @@ clock checks. [Evidence model](../services/network-agent/internal/agent/managed_
 
 Using the same two fixed sources as the exit is proposed. Worker review still needs to establish
 the latency within the shared time budget. Tests compose the existing nftables captures with exit
-permits and exercise synthetic evidence. Live entry probing, the worker's temporary firewall
-changes, and helper and reservation integration remain pending.
+permits and exercise synthetic evidence. Live entry probing and helper and reservation integration
+remain pending.
 
 On 2026-12-07, `go vet`, the full regular and race suites, and 50 repetitions of each of the seven
 focused F02 tests passed on Linux.
+
+#### F02.7 Entry probe window lifecycle
+
+The lifecycle verifies the owned hop's identity, closed firewall and empty process inventory before
+opening. On Linux the nftables check and transaction use a pinned descriptor validated against the
+recorded namespace identity and token. The callback runs only after a valid active readback. It
+must honor its deadline and wait for any processes it starts.
+Afterward the lifecycle checks the active policy and rule handles again. The exit packet counter may
+advance.
+
+Cleanup has its own context. It attributes the window, deletes only its two temporary rule handles
+and timed set, then confirms the original session baseline, exit permit handles and an empty process
+inventory. Final readback determines whether cleanup succeeded even if the nft command reported an
+error. An unconfirmed cleanup marks the hop drifted and returns `ErrProbeCleanup`.
+
+The kernel element timeout is 30 seconds, the callback deadline is at most 12 seconds, and the
+cleanup budget is 20 seconds. The eventual entry and exit verification chain shares one 80-second
+budget. The lifecycle is called by tests with synthetic callbacks. [Test procedure and results](DEV-LINUX-VM.md#f027-entry-probe-window-kernel-test).
 
 ## Per-hop verification
 

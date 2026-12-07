@@ -1293,6 +1293,61 @@ passed on Linux.
 - [x] Reservation regressions passed.
 - [x] The full Go race suite passed.
 
+### F02.7 Entry probe window kernel test
+
+Run the focused and full suites from `services/network-agent`.
+
+```bash
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test ./internal/agent -run '^TestHopProbe(Window|Policy)' -count=50 -v
+```
+
+Use the disposable [D2.1 kernel setup](#d21-wireguard-socket-placement-test) on WSL and Lima. The
+test verifies a two-hop route with local WireGuard peers, runs the entry window around a synthetic
+callback, and verifies the route again. It compares the exit permit handles, session baseline and
+generation before and after. The callback makes no public HTTPS request and launches no worker.
+
+```bash
+go test -race -c -o /tmp/egresslab-agent-f027.test ./internal/agent
+sudo env EGRESSLAB_TEST_REAL_KERNEL=1 /tmp/egresslab-agent-f027.test \
+  -test.run '^TestManagedRouteRealKernel$' -test.v
+```
+
+The focused tests inject transaction errors, rule changes, namespace replacement, a process left
+running, expiration and cancellation on either side of the callback. [Lifecycle contract](ROUTE-TOPOLOGY.md#f027-entry-probe-window-lifecycle).
+
+On 2026-12-07, Linux vet, both full Go suites and 50 repetitions of each of the nine focused tests
+passed. Vet also passed for the Windows amd64 agent package. The full `TestManagedRouteRealKernel`
+passed under the race detector on both disposable systems. Both left the named namespace inventory
+empty.
+
+| Environment | Kernel | nftables | Entry window from verification through confirmed cleanup |
+| --- | --- | --- | --- |
+| WSL 2 disposable distro | `6.6.87.2-microsoft-standard-WSL2` | 1.0.2 | 354 ms |
+| Lima QEMU/KVM Ubuntu guest | `6.8.0-147-generic` | 1.0.9 | 266 ms |
+
+The first Lima run passed the entry window subtest. Its separate mixed-traffic subtest failed
+when the MTU read command was killed. The full test passed on retry with the same binary and
+timeouts after the WSL kernel run finished.
+
+#### F02.7 acceptance
+
+- [x] Opening requires a verified closed hop policy.
+- [x] The namespace identity is checked before mutation and around readback.
+- [x] The temporary window has a kernel element timeout.
+- [x] The callback runs only after a successful active readback.
+- [x] The exit permit policy and handles survive the window.
+- [x] Cleanup uses an independent context.
+- [x] Readback handles command errors before and after a transaction takes effect.
+- [x] Unconfirmed cleanup marks the hop drifted and fails the observation.
+- [x] The lifecycle refuses a process left in the hop namespace.
+- [x] The session baseline and applied rule records are preserved.
+- [x] The WSL real-kernel test passed.
+- [x] The Lima real-kernel test passed.
+- [x] The full Go race suite passed.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

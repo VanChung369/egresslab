@@ -98,6 +98,49 @@ func TestManagedRouteRealKernel(t *testing.T) {
 	}
 	requireRouteKernelHandshake(t, ctx, backend, lab)
 
+	t.Run("entry probe window lifecycle", func(t *testing.T) {
+		manager := sealed.manager
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+
+		route := backend.trackedRoute(lab)
+		if route == nil {
+			t.Fatal("route is not tracked")
+		}
+		if err := backend.verifyRouteLocked(ctx, route); err != nil {
+			t.Fatal(err)
+		}
+		firewall := sealed.firewall
+		baseline, generation := firewall.baseline[route.hop], route.generation
+		before, err := firewall.readClosedHopPolicyLocked(ctx, route.hop, route.permits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		started := time.Now()
+		err = firewall.withHopProbeWindowLocked(ctx, route.hop, route.permits, netip.MustParseAddr(managedProbeIP),
+			func(probeCtx context.Context) error {
+				// Exercise the real nftables window with a synthetic callback and no network request.
+				calls++
+				return probeCtx.Err()
+			})
+		if err != nil || calls != 1 {
+			t.Fatalf("entry window: %d callback calls, error %v", calls, err)
+		}
+		elapsed := time.Since(started)
+		after, err := firewall.readClosedHopPolicyLocked(ctx, route.hop, route.permits)
+		if err != nil || !sameHopPermitHandles(before, after) {
+			t.Fatalf("exit permits changed: %v", err)
+		}
+		if firewall.baseline[route.hop] != baseline || route.generation != generation || firewall.isDrifted(route.hop) {
+			t.Fatal("entry window changed the baseline or route generation")
+		}
+		if err := backend.verifyRouteLocked(ctx, route); err != nil {
+			t.Fatalf("route verification after window: %v", err)
+		}
+		t.Logf("entry window opened and closed in %s", elapsed)
+	})
+
 	t.Run("capture socket evidence", func(t *testing.T) {
 		manager := sealed.manager
 		manager.mu.Lock()
