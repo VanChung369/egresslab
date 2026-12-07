@@ -159,12 +159,26 @@ func newManagedProbeDialer() *net.Dialer {
 	return &net.Dialer{Timeout: managedProbeConnectTimeout}
 }
 
+func dialManagedProbe(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := newManagedProbeDialer().DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	// Each probe uses one connection. A lost path must not leave the kernel retransmitting its
+	// TLS close alert or FIN after the worker exits, pinning the lab namespace.
+	if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
 func fetchManagedProbeBody(ctx context.Context, source managedProbeHTTPSource) ([]byte, error) {
 	if err := source.validate(); err != nil {
 		return nil, err
 	}
 
-	client := newManagedProbeHTTPClient(source.host, source.destination, newManagedProbeDialer().DialContext)
+	client := newManagedProbeHTTPClient(source.host, source.destination, dialManagedProbe)
 	defer client.CloseIdleConnections()
 
 	return readManagedProbeHTTPS(ctx, client, source.url())

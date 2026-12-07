@@ -80,7 +80,9 @@ jobs:
           cache-dependency-path: ${{ matrix.module }}/go.mod
 
       - name: go test -race
-        run: go test -race ./...
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
 
   cross-platform:
     name: Go (${{ matrix.module }}, ${{ matrix.os }})
@@ -89,9 +91,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest is Apple Silicon (arm64). Windows runs the real DPAPI key store tests;
-        # the macOS Keychain test is opt-in (EGRESSLAB_TEST_KEYCHAIN=1) and skipped here.
-        # The network agent runs only on Linux, but its tests run where developers build it.
+        # Go's race detector supports these Windows x64 and macOS arm64 runners.
+        # The macOS Keychain test is opt-in (EGRESSLAB_TEST_KEYCHAIN=1).
         os: [windows-latest, macos-latest]
         module: [services/controller, services/network-agent]
     defaults:
@@ -108,8 +109,21 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test
-        run: go test -v ./...
+      - name: Check Windows race compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          $library = & $gcc --print-file-name libsynchronization.a
+          if ($LASTEXITCODE -ne 0 -or $library -eq 'libsynchronization.a' -or !(Test-Path -LiteralPath $library -PathType Leaf)) {
+            throw 'Go race tests require MinGW-w64 v8 or later (libsynchronization.a).'
+          }
+          "CC=$gcc" >> $env:GITHUB_ENV
+
+      - name: go test -race
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 -v ./...
 
   desktop:
     name: Desktop (SvelteKit)

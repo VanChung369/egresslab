@@ -27,6 +27,9 @@ const (
 	proxyWindowHold = 6 * time.Second
 
 	proxyWindowRetry = 250 * time.Millisecond
+
+	proxyCloseDrain = 2 * time.Second
+	proxyClosePoll  = 20 * time.Millisecond
 )
 
 // A window admits a new dial only while proxyDialBudget of it is left (the agent's 4 s dial timeout
@@ -519,6 +522,7 @@ func dialProxyStream(windowCtx context.Context, dialUntil time.Time, plane *prox
 	// by its own deadline is still the destination's answer.
 	if windowCtx.Err() != nil || r.ctx.Err() != nil || plane.ctx.Err() != nil || (err == nil && dialCtx.Err() != nil) {
 		if target != nil {
+			_ = target.SetLinger(0)
 			_ = target.Close()
 		}
 
@@ -532,6 +536,7 @@ func dialProxyStream(windowCtx context.Context, dialUntil time.Time, plane *prox
 	// A refused destination is the client's answer, not a fault of the tunnel.
 	if err != nil {
 		if target != nil {
+			_ = target.SetLinger(0)
 			_ = target.Close()
 		}
 
@@ -544,7 +549,9 @@ func dialProxyStream(windowCtx context.Context, dialUntil time.Time, plane *prox
 	stream := &proxyStreamState{ctx: streamCtx, cancel: cancel, client: r.conn, target: target}
 
 	if !plane.add(r, stream) {
+		// The request still needs its IPC connection to receive the refusal.
 		cancel()
+		_ = target.SetLinger(0)
 		_ = target.Close()
 
 		return proxyAdmission{err: errLabBusy}
@@ -680,7 +687,7 @@ func (l *LabLifecycle) serveProxyStream(
 	stream := admission.stream
 
 	defer func() {
-		stream.close()
+		stream.close(true)
 		plane.remove(stream)
 	}()
 
@@ -695,7 +702,7 @@ func (l *LabLifecycle) serveProxyStream(
 	}
 
 	started := time.Now()
-	result := relayProxy(stream.ctx, stream.cancel, conn, stream.target)
+	result := relayProxy(stream)
 
 	logDetached("proxy stream ended after %s: %s (up %d B, down %d B)", time.Since(started).Round(time.Second),
 		proxyStreamEndReason(result), result.up, result.down)
@@ -829,14 +836,9 @@ type proxyRelayResult struct {
 
 // relayProxy copies both directions and propagates half-closes; the stream ends when both are done
 // or on the first error.
-func relayProxy(ctx context.Context, cancel context.CancelFunc, client *net.UnixConn, target *net.TCPConn) proxyRelayResult {
-	defer cancel()
-
-	stop := context.AfterFunc(ctx, func() {
-		_ = client.Close()
-		_ = target.Close()
-	})
-	defer stop()
+func relayProxy(stream *proxyStreamState) proxyRelayResult {
+	ctx, client, target := stream.ctx, stream.client, stream.target
+	stop := context.AfterFunc(ctx, func() { stream.close(true) })
 
 	var (
 		result proxyRelayResult
@@ -850,7 +852,7 @@ func relayProxy(ctx context.Context, cancel context.CancelFunc, client *net.Unix
 			first.Do(func() { result.cause = cause })
 		}
 
-		cancel()
+		stream.cancel()
 	}
 
 	done := make(chan struct{}, 2)
@@ -897,14 +899,49 @@ func relayProxy(ctx context.Context, cancel context.CancelFunc, client *net.Unix
 	<-done
 	<-done
 
+	// Keep the stream in the plane until TCP acknowledges the final bytes and FIN. Removing the
+	// last stream can close the gate, so a kernel-owned retransmit would no longer make progress.
+	drained := drainProxyTarget(ctx, target)
 	// Read before our own cancel, which ends the watcher; the result is read only once it is gone.
 	stopped := ctx.Err()
-	cancel()
+	stop()
+	stream.close(!drained || stopped != nil)
 	<-watched
 
 	if result.cause == "" {
 		result.stopped = stopped
+		if stopped == nil && !drained {
+			result.cause = "destination close unconfirmed"
+		}
 	}
 
 	return result
+}
+
+func drainProxyTarget(ctx context.Context, target *net.TCPConn) bool {
+	raw, err := target.SyscallConn()
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, proxyCloseDrain)
+	defer cancel()
+	tick := time.NewTicker(proxyClosePoll)
+	defer tick.Stop()
+
+	for ctx.Err() == nil {
+		var pending int32
+		var errno syscall.Errno
+		err := raw.Control(func(fd uintptr) {
+			_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCOUTQ, uintptr(unsafe.Pointer(&pending)))
+		})
+		if err != nil || errno != 0 || pending == 0 {
+			return err == nil && errno == 0
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+	}
+	return false
 }

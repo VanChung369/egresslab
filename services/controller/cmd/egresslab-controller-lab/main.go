@@ -71,6 +71,7 @@ func run(argv []string, d deps) error {
 	distro := flags.String("wsl-distro", "", "WSL distribution (required to trust a WSL runtime)")
 	instance := flags.String("lima-instance", "", "Lima instance (default: egresslab)")
 	approve := flags.Bool("approve", false, "approve a lab, tunnel, runtime or reservation mutation")
+	retryEvidence := flags.Bool("retry-evidence", false, "reserve-egress: retry when fresh probe evidence is unavailable")
 	recover := flags.Bool("recover", false, "serve-endpoint: replace a faulted route automatically, as approved here")
 	recoverIP := flags.String("recover-ip", "same", "serve-endpoint -recover: accept only the same address (same) or any")
 	recoverAttempts := flags.Int("recover-attempts", 3, "serve-endpoint -recover: automatic attempts for this process")
@@ -84,6 +85,9 @@ func run(argv []string, d deps) error {
 	args := flags.Args()
 	if len(args) == 0 {
 		return usageError()
+	}
+	if *retryEvidence && args[0] != "reserve-egress" {
+		return errors.New("-retry-evidence applies only to reserve-egress")
 	}
 
 	policy, err := recoveryPolicyFromFlags(flags, *recover, *recoverIP, *recoverAttempts, *recoverWindow, args[0])
@@ -228,7 +232,7 @@ func run(argv []string, d deps) error {
 			NetworkReady bool `json:"network_ready"`
 		}{LabMultiProbeInfo: observation}
 	case "reserve-egress":
-		result, err = s.reserveEgress(args[1], args[2])
+		result, err = s.reserveEgress(args[1], args[2], *retryEvidence)
 	case "release-egress", "recover-egress":
 		result, err = s.releaseEgress(args[1], args[0] == "recover-egress")
 	}
@@ -444,7 +448,7 @@ func usageError() error {
 		"  route-stage-info PROFILE_ID entry|exit | route-stage-config PROFILE_ID entry|exit < config.conf\n" +
 		"  create-route-lab PROFILE_ID | connect-route PROFILE_ID NAMESPACE ENTRY_STAGE_ID EXIT_STAGE_ID\n" +
 		"  probe-egress PROFILE_ID NAMESPACE | probe-egress-multi PROFILE_ID NAMESPACE\n" +
-		"  multi-probe-target PROFILE_ID NAMESPACE | reserve-egress PROFILE_ID NAMESPACE\n" +
+		"  multi-probe-target PROFILE_ID NAMESPACE | [-retry-evidence] reserve-egress PROFILE_ID NAMESPACE\n" +
 		"  release-egress RESERVATION_ID | recover-egress RESERVATION_ID\n" +
 		"  endpoint-credentials ENDPOINT_ID | rotate-endpoint-credentials ENDPOINT_ID\n" +
 		"  serve-socks RESERVATION_ID PORT (127.0.0.1 only, foreground)\n" +

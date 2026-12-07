@@ -23,15 +23,22 @@ The Controller manages configuration; the Network Agent discovers (and later man
 
 Since v0.3.0-alpha.1, release archives hold prebuilt binaries, so the build steps in this guide are not needed.
 
-**1. Verify every archive** in the folder that holds `SHA256SUMS`.
+**1. Verify the archives you will install** against the original `SHA256SUMS` from that release.
 
-Windows (PowerShell):
+Windows (PowerShell, x64 example):
 
 ```powershell
-Get-Content SHA256SUMS -ErrorAction Stop | ForEach-Object {
-    $expected, $file = $_ -split '\s+', 2
-    $actual = (Get-FileHash -Path $file -Algorithm SHA256 -ErrorAction Stop).Hash
-    if ($actual.ToLower() -ne $expected.ToLower()) { throw "Checksum mismatch: $file" }
+$archives = @('egresslab-controller-windows-amd64.zip', 'egresslab-runtime-linux-amd64.tar.gz')
+$manifest = Get-Content -LiteralPath .\SHA256SUMS -ErrorAction Stop
+foreach ($file in $archives) {
+    $expected = @(foreach ($line in $manifest) {
+        if ($line -cmatch '^([0-9A-Fa-f]{64}) [ *](?:\./)?(.+)$' -and $Matches[2] -ceq $file) {
+            $Matches[1]
+        }
+    })
+    if ($expected.Count -ne 1) { throw "Expected one checksum entry for $file" }
+    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actual -ne $expected[0]) { throw "Checksum mismatch: $file" }
     Write-Host "OK: $file"
 }
 ```
@@ -45,10 +52,10 @@ macOS: `shasum -a 256 -c SHA256SUMS`. Linux: `sha256sum -c SHA256SUMS`.
 ```bash
 (
     set -e
-    rm -rf runtime-release
-    mkdir runtime-release
-    tar -xzf egresslab-runtime-linux-amd64.tar.gz -C runtime-release
-    cd runtime-release
+    release_dir=$(mktemp -d)
+    trap 'rm -rf -- "$release_dir"' EXIT
+    tar -xzf egresslab-runtime-linux-amd64.tar.gz -C "$release_dir"
+    cd "$release_dir"
     for binary in egresslab-agent egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover; do
         sudo install -o root -g root -m 0755 "$binary" "/usr/local/bin/$binary"
     done
@@ -60,6 +67,130 @@ macOS: `shasum -a 256 -c SHA256SUMS`. Linux: `sha256sum -c SHA256SUMS`.
 **Controllers.** Since Step 37 the HTTP controller and the desktop app's controller take a writer lock on their data directory. Stop a controller from an earlier release (it takes no lock) before starting a new one.
 
 **Versions.** `RELEASE-INFO.txt` names the release version and commit. Since v0.3.0-alpha.4 `egresslab-controller` reports the release version in its startup log and health response; a build without `build-release.sh` reports `0.3.0-dev`. Earlier releases reported 0.1.0 (the control API version).
+
+## Windows and WSL2 quickstart
+
+Use a Windows controller and Linux runtime built from the same release or revision. This guide uses the controller CLI with `-retry-evidence` and a single-hop WireGuard config with `AllowedIPs = 0.0.0.0/0`. Keep the helper running through release and deletion.
+
+1. **Start Ubuntu 24.04 on WSL2.** From PowerShell, use `wsl --install -d Ubuntu-24.04` for a new Store distro and complete its first launch, including creation of the default Linux user. If you import a distro, create a sudo-capable user, set it as the default under `[user]` in `/etc/wsl.conf`, then run `wsl --terminate NAME` for that distro and relaunch it. Set `$Distro = 'Ubuntu-24.04'` to the actual name from `wsl --list --verbose`. Check that VERSION is `2`, `wsl -d $Distro -- id -u` is nonzero and `sudo -v` works in the Linux shell.
+
+   Compare `wsl -d $Distro -- readlink /proc/self/ns/net` with the same command in any running distro that already hosts an EgressLab helper. Matching values mean a shared network namespace. Use a clean WSL host, or run in the private underlay described below to keep a test separate from a running helper. A second distro name alone does not isolate the underlay.
+
+   In WSL, install the runtime tools and check time against Windows before running the signed operations.
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y ca-certificates curl iproute2 nftables procps wireguard-tools
+   date -u
+   ```
+
+   Compare with `(Get-Date).ToUniversalTime()` in PowerShell. From a source checkout, run `bash scripts/wsl-preflight.sh` inside WSL for the namespace, WireGuard and nftables checks.
+
+2. **Install matching binaries and initialize the signing key.** Verify the Windows zip and Linux tarball using [Installing a release](#installing-a-release). Extract the Windows zip to a fresh folder and run these PowerShell commands from that folder. Follow step 3 of the release installation instructions in WSL to install the six Linux binaries. Set `$Cli` in the PowerShell window used for the rest of this quickstart.
+
+   ```powershell
+   $Cli = (Resolve-Path .\egresslab-controller-lab.exe).Path
+   & $Cli init-key
+   $PublicKey = & $Cli public-key
+   $PublicKey | wsl -d $Distro -- sudo install -D -o root -g root -m 0600 /dev/stdin /etc/egresslab/helper-auth.pub
+   ```
+
+3. **Provision the Linux runtime.** In the WSL shell, create the two dedicated worker users and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
+
+   ```bash
+   for user in egresslab-probe egresslab-proxy; do
+     id "$user" >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
+   done
+   sudo install -d -o root -g root -m 0700 /etc/egresslab/vault /var/lib/egresslab/vault
+   sudo /usr/local/bin/egresslab-helper vault-init
+   ```
+
+   Resolve candidates with `getent ahostsv4 4.ident.me`. Set `PIN` to a candidate and confirm that `curl -q --noproxy '*' --fail --max-time 10 --resolve "4.ident.me:443:$PIN" https://4.ident.me/` returns a public IPv4. Keep normal TLS verification enabled and use the verified `PIN` in the linked installation commands.
+
+4. **Create the profile and endpoint.** Use the desktop app or start the development HTTP controller on `127.0.0.1:8787`. For the HTTP path, run in PowerShell from the controller directory.
+
+   ```powershell
+   $TokenBytes = New-Object byte[] 32
+   $Random = [Security.Cryptography.RandomNumberGenerator]::Create()
+   $Random.GetBytes($TokenBytes)
+   $Random.Dispose()
+   $env:EGRESSLAB_CONTROL_TOKEN = [BitConverter]::ToString($TokenBytes).Replace('-', '')
+   $Controller = Start-Process -FilePath (Resolve-Path .\egresslab-controller.exe).Path -WindowStyle Hidden -PassThru
+   $Headers = @{ Authorization = "Bearer $env:EGRESSLAB_CONTROL_TOKEN" }
+   $Api = 'http://127.0.0.1:8787/api/v1'
+   $Ready = $false
+   foreach ($Attempt in 1..20) {
+       if ($Controller.HasExited) { throw 'The development controller exited' }
+       try {
+           Invoke-RestMethod -Uri "$Api/health" -Headers $Headers -TimeoutSec 1 -ErrorAction Stop | Out-Null
+           $Ready = $true
+           break
+       } catch { Start-Sleep -Milliseconds 250 }
+   }
+   if (!$Ready) { throw 'The development controller did not become ready' }
+   $Profile = Invoke-RestMethod -Method Post -Uri "$Api/profiles" -Headers $Headers -ContentType 'application/json' -Body '{"name":"Main"}'
+   $Body = @{ name = 'Main'; protocol = 'socks5'; profile_id = $Profile.id; port = 1080 } | ConvertTo-Json
+   $Endpoint = Invoke-RestMethod -Method Post -Uri "$Api/endpoints" -Headers $Headers -ContentType 'application/json' -Body $Body
+   $Profile.id
+   ```
+
+   If you use the desktop app, set `$Profile` and `$Endpoint` from the corresponding IDs, for example `$Profile = @{ id = 'PROFILE_ID' }`.
+
+5. **Stage the WireGuard config with the helper stopped.** In WSL, install a root-only copy and pass the profile ID from step 4. Record the returned `stage_id` as `$StageID` in PowerShell.
+
+   ```bash
+   sudo install -o root -g root -m 0600 /path/to/vpn.conf /var/lib/egresslab/vault/import.conf
+   sudo /usr/local/bin/egresslab-helper vault-stage PROFILE_ID
+   ```
+
+6. **Start the helper** in a separate WSL terminal. For a private underlay, run the same command inside the private shell described below.
+
+   ```bash
+   sudo /usr/local/bin/egresslab-helper -uid "$(id -u)" -gid "$(id -g)" \
+     -auth-public-key-file /etc/egresslab/helper-auth.pub \
+     -enable-lab-lifecycle -enable-vault -enable-tunnel \
+     -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
+     -enable-proxy -proxy-uid "$(id -u egresslab-proxy)" -proxy-gid "$(id -g egresslab-proxy)"
+   ```
+
+7. **Trust the runtime and initialize the authority.** Run `& $Cli -wsl-distro $Distro -approve trust-runtime`, then `& $Cli -approve init-reservations` once per Windows user. For an existing authority, use `& $Cli list-reservations` to inspect it. The authority is shared by that user's runtimes and controller data directories.
+
+8. **Connect and reserve.** Run each command in order and continue only when it succeeds.
+
+   ```powershell
+   $Lab = & $Cli -wsl-distro $Distro -approve create-lab $Profile.id | ConvertFrom-Json
+   & $Cli -wsl-distro $Distro -approve connect-tunnel $Profile.id $Lab.namespace $StageID
+   $Hold = & $Cli -wsl-distro $Distro -approve -retry-evidence reserve-egress $Profile.id $Lab.namespace | ConvertFrom-Json
+   $Hold.reservation.ipv4
+   ```
+
+   A reservation obtains fresh evidence from both pinned HTTPS sources before committing. `-retry-evidence` allows up to four attempts, five seconds apart, after `EVIDENCE_UNAVAILABLE`. If it persists, check the helper log for the failed source, WireGuard reachability, the current ident.me pin and clock synchronization. `probe-egress-multi` with `-wsl-distro $Distro` runs a standalone diagnostic. After an uncertain reservation result, check `list-reservations` before another attempt.
+
+9. **Serve and verify.** Run `& $Cli -approve serve-endpoint $Endpoint.id` in the foreground. It uses the stored profile binding, so omit `-wsl-distro`. In another terminal, point a client at the printed loopback SOCKS5 endpoint with its credentials and enable proxy-side hostname resolution (`socks5h`). A request to `https://api4.ipify.org/` through the proxy should return `$Hold.reservation.ipv4`.
+
+10. **Retire the route.** Stop the listener with Ctrl+C, then run these commands in PowerShell. After an automatic recovery, look up the current reservation ID and namespace before releasing or deleting. Keep the helper running if either cleanup command reports an error.
+
+   ```powershell
+   & $Cli -wsl-distro $Distro -approve release-egress $Hold.reservation.id
+   & $Cli -wsl-distro $Distro -approve delete-lab $Profile.id $Lab.namespace
+   & $Cli list-reservations
+   & $Cli -wsl-distro $Distro list-labs
+   ```
+
+   Clean retirement requires a confirmed release, a `deleted` lab response and neither ID in the inventories. With a private underlay, any manual `ip netns list` must run in the helper's mount namespace. An empty list of names alone does not prove kernel retirement. If the helper reports a namespace may still live on, keep the helper running, check its log and retry `delete-lab` after kernel references have drained.
+
+### Private WSL underlay for a disposable test
+
+Use a separate test distro with its own helper socket and vault. Install `slirp4netns`. In one WSL terminal, start a private root shell with `sudo unshare --mount --net --propagation private bash`. In that shell, run the following and leave it open.
+
+```bash
+mkdir -p /run/netns
+mount -t tmpfs -o mode=0755 tmpfs /run/netns
+ip link set lo up
+echo "Private shell PID is $$"
+```
+
+In a second WSL terminal in the same distro, run `sudo slirp4netns --configure --disable-host-loopback --mtu=1500 PRIVATE_SHELL_PID eth0`. Keep it open. Back in the private shell, check `ip route show default dev eth0`, then start the helper from step 6. Since this shell is root, replace its caller `$(id -u)` and `$(id -g)` with `$(id -u USER)` and `$(id -g USER)` for the distro's default user. For this test use a numeric IPv4 WireGuard endpoint, or bind-mount a private resolver file with `nameserver 10.0.2.3` over `/etc/resolv.conf` in the private shell before starting the helper. The host CLI still reaches the helper through the same distro's filesystem socket. Stop the helper, exit the private shell and stop `slirp4netns` after step 10 succeeds.
 
 ## Prerequisites
 
@@ -150,7 +281,7 @@ Privileged networking exists only as **lab CLIs** run by hand with `sudo` on the
 | `egresslab-lab-recover [-delete]` | Report (default) leftovers of a crashed session; `-delete` removes only orphan namespaces holding nothing but `lo`/lab veth (never one with WireGuard) and stale markers; an orphan hop namespace (`egresslab-hop-*`) only with `lo` alone, once its lab is gone. Underlay and exit drop tables (`egresslab_ul_*`, `egresslab_xd_*`) are never removed automatically |
 | `egresslab-helper -uid <UID> -gid <GID>`, `egresslab-helperctl ping\|recover-scan\|helper-info\|list-labs\|stage-info\|create-lab\|verify-lab\|delete-lab\|connect-tunnel\|disconnect\|probe-egress` | Helper IPC over a Unix socket with `SO_PEERCRED`: read-only `Ping`/`RecoverScan`/`HelperInfo`, optional `AuthorizeCheck` dry-run, sealed labs, managed vault, signed tunnel and probe (below) |
 
-`egresslab-vpn-lab` seals the namespace, installs a VM-side underlay table for the tunnel's fwmark, brings up `wg0`, verifies the underlay policy and firewall by readback, probes the egress IP and pins it as an active lease, then simulates tunnel loss to prove there is no fallback route.
+`egresslab-vpn-lab` seals the namespace, installs a VM-side underlay table for the tunnel's fwmark, brings up `wg0`, verifies the underlay policy and firewall by readback, probes the egress IP and pins it as an active lease, then simulates tunnel loss. For acceptance evidence, capture the outer interface from before the fault through the post-fault attempts and record the pre-fault workload and any outer TCP or DNS traffic. An unsuccessful probe alone gives no evidence about the path taken by its packets.
 
 Still not implemented:
 - Tunnels and probes through the privileged helper (design: `docs/PRIVILEGED-HELPER.md`). The helper creates, verifies and deletes sealed, loopback-only labs with `-enable-lab-lifecycle`, driven from the host by `egresslab-controller-lab`.
@@ -435,6 +566,12 @@ wsl -d Ubuntu-22.04 -- bash -lc 'cd /mnt/d/project/egresslab/services/network-ag
 
 ### Concurrent reservation testing (Step 31E.2)
 
+From `services/controller`, exercise the actual process-contention tests with:
+
+```sh
+go test -race -count=1 -run '^TestAuthority(ConcurrentReserveProcesses|ConcurrentReleaseReserve|ConcurrentReleaseProcesses|ReleaseThenReserveProcesses|LockedProcessFailsFast)$' ./internal/control/ -v
+```
+
 - Commit `9c4672b` (tests only), same Mac and VMs.
 - Subprocess races (`TestAuthority*`, 50 runs each on macOS and Lima): concurrent reserves give exactly one hold, release against reserve never two owners, duplicate releases one release record; losers get `busy`. Without `flock` the reserve and duplicate-release races failed 20 of 20; a blocking `flock` failed the fail-fast test (`ErrReservationBusy` at once on a held marker or journal).
 - Real: two `reserve-egress` within 1 ms: one prepared, the other got `RESERVATION_BUSY` after 62 ms, before any runtime call or signature; two concurrent `release-egress`: likewise; no `EGRESS_RELEASE_UNCONFIRMED`.
@@ -475,6 +612,8 @@ wsl -d Ubuntu-22.04 -- bash -lc 'cd /mnt/d/project/egresslab/services/network-ag
 - Limitations: not run through `WithTrafficWindow` on a live managed tunnel (the fake kernel with real captures covers it); no helper crash or hang simulated with a gate open.
 
 ### SOCKS5 proxy smoke test (Step 34)
+
+For a 33-stream listener test, keep 32 CONNECTs active at a controlled origin, then submit one more through the same listener. The controller has 32 active slots and queues up to 32 more clients for at most 10 seconds. Release a slot within the queue window and check that the waiting CONNECT can use it. In a separate saturation check, hold all slots until the queued client times out. The helper separately caps admitted and waiting proxy streams per runtime. A helper-only test does not exercise the listener queue.
 
 - Commit `145f06b`; helper with `-enable-proxy -proxy-uid 997 -proxy-gid 987`; `egresslab-proxy-dial` in `/usr/local/bin`.
 - Socket handoff (scratch test): no connection with the gate closed, 0.01 s with it open, no process left in the namespace. `meta skuid` still matches the creator after `SCM_RIGHTS`, so another UID's gate or a probe window does not pass the socket.

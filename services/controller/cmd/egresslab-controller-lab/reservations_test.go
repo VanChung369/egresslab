@@ -203,6 +203,34 @@ func TestControllerReserveWithoutAuthority(t *testing.T) {
 	}
 }
 
+func TestControllerReserveRetriesUnavailableEvidence(t *testing.T) {
+	h := newHarness(t)
+	h.now = time.Now
+	p := h.profile.ID
+
+	h.mustRun("-approve", "init-reservations")
+	a := setupReservationLab(t, h, "Ubuntu-A", p)
+	a.onRecord = func(op string) {
+		if op == control.LabMultiProbeV2Op {
+			a.multiProbeErr = nil
+			if len(a.multiProbeCalls) < 2 {
+				a.multiProbeErr = labruntime.Errorf(labruntime.CodeEvidenceUnavailable, "source did not answer")
+			}
+		}
+	}
+
+	h.requireCode(labruntime.CodeEvidenceUnavailable, "-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", p, labNS)
+	if len(reservationList(t, h).Reservations) != 0 || len(a.multiProbeCalls) != 1 {
+		t.Fatal("unavailable evidence created a hold or retried without the flag")
+	}
+
+	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "-retry-evidence", "reserve-egress", p, labNS)
+	if len(reservationList(t, h).Reservations) != 1 || len(a.multiProbeCalls) != 3 || len(a.prepareCalls) != 1 ||
+		a.multiProbeCalls[1].Claims.Nonce == a.multiProbeCalls[2].Claims.Nonce {
+		t.Fatal("retry did not use fresh evidence for exactly one hold")
+	}
+}
+
 func TestControllerReserveWrongRuntime(t *testing.T) {
 	h := newHarness(t)
 	h.now = time.Now
@@ -364,7 +392,7 @@ func TestControllerPreparationUnconfirmed(t *testing.T) {
 	a := setupReservationLab(t, h, "Ubuntu-A", p)
 	a.prepareErr = labruntime.Errorf(labruntime.CodeEvidenceUnavailable, "candidate expired")
 
-	reserve := []string{"-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", p, labNS}
+	reserve := []string{"-approve", "-wsl-distro", "Ubuntu-A", "-retry-evidence", "reserve-egress", p, labNS}
 	h.requireCode(codeLeasePreparationUnconfirmed, reserve...)
 
 	if listed := reservationList(t, h); len(listed.Reservations) != 1 || len(a.prepareCalls) != 1 {

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"time"
+
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
 type (
@@ -59,8 +62,21 @@ func (s *session) listReservations() error {
 	return s.print(result)
 }
 
-func (s *session) reserveEgress(profileID, namespace string) (reservationCommandResult, error) {
-	return s.ops().ReserveEgress(profileID, namespace)
+func (s *session) reserveEgress(profileID, namespace string, retryEvidence bool) (reservationCommandResult, error) {
+	ops := s.ops()
+	timings := labops.DefaultRecoveryTimings()
+	for attempt := 1; ; attempt++ {
+		result, err := ops.ReserveEgress(profileID, namespace)
+		// Only this pre-commit refusal is safe to retry. An unconfirmed preparation can have a hold.
+		if !retryEvidence || labruntime.ErrorCode(err) != labruntime.CodeEvidenceUnavailable || attempt >= timings.Probes {
+			return result, err
+		}
+		select {
+		case <-s.ctx.Done():
+			return reservationCommandResult{}, s.ctx.Err()
+		case <-time.After(timings.ProbeGap):
+		}
+	}
 }
 
 func (s *session) releaseEgress(reservationID string, recovering bool) (reservationReleaseCommandResult, error) {

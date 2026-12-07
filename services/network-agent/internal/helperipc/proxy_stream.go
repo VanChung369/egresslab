@@ -57,12 +57,19 @@ type proxyStreamState struct {
 
 	client *net.UnixConn
 	target *net.TCPConn
+	closed sync.Once
 }
 
-func (s *proxyStreamState) close() {
-	s.cancel()
-	_ = s.client.Close()
-	_ = s.target.Close()
+func (s *proxyStreamState) close(abort bool) {
+	s.closed.Do(func() {
+		s.cancel()
+		_ = s.client.Close()
+		if abort {
+			// A faulted tunnel cannot deliver a FIN. Drop the socket before it pins the namespace.
+			_ = s.target.SetLinger(0)
+		}
+		_ = s.target.Close()
+	})
 }
 
 // proxyRequest's capability is already consumed; it waits for a window.
@@ -276,7 +283,7 @@ func (p *proxyPlane) close(err error) {
 		p.mu.Unlock()
 
 		for s := range streams {
-			s.close()
+			s.close(true)
 		}
 
 		close(p.closed)

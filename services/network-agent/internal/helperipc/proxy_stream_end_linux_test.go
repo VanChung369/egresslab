@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -103,7 +104,8 @@ func TestRelayProxyEndCause(t *testing.T) {
 			defer cancel()
 
 			results := make(chan proxyRelayResult, 1)
-			go func() { results <- relayProxy(ctx, cancel, e.client, e.target) }()
+			stream := &proxyStreamState{ctx: ctx, cancel: cancel, client: e.client, target: e.target}
+			go func() { results <- relayProxy(stream) }()
 
 			if _, err := e.peer.Write([]byte("ping")); err != nil {
 				t.Fatal(err)
@@ -148,6 +150,12 @@ func TestRelayProxyEndCause(t *testing.T) {
 
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				t.Fatal("relay left its context running")
+			}
+			if tt.mode == "context ended" {
+				_ = e.destiny.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err := e.destiny.Read(buf); !errors.Is(err, syscall.ECONNRESET) {
+					t.Fatalf("faulted stream did not reset its destination socket: %v", err)
+				}
 			}
 		})
 	}

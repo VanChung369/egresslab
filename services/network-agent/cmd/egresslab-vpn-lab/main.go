@@ -271,8 +271,7 @@ func run(file, probeURL string) (resultErr error) {
 		return err
 	}
 
-	// Without a peer, wg0 drops every packet, so the probe can only end by timing out. It is not
-	// cancelled by Ctrl+C: its result is the point of the test and must always be reported.
+	// Keep this probe running through Ctrl+C so its result can be reported.
 	fmt.Printf("Probing %s with no tunnel peer; this must fail. Waiting up to %s (Ctrl+C waits too)...\n",
 		target.URL, leakProbeWait)
 
@@ -292,7 +291,7 @@ func run(file, probeURL string) (resultErr error) {
 	}
 
 	if probed {
-		fmt.Println("Probe after tunnel loss: failed as expected (no fallback route).")
+		fmt.Println("Probe after tunnel loss: no valid egress observation. Check an outer-interface capture for direct traffic.")
 	}
 
 	if errors.Is(probeErr, labcli.ErrInterrupted) {

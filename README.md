@@ -16,7 +16,7 @@ Verified network isolation and proxy routing engine. EgressLab manages isolated 
 
 ## Release status
 
-Network Engine MVP, Alpha.
+Network Engine MVP, Alpha. Use it for evaluation and testing.
 
 - The network engine has been exercised on macOS with Lima and Windows with WSL2.
 - The desktop interface manages configuration definitions. Privileged network activation requires explicitly approved CLI operations.
@@ -47,7 +47,7 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PRIVILEGED-HELPE
 
 ## Quickstart (macOS with Lima)
 
-Each step is detailed in [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md), which also covers verifying and installing the release archives ("Installing a release"). On Windows the runtime is a WSL2 distribution instead, and the lab commands take `-wsl-distro NAME`.
+Each step is detailed in [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md), including release archive verification. Windows users can follow the [Windows and WSL2 quickstart](docs/DEV-LINUX-VM.md#windows-and-wsl2-quickstart).
 
 1. **Install.** Verify the release archives, install the controller on the host and the runtime in an Ubuntu 24.04 Lima VM named `egresslab` ("Installing a release", "Install Linux Networking Tools").
 2. **Key.** On the host run `egresslab-controller-lab init-key`, then install the output of `egresslab-controller-lab public-key` as `/etc/egresslab/helper-auth.pub` in the VM ("Controller lab CLI").
@@ -65,7 +65,7 @@ Each step is detailed in [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md), which als
 5. **WireGuard config.** With the helper stopped, install the config as `/var/lib/egresslab/vault/import.conf` (mode 0600), then run `sudo egresslab-helper vault-stage PROFILE_ID`.
 6. **Helper.** Start it with `-enable-lab-lifecycle -enable-vault -enable-tunnel -enable-multi-probe -enable-proxy` and the key, probe and proxy identities ("Multi-source helper").
 7. **Host, once:** `egresslab-controller-lab -approve trust-runtime` and `egresslab-controller-lab -approve init-reservations`.
-8. **Route:** `-approve create-lab PROFILE_ID`, `-approve connect-tunnel PROFILE_ID NAMESPACE STAGE_ID`, `-approve probe-egress-multi PROFILE_ID NAMESPACE`, `-approve reserve-egress PROFILE_ID NAMESPACE`.
+8. **Route:** `-approve create-lab PROFILE_ID`, `-approve connect-tunnel PROFILE_ID NAMESPACE STAGE_ID`, `-approve -retry-evidence reserve-egress PROFILE_ID NAMESPACE`. The reservation runs its own signed multi-source probe.
 9. **Serve:** `egresslab-controller-lab -approve -recover serve-endpoint ENDPOINT_ID` prints the listener and its credentials; point an application at `socks5h://USER:PASS@127.0.0.1:PORT`.
 10. **Stop:** end the listener, then `-approve release-egress RESERVATION_ID` and `-approve delete-lab PROFILE_ID NAMESPACE`.
 
