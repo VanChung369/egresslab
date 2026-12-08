@@ -1518,45 +1518,18 @@ binary. Use a fresh results directory for each cohort on a filesystem that outli
 private mounts.
 
 ```bash
-set -eu
-: "${BIN:?set BIN to the race-instrumented agent test binary}"
-: "${RESULTS:?set RESULTS to a fresh directory outside the private mounts}"
-mkdir "$RESULTS"
-export EGRESSLAB_TEST_REAL_KERNEL=1 EGRESSLAB_TEST_REAL_ENTRY_WORKER=1
-tests='^(TestManagedRouteRealKernel|TestManagedTunnelRegistryRealKernel|TestNetNSRollbackAfterAttachRealKernel|TestNetNSRetirementRealKernel|TestUDPCookiePortReuseRealKernel)$'
-capture_inventory() {
-  ip netns list > "$1.partial" && mv "$1.partial" "$1"
-}
-for i in $(seq 1 10); do
-  prefix="$RESULTS/run-$(printf '%03d' "$i")"
-  capture_inventory "$prefix.netns-before"
-  if [ -s "$prefix.netns-before" ]; then
-    echo "Nonempty namespace inventory before run $i. Inspect before proceeding." >&2
-    break
-  fi
-  status=0
-  go tool test2json -t -p egresslab-kernel "$BIN" -test.v=test2json \
-    -test.count=1 -test.run "$tests" > "$prefix.jsonl" 2> "$prefix.stderr" || status=$?
-  printf '%s\n' "$status" > "$prefix.exit"
-  capture_inventory "$prefix.netns-after"
-  if [ -s "$prefix.netns-after" ]; then
-    echo "Nonempty namespace inventory after run $i. Inspect before proceeding." >&2
-    break
-  fi
-done
+export EGRESSLAB_DISPOSABLE_TEST=1
+bash scripts/soak/run-route-kernel-cohort.sh lima68-idle "$BIN" "$RESULTS"
 ```
 
-Keep every attempt, including failed tests, skipped subtests, and partial artifacts from a
-stopped run. Publish each inventory only after `ip netns list` succeeds so a collector failure
-leaves a missing snapshot. Leave unexpected namespaces in place for inspection. Analyze each
-cohort independently from the repository root and save its environment metadata alongside its
-report.
+The [cohort runner](../scripts/soak/run-route-kernel-cohort.sh) retains every attempted run
+and stops collection if an inventory is nonempty or unreadable. Inspect unexpected namespaces
+inside the disposable environment. For a loaded cohort, pass the CPU index as the fourth
+argument. The results include environment snapshots, binary hashes and verification, load
+affinity when applicable, per-run outputs, `acceptance.json` and `cohort.exit`.
+Collector command diagnostics are saved in `collector.stderr`.
 
-```bash
-python3 scripts/soak/route-kernel-acceptance.py "$RESULTS" --runs 10 > "$RESULTS/acceptance.json"
-```
-
-The analyzer exits 1 when acceptance fails and includes the failure details in the JSON.
+The analyzer includes failed, skipped or missing tests and race reports in the JSON.
 It requires all five kernel tests and the route lifecycle subtests, including the restricted
 Entry worker. It reports nearest-rank percentiles in seconds per test and subtest, based on
 their passing events even if another test failed in the same run. With ten attempts, p99
@@ -1564,6 +1537,10 @@ describes the observed samples and does not estimate a production percentile. If
 fails, preserve the original run and compare the namespace identity, link inventory, network
 and WireGuard readback, nftables, Entry/Exit probe, and cleanup phases before changing any
 implementation.
+
+On a Lima VZ guest that steps the clock during `SyncTime`, apply the
+[disposable guest clock setup](#lima-acceptance-clock-setup) before running the
+kernel cohorts.
 
 #### 2026-12-08 kernel baseline
 
@@ -1725,6 +1702,207 @@ hold. After the descriptor closed, an explicit Disconnect confirmed retirement a
 the hold. Both trials ended with empty reservation and named namespace inventories and no
 listener ports. WSL H4 acceptance is pending.
 [Recovery contract](ROUTE-TOPOLOGY.md#h4-full-route-recovery).
+
+### J1 Windows and WSL compatibility acceptance
+
+Use the candidate controller, desktop and Linux runtime from the same revision. J1 freezes
+network engine, journal, authorization, interface 6, recovery and Desktop IPC changes.
+Implementation and UI fixes require a reproduced defect or a failing regression test.
+Installer work belongs to J3.
+
+#### Windows and WSL preflight
+
+Record the WSL version, distro and actual kernel on the acceptance host in PowerShell.
+
+```powershell
+wsl --version
+wsl --status
+wsl --list --verbose
+$Distro = "egresslab-kernel"
+wsl -d $Distro -- uname -r
+wsl -d $Distro -- uname -m
+wsl -d $Distro -- nproc
+wsl -d $Distro -- free -m
+wsl -d $Distro -- id
+.\scripts\soak\build-runtime.ps1 -OutDir "C:\EgressLabAcceptance\build"
+```
+
+Use a real WSL2 5.15 kernel for its compatibility cohort. Two distros on the same WSL2 kernel
+count toward one kernel family. Keep the 5.15 cohort pending if only 6.6 is available.
+The build script emits Linux amd64 runtime binaries. Check that they match the test distro architecture.
+
+From the repository root as the normal WSL user, run the platform preflight. It verifies
+namespaces, WireGuard, nftables readback, lack of a default route in a fresh namespace
+and cleanup. Preserve its result with the evidence.
+
+```bash
+bash scripts/wsl-preflight.sh
+REPO="$(pwd -P)"
+BUILD="$HOME/egresslab-acceptance/build"
+OUTPUT="$HOME/egresslab-acceptance/results"
+mkdir -p "$BUILD" "$OUTPUT"
+(
+  set -e
+  cd "$REPO/services/network-agent"
+  export GOENV=off GOWORK=off GOFLAGS= CGO_ENABLED=1
+  git rev-parse HEAD
+  git status --porcelain
+  go version
+  go vet ./...
+  go test -count=1 ./...
+  go test -race -count=1 ./...
+  go build -o "$BUILD/egresslab-probe" ./cmd/egresslab-probe
+  go test -race -c -o "$BUILD/agent.test" ./internal/agent
+  sha256sum "$BUILD/egresslab-probe" "$BUILD/agent.test"
+)
+```
+
+Save the build settings, revision, tree status and hashes. Finish the Go suites before
+starting either timed cohort. Build both binaries once per WSL kernel and reuse them across
+the idle and loaded runs. Compare collector hashes to the build hashes.
+
+#### Run the kernel cohorts
+
+Prepare a disposable runtime using the
+[D2.1](#d21-wireguard-socket-placement-test) and
+[F02.8](#f028-to-f0210-restricted-entry-worker-and-combined-evidence) isolation
+procedure. On WSL, create private mount and network namespaces even in the dedicated
+test distro. Keep the Go toolchain, build and evidence directories outside the temporary mounts.
+From the normal WSL shell, enter the test namespaces.
+
+```bash
+GO_BIN="$(dirname "$(realpath "$(command -v go)")")"
+sudo unshare --mount --net --propagation private env \
+  "PATH=$GO_BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  "REPO=$REPO" "BUILD=$BUILD" "OUTPUT=$OUTPUT" bash
+```
+
+Run the setup below inside that root shell. The test underlay uses a dummy device
+and the documentation address range, with no host network device attached.
+
+```bash
+set -e
+mount -t tmpfs -o mode=0755 tmpfs /run
+mkdir /run/netns
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
+install -o root -g root -m 0755 "$BUILD/egresslab-probe" /usr/local/bin/egresslab-probe
+ip link set lo up
+ip link add audit-dummy type dummy
+ip address add 192.0.2.1/24 dev audit-dummy
+ip link set audit-dummy up
+ip route add default via 192.0.2.2 dev audit-dummy
+cd "$REPO"
+export GOENV=off GOWORK=off GOFLAGS= EGRESSLAB_DISPOSABLE_TEST=1
+```
+
+On WSL 6.6, run idle first and check the results. For the loaded cohort, use a CPU listed
+by `taskset -pc $$` and keep the CPU assignment in the report.
+
+```bash
+bash scripts/soak/run-route-kernel-cohort.sh wsl66-idle "$BUILD/agent.test" "$OUTPUT/wsl66-idle"
+bash scripts/soak/run-route-kernel-cohort.sh wsl66-loaded "$BUILD/agent.test" "$OUTPUT/wsl66-loaded" 0
+```
+
+On WSL 5.15 use the same isolated setup and run the compatibility cohort.
+
+```bash
+bash scripts/soak/run-route-kernel-cohort.sh wsl515-idle "$BUILD/agent.test" "$OUTPUT/wsl515-idle"
+```
+
+Accept a cohort when `cohort.exit` is zero, `acceptance.json` reports pass for all ten
+attempts, and environment and binary metadata match the intended build and runtime.
+The collector exit status includes checks outside the analyzer, such as binary hash
+verification, metadata collection and survival of the CPU load worker.
+Preserve failed evidence. Classify missing kernel capabilities as compatibility blockers,
+clock steps as host or guest clock investigations, and readback or handshake failures by
+their measured phase and test environment. Keep the hold on uncertain retirement.
+Race reports and ownership contradictions stop acceptance. Unexpected direct traffic
+blocks release. Keep the existing kernel budgets and firewall verification.
+
+#### Native Windows desktop
+
+From `apps/desktop`, run `yarn check`, `yarn test`, `yarn build` and
+`yarn tauri build` on Windows. Use an isolated test store, authority and WebView2 data
+directory, and authorized WireGuard configs. Record these 21 checks on the native app.
+
+| Area | Checks |
+| --- | --- |
+| Native application | Tauri and WebView2 startup, correct controller build, working Desktop IPC, and sidecar exit with the app. |
+| Connect and serve | Entry and Exit import, Monitored with Start refused at interface 5, Ready at interface 6, SOCKS5 and HTTP CONNECT Check Connection matching the reserved IP, and a shared hold across multiple endpoints. |
+| Recovery | Old clients close after Entry and Exit faults, SameIP preserves Exit IP, listener IDs and ports stay fixed, the attempt budget updates, and Stop on the last endpoint cancels recovery. |
+| Cleanup | Uncertain retirement keeps the hold, confirmed retirement allows release, restart avoids mutation replay, Disconnect completes, and all test listeners and namespaces retire. |
+
+UI fixtures, cross-compiles and earlier Windows walkthroughs provide supporting evidence.
+This native checklist requires the matching Windows app and runtime.
+
+#### Lima acceptance clock setup
+
+On Lima 2.3.0, the host agent sends its current time to the guest every ten seconds.
+When the difference exceeds 100 ms, the guest agent can set the guest clock to that
+timestamp. During the J1 clock diagnosis, those adjustments moved time backward
+116–138 ms even though guest NTP was synchronized. EgressLab correctly rejected the
+affected evidence. [Lima issue](https://github.com/lima-vm/lima/issues/5543)
+
+Apply this setup only inside a disposable Ubuntu Lima guest, before creating the
+test namespaces. Let `systemd-timesyncd` synchronize the guest. Drop
+`CAP_SYS_TIME` from the Lima guest agent so that NTP remains responsible for
+the guest clock.
+
+```bash
+(
+  set -e
+  systemctl is-active systemd-timesyncd
+  test "$(timedatectl show -p NTPSynchronized --value)" = yes
+  drop_in=/etc/systemd/system/lima-guestagent.service.d
+  sudo install -d -m 0755 "$drop_in"
+  printf '[Service]\nCapabilityBoundingSet=~CAP_SYS_TIME\n' |
+    sudo install -o root -g root -m 0644 /dev/stdin "$drop_in/50-acceptance-clock.conf"
+  sudo systemctl daemon-reload
+  sudo systemctl restart lima-guestagent
+  systemctl is-active lima-guestagent
+  systemctl is-active systemd-timesyncd
+  agent_pid="$(systemctl show lima-guestagent -p MainPID --value)"
+  sudo awk '$1 == "CapEff:" || $1 == "CapBnd:" { print }' "/proc/$agent_pid/status"
+  timedatectl show -p NTPSynchronized
+)
+```
+
+Verify that bit 25 (`CAP_SYS_TIME`, mask `0x02000000`) is clear in both live
+capability masks and that NTP is still
+synchronized. Lima may log denied clock adjustments if it sends another
+`SyncTime` request above its threshold. Keep the original failed cohort and
+record the clock setup and binary hashes with the follow-up run.
+
+#### 2026-12-08 J1 results at `c5bd831`
+
+| Kernel cohort | Passing attempts | Cohort result |
+| --- | ---: | --- |
+| Lima `6.8.0-147-generic`, idle, initial run | 8/10 | Failed |
+| Lima `6.8.0-147-generic`, idle, after guest clock setup | 10/10 | Passed |
+| Lima `6.8.0-147-generic`, one worker pinned to CPU 0 | 10/10 | Passed |
+| WSL 6.6, idle | 0/10 | Pending |
+| WSL 6.6, controlled CPU load | 0/10 | Pending |
+| WSL 5.15 compatibility | 0/10 | Pending |
+
+The Lima cohorts used the same binaries built from a clean `c5bd831` checkout with
+Go 1.26.11 in a disposable two-vCPU ARM64 guest. The test binary had race instrumentation.
+Both binary hashes matched before and after each cohort, and all 30 attempts had empty
+namespace inventories before and after. The mixed-traffic subtest took at most 13.74 s
+in the initial idle run, 13.24 s in the corrected idle run, and 20.18 s under load.
+
+Idle attempts 008 and 010 rejected synthetic evidence on a wall-clock step. Attempt 008
+failed during recovery verification. Attempt 010 failed during Exit monitoring and
+recovery verification. Each refusal followed a timestamp where the Lima guest agent
+logged synchronization with the host clock. Both failures were retained. A 45-second
+diagnostic recorded five backward adjustments of 116–138 ms with the original setup.
+After the guest agent lost `CAP_SYS_TIME`, a second 45-second sample recorded zero
+steps of 20 ms or more while NTP remained synchronized. A full idle rerun passed all ten
+attempts with the original binary hashes and kernel checks. Together with the first
+loaded run, the accepted Lima cohorts account for 20/50 required passes at `c5bd831`.
+
+Native Windows acceptance remains at 0/21. The matching hosted CI completed 12/12 jobs,
+including both Go race suites on Linux, macOS and Windows. [Hosted CI](https://github.com/VanChung369/egresslab/actions/runs/48012175218)
 
 ### Windows desktop two-hop walkthrough (2026-12-06)
 

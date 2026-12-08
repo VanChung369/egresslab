@@ -661,8 +661,8 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 | D3 | Local mixed single-hop and double-hop traffic windows and queued cleanup measured on Lima. Production workload and end-to-end timings remain open. |
 | D4 | WSL 5.15 and the remaining kernel acceptance cases under load. Lima 6.8 exercised local peers, socket placement, retirement and route rebuild. |
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
-| G3 | WSL 6.6 idle, WSL 6.6 under controlled CPU load and WSL 5.15 compatibility. The two Lima H2 cohorts account for 20 of 50 required passes. [Kernel matrix](DEV-LINUX-VM.md#2026-12-08-kernel-baseline). |
-| H | Windows native Desktop Double-hop Connect, endpoint serving, full-route recovery and Disconnect. |
+| G3 / J1 | At `c5bd831`, Lima passed 10/10 idle after correcting the disposable guest's clock setup and 10/10 under controlled CPU load. WSL 6.6 idle and loaded and WSL 5.15 compatibility remain open. [J1 kernel matrix](DEV-LINUX-VM.md#2026-12-08-j1-results-at-c5bd831) |
+| H / J1 | Windows native Desktop Double-hop Connect, endpoint serving, full-route recovery and Disconnect. [Native checklist](DEV-LINUX-VM.md#native-windows-desktop) |
 | J | Public mixed-topology load, production workload measurements and soak. One Double-hop route has [public Lima evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence). |
 | K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 
