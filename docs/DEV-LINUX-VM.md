@@ -1502,6 +1502,111 @@ failures, retention of the durable hold when cleanup is uncertain, and refusal o
 application traffic.
 [Provisioning contract](ROUTE-TOPOLOGY.md#g1-opt-in-double-hop-validation).
 
+### G3 Kernel stability acceptance
+
+Use the [F02.8 disposable kernel procedure](#f028-to-f0210-restricted-entry-worker-and-combined-evidence)
+with private mount and network namespaces. Run both the idle and controlled CPU load cohorts on
+Lima and WSL 6.6, plus a separate compatibility cohort on WSL 5.15. Build the race-instrumented
+test binary and Entry worker once per runtime. Reuse the binaries and timeouts for all attempts.
+Record kernel and Go versions, CPU count, memory, versions of `ip`, `nft`, and `wg`, the Git
+revision and working tree status, and the binary SHA-256 hashes. For the loaded cohort, record
+the number of CPU workers and their affinity.
+
+After installing the worker and configuring the private test network, run the following inside
+the disposable isolation. Set `BIN` to the absolute path of the race-instrumented agent test
+binary. Use a fresh results directory for each cohort on a filesystem that outlives the
+private mounts.
+
+```bash
+set -eu
+: "${BIN:?set BIN to the race-instrumented agent test binary}"
+: "${RESULTS:?set RESULTS to a fresh directory outside the private mounts}"
+mkdir "$RESULTS"
+export EGRESSLAB_TEST_REAL_KERNEL=1 EGRESSLAB_TEST_REAL_ENTRY_WORKER=1
+tests='^(TestManagedRouteRealKernel|TestManagedTunnelRegistryRealKernel|TestNetNSRollbackAfterAttachRealKernel|TestNetNSRetirementRealKernel|TestUDPCookiePortReuseRealKernel)$'
+capture_inventory() {
+  ip netns list > "$1.partial" && mv "$1.partial" "$1"
+}
+for i in $(seq 1 10); do
+  prefix="$RESULTS/run-$(printf '%03d' "$i")"
+  capture_inventory "$prefix.netns-before"
+  if [ -s "$prefix.netns-before" ]; then
+    echo "Nonempty namespace inventory before run $i. Inspect before proceeding." >&2
+    break
+  fi
+  status=0
+  go tool test2json -t -p egresslab-kernel "$BIN" -test.v=test2json \
+    -test.count=1 -test.run "$tests" > "$prefix.jsonl" 2> "$prefix.stderr" || status=$?
+  printf '%s\n' "$status" > "$prefix.exit"
+  capture_inventory "$prefix.netns-after"
+  if [ -s "$prefix.netns-after" ]; then
+    echo "Nonempty namespace inventory after run $i. Inspect before proceeding." >&2
+    break
+  fi
+done
+```
+
+Keep every attempt, including failed tests, skipped subtests, and partial artifacts from a
+stopped run. Publish each inventory only after `ip netns list` succeeds so a collector failure
+leaves a missing snapshot. Leave unexpected namespaces in place for inspection. Analyze each
+cohort independently from the repository root and save its environment metadata alongside its
+report.
+
+```bash
+python3 scripts/soak/route-kernel-acceptance.py "$RESULTS" --runs 10 > "$RESULTS/acceptance.json"
+```
+
+The analyzer exits 1 when acceptance fails and includes the failure details in the JSON.
+It requires all five kernel tests and the route lifecycle subtests, including the restricted
+Entry worker. It reports nearest-rank percentiles in seconds per test and subtest, based on
+their passing events even if another test failed in the same run. With ten attempts, p99
+describes the observed samples and does not estimate a production percentile. If a deadline
+fails, preserve the original run and compare the namespace identity, link inventory, network
+and WireGuard readback, nftables, Entry/Exit probe, and cleanup phases before changing any
+implementation.
+
+#### 2026-12-08 kernel baseline
+
+| Runtime and cohort | Accepted attempts | Configured route verification, p50 / max |
+| --- | ---: | ---: |
+| Lima `6.8.0-147-generic`, idle | 10/10 | 42 / 53 ms |
+| Lima `6.8.0-147-generic`, one CPU worker pinned to CPU 0 | 10/10 | 104 / 206 ms |
+| WSL 6.6, idle | 0/10, pending | — |
+| WSL 6.6, controlled CPU load | 0/10, pending | — |
+| WSL 5.15 compatibility | 0/10, pending | — |
+
+Both Lima cohorts used one race-instrumented build of `7a942cc` on a two-vCPU ARM64 guest and
+had empty namespace inventories before and after every attempt. The mixed-traffic subtest
+took at most 11.73 s idle and 19.23 s under load. A separate syscall-traced diagnostic reached
+the parent test's 60-second deadline during the synthetic Entry `ident_me` check in recovery.
+The mixed-traffic subtest alone took 44.55 s during tracing. The diagnostic failure left an
+empty inventory and was kept apart from the two acceptance cohorts. In a targeted trace with
+the same binary, the recovery subtest passed in 13.83 s with fresh combined evidence.
+
+#### 2026-12-08 public HTTPS validation
+
+In a separate Lima ARM64 guest on `6.8.0-151-generic`, the first VPN ordering failed because
+the Cloudflare source did not answer. It committed no reservation. With the same two
+authorized configurations in reverse order, Cloudflare and ident.me agreed on each hop,
+Entry differed from Exit, and the reservation matched the Exit address. Combined admission
+took 7,038 ms, including 52 ms for lease preparation. The receipt was written 52,967 ms before
+the lease deadline.
+
+The prepared route stayed healthy for 1,800.021 s, with 220 healthy status reads and 72
+successful renewals. The slowest renewal took 4,957 ms. There were no faults or missed
+renewals in that interval. SOCKS5 admission was refused for the Double-hop hold.
+
+Separate link-down tests on Entry and Exit faulted the route. The lab's kernel firewall had
+default-drop policies and accepted only loopback, and the reservation remained held. A pinned
+namespace descriptor blocked retirement and preserved the original hold. After the descriptor
+closed, the explicit same-IP rebuild returned a new generation and fresh evidence.
+
+On helper shutdown, the original lease became inaccessible and the durable hold remained.
+After the guest rebooted, the new helper refused status for the old lease. Boot-bound recovery
+released the old hold, and the final checks found zero reservations, labs, or named namespaces.
+All twelve live cases passed for the admitted ordering. The three WSL kernel cohorts are
+still pending.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView
