@@ -1,0 +1,96 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestMaintenanceStartupLock(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owner := uint32(os.Geteuid())
+	helper, err := lockRuntimeInstallation(root, "", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer helper.Close()
+	file, err := os.Open(filepath.Join(root, maintenanceDirectory, "maintenance.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != syscall.EWOULDBLOCK {
+		t.Fatalf("installer could take a live helper's lock: %v", err)
+	}
+	if err := helper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := lockRuntimeInstallation(root, "", owner); err == nil {
+		_ = held.Close()
+		t.Fatal("helper could start during maintenance")
+	}
+}
+
+func TestInterruptedAndMixedInstallationRefuseHelper(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owner := uint32(os.Geteuid())
+	bin := filepath.Join(root, "usr/local/bin")
+	receiptPath := filepath.Join(root, installationFile)
+	for _, dir := range []string{bin, filepath.Dir(receiptPath), filepath.Join(root, maintenanceDirectory)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string, payload []byte, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, payload, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt := installedRuntime{Version: "v1.2.3", Commit: strings.Repeat("a", 40), Arch: runtime.GOARCH,
+		Binaries: map[string]string{}}
+	for _, command := range installedCommands {
+		contents := []byte(command)
+		write(filepath.Join(bin, command), contents, 0o755)
+		receipt.Binaries[command] = fmt.Sprintf("%x", sha256.Sum256(contents))
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(receiptPath, encoded, 0o644)
+	executable := filepath.Join(bin, "egresslab-helper")
+	if err := verifyRuntimeInstallation(root, executable, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyRuntimeInstallation(root, filepath.Join(bin, "egresslab-agent"), owner); err == nil {
+		t.Fatal("a different running executable passed")
+	}
+	marker := filepath.Join(root, maintenanceDirectory, "transaction.json")
+	write(marker, nil, 0o600)
+	if err := verifyRuntimeInstallation(root, executable, owner); err == nil || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("incomplete transaction did not block startup: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(bin, "egresslab-probe"), []byte("old probe"), 0o755)
+	if err := verifyRuntimeInstallation(root, executable, owner); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("mixed executable set did not block startup: %v", err)
+	}
+}

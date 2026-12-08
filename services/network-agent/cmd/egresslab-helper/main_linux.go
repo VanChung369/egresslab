@@ -30,8 +30,18 @@ import (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "maintenance-interface":
+			if len(os.Args) != 2 {
+				log.Fatal("usage: egresslab-helper maintenance-interface")
+			}
+			fmt.Println(1)
+			return
+
 		case "vault-init", "vault-stage", "vault-revoke":
-			if err := runVaultAdmin(os.Args[1:]); err != nil {
+			if os.Geteuid() != 0 {
+				log.Fatal("vault administration requires root")
+			}
+			if err := withRuntimeInstallation(func() error { return runVaultAdmin(os.Args[1:]) }); err != nil {
 				log.Fatal(err)
 			}
 			return
@@ -99,9 +109,11 @@ func main() {
 		log.Fatal(err)
 	}
 
-	if err := run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
-		*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID, *traceProxyDial},
-		tunnelSlots, *experimentalRouteValidation, *experimentalRouteTraffic); err != nil {
+	if err := withRuntimeInstallation(func() error {
+		return run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
+			*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID, *traceProxyDial},
+			tunnelSlots, *experimentalRouteValidation, *experimentalRouteTraffic)
+	}); err != nil {
 		log.Fatal(err)
 	}
 }

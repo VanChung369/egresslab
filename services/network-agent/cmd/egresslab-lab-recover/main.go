@@ -22,19 +22,32 @@ import (
 func main() {
 	remove := flag.Bool("delete", false,
 		"remove verified orphan namespaces and stale markers; preserve underlay tables")
+	requireEmpty := flag.Bool("require-empty", false, "refuse if managed lab resources remain")
 	flag.Parse()
 
 	if flag.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: sudo egresslab-lab-recover [-delete]")
+		fmt.Fprintln(os.Stderr, "usage: sudo egresslab-lab-recover [-delete | -require-empty]")
+		os.Exit(2)
+	}
+	if *remove && *requireEmpty {
+		fmt.Fprintln(os.Stderr, "-delete and -require-empty are mutually exclusive")
 		os.Exit(2)
 	}
 
-	if err := run(*remove); err != nil {
+	if err := runWithPolicy(*remove, *requireEmpty); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func run(remove bool) error {
+	return runWithPolicy(remove, false)
+}
+
+func runWithPolicy(remove, requireEmpty bool) error {
+	if remove && requireEmpty {
+		return errors.New("-delete and -require-empty are mutually exclusive")
+	}
+
 	manager, err := agent.NewNetNSLabManager()
 	if err != nil {
 		return err
@@ -48,9 +61,22 @@ func run(remove bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
+	return scanWithPolicy(ctx, recovery, remove, requireEmpty)
+}
+
+type labRecovery interface {
+	Scan(context.Context) ([]agent.LabRecoveryItem, error)
+	Clean(context.Context) ([]agent.LabRecoveryItem, error)
+}
+
+func scanWithPolicy(ctx context.Context, recovery labRecovery, remove, requireEmpty bool) error {
 	items, err := recovery.Scan(ctx)
 	if err != nil {
 		return err
+	}
+
+	if requireEmpty && len(items) != 0 {
+		return fmt.Errorf("runtime maintenance refused: %d managed resources remain", len(items))
 	}
 
 	if len(items) == 0 {

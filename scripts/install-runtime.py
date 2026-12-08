@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Install a verified Linux runtime under a persistent maintenance transaction."""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+release = runpy.run_path(str(Path(__file__).with_name("verify-release.py")))
+BINARIES = release["RUNTIME_BINARIES"]
+DIGEST = release["DIGEST"]
+REFUSED = release["VerificationError"]
+SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
+# This domain is shared with runtimeIDFrom in egresslab-helper.
+RUNTIME_ID_CONTEXT = b"egresslab-runtime-id-v1"
+
+
+def version_key(version):
+    core, _, suffix = version[1:].partition("-")
+    return (tuple(map(int, core.split("."))), not suffix, tuple(
+        (0, int(part)) if part.isdigit() else (1, part) for part in suffix.split(".")
+    ))
+
+
+def require(condition, message):
+    if not condition:
+        raise REFUSED(message)
+
+
+def fsync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write(path, data, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".egresslab-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            fsync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def write_json(path, value, mode):
+    atomic_write(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode(), mode)
+
+
+def valid_digests(digests, empty=False):
+    return (isinstance(digests, dict) and (set(digests) == set(BINARIES) or (empty and not digests))
+            and all(isinstance(digest, str) and DIGEST.fullmatch(digest) for digest in digests.values()))
+
+
+class Installer:
+    def __init__(self, root, arch, owner):
+        self.root, self.arch, self.owner = root, arch, owner
+        self.bin = root / "usr/local/bin"
+        self.config = root / "etc/egresslab"
+        self.state = root / "var/lib/egresslab"
+        self.maintenance = self.state / "maintenance"
+        self.staging = self.maintenance / "staging"
+        self.transaction = self.maintenance / "transaction.json"
+        self.receipt = self.config / "installation.json"
+
+    def directory(self, path, create=False, mode=0o700):
+        current = self.root
+        for component in ("", *path.relative_to(self.root).parts):
+            current /= component
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                if not create:
+                    raise
+                current.mkdir(mode=mode)
+                os.chmod(current, mode)
+                fsync_directory(current.parent)
+                info = current.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.owner and not info.st_mode & 0o022,
+                    f"Unsafe installation directory: {current}")
+
+    def owned_file(self, path, mode, limit=release["MAX_ARCHIVE"]):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(info.st_uid == self.owner and info.st_nlink == 1 and info.st_mode == stat.S_IFREG | mode,
+                    f"Unsafe file owner, type or permissions: {path}")
+            require(info.st_size <= limit, f"File exceeds size limit: {path}")
+            data = stream.read(limit + 1)
+            require(len(data) <= limit, f"File exceeds size limit: {path}")
+            return data
+
+    def read_state(self, path, mode):
+        try:
+            self.directory(path.parent)
+            data = self.owned_file(path, mode, release["MAX_MANIFEST"])
+        except FileNotFoundError:
+            return None
+        fields = json.loads(data)
+        require(isinstance(fields, dict), f"Invalid installation state: {path.name}")
+        return fields
+
+    @contextmanager
+    def lock(self, path):
+        import fcntl
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            require(info.st_mode == stat.S_IFREG | 0o600 and info.st_uid == self.owner
+                    and info.st_nlink == 1 and info.st_size == 0, f"Unsafe lock file: {path.name}")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise REFUSED(f"Runtime is busy: {path.name}") from exc
+            yield
+        finally:
+            os.close(fd)
+
+    def validate_receipt(self, fields):
+        require(isinstance(fields, dict) and set(fields) == {"version", "commit", "goarch", "binaries"}
+                and isinstance(fields["version"], str) and isinstance(fields["commit"], str)
+                and fields["goarch"] == self.arch and valid_digests(fields["binaries"]),
+                "Invalid runtime installation receipt")
+        release["validate_release"](fields["version"], fields["commit"])
+
+    def validate_transaction(self, fields):
+        require(isinstance(fields, dict) and set(fields) == {"state", "stage", "new", "previous", "previous_binaries"}
+                and fields["state"] == "installing"
+                and isinstance(fields["stage"], str) and re.fullmatch(r"txn-[a-z0-9_]{8}", fields["stage"])
+                and valid_digests(fields["previous_binaries"], empty=True), "Invalid installation transaction")
+        self.validate_receipt(fields["new"])
+        if fields["previous"] is not None:
+            self.validate_receipt(fields["previous"])
+            require(fields["previous"]["binaries"] == fields["previous_binaries"], "Invalid backup receipt")
+
+    def check_processes(self):
+        socket = self.root / "run/egresslab/helper.sock"
+        require(not os.path.lexists(socket), "Helper socket still exists")
+        for process in Path("/proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            try:
+                if process.stat().st_uid != 0:
+                    continue
+                name = Path(os.readlink(process / "exe")).name.removesuffix(" (deleted)")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            require(name != "egresslab-helper", "Stop the old helper before runtime maintenance")
+
+    def check_reservations(self, snapshot):
+        # The snapshot comes from the stopped controller's authority on its host.
+        require(snapshot is not None, "Upgrade requires a fresh controller reservation snapshot")
+        data = json.loads(snapshot)
+        require(isinstance(data, dict) and isinstance(data.get("authority"), dict)
+                and isinstance(data.get("reservations"), list), "Invalid controller reservation snapshot")
+        authority = data["authority"]
+        require(isinstance(authority.get("id"), str) and re.fullmatch(r"authority_[0-9a-f]{32}", authority["id"])
+                and isinstance(authority.get("public_key_sha256"), str) and DIGEST.fullmatch(authority["public_key_sha256"]),
+                "Invalid snapshot authority")
+        machine = (self.root / "etc/machine-id").read_text(encoding="ascii").strip()
+        require(re.fullmatch(r"[0-9a-f]{32}", machine), "Invalid guest machine ID")
+        runtime_id = "runtime_" + hmac.digest(bytes.fromhex(machine), RUNTIME_ID_CONTEXT, "sha256")[:16].hex()
+        require(data.get("runtime_id") == runtime_id, "Snapshot belongs to another runtime")
+        for hold in data["reservations"]:
+            require(isinstance(hold, dict) and isinstance(hold.get("owner"), dict), "Invalid reservation in snapshot")
+            runtime = hold["owner"].get("runtime_id")
+            require(isinstance(runtime, str) and re.fullmatch(r"runtime_[0-9a-f]{32}", runtime),
+                    "Invalid reservation runtime in snapshot")
+            require(runtime != runtime_id, "The target runtime still has an active reservation")
+
+    def scan(self, staged_recovery, helper=None):
+        for component in ("ip", "nft", "wg", "setpriv", "nsenter"):
+            require(shutil.which(component, path=SYSTEM_PATH), f"Missing runtime dependency: {component}")
+        if helper is not None:
+            capability = subprocess.run([str(helper), "maintenance-interface"], check=True, timeout=10,
+                                        env={"PATH": SYSTEM_PATH}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            require(capability.stdout == b"1\n", "Candidate helper lacks the required maintenance interface")
+        subprocess.run([str(staged_recovery), "-require-empty"], check=True, timeout=70,
+                       env={"PATH": SYSTEM_PATH}, stdin=subprocess.DEVNULL, stdout=sys.stderr)
+
+    def snapshot_binaries(self):
+        binaries = {}
+        for name in BINARIES:
+            try:
+                binaries[name] = self.owned_file(self.bin / name, 0o755)
+            except FileNotFoundError:
+                continue
+        require(not binaries or set(binaries) == set(BINARIES), "Existing binaries form an incomplete set")
+        return binaries
+
+    def stage(self, path, contents):
+        path.mkdir(mode=0o700)
+        fsync_directory(path.parent)
+        for name, binary in contents.items():
+            atomic_write(path / name, binary, 0o755)
+
+    def read_staged(self, directory, digests):
+        self.directory(directory)
+        binaries = {name: self.owned_file(directory / name, 0o755) for name in digests}
+        require(all(hashlib.sha256(binaries[name]).hexdigest() == digest for name, digest in digests.items()),
+                "Staged runtime fingerprint mismatch")
+        return binaries
+
+    def finish(self, transaction, snapshot, rollback):
+        self.validate_transaction(transaction)
+        stage = self.staging / transaction["stage"]
+        candidate = transaction["new"]
+        previous = transaction["previous"]
+        previous_binaries = transaction["previous_binaries"]
+        old = self.read_staged(stage / "previous", previous_binaries)
+        if rollback:
+            selected, receipt = old, previous
+            # Legacy releases lack -require-empty. Keep the preflight scanner
+            # separately so restoring them does not execute the candidate set.
+            scanner = "egresslab-lab-recover"
+            if previous is None:
+                self.read_staged(stage / "preflight", {scanner: candidate["binaries"][scanner]})
+                scan_directory = stage / "preflight"
+            else:
+                scan_directory = stage / "previous"
+            helper = None
+        else:
+            scan_directory = stage / "candidate"
+            selected, receipt = self.read_staged(scan_directory, candidate["binaries"]), candidate
+            helper = scan_directory / "egresslab-helper"
+        self.check_processes()
+        if old or os.path.lexists(self.config / "vault") or os.path.lexists(self.state / "vault"):
+            self.check_reservations(snapshot)
+        self.scan(scan_directory / "egresslab-lab-recover", helper)
+        self.check_processes()
+        # Upgrade puts the maintenance-aware helper in place before its companions.
+        # Rollback restores the helper last, including when the previous helper was legacy.
+        helper = "egresslab-helper"
+        companions = [name for name in BINARIES if name != helper]
+        ordered = [*companions, helper] if rollback else [helper, *companions]
+        for name in ordered:
+            if name in selected:
+                atomic_write(self.bin / name, selected[name], 0o755)
+            else:
+                (self.bin / name).unlink(missing_ok=True)
+                fsync_directory(self.bin)
+            if name == "egresslab-helper" and not rollback:
+                self.check_processes()
+        require(self.snapshot_binaries() == selected, "Installed runtime differs from the staged set")
+        if receipt is None:
+            self.receipt.unlink(missing_ok=True)
+            fsync_directory(self.config)
+        else:
+            write_json(self.receipt, receipt, 0o644)
+            require(self.read_state(self.receipt, 0o644) == receipt, "Installation receipt readback failed")
+        self.transaction.unlink()
+        fsync_directory(self.maintenance)
+        shutil.rmtree(stage)
+        fsync_directory(self.staging)
+        return self.inspect()
+
+    def install(self, candidate, binaries, snapshot):
+        require(self.read_state(self.transaction, 0o600) is None, "An installation is interrupted; finish or roll back")
+        previous = self.read_state(self.receipt, 0o644)
+        old = self.snapshot_binaries()
+        old_digests = {name: hashlib.sha256(data).hexdigest() for name, data in old.items()}
+        if previous is not None:
+            self.validate_receipt(previous)
+            require(previous["binaries"] == old_digests, "Previous runtime fingerprints do not match its receipt")
+            if previous == candidate:
+                return self.inspect()
+            require(version_key(previous["version"]) < version_key(candidate["version"]),
+                    "Version downgrade or release replacement refused")
+        self.check_processes()
+        if old or os.path.lexists(self.config / "vault") or os.path.lexists(self.state / "vault"):
+            self.check_reservations(snapshot)
+        self.directory(self.staging, create=True)
+        stage = Path(tempfile.mkdtemp(prefix="txn-", dir=self.staging))
+        try:
+            fsync_directory(self.staging)
+            self.stage(stage / "candidate", binaries)
+            self.stage(stage / "previous", old)
+            self.stage(stage / "preflight", {"egresslab-lab-recover": binaries["egresslab-lab-recover"]})
+            self.scan(stage / "preflight" / "egresslab-lab-recover", stage / "candidate" / "egresslab-helper")
+            self.check_processes()
+            transaction = {"state": "installing", "stage": stage.name, "new": candidate,
+                           "previous": previous, "previous_binaries": old_digests}
+            write_json(self.transaction, transaction, 0o600)
+        except Exception:
+            if not os.path.lexists(self.transaction):
+                shutil.rmtree(stage)
+            raise
+        return self.finish(transaction, snapshot, rollback=False)
+
+    def inspect(self):
+        if os.path.lexists(self.transaction):
+            return {"state": "interrupted"}
+        receipt = self.read_state(self.receipt, 0o644)
+        if receipt is None:
+            state = "unmanaged" if any(os.path.lexists(self.bin / name) for name in BINARIES) else "absent"
+            return {"architecture": self.arch, "state": state}
+        self.validate_receipt(receipt)
+        return {"state": "activation_pending", "installation": receipt}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("inspect")
+    install = commands.add_parser("install")
+    install.add_argument("archive", type=Path)
+    install.add_argument("--sha256", required=True)
+    release["release_arguments"](install)
+    install.add_argument("--reservations", choices=("-",), help="read the host maintenance snapshot from stdin")
+    for operation in ("resume", "rollback"):
+        recovery = commands.add_parser(operation)
+        recovery.add_argument("--reservations", choices=("-",), help="read the host maintenance snapshot from stdin")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        require(platform.system() == "Linux" and platform.machine() in ARCH, "Expected a supported Linux guest")
+        require(os.geteuid() == 0 and os.getegid() == 0, "Run as root inside the target Linux guest")
+        installer = Installer(Path("/"), ARCH[platform.machine()], 0)
+        if args.command == "inspect":
+            print(json.dumps(installer.inspect(), indent=2, sort_keys=True))
+            return 0
+        if args.command == "install":
+            release["validate_release"](args.version, args.commit)
+            require(DIGEST.fullmatch(args.sha256), "Expected an independently verified SHA-256 digest")
+            report, binaries = release["verify_archive"](args.archive, args.sha256, args.version, args.commit,
+                                                         "runtime", "linux", installer.arch)
+            candidate = {key: report[key] for key in ("version", "commit", "goarch", "binaries")}
+        snapshot = None
+        if args.reservations == "-":
+            snapshot = sys.stdin.buffer.read(release["MAX_UNPACKED"] + 1)
+            require(len(snapshot) <= release["MAX_UNPACKED"], "Reservation snapshot exceeds size limit")
+        installer.directory(installer.maintenance, create=True)
+        with ExitStack() as locked:
+            locked.enter_context(installer.lock(installer.maintenance / "maintenance.lock"))
+            installer.check_processes()
+            vault = installer.state / "vault"
+            if os.path.lexists(vault):
+                installer.directory(vault)
+                locked.enter_context(installer.lock(vault / "vault.lock"))
+                require(not os.path.lexists(vault / "import.conf"), "Finish or discard the pending vault import first")
+            installer.directory(installer.bin, create=True, mode=0o755)
+            installer.directory(installer.config, create=True)
+            if args.command == "install":
+                result = installer.install(candidate, binaries, snapshot)
+            else:
+                pending = installer.read_state(installer.transaction, 0o600)
+                require(pending is not None, "No interrupted installation to reconcile")
+                result = installer.finish(pending, snapshot, rollback=args.command == "rollback")
+    except (*release["ARCHIVE_ERRORS"], subprocess.SubprocessError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

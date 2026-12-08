@@ -50,6 +50,22 @@ jobs:
           cd "dist/$VERSION"
           sha256sum -c SHA256SUMS
 
+      - name: Verify release package pairs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts -p 'test_verify_release.py'
+          python3 -B -m unittest discover -s scripts -p 'test_install_runtime.py'
+          for host_os in windows darwin linux; do
+            for arch in amd64 arm64; do
+              python3 scripts/verify-release.py "dist/$VERSION" \
+                --version "$VERSION" --commit "$COMMIT" \
+                --host-os "$host_os" --host-arch "$arch" --guest-arch "$arch"
+            done
+          done
+
       # Signed provenance for every archive: gh attestation verify ARCHIVE -R OWNER/REPO.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2

@@ -37,6 +37,7 @@ var approvalRequired = map[string]bool{
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
 	"prepare-monitored-route": true, "rebuild-route-once": true,
 	"serve-socks": true, "serve-route-socks": true, "serve-endpoint": true,
+	"with-runtime-maintenance": true,
 }
 
 func main() {
@@ -140,6 +141,12 @@ func run(argv []string, d deps) error {
 			return usageError()
 		}
 		return s.listReservations()
+
+	case "with-runtime-maintenance":
+		if len(args) < 3 || !control.ValidRuntimeID(args[1]) || args[2] == "" {
+			return usageError()
+		}
+		return s.withRuntimeMaintenance(args[1], args[2:])
 
 	case "endpoint-credentials", "rotate-endpoint-credentials":
 		if len(args) != 2 || !control.ValidEndpointID(args[1]) {
@@ -461,6 +468,7 @@ func usageError() error {
 	return errors.New("usage: egresslab-controller-lab [-runtime auto|wsl|lima|native] [-wsl-distro NAME] [-lima-instance NAME] [-approve] COMMAND\n" +
 		"  init-key | public-key | runtimes | runtime-status | helper-info | list-labs | multi-probe-policy\n" +
 		"  init-reservations | list-reservations\n" +
+		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
 		"  trust-runtime | untrust-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
 		"  create-lab PROFILE_ID | verify-lab PROFILE_ID NAMESPACE | delete-lab PROFILE_ID NAMESPACE\n" +
 		"  stage-info PROFILE_ID | connect-tunnel PROFILE_ID NAMESPACE STAGE_ID | disconnect PROFILE_ID NAMESPACE\n" +

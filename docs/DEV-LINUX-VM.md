@@ -23,7 +23,26 @@ The Controller manages configuration; the Network Agent discovers (and later man
 
 Since v0.3.0-alpha.1, release archives hold prebuilt binaries, so the build steps in this guide are not needed.
 
-**1. Verify the archives you will install** against the original `SHA256SUMS` from that release.
+**1. Verify the archives you will install** in a private staging directory. Obtain the
+expected version and full commit independently of the archives. Verify both the host
+controller archive and Linux guest archive against the signed release workflow.
+
+```bash
+gh attestation verify "$CONTROLLER_ARCHIVE" -R VanChung369/egresslab \
+  --signer-workflow VanChung369/egresslab/.github/workflows/release.yml \
+  --source-digest "$RELEASE_COMMIT"
+gh attestation verify "$RUNTIME_ARCHIVE" -R VanChung369/egresslab \
+  --signer-workflow VanChung369/egresslab/.github/workflows/release.yml \
+  --source-digest "$RELEASE_COMMIT"
+python3 scripts/verify-release.py "$RELEASE_DIR" \
+  --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" \
+  --host-os darwin --host-arch arm64 --guest-arch arm64 >release-verification.json
+```
+
+Select the host OS and both architectures for the machines receiving the binaries. The
+verifier checks the original `SHA256SUMS`, strict archive contents, binary platforms
+and matching release metadata. Retain the runtime digest from its report for installation.
+[GitHub attestation command](https://cli.github.com/manual/gh_attestation_verify)
 
 Windows (PowerShell, x64 example):
 
@@ -47,26 +66,104 @@ macOS: `shasum -a 256 -c SHA256SUMS`. Linux: `sha256sum -c SHA256SUMS`.
 
 **2. Controller** (host): extract `egresslab-controller-<os>-<arch>` anywhere and run `egresslab-controller-lab` and `egresslab-controller` from there.
 
-**3. Runtime** (Linux guest, WSL2 or Lima): take the archive matching `uname -m` (`x86_64` = amd64, `aarch64` = arm64). Upgrade only after every related reservation is released and the old helper has stopped. The subshell starts from an empty folder and stops at the first failure, so it never installs stale or partial binaries:
+**3. Runtime** (Linux guest, WSL2 or Lima). Copy `install-runtime.py` and
+`verify-release.py` from the approved source revision to a trusted guest directory.
+The installer takes the Linux archive matching `uname -m` and verifies its approved
+digest immediately before staging. On a new guest, with a unique machine ID and no
+previous runtime files or vault, install the candidate as root.
 
 ```bash
-(
-    set -e
-    release_dir=$(mktemp -d)
-    trap 'rm -rf -- "$release_dir"' EXIT
-    tar -xzf egresslab-runtime-linux-amd64.tar.gz -C "$release_dir"
-    cd "$release_dir"
-    for binary in egresslab-agent egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover; do
-        sudo install -o root -g root -m 0755 "$binary" "/usr/local/bin/$binary"
-    done
-)
+sudo python3 -I "$INSTALLER" install "$GUEST_ARCHIVE" \
+  --sha256 "$RUNTIME_SHA256" --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT"
 ```
+
+For an upgrade, use the [maintenance procedure](#runtime-upgrade-and-interruption-recovery)
+to release existing reservations, stop the old helper and pin the authority during
+installation. Only a package with the maintenance-aware helper can be installed this way.
 
 **4. Provision only what is new.** An existing environment keeps its signing key, vault, trust record and reservation authority; never create them again. A new environment follows the sections below: the helper, `trust-runtime`, the vault stage and `init-reservations`.
 
 **Controllers.** Since Step 37 the HTTP controller and the desktop app's controller take a writer lock on their data directory. Stop a controller from an earlier release (it takes no lock) before starting a new one.
 
 **Versions.** `RELEASE-INFO.txt` names the release version and commit. Since v0.3.0-alpha.4 `egresslab-controller` reports the release version in its startup log and health response; a build without `build-release.sh` reports `0.3.0-dev`. Earlier releases reported 0.1.0 (the control API version).
+
+### Runtime upgrade and interruption recovery
+
+Record the target runtime ID from `helper-info` before shutdown. Stop its endpoints
+and confirm reservation release and retirement while its original helper is reachable.
+Stop the helper, pause its launchers and finish any offline vault import. Keep the
+guest out of service during maintenance. Legacy helpers that predate the lock must
+remain stopped, including instances started from other executable paths. On WSL,
+take other runtimes sharing the same underlay into account before running maintenance.
+
+Run the guest installer synchronously through the approved controller's host-side
+maintenance command. This pins the host authority with a shared journal lock, checks
+the target for active reservations and sends the snapshot to the guest over stdin.
+Journal readers can proceed while writers wait or receive a busy error. Use a
+guest command that propagates its exit status and keeps sudo's input available for
+the snapshot. For example, from macOS:
+
+```bash
+"$CONTROLLER_CLI" -approve with-runtime-maintenance "$RUNTIME_ID" \
+  limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" install "$GUEST_ARCHIVE" \
+  --sha256 "$RUNTIME_SHA256" --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" \
+  --reservations -
+```
+
+On Windows, use `wsl.exe --distribution DISTRO --exec sudo -n python3 -I` in place
+of the Lima command. The installer checks the snapshot runtime against the guest's
+machine identity. The host command and its direct stdin handoff provide the fresh
+journal check. The snapshot is a local maintenance input.
+
+The guest installer takes `/var/lib/egresslab/maintenance/maintenance.lock`, checks
+the helper process, socket and vault lock, and runs the approved candidate scanner
+with `-require-empty`. It saves every candidate and previous binary before writing
+`transaction.json`. It publishes the maintenance-aware helper before the other
+executables at their regular-file paths under `/usr/local/bin`. The helper and its
+offline vault commands hold the opposite side of the lock. The helper refuses an
+unfinished transaction, a mixed installed binary set or a stale running executable.
+The committed receipt at `/etc/egresslab/installation.json` contains only the
+version, revision, architecture and executable digests.
+
+Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. If it reports
+`interrupted`, use the same host maintenance command and substitute `resume` or
+`rollback` for `install`, omitting the archive, version and digest arguments and
+keeping `--reservations -` for an existing runtime. Resume verifies the staged archive
+contents before finishing the switch. Rollback verifies the staged prior binaries,
+restores the previous receipt and restores the previous helper last. A fresh
+installation can resume or roll back directly on the new guest. Keep the transaction
+and its staging directory until it has been reconciled.
+
+Installation ends at `activation_pending`. Provision worker accounts and the vault
+only for a new runtime, pair using the controller's public key, then start the helper
+using the intended flags. Verify its runtime ID, helper epoch, authorization and
+public-key fingerprint before trusting it. Read the interface from `helper-info`.
+State, signing keys, vault contents and reservation history stay in their existing
+locations across the binary transaction. Use the existing format readers when
+checking a migration. A binary rollback only reconciles a pending installation.
+
+#### J3.A and J3.B validation
+
+Two local release builds supplied the test artifacts. All eight archives in the
+first build passed verification, including a macOS ARM64 controller paired with
+a Linux amd64 runtime. The compressed archives were under 24 MiB. The local
+artifacts used SHA-256 checks and were outside the hosted attestation workflow.
+
+In isolated mount and network namespaces on the disposable Lima guest, installed
+six binaries at their normal paths and initialized a temporary controller authority
+and guest vault key. The installer refused an active helper. The empty-runtime
+command refused a leftover underlay table and rejected the combined delete and
+require-empty flags.
+
+Forced the installer to exit after publishing the replacement helper but before
+publishing its companions. Helper startup refused the interrupted transaction.
+Rollback restored all six previous hashes even after damaging the staged candidate
+helper. A second interrupted upgrade resumed, verified the new set and allowed
+the helper to start. The guest vault key and pairing public key matched their
+original hashes. The test ended with no helper socket or named lab namespace.
+
+Hosted provenance, fresh WSL deployment, desktop first-run provisioning and full
+migration and uninstall acceptance remain open.
 
 ## Windows and WSL2 quickstart
 
