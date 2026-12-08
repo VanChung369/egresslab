@@ -72,6 +72,22 @@ func TestControllerReservationAuthority(t *testing.T) {
 	}
 }
 
+func TestControllerPrepareRouteOptIn(t *testing.T) {
+	h := newHarness(t)
+	command := []string{"-wsl-distro", "Ubuntu-A", "-prepare-route", "reserve-egress", h.profile.ID, labNS}
+	if err := h.run(command...); err == nil || !strings.Contains(err.Error(), "requires -approve") {
+		t.Fatalf("unapproved route preparation: %v", err)
+	}
+	if err := h.run("-prepare-route", "list-reservations"); err == nil || !strings.Contains(err.Error(), "applies only to reserve-egress") {
+		t.Fatalf("unexpected use of -prepare-route: %v", err)
+	}
+	h.mustRun("-approve", "init-reservations")
+	h.requireCode("ROUTE_TOPOLOGY_UNSUPPORTED", append([]string{"-approve"}, command...)...)
+	if len(reservationList(t, h).Reservations) != 0 || len(h.runtimes["Ubuntu-A"].calls) != 0 {
+		t.Fatal("route opt-in reached the helper or created a hold for a single-hop profile")
+	}
+}
+
 // The production root ignores EGRESSLAB_DATA_DIR; computing it creates nothing.
 func TestDefaultReservationRoot(t *testing.T) {
 	config, err := os.UserConfigDir()

@@ -143,6 +143,8 @@ export const vi: Record<MessageKey, string> = {
   'errors.INTERNAL': 'Lỗi không mong đợi trong controller.',
   'errors.RESERVATION_BUSY': 'Authority giữ IP đang bận. Hãy thử lại sau ít phút.',
   'errors.RESERVATION_AUTHORITY_UNAVAILABLE': 'Authority giữ IP không khả dụng.',
+  'errors.RESERVATION_KEY_MISSING':
+    'Cần thiết lập khóa ký của controller để đọc các IP egress đã giữ.',
   'errors.RESERVATION_AUTHORITY_EXISTS': 'Authority giữ IP đã tồn tại.',
   'errors.RESERVATION_AUTHORITY_MISMATCH':
     'Authority giữ IP không khớp với khóa của controller này.',

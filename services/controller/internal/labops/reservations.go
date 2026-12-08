@@ -176,17 +176,30 @@ func (s *Session) ListReservations() (ReservationListResult, error) {
 	}, nil
 }
 
+type reservationMode uint8
+
+const (
+	reserveSingleHop reservationMode = iota
+	reserveProfile
+	reserveMonitoredRoute
+)
+
 // ReserveEgress reserves and prepares a single-hop lease for application and recovery flows.
 func (s *Session) ReserveEgress(profileID, namespace string) (ReserveResult, error) {
-	return s.reserveEgress(profileID, namespace, false)
+	return s.reserveEgress(profileID, namespace, reserveSingleHop)
 }
 
 // ReserveProfileEgress is the CLI reservation operation. Double-hop admission stops at a durable hold.
 func (s *Session) ReserveProfileEgress(profileID, namespace string) (ReserveResult, error) {
-	return s.reserveEgress(profileID, namespace, true)
+	return s.reserveEgress(profileID, namespace, reserveProfile)
 }
 
-func (s *Session) reserveEgress(profileID, namespace string, allowRoute bool) (ReserveResult, error) {
+// ReserveMonitoredRouteEgress prepares a Double-hop lease for validation without granting traffic.
+func (s *Session) ReserveMonitoredRouteEgress(profileID, namespace string) (ReserveResult, error) {
+	return s.reserveEgress(profileID, namespace, reserveMonitoredRoute)
+}
+
+func (s *Session) reserveEgress(profileID, namespace string, mode reservationMode) (ReserveResult, error) {
 	authority, keys, err := s.OpenReservationAuthority()
 	if err != nil {
 		return ReserveResult{}, err
@@ -196,10 +209,13 @@ func (s *Session) reserveEgress(profileID, namespace string, allowRoute bool) (R
 	if err != nil {
 		return ReserveResult{}, err
 	}
+	if mode == reserveMonitoredRoute && !profile.DirectDoubleHop() {
+		return ReserveResult{}, labruntime.Errorf(CodeRouteUnsupported, "monitored lease preparation requires a direct double-hop profile")
+	}
 
 	var transport labruntime.HelperTransport
 	if !profile.SingleHop() {
-		if !allowRoute || !profile.DirectDoubleHop() {
+		if mode == reserveSingleHop || !profile.DirectDoubleHop() {
 			return ReserveResult{}, RequireSingleHop(profile)
 		}
 		transport = s.Provider.Transport()
@@ -221,6 +237,9 @@ func (s *Session) reserveEgress(profileID, namespace string, allowRoute bool) (R
 
 	if err := RequireSigningRuntime(rt, info); err != nil {
 		return ReserveResult{}, err
+	}
+	if mode == reserveMonitoredRoute && info.Interface < control.LabRouteMonitorInterface {
+		return ReserveResult{}, labruntime.Errorf(CodeRouteUnsupported, "double-hop lease preparation requires helper interface 5 or later")
 	}
 	if profile.DirectDoubleHop() && info.Interface < control.LabRouteProbeInterface {
 		return ReserveResult{}, labruntime.Errorf(CodeRouteUnsupported, "helper does not advertise double-hop reservation support")
@@ -262,7 +281,7 @@ func (s *Session) reserveEgress(profileID, namespace string, allowRoute bool) (R
 	}
 
 	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab}
-	if profile.DirectDoubleHop() {
+	if profile.DirectDoubleHop() && mode == reserveProfile {
 		hold, err := authority.ReserveVerifiedEgress(s.Ctx, transport, keys, trust)
 		if err != nil {
 			return ReserveResult{}, ReservationError(err)
@@ -270,7 +289,11 @@ func (s *Session) reserveEgress(profileID, namespace string, allowRoute bool) (R
 		return ReserveResult{AuthorityID: authority.Info().ID, Reservation: hold, State: "reserved"}, nil
 	}
 
-	result, err := authority.ReserveAndPrepareEgress(s.Ctx, transport, keys, trust)
+	prepare := authority.ReserveAndPrepareEgress
+	if mode == reserveMonitoredRoute {
+		prepare = authority.ReserveAndPrepareRouteEgress
+	}
+	result, err := prepare(s.Ctx, transport, keys, trust)
 	if err != nil {
 		return ReserveResult{}, ReservationError(err)
 	}

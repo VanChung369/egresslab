@@ -402,11 +402,14 @@ rules apply. Worker initialization must succeed before the helper serves IPC.
 | 4 | Discover the route target, verify both public egress observations and issue an Exit candidate. |
 | 5 | Prepare and monitor the verified Exit lease. |
 
-The explicit controller workflow requires interface 5 and discovers the route probe
+Run `egresslab-controller-lab -approve -prepare-route reserve-egress PROFILE_ID NAMESPACE`
+for an already-configured Double-hop lab. The opt-in requires interface 5 and discovers the route probe
 policy before signing. It reserves the Exit address through the shared authority before
 preparing the lease from the same live hold. Preparation uses the original evidence
 deadline. A missing, invalid or late receipt leaves the committed hold in the journal
-for reconciliation. The prepared route can renew monitor health. Application traffic,
+for reconciliation. Plain `reserve-egress` on a Double-hop profile still returns a durable hold at
+`state: reserved`. The opt-in returns `state: prepared` and `activation_allowed: false` on success.
+The prepared route can renew monitor health. Application traffic,
 production deployment, and recovery supervisor integration remain outside G1.
 [Startup and kernel acceptance](DEV-LINUX-VM.md#g1-opt-in-double-hop-helper-startup).
 

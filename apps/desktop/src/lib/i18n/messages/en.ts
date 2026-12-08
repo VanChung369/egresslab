@@ -142,6 +142,8 @@ export const en = {
   'errors.INTERNAL': 'Unexpected controller error.',
   'errors.RESERVATION_BUSY': 'The reservation authority is busy. Try again shortly.',
   'errors.RESERVATION_AUTHORITY_UNAVAILABLE': 'The reservation authority is not available.',
+  'errors.RESERVATION_KEY_MISSING':
+    'Set up the controller signing key to read egress reservations.',
   'errors.RESERVATION_AUTHORITY_EXISTS': 'A reservation authority already exists.',
   'errors.RESERVATION_AUTHORITY_MISMATCH':
     'The reservation authority does not match this controller key.',

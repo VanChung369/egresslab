@@ -2,11 +2,13 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
@@ -16,6 +18,8 @@ const (
 	RouteDisconnected = "disconnected"
 	RouteAttention    = "attention" // resources exist but do not form a ready route
 	RouteUnknown      = "unknown"   // the helper or the journal could not be read
+
+	CodeReservationKeyMissing = "RESERVATION_KEY_MISSING"
 )
 
 type ProfileRoute struct {
@@ -180,7 +184,11 @@ func (e *labEngine) reconcile(ctx context.Context, down map[string]string) Snaps
 	_ = e.within(ctx, nil, e.readTimeout, func(s labOps) error {
 		read, err := s.ListReservations()
 		if err != nil {
-			journalCode = labruntime.ErrorCode(err)
+			if errors.Is(err, keystore.ErrNoKey) {
+				journalCode = CodeReservationKeyMissing
+			} else {
+				journalCode = labruntime.ErrorCode(err)
+			}
 			return err
 		}
 

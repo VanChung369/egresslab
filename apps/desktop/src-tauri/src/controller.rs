@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     ops::RangeInclusive,
     process::{Child, Command, Stdio},
     sync::{
@@ -266,7 +266,13 @@ impl ControllerSession {
         let command: Command = app
             .shell()
             .sidecar(SIDECAR)
-            .map_err(|_| "Controller sidecar is missing".to_string())?
+            .map_err(|err| match err {
+                #[cfg(target_os = "macos")]
+                tauri_plugin_shell::Error::Io(err) if err.kind() == ErrorKind::InvalidData => {
+                    "Open EgressLab.app directly from a path without symbolic links".to_string()
+                }
+                _ => "Could not locate the controller beside the app".to_string(),
+            })?
             .into();
 
         Self::spawn(command)
@@ -279,7 +285,10 @@ impl ControllerSession {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|_| "Could not start controller".to_string())?;
+            .map_err(|err| match err.kind() {
+                ErrorKind::NotFound => "Controller sidecar is missing".to_string(),
+                _ => "Could not start controller".to_string(),
+            })?;
 
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();

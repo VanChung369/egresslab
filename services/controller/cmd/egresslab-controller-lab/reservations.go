@@ -62,11 +62,15 @@ func (s *session) listReservations() error {
 	return s.print(result)
 }
 
-func (s *session) reserveEgress(profileID, namespace string, retryEvidence bool) (reservationCommandResult, error) {
+func (s *session) reserveEgress(profileID, namespace string, retryEvidence, prepareRoute bool) (reservationCommandResult, error) {
 	ops := s.ops()
+	reserve := ops.ReserveProfileEgress
+	if prepareRoute {
+		reserve = ops.ReserveMonitoredRouteEgress
+	}
 	timings := labops.DefaultRecoveryTimings()
 	for attempt := 1; ; attempt++ {
-		result, err := ops.ReserveProfileEgress(profileID, namespace)
+		result, err := reserve(profileID, namespace)
 		// Only this pre-commit refusal is safe to retry. An unconfirmed preparation can have a hold.
 		if !retryEvidence || labruntime.ErrorCode(err) != labruntime.CodeEvidenceUnavailable || attempt >= timings.Probes {
 			return result, err

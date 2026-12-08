@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
@@ -1007,6 +1008,19 @@ func TestRefreshReadsTheJournalAgain(t *testing.T) {
 	if f.ops.count("CurrentRuntime") != calls || f.ops.count("ListReservations") != 5 || down.Routes[0].State != RouteUnknown ||
 		down.Routes[0].ErrorCode != labruntime.CodeRuntimeUnavailable || len(down.Reservations) != 1 {
 		t.Fatalf("down: %+v, calls %v", down, f.ops.calls)
+	}
+}
+
+func TestRouteSnapshotWithoutSigningKeyReportsMissingSetup(t *testing.T) {
+	root := t.TempDir()
+	engine := newLabEngine(t.TempDir(), labops.Deps{
+		Now:             time.Now,
+		OpenKeys:        func(string) (keystore.KeyStore, error) { return keylessStore{}, nil },
+		ReservationRoot: func() (string, error) { return root, nil },
+	}, nil)
+	view := engine.Reconcile(t.Context()).View()
+	if view.ErrorCode != CodeReservationKeyMissing || len(view.Reservations) != 0 || len(view.Leases) != 0 {
+		t.Fatalf("routes without a signing key: %+v", view)
 	}
 }
 

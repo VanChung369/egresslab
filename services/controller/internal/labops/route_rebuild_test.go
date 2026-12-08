@@ -35,6 +35,7 @@ type routeRebuildTestTransport struct {
 	lab        control.LabInfo
 	generation string
 	probe      control.LabRouteProbeInfo
+	candidate  control.LabCandidateInfo
 	mode       string
 	mutations  []string
 	onDelete   func()
@@ -191,12 +192,29 @@ func (f *routeRebuildTestTransport) ReserveRouteEgressCandidate(_ context.Contex
 	if err != nil || claims.Intent != expected || claims.HelperID != f.info.HelperID {
 		return control.LabCandidateInfo{}, errors.New("unexpected route candidate capability")
 	}
-	return control.LabCandidateInfo{LabMultiProbeTarget: f.target(), EvidenceNonce: f.probe.AttemptNonce,
+	f.candidate = control.LabCandidateInfo{LabMultiProbeTarget: f.target(), EvidenceNonce: f.probe.AttemptNonce,
 		ReservationNonce: claims.Nonce, IPv4: f.probe.Exit.IPv4, ObservedAt: f.probe.ObservedAt,
-		ExpiresAt: f.probe.ObservedAt.Add(59 * time.Second)}, nil
+		ExpiresAt: f.probe.ObservedAt.Add(59 * time.Second)}
+	return f.candidate, nil
 }
 
-func newRouteRebuildSession(t *testing.T) (*Session, *routeRebuildTestTransport, routeRebuildPlan, *control.ReservationAuthority) {
+func (f *routeRebuildTestTransport) PrepareEgressLease(_ context.Context, profileID, namespace string,
+	capability control.LabCapability,
+) (control.LabPreparedLeaseInfo, error) {
+	f.mutations = append(f.mutations, "prepare")
+	claims := capability.Claims
+	receipt := control.LabPreparedLeaseInfo{LabCandidateInfo: f.candidate, AuthorityID: claims.Intent.AuthorityID,
+		ReservationID: claims.Intent.ReservationID, PreparationNonce: claims.Nonce}
+	if profileID != f.lab.ProfileID || namespace != f.lab.Namespace || !receipt.MatchesCapability(capability) {
+		return control.LabPreparedLeaseInfo{}, errors.New("unexpected route preparation capability")
+	}
+	if f.mode == "prepare refused" {
+		return control.LabPreparedLeaseInfo{}, labruntime.Errorf(labruntime.CodeEvidenceUnavailable, "preparation response unavailable")
+	}
+	return receipt, nil
+}
+
+func newConfiguredRouteSession(t *testing.T) (*Session, *routeRebuildTestTransport, control.RoutingProfile, control.RuntimeBinding) {
 	t.Helper()
 	s, stage, _ := stageSession(t)
 	s.Ctx = t.Context()
@@ -223,6 +241,12 @@ func newRouteRebuildSession(t *testing.T) (*Session, *routeRebuildTestTransport,
 	if _, err := s.InitReservations(); err != nil {
 		t.Fatal(err)
 	}
+	return s, f, profile, binding
+}
+
+func newRouteRebuildSession(t *testing.T) (*Session, *routeRebuildTestTransport, routeRebuildPlan, *control.ReservationAuthority) {
+	t.Helper()
+	s, f, profile, binding := newConfiguredRouteSession(t)
 	authority, keys, err := s.OpenReservationAuthority()
 	if err != nil {
 		t.Fatal(err)
@@ -247,6 +271,54 @@ func newRouteRebuildSession(t *testing.T) (*Session, *routeRebuildTestTransport,
 	plan := routeRebuildPlan{authorityID: authority.Info().ID, reservationID: hold.ID, owner: hold.Owner,
 		publicKeySHA256: hold.PublicKeySHA256, entryStageID: stageID, exitStageID: rebuildExitStage, policy: policy}
 	return s, f, plan, authority
+}
+
+func TestReserveMonitoredRoute(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		level         int
+		optIn         bool
+		refusePrepare bool
+		wantSteps     []string
+		wantState     string
+		wantError     string
+		wantHolds     int
+	}{
+		{name: "without opt-in", level: control.LabRouteMonitorInterface, wantSteps: []string{"target", "probe", "candidate"},
+			wantState: "reserved", wantHolds: 1},
+		{name: "old helper", level: control.LabRouteProbeInterface, optIn: true, wantError: CodeRouteUnsupported},
+		{name: "prepared", level: control.LabRouteMonitorInterface, optIn: true, wantSteps: []string{"target", "probe", "candidate", "prepare"},
+			wantState: "prepared", wantHolds: 1},
+		{name: "unconfirmed", level: control.LabRouteMonitorInterface, optIn: true, refusePrepare: true,
+			wantSteps: []string{"target", "probe", "candidate", "prepare"}, wantError: CodeLeasePreparationUnconfirmed, wantHolds: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, f, profile, binding := newConfiguredRouteSession(t)
+			f.info.Interface = tt.level
+			if tt.refusePrepare {
+				f.mode = "prepare refused"
+			}
+			reserve := s.ReserveProfileEgress
+			if tt.optIn {
+				reserve = s.ReserveMonitoredRouteEgress
+			}
+			result, err := reserve(profile.ID, binding.Namespace)
+			if tt.wantError == "" && err != nil || tt.wantError != "" && labruntime.ErrorCode(err) != tt.wantError {
+				t.Fatalf("reserve: %v, expected %q", err, tt.wantError)
+			}
+			listed, err := s.ListReservations()
+			if err != nil || len(listed.Reservations) != tt.wantHolds || !slices.Equal(f.mutations, tt.wantSteps) {
+				t.Fatalf("reservations %+v, helper steps %v, error %v", listed.Reservations, f.mutations, err)
+			}
+			if result.State != tt.wantState || result.ActivationAllowed || result.NetworkReady {
+				t.Fatalf("unexpected reservation result: %+v", result)
+			}
+			if tt.wantState == "prepared" && (result.PreparedLease.Topology != control.TopologyDoubleHop ||
+				result.PreparedLease.ReservationID != listed.Reservations[0].ID) {
+				t.Fatalf("prepared lease did not match its hold: %+v", result)
+			}
+		})
+	}
 }
 
 func TestRouteRebuildControlledAttempt(t *testing.T) {
