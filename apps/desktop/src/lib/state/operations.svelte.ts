@@ -23,7 +23,7 @@ import {
 import { endpointState, type EndpointStatus } from '$lib/types/proxy-endpoints';
 import type { RouteStageRole } from '$lib/types/profile';
 import { operationTone } from '$lib/features/presentation';
-import { profilesState, refreshProfiles } from './profiles.svelte';
+import { profilesState, readRoutes, refreshProfiles } from './profiles.svelte';
 import { endpointsFor, endpointsState, refreshEndpoints } from './proxy-endpoints.svelte';
 import { refreshRuntimes, runtimeState } from './runtime.svelte';
 
@@ -80,6 +80,23 @@ export function profileRecovering(profileId: string): boolean {
 
 export function mutationsLocked(): boolean {
   return state.submitting || state.settling || activeOperation() !== undefined;
+}
+
+export function routeSettling(profileId: string): boolean {
+  const operation = state.items.find(
+    (op) =>
+      op.profile_id === profileId &&
+      (op.kind === operationKind.connectProfile ||
+        op.kind === operationKind.connectMonitoredRoute ||
+        op.kind === operationKind.disconnectProfile ||
+        op.kind === operationKind.reconnectProfile)
+  );
+  if (!operation) return false;
+  if (isActive(operation)) return true;
+  const observed = readRoutes()?.observed_at;
+  return Boolean(
+    observed && operation.completed_at && Date.parse(observed) < Date.parse(operation.completed_at)
+  );
 }
 
 export function latestFor(profileId: string): Operation | undefined {

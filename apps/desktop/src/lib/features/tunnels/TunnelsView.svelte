@@ -25,7 +25,12 @@
   import { codeText, idLength, routeTone, shortId } from '$lib/features/presentation';
   import { formatDateTime, t } from '$lib/i18n/index.svelte';
   import { openAddWireGuard, openCreateProxy, openImportOpenVpn } from '$lib/state/modals.svelte';
-  import { activeOperation, mutationsLocked, submit } from '$lib/state/operations.svelte';
+  import {
+    activeOperation,
+    mutationsLocked,
+    routeSettling,
+    submit
+  } from '$lib/state/operations.svelte';
   import { preferences } from '$lib/state/preferences.svelte';
   import {
     profileName,
@@ -39,9 +44,14 @@
   import { runtimeLabel } from '$lib/state/runtime.svelte';
   import { servedFor } from '$lib/state/proxy-endpoints.svelte';
   import { operationKind } from '$lib/types/operations';
-  import { routeKind, routeSupported } from '$lib/types/profile';
+  import {
+    routeKind,
+    routeSupported,
+    supportsMonitoredConnect,
+    supportsRouteConnect
+  } from '$lib/types/profile';
   import { toApiError, type ApiError } from '$lib/api/errors';
-  import { labState, routeState, type ManagedTunnel } from '$lib/types/routes';
+  import { isMonitoredRoute, labState, routeState, type ManagedTunnel } from '$lib/types/routes';
 
   const profiles = profilesState();
   const prefs = preferences();
@@ -76,10 +86,13 @@
   const reservations = $derived([...(routes?.reservations ?? [])].sort(byProfile));
 
   const readyCount = $derived(
-    tunnels.filter((tunnel) => routeStateOf(tunnel.profile_id) === routeState.ready).length
+    tunnels.filter((tunnel) => displayedRouteState(tunnel) === routeState.ready).length
   );
+  const monitoredCount = $derived(tunnels.filter(monitoredRoute).length);
   const attentionCount = $derived(
-    tunnels.filter((tunnel) => routeStateOf(tunnel.profile_id) === routeState.attention).length
+    tunnels.filter(
+      (tunnel) => displayedRouteState(tunnel) === routeState.attention && !monitoredRoute(tunnel)
+    ).length
   );
   const importedCount = $derived(tunnels.filter((tunnel) => tunnel.imported).length);
 
@@ -153,11 +166,16 @@
   }
 
   async function connect(tunnel: TunnelRow): Promise<void> {
-    if (!tunnel.runtime_id || mutationsLocked() || !supportsActivation(tunnel)) return;
+    const profile = profiles.profiles.find((item) => item.id === tunnel.profile_id);
+    if (!tunnel.runtime_id || !profile || mutationsLocked() || !supportsRouteConnect(profile.route))
+      return;
+    const kind = supportsMonitoredConnect(profile.route)
+      ? operationKind.connectMonitoredRoute
+      : operationKind.connectProfile;
     actionError = null;
     try {
       await submit({
-        kind: operationKind.connectProfile,
+        kind,
         profile_id: tunnel.profile_id,
         runtime_id: tunnel.runtime_id
       });
@@ -166,9 +184,22 @@
     }
   }
 
-  function supportsActivation(tunnel: TunnelRow): boolean {
+  function supportsConnect(tunnel: TunnelRow): boolean {
     const profile = profiles.profiles.find((item) => item.id === tunnel.profile_id);
-    return Boolean(profile && routeSupported(profile.route));
+    return Boolean(profile && supportsRouteConnect(profile.route));
+  }
+
+  function displayedRouteState(tunnel: TunnelRow) {
+    return routeSettling(tunnel.profile_id) ? routeState.unknown : routeStateOf(tunnel.profile_id);
+  }
+
+  function monitoredRoute(tunnel: TunnelRow): boolean {
+    const profile = profiles.profiles.find((item) => item.id === tunnel.profile_id);
+    return (
+      !profiles.profilesError &&
+      !routeSettling(tunnel.profile_id) &&
+      isMonitoredRoute(tunnel, profile)
+    );
   }
 
   function topologyLabel(profileId: string): string {
@@ -223,7 +254,7 @@
       else if (index === next)
         state = busy
           ? lifecycleState.current
-          : routeStateOf(tunnel.profile_id) === routeState.attention
+          : displayedRouteState(tunnel) === routeState.attention && !monitoredRoute(tunnel)
             ? lifecycleState.failed
             : lifecycleState.pending;
       return { label, state };
@@ -290,6 +321,13 @@
       <span class="text-secondary">{t('routes.state.ready')}</span>
       <strong class="text-tabular">{readyCount}</strong>
     </span>
+    {#if monitoredCount > 0}
+      <span class="sum-item">
+        <StatusDot tone="info" />
+        <span class="text-secondary">{t('routes.state.monitored')}</span>
+        <strong class="text-tabular">{monitoredCount}</strong>
+      </span>
+    {/if}
     <span class="sum-item">
       <StatusDot tone="critical" />
       <span class="text-secondary">{t('routes.state.attention')}</span>
@@ -355,7 +393,8 @@
           <tbody>
             {#each displayed as tunnel (tunnel.profile_id)}
               {@const route = profileRoute(tunnel.profile_id)}
-              {@const state = routeStateOf(tunnel.profile_id)}
+              {@const state = displayedRouteState(tunnel)}
+              {@const monitored = monitoredRoute(tunnel)}
               {@const stages = lifecycle(tunnel, route).map((s) => s.state)}
               <tr
                 class:open={selectedProfile === tunnel.profile_id}
@@ -386,11 +425,13 @@
                 <td>{runtimeLabel(tunnel.runtime_id)}</td>
                 <td class="wrap">
                   <div class="status-stack">
-                    <Badge tone={routeTone[state]}>
+                    <Badge tone={monitored ? 'info' : routeTone[state]}>
                       {t(
-                        tunnel.imported && state === routeState.disconnected
-                          ? 'tunnels.imported'
-                          : `routes.state.${state}`
+                        monitored
+                          ? 'routes.state.monitored'
+                          : tunnel.imported && state === routeState.disconnected
+                            ? 'tunnels.imported'
+                            : `routes.state.${state}`
                       )}
                     </Badge>
                     <span class="text-caption">{topologyLabel(tunnel.profile_id)}</span>
@@ -408,8 +449,8 @@
                         icon="plug"
                         disabled={mutationsLocked() ||
                           !tunnel.runtime_id ||
-                          !supportsActivation(tunnel)}
-                        title={supportsActivation(tunnel)
+                          !supportsConnect(tunnel)}
+                        title={supportsConnect(tunnel)
                           ? undefined
                           : t('tunnels.doubleHopUnavailable')}
                         onclick={() => void connect(tunnel)}>{t('profiles.connect')}</Button
@@ -444,8 +485,8 @@
                           icon="plug"
                           disabled={mutationsLocked() ||
                             !tunnel.runtime_id ||
-                            !supportsActivation(tunnel)}
-                          title={supportsActivation(tunnel)
+                            !supportsConnect(tunnel)}
+                          title={supportsConnect(tunnel)
                             ? undefined
                             : t('tunnels.doubleHopUnavailable')}
                           onselect={() => void connect(tunnel)}
@@ -543,7 +584,8 @@
 {#if selected}
   {@const tunnel = selected}
   {@const route = profileRoute(tunnel.profile_id)}
-  {@const state = routeStateOf(tunnel.profile_id)}
+  {@const state = displayedRouteState(tunnel)}
+  {@const monitored = monitoredRoute(tunnel)}
   <Drawer
     open
     icon="shield-check"
@@ -553,11 +595,13 @@
     onclose={() => (selectedProfile = undefined)}
   >
     {#snippet badge()}
-      <Badge tone={routeTone[state]}>
+      <Badge tone={monitored ? 'info' : routeTone[state]}>
         {t(
-          tunnel.imported && state === routeState.disconnected
-            ? 'tunnels.imported'
-            : `routes.state.${state}`
+          monitored
+            ? 'routes.state.monitored'
+            : tunnel.imported && state === routeState.disconnected
+              ? 'tunnels.imported'
+              : `routes.state.${state}`
         )}
       </Badge>
     {/snippet}
@@ -611,7 +655,10 @@
     {:else}
       <KeyValueList
         items={[
-          { label: t('profiles.route'), value: t(`routes.state.${state}`) },
+          {
+            label: t('profiles.route'),
+            value: t(monitored ? 'routes.state.monitored' : `routes.state.${state}`)
+          },
           {
             label: t('diagnostics.observedAt'),
             value: profiles.routes?.observed_at
@@ -639,8 +686,8 @@
           <Button
             variant="primary"
             icon="plug"
-            disabled={mutationsLocked() || !tunnel.runtime_id || !supportsActivation(tunnel)}
-            title={supportsActivation(tunnel) ? undefined : t('tunnels.doubleHopUnavailable')}
+            disabled={mutationsLocked() || !tunnel.runtime_id || !supportsConnect(tunnel)}
+            title={supportsConnect(tunnel) ? undefined : t('tunnels.doubleHopUnavailable')}
             onclick={() => void connect(tunnel)}>{t('tunnels.import.connect')}</Button
           >
         {:else if state === routeState.ready || state === routeState.attention}
@@ -677,14 +724,16 @@
           <Icon name="network" size={14} />
           {t('topology.title')}
         </a>
-        <button
-          type="button"
-          class="resource-link"
-          onclick={() => openCreateProxy(tunnel.profile_id)}
-        >
-          <Icon name="plus" size={14} />
-          {t('endpoints.create')}
-        </button>
+        {#if profiles.profiles.some((profile) => profile.id === tunnel.profile_id && routeSupported(profile.route))}
+          <button
+            type="button"
+            class="resource-link"
+            onclick={() => openCreateProxy(tunnel.profile_id)}
+          >
+            <Icon name="plus" size={14} />
+            {t('endpoints.create')}
+          </button>
+        {/if}
         {#if route.reservation}
           <a
             class="resource-link"

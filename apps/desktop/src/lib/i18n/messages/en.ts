@@ -189,6 +189,7 @@ export const en = {
   'errors.EGRESS_MISMATCH': 'The check answered another IP than the one the profile reserved.',
 
   'routes.state.ready': 'Ready',
+  'routes.state.monitored': 'Monitored',
   'routes.state.disconnected': 'Disconnected',
   'routes.state.attention': 'Needs attention',
   'routes.state.unknown': 'Unknown',
@@ -365,8 +366,9 @@ export const en = {
   'profiles.route.double_hop': 'Double hop',
   'profiles.hop.entry': 'Entry hop',
   'profiles.hop.exit': 'Exit hop',
-  'profiles.routeUnsupported':
-    'Desktop activation for double-hop profiles is pending verification.',
+  'profiles.routeUnsupported': 'Application traffic is disabled during double-hop validation.',
+  'profiles.monitoredSummary':
+    'Entry and Exit verified. Application traffic is disabled during validation.',
   'profiles.topologyChanged':
     "The profile's route changed while its tunnel runs, so new streams are refused. Disconnect to end the tunnel.",
   'profiles.delete': 'Delete',
@@ -523,7 +525,7 @@ export const en = {
   'tunnels.openVpnUnavailable':
     'This desktop runtime supports WireGuard import. OpenVPN import requires an OpenVPN-capable runtime.',
   'tunnels.imported': 'Imported',
-  'tunnels.doubleHopUnavailable': 'This desktop controller can activate single-hop routes.',
+  'tunnels.doubleHopUnavailable': 'This route does not support Desktop Connect.',
   'tunnels.checkHealth': 'Check health',
   'tunnels.reconnect': 'Reconnect',
   'tunnels.reconnectTitle': 'Reconnect {name}?',
@@ -609,6 +611,7 @@ export const en = {
   'operations.kind.trust_runtime': 'Trust runtime',
   'operations.kind.untrust_runtime': 'Untrust runtime',
   'operations.kind.connect_profile': 'Connect profile',
+  'operations.kind.connect_monitored_route': 'Connect monitored route',
   'operations.kind.reconnect_profile': 'Reconnect profile',
   'operations.kind.disconnect_profile': 'Disconnect profile',
   'operations.kind.unbind_profile': 'Unbind profile',
@@ -639,6 +642,7 @@ export const en = {
   'operations.step.confirm_lease': 'Confirm the prepared lease',
   'operations.step.confirm_health': 'Confirm monitor health',
   'operations.step.route_ready': 'Route ready',
+  'operations.step.route_monitored': 'Route monitored',
   'operations.step.check_listeners': 'Check proxy listeners',
   'operations.step.find_reservation': 'Find the reservation',
   'operations.step.release_reservation': 'Release the IP',

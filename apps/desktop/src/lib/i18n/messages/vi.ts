@@ -193,6 +193,7 @@ export const vi: Record<MessageKey, string> = {
   'routes.state.disconnected': 'Chưa kết nối',
   'routes.state.attention': 'Cần kiểm tra',
   'routes.state.unknown': 'Không rõ',
+  'routes.state.monitored': 'Đang giám sát',
 
   'runtimes.observedAt': 'Kiểm tra helper lúc {time}.',
   'runtimes.notObserved': 'Chưa kiểm tra helper.',
@@ -364,7 +365,10 @@ export const vi: Record<MessageKey, string> = {
   'profiles.route.double_hop': 'Hai chặng',
   'profiles.hop.entry': 'Chặng vào',
   'profiles.hop.exit': 'Chặng ra',
-  'profiles.routeUnsupported': 'Kích hoạt route hai chặng trên desktop đang chờ xác minh.',
+  'profiles.routeUnsupported':
+    'Lưu lượng ứng dụng bị khóa trong quá trình xác minh tuyến hai chặng.',
+  'profiles.monitoredSummary':
+    'Đã xác minh Entry và Exit. Lưu lượng ứng dụng bị khóa trong quá trình xác minh.',
   'profiles.topologyChanged':
     'Route của profile đã đổi trong khi tunnel đang chạy nên các luồng mới bị từ chối. Hãy ngắt kết nối để dừng tunnel.',
   'profiles.delete': 'Xóa',
@@ -521,7 +525,7 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.openVpnUnavailable':
     'Runtime hiện tại hỗ trợ nhập WireGuard. Để nhập OpenVPN, cần runtime hỗ trợ OpenVPN.',
   'tunnels.imported': 'Đã nhập',
-  'tunnels.doubleHopUnavailable': 'Controller desktop hiện có thể kích hoạt tuyến một chặng.',
+  'tunnels.doubleHopUnavailable': 'Desktop chưa hỗ trợ kết nối tuyến này.',
   'tunnels.checkHealth': 'Kiểm tra trạng thái',
   'tunnels.reconnect': 'Kết nối lại',
   'tunnels.reconnectTitle': 'Kết nối lại {name}?',
@@ -607,6 +611,7 @@ export const vi: Record<MessageKey, string> = {
   'operations.kind.trust_runtime': 'Tin cậy runtime',
   'operations.kind.untrust_runtime': 'Bỏ tin cậy runtime',
   'operations.kind.connect_profile': 'Kết nối profile',
+  'operations.kind.connect_monitored_route': 'Kết nối tuyến có giám sát',
   'operations.kind.reconnect_profile': 'Kết nối lại profile',
   'operations.kind.disconnect_profile': 'Ngắt kết nối profile',
   'operations.kind.unbind_profile': 'Gỡ profile khỏi runtime',
@@ -637,6 +642,7 @@ export const vi: Record<MessageKey, string> = {
   'operations.step.confirm_lease': 'Xác nhận lease đã chuẩn bị',
   'operations.step.confirm_health': 'Xác nhận monitor khỏe',
   'operations.step.route_ready': 'Route sẵn sàng',
+  'operations.step.route_monitored': 'Đang giám sát tuyến',
   'operations.step.check_listeners': 'Kiểm tra proxy listener',
   'operations.step.find_reservation': 'Tìm IP đang giữ',
   'operations.step.release_reservation': 'Nhả IP',

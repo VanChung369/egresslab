@@ -26,6 +26,16 @@ export function routeSupported(route?: RouteDefinition): boolean {
   return routeKind(route) !== 'double_hop';
 }
 
+export function supportsMonitoredConnect(route?: RouteDefinition): boolean {
+  return (
+    route?.topology === 'double_hop' && route.transport === 'direct' && !route.provider_multi_hop
+  );
+}
+
+export function supportsRouteConnect(route?: RouteDefinition): boolean {
+  return routeSupported(route) || supportsMonitoredConnect(route);
+}
+
 export function topologyOf(route?: RouteDefinition): RouteDefinition['topology'] {
   return route?.topology ?? 'single_hop';
 }

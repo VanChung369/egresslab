@@ -1,4 +1,4 @@
-import type { RouteStageRole } from './profile';
+import { supportsMonitoredConnect, type RouteStageRole, type RoutingProfile } from './profile';
 
 export const routeState = {
   ready: 'ready',
@@ -23,10 +23,24 @@ export type ManagedTunnel = {
   generation?: string;
   state: RouteState;
   error_code?: string;
+  monitor_only?: boolean;
   desired_topology?: string;
   observed_topology?: string;
   verified_topology?: string; // only while ready
 };
+
+export function isMonitoredRoute(
+  tunnel: ManagedTunnel | undefined,
+  profile: RoutingProfile | undefined
+): boolean {
+  return (
+    tunnel?.state === routeState.attention &&
+    tunnel.monitor_only === true &&
+    tunnel.lab_state === labState.tunnelConfigured &&
+    tunnel.observed_topology === 'double_hop' &&
+    supportsMonitoredConnect(profile?.route)
+  );
+}
 
 // The profile shown asks for another topology than the tunnel the helper built: new streams are refused.
 export function topologyChanged(tunnel: ManagedTunnel | undefined, asked: string): boolean {

@@ -57,6 +57,13 @@ func (r *ProfileRoute) owned() bool {
 		r.helperEpoch != "" && r.recordedEpoch == r.helperEpoch && r.holdEpoch == r.helperEpoch
 }
 
+func (r *ProfileRoute) monitorOnlyHealthy() bool {
+	return r.State == RouteAttention && r.ErrorCode == "" && r.LabState == control.LabTunnelConfigured &&
+		r.DesiredTopology == control.TopologyDoubleHop && r.ObservedTopology == control.TopologyDoubleHop &&
+		r.owned() && r.LeasePrepared && r.MonitorHealthy &&
+		control.ValidLabTunnelGeneration(r.Generation) && r.Generation == r.holdGeneration
+}
+
 type Snapshot struct {
 	ObservedAt       *time.Time
 	Routes           []ProfileRoute
@@ -82,13 +89,14 @@ func (s Snapshot) clean() bool {
 // The IPC view never carries a nonce, key or config.
 type (
 	ManagedTunnel struct {
-		ProfileID  string `json:"profile_id"`
-		RuntimeID  string `json:"runtime_id,omitempty"`
-		Namespace  string `json:"namespace,omitempty"`
-		LabState   string `json:"lab_state,omitempty"`
-		Generation string `json:"generation,omitempty"`
-		State      string `json:"state"`
-		ErrorCode  string `json:"error_code,omitempty"`
+		ProfileID   string `json:"profile_id"`
+		RuntimeID   string `json:"runtime_id,omitempty"`
+		Namespace   string `json:"namespace,omitempty"`
+		LabState    string `json:"lab_state,omitempty"`
+		Generation  string `json:"generation,omitempty"`
+		State       string `json:"state"`
+		ErrorCode   string `json:"error_code,omitempty"`
+		MonitorOnly bool   `json:"monitor_only,omitempty"`
 
 		DesiredTopology  string `json:"desired_topology,omitempty"`
 		ObservedTopology string `json:"observed_topology,omitempty"`
@@ -125,16 +133,17 @@ type (
 	}
 )
 
-// against reads a ready route as attention, until the next round, once its profile asks for another
-// topology than the one built, or is gone.
+// against checks the current profile topology before publishing the previous observation.
 func (s Snapshot) against(topologies map[string]string) Snapshot {
 	s.Routes = slices.Clone(s.Routes)
 
 	for i := range s.Routes {
 		r := &s.Routes[i]
-		if desired := topologies[r.ProfileID]; r.State == RouteReady && desired != r.ObservedTopology {
-			r.State, r.DesiredTopology = RouteAttention, desired
+		desired := topologies[r.ProfileID]
+		if r.State == RouteReady && desired != r.ObservedTopology {
+			r.State = RouteAttention
 		}
+		r.DesiredTopology = desired
 	}
 
 	return s
@@ -156,7 +165,8 @@ func (s Snapshot) View() RouteView {
 	for _, r := range s.Routes {
 		tunnel := ManagedTunnel{ProfileID: r.ProfileID, RuntimeID: r.RuntimeID, Namespace: r.Namespace, LabState: r.LabState,
 			Generation: r.Generation, State: r.State, ErrorCode: r.ErrorCode, DesiredTopology: r.DesiredTopology,
-			ObservedTopology: r.ObservedTopology}
+			ObservedTopology: r.ObservedTopology,
+			MonitorOnly:      s.ErrorCode == "" && s.JournalErrorCode == "" && r.monitorOnlyHealthy()}
 		if r.State == RouteReady {
 			tunnel.VerifiedTopology = r.ObservedTopology
 		}

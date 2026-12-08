@@ -40,9 +40,9 @@
     latestFor,
     latestStageFor,
     mutationsLocked,
-    operationsState,
     profileRecovering,
     recoveryFor,
+    routeSettling,
     submit
   } from '$lib/state/operations.svelte';
   import {
@@ -63,8 +63,20 @@
   import { policiesState, policyFor, refreshPolicies } from '$lib/state/recovery-policies.svelte';
   import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
-  import { routeKind, routeSupported, topologyOf, type RoutingProfile } from '$lib/types/profile';
-  import { routeState, topologyChanged, type RouteState } from '$lib/types/routes';
+  import {
+    routeKind,
+    routeSupported,
+    supportsMonitoredConnect,
+    supportsRouteConnect,
+    topologyOf,
+    type RoutingProfile
+  } from '$lib/types/profile';
+  import {
+    isMonitoredRoute,
+    routeState,
+    topologyChanged,
+    type RouteState
+  } from '$lib/types/routes';
 
   const profiles = profilesState();
   const runtimes = runtimeState();
@@ -147,22 +159,6 @@
     return preferred ? trusted(preferred) : runtimeOptions[0]?.value;
   }
 
-  // From the end of the profile's connect or disconnect until the routes are read again, the route
-  // held is the one from before it.
-  function routeSettling(profileId: string): boolean {
-    const last = latestFor(profileId);
-    const changesRoute =
-      last?.kind === operationKind.connectProfile || last?.kind === operationKind.disconnectProfile;
-    const ended = last?.completed_at;
-    const observed = profiles.routes?.observed_at;
-    return (
-      changesRoute &&
-      operationsState().settling &&
-      ended !== undefined &&
-      (!observed || Date.parse(observed) < Date.parse(ended))
-    );
-  }
-
   function openCreate(): void {
     openProfileEditor();
   }
@@ -190,10 +186,11 @@
 
   function connect(profile: RoutingProfile): void {
     const runtimeId = runtimeFor(profile.id);
-    if (!runtimeId) return;
-    void act(profile.id, () =>
-      submit({ kind: operationKind.connectProfile, profile_id: profile.id, runtime_id: runtimeId })
-    );
+    if (!runtimeId || !supportsRouteConnect(profile.route)) return;
+    const kind = supportsMonitoredConnect(profile.route)
+      ? operationKind.connectMonitoredRoute
+      : operationKind.connectProfile;
+    void act(profile.id, () => submit({ kind, profile_id: profile.id, runtime_id: runtimeId }));
   }
 
   function confirmDisconnect(): void {
@@ -252,7 +249,7 @@
   }
 
   // An unread route shows no guarantee, green or not.
-  function guarantees(route: ProfileRoute, state: RouteState) {
+  function guarantees(route: ProfileRoute, state: RouteState, monitored: boolean) {
     const read = state !== routeState.unknown;
     const unknown = t('routes.state.unknown');
     const prepared = route.lease?.prepared === true;
@@ -272,8 +269,8 @@
       },
       {
         label: t('tunnels.title'),
-        value: t(`routes.state.${state}`),
-        tone: routeTone[state],
+        value: t(monitored ? 'routes.state.monitored' : `routes.state.${state}`),
+        tone: monitored ? ('info' as const) : routeTone[state],
         icon: 'lock' as const
       },
       {
@@ -351,10 +348,13 @@
   <div class="grid">
     {#each profiles.profiles as profile (profile.id)}
       {@const route = profileRoute(profile.id)}
-      {@const state = routeSettling(profile.id) ? routeState.unknown : routeStateOf(profile.id)}
+      {@const settling = routeSettling(profile.id)}
+      {@const state = settling ? routeState.unknown : routeStateOf(profile.id)}
+      {@const monitored =
+        !settling && !profiles.profilesError && isMonitoredRoute(route.tunnel, profile)}
       {@const owned = endpointsFor(profile.id)}
       <Card
-        tone={state === routeState.attention ? 'critical' : undefined}
+        tone={state === routeState.attention && !monitored ? 'critical' : undefined}
         oncontextmenu={(event) => {
           event.preventDefault();
           context = { id: profile.id, point: { x: event.clientX, y: event.clientY } };
@@ -370,8 +370,8 @@
           </button>
         {/snippet}
         {#snippet actions()}
-          <Badge tone={routeTone[state]} busy={routeSettling(profile.id)}
-            >{t(`routes.state.${state}`)}</Badge
+          <Badge tone={monitored ? 'info' : routeTone[state]} busy={settling}
+            >{t(monitored ? 'routes.state.monitored' : `routes.state.${state}`)}</Badge
           >
           {#if state === routeState.attention}
             <Button size="sm" icon="activity" onclick={() => openDetails(profile, 'routing')}>
@@ -392,7 +392,7 @@
             <MenuItem icon="sliders" onselect={() => openProfileEditor(profile)}
               >{t('profiles.edit')}</MenuItem
             >
-            {#if state === routeState.disconnected && routeSupported(profile.route)}
+            {#if state === routeState.disconnected && supportsRouteConnect(profile.route)}
               <MenuItem
                 icon="plug"
                 disabled={mutationsLocked() ||
@@ -407,9 +407,11 @@
                 onselect={() => (disconnecting = profile)}>{t('profiles.disconnect')}</MenuItem
               >
             {/if}
-            <MenuItem icon="plus" onselect={() => openCreateProxy(profile.id)}
-              >{t('endpoints.create')}</MenuItem
-            >
+            {#if routeSupported(profile.route)}
+              <MenuItem icon="plus" onselect={() => openCreateProxy(profile.id)}
+                >{t('endpoints.create')}</MenuItem
+              >
+            {/if}
             <MenuItem
               icon="network"
               onselect={() => void goto(`/topology?profile=${encodeURIComponent(profile.id)}`)}
@@ -439,7 +441,7 @@
               })}
             </span>
           </div>
-          <Guarantees items={guarantees(route, state)} />
+          <Guarantees items={guarantees(route, state, monitored)} />
           {#if actionError?.profileId === profile.id}
             <ErrorBanner error={actionError.error} title={t('profiles.actionFailed')} />
           {/if}
@@ -453,10 +455,12 @@
               })}</span
             >
             {@render endpointLinks(profile, false)}
-            <button type="button" class="action-link" onclick={() => openCreateProxy(profile.id)}>
-              <Icon name="plus" size={14} />
-              {t('profiles.addEndpoint')}
-            </button>
+            {#if routeSupported(profile.route)}
+              <button type="button" class="action-link" onclick={() => openCreateProxy(profile.id)}>
+                <Icon name="plus" size={14} />
+                {t('profiles.addEndpoint')}
+              </button>
+            {/if}
           </div>
         {/snippet}
       </Card>
@@ -484,6 +488,8 @@
   {@const route = profileRoute(profile.id)}
   {@const settling = routeSettling(profile.id)}
   {@const state = settling ? routeState.unknown : routeStateOf(profile.id)}
+  {@const monitored =
+    !settling && !profiles.profilesError && isMonitoredRoute(route.tunnel, profile)}
   {@const bound = bindingOf(profile.id)}
   {@const runtime = bound?.runtime_id ?? runtimeFor(profile.id)}
   {@const owned = endpointsFor(profile.id)}
@@ -501,7 +507,9 @@
     onclose={() => (detailId = undefined)}
   >
     {#snippet badge()}
-      <Badge tone={routeTone[state]} busy={settling}>{t(`routes.state.${state}`)}</Badge>
+      <Badge tone={monitored ? 'info' : routeTone[state]} busy={settling}
+        >{t(monitored ? 'routes.state.monitored' : `routes.state.${state}`)}</Badge
+      >
     {/snippet}
     {#snippet header()}
       <Tabs tabs={detailsTabs} label={t('profiles.details')} bind:value={detailsTab} />
@@ -541,7 +549,7 @@
       <section class="detail-section">
         <span class="text-overline">{t('profiles.routeRequirements')}</span>
         <div class="checks-list">
-          {#each guarantees(route, state) as item (item.label)}
+          {#each guarantees(route, state, monitored) as item (item.label)}
             <CheckRow
               status={item.tone === 'success'
                 ? 'pass'
@@ -555,14 +563,19 @@
             />
           {/each}
         </div>
+        {#if monitored}
+          <p class="text-secondary">{t('profiles.monitoredSummary')}</p>
+        {/if}
       </section>
       <section class="detail-section">
         <div class="ep-head">
           <span class="text-overline">{t('profiles.endpoints')}</span>
-          <button type="button" class="action-link" onclick={() => openCreateProxy(profile.id)}>
-            <Icon name="plus" size={14} />
-            {t('profiles.addEndpoint')}
-          </button>
+          {#if routeSupported(profile.route)}
+            <button type="button" class="action-link" onclick={() => openCreateProxy(profile.id)}>
+              <Icon name="plus" size={14} />
+              {t('profiles.addEndpoint')}
+            </button>
+          {/if}
         </div>
         {#if owned.length === 0}
           <span class="text-caption">{t('endpoints.empty')}</span>
@@ -662,7 +675,7 @@
     {/if}
 
     {#snippet footer()}
-      {#if state === routeState.disconnected && routeSupported(profile.route)}
+      {#if state === routeState.disconnected && supportsRouteConnect(profile.route)}
         <Button
           variant="primary"
           icon="plug"

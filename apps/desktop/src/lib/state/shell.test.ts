@@ -237,6 +237,41 @@ describe('shell snapshot', () => {
     }
   });
 
+  it('waits for a route read after monitored connect, even when the settle loop is idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const ended = new Date();
+      const before = new Date(ended.getTime() - 1000).toISOString();
+      const [done] = replies.operations.items;
+      transport.answers.set(
+        '/operations',
+        ok({
+          items: [
+            {
+              ...done,
+              profile_id: replies.profile.id,
+              kind: 'connect_monitored_route',
+              status: 'succeeded',
+              completed_at: ended.toISOString()
+            }
+          ]
+        })
+      );
+      const routeView = { ...replies.routes, error_code: undefined };
+      transport.answers.set('/routes', ok({ ...routeView, observed_at: before }));
+      const { profiles, operations } = await stores();
+      await Promise.all([operations.refreshOperations(), profiles.refreshProfiles()]);
+      expect(operations.operationsState().settling).toBe(false);
+      expect(operations.routeSettling(replies.profile.id)).toBe(true);
+
+      transport.answers.set('/routes', ok({ ...routeView, observed_at: ended.toISOString() }));
+      await profiles.refreshProfiles();
+      expect(operations.routeSettling(replies.profile.id)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('more than one page of profiles: the whole list is read', async () => {
     const second = { ...replies.profile, id: 'p2', name: 'Home' };
     transport.answers.set(

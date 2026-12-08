@@ -37,7 +37,11 @@ func (s *Session) newLab(profileID string, recovering, doubleHop bool) (control.
 		}
 		defer unlock()
 	}
+	return s.newLabLocked(profileID, recovering, doubleHop)
+}
 
+// newLabLocked requires the caller to hold the profile binding lock.
+func (s *Session) newLabLocked(profileID string, recovering, doubleHop bool) (control.LabInfo, error) {
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
 		return control.LabInfo{}, err

@@ -181,13 +181,17 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 
 		return r.RuntimeID, nil
 
-	case OpConnect:
+	case OpConnect, OpConnectMonitoredRoute:
 		profile, err := labops.LoadProfile(e.dataDir, r.ProfileID)
 		if err != nil {
 			return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
 		}
 
-		if err := labops.RequireSingleHop(profile); err != nil {
+		if r.Kind == OpConnectMonitoredRoute {
+			if err := labops.RequireMonitoredConnectProfile(profile); err != nil {
+				return "", err
+			}
+		} else if err := labops.RequireSingleHop(profile); err != nil {
 			return "", err
 		}
 
@@ -198,6 +202,9 @@ func (e *labEngine) Admit(r OperationRequest) (string, error) {
 
 		if _, ok := trustedRuntime(state, r.RuntimeID); !ok {
 			return "", labruntime.Errorf(labruntime.CodeRuntimeUntrusted, "runtime is not trusted")
+		}
+		if binding, bound := state.Binding(r.ProfileID); r.Kind == OpConnectMonitoredRoute && bound && binding.RuntimeID != r.RuntimeID {
+			return "", labruntime.Errorf(labruntime.CodeOwnershipMismatch, "profile is bound to another runtime")
 		}
 
 		// A served profile keeps its route; one of its endpoints may be recovering it.

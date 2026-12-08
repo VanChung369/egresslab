@@ -18,21 +18,22 @@ import (
 type OperationKind string
 
 const (
-	OpTrustRuntime      OperationKind = "trust_runtime"
-	OpUntrust           OperationKind = "untrust_runtime"
-	OpConnect           OperationKind = "connect_profile"
-	OpReconnect         OperationKind = "reconnect_profile"
-	OpDisconnect        OperationKind = "disconnect_profile"
-	OpUnbind            OperationKind = "unbind_profile"
-	OpStartProxy        OperationKind = "start_endpoint"
-	OpStopProxy         OperationKind = "stop_endpoint"
-	OpImportConfig      OperationKind = "import_wireguard"
-	OpDeleteProfile     OperationKind = "delete_profile"
-	OpRotateCredentials OperationKind = "rotate_credentials"
-	OpRecoverProfile    OperationKind = "recover_profile"
-	OpStartProfile      OperationKind = "start_profile_endpoints"
-	OpStopProfile       OperationKind = "stop_profile_endpoints"
-	OpCheckConnection   OperationKind = "check_connection"
+	OpTrustRuntime          OperationKind = "trust_runtime"
+	OpUntrust               OperationKind = "untrust_runtime"
+	OpConnect               OperationKind = "connect_profile"
+	OpConnectMonitoredRoute OperationKind = "connect_monitored_route"
+	OpReconnect             OperationKind = "reconnect_profile"
+	OpDisconnect            OperationKind = "disconnect_profile"
+	OpUnbind                OperationKind = "unbind_profile"
+	OpStartProxy            OperationKind = "start_endpoint"
+	OpStopProxy             OperationKind = "stop_endpoint"
+	OpImportConfig          OperationKind = "import_wireguard"
+	OpDeleteProfile         OperationKind = "delete_profile"
+	OpRotateCredentials     OperationKind = "rotate_credentials"
+	OpRecoverProfile        OperationKind = "recover_profile"
+	OpStartProfile          OperationKind = "start_profile_endpoints"
+	OpStopProfile           OperationKind = "stop_profile_endpoints"
+	OpCheckConnection       OperationKind = "check_connection"
 )
 
 type OperationStatus string
@@ -116,6 +117,12 @@ func (r OperationRequest) validate() error {
 	case OpConnect:
 		if !control.ValidProfileID(r.ProfileID) || r.RuntimeID == "" || len(r.RuntimeID) > 128 ||
 			(r.StageID != "" && !control.ValidStageID(r.StageID)) || r.Provider != "" || r.Target != "" {
+			return errInvalidRequest
+		}
+
+	case OpConnectMonitoredRoute:
+		if !control.ValidProfileID(r.ProfileID) || !control.ValidRuntimeID(r.RuntimeID) ||
+			r.StageID != "" || r.Provider != "" || r.Target != "" {
 			return errInvalidRequest
 		}
 
@@ -442,10 +449,13 @@ func (m *Manager) run(op storedOperation, config []byte) {
 		m.events.operation(op.Operation)
 
 		step := func(name string, mut bool) error {
-			mutating = false
 			op.Step = name
 
 			if m.save(op) != nil {
+				if op.Kind == OpConnectMonitoredRoute && mutating {
+					return labruntime.Errorf(labruntime.CodeStateUncertain, "the route may have changed before progress could be recorded")
+				}
+				mutating = false
 				return errStoreFailed
 			}
 
@@ -471,6 +481,14 @@ func (m *Manager) run(op storedOperation, config []byte) {
 			if stageID, err = m.engine.Connect(ctx, op.ProfileID, op.RuntimeID, op.StageID, step); stageID != "" {
 				op.StageID = stageID
 			}
+
+		case OpConnectMonitoredRoute:
+			connector, ok := m.engine.(monitoredRouteConnector)
+			if !ok {
+				err = labruntime.Errorf(labruntime.CodeOperationDisabled, "monitored route connect is unavailable")
+				break
+			}
+			err = connector.ConnectMonitoredRoute(ctx, op.ProfileID, op.RuntimeID, step)
 
 		case OpReconnect:
 			reconnector, ok := m.engine.(interface {

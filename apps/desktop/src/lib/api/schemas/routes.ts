@@ -16,6 +16,7 @@ const decodeManagedTunnel = object<ManagedTunnel>({
   generation: optional(string),
   state: oneOf(routeStates),
   error_code: optional(string),
+  monitor_only: optional(boolean),
   desired_topology: optional(string),
   observed_topology: optional(string),
   verified_topology: optional(string)

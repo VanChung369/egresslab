@@ -517,6 +517,14 @@ func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step S
 		return err
 	}
 
+	profile, err := labops.LoadProfile(e.dataDir, endpoint.ProfileID)
+	if err != nil {
+		return err
+	}
+	if err := labops.RequireSingleHop(profile); err != nil {
+		return err
+	}
+
 	if e.endpoints.recovering(endpoint.ProfileID) {
 		return labruntime.Errorf(CodeProfileRecovering, "the profile's route is being recovered")
 	}

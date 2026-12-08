@@ -43,11 +43,11 @@ type Session struct {
 	Provider labruntime.RuntimeProvider
 	Ctx      context.Context
 
-	// ExpectHelper is set during a recovery: the helper epoch that prepared the faulted hold.
-	ExpectHelper string
-	// The controlled route rebuild also pins the runtime and key across each step.
-	expectRouteRuntime string
-	expectRouteKey     string
+	// ExpectHelper pins the helper epoch for a multi-step operation.
+	ExpectHelper         string
+	expectRouteRuntime   string
+	expectRouteKey       string
+	expectRouteInterface int
 
 	// Zero means the defaults.
 	BindingWait     time.Duration
@@ -133,17 +133,16 @@ func (s *Session) CurrentRuntime(state *control.RuntimeState) (control.TrustedRu
 			fmt.Sprintf("%s reports runtime %q, but %s is trusted there", s.Provider.Name(), info.RuntimeID, rt.ID))
 	}
 
-	// Every capability is minted for this HelperID, and the helper refuses any other, so a recovery
-	// can never act on a helper restarted after its preflight.
+	// Every capability is minted for this HelperID, and only that helper can use it.
 	if s.ExpectHelper != "" && info.HelperID != s.ExpectHelper {
 		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			"the helper changed during the recovery")
+			"the helper changed during the operation")
 	}
 	if s.expectRouteRuntime != "" && (rt.ID != s.expectRouteRuntime ||
 		rt.PublicKeySHA256 != s.expectRouteKey || info.PublicKeySHA256 != s.expectRouteKey ||
-		info.Interface < control.LabRouteProbeInterface) {
+		info.Interface < max(control.LabRouteProbeInterface, s.expectRouteInterface)) {
 		return control.TrustedRuntime{}, control.LabHelperInfo{}, labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
-			"the approved route recovery runtime changed")
+			"the trusted route runtime changed during the operation")
 	}
 
 	return rt, info, nil

@@ -17,7 +17,11 @@ func (s *Session) PrepareMonitoredRoute(profileID, namespace string) (control.Ro
 		return empty, err
 	}
 	defer unlock()
+	return s.prepareMonitoredRouteLocked(profileID, namespace)
+}
 
+func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string) (control.RouteValidationReport, error) {
+	var empty control.RouteValidationReport
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
 		return empty, err

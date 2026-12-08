@@ -1607,6 +1607,28 @@ released the old hold, and the final checks found zero reservations, labs, or na
 All twelve live cases passed for the admitted ordering. The three WSL kernel cohorts are
 still pending.
 
+### H1 Desktop monitored Double-hop
+
+Desktop Connect uses `connect_monitored_route` for direct Double-hop. The controller holds
+the profile binding lock while it checks both current vault stages, creates the lab,
+connects the same stages, and prepares a monitored reservation from one combined probe.
+The operation requires helper interface 5. An interrupted operation is reconciled on
+restart. Use Disconnect to clear a partial lab or retire a held generation before
+starting a new operation.
+
+A healthy, owned Double-hop lease appears as **Monitored** in Profiles and Tunnels. It
+still has route state `attention` in IPC, with `monitor_only: true`. The Single-hop
+`ready` state continues to control endpoint serving.
+
+On 2026-12-08, a native macOS Tauri app built from H1 connected an initially unbound
+profile with two approved VPN configurations in an isolated Lima guest. The bundled
+controller completed `route_monitored`. Profiles displayed **Monitored**, and dropping
+the Exit link changed the display to **Needs attention** while the hold stayed in the
+journal. Desktop Disconnect confirmed retirement, released the reservation, and deleted
+the lab. A separate IPC trial stopped at verification when the Entry Cloudflare source
+did not answer. The Windows Tauri walkthrough and the three WSL kernel cohorts remain
+pending.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView
