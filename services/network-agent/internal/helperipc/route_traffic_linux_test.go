@@ -194,6 +194,28 @@ func TestRouteProxyStreamWindowFailure(t *testing.T) {
 	}
 }
 
+// The keeper can hold the profile guard while its current window winds down.
+func awaitRouteProxyMonitor(ctx context.Context, labs *LabLifecycle, state *profileTunnelState) (*PreparedLeaseInfo, error) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if renewed, err := labs.monitorProfilePreparedOnce(ctx, state); renewed != nil || err != nil {
+			return renewed, err
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+		}
+	}
+	return nil, ctx.Err()
+}
+
+func (p *proxyFixture) dialCount() int {
+	p.dials.mu.Lock()
+	defer p.dials.mu.Unlock()
+	return p.dials.calls
+}
+
 func TestRouteProxyStreamMonitorOverlay(t *testing.T) {
 	template, _, _ := routeProbeEvidenceFixture(t)
 	entered := make(chan *MonitorTrafficOverlay, 1)
@@ -221,21 +243,15 @@ func TestRouteProxyStreamMonitorOverlay(t *testing.T) {
 	state := f.labs.tunnelStates.current()
 	f.labs.mu.Lock()
 	state.preparedLease.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
+	before := windows.opened
 	f.labs.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		for ctx.Err() == nil {
-			renewed, err := f.labs.monitorProfilePreparedOnce(ctx, state)
-			if err != nil || renewed != nil {
-				done <- err
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		done <- ctx.Err()
+		_, err := awaitRouteProxyMonitor(ctx, f.labs, state)
+		done <- err
 	}()
 	select {
 	case overlay := <-entered:
@@ -246,18 +262,51 @@ func TestRouteProxyStreamMonitorOverlay(t *testing.T) {
 		t.Fatal("route monitor did not start")
 	}
 	echoOnce(t, conn, "during monitoring")
-	next := p.capability(t, testProxyDestination)
-	dialCtx, stopDial := context.WithTimeout(ctx, 100*time.Millisecond)
-	nextConn, _, _ := OpenProxyStream(dialCtx, p.socket, next)
-	stopDial()
-	if nextConn != nil {
-		nextConn.Close()
-		t.Fatal("a new dial was admitted during the monitor")
+	queued := p.capability(t, testProxyDestination)
+	dialCtx, stopDial := context.WithCancel(ctx)
+	defer stopDial()
+	type dialResult struct {
+		ack ProxyStreamAck
+		err error
 	}
-	p.dials.mu.Lock()
-	dials := p.dials.calls
-	p.dials.mu.Unlock()
-	if dials != 1 {
+	dialDone := make(chan dialResult, 1)
+	go func() {
+		conn, ack, err := OpenProxyStream(dialCtx, p.socket, queued)
+		if conn != nil {
+			conn.Close()
+		}
+		dialDone <- dialResult{ack, err}
+	}()
+	plane := state.proxyPlane.Load()
+	if plane == nil {
+		t.Fatal("no active proxy plane during monitoring")
+	}
+	for {
+		plane.mu.Lock()
+		waiting := len(plane.queue) == 1 && plane.queue[0].req.Capability.Claims.Nonce == queued.Claims.Nonce
+		plane.mu.Unlock()
+		if waiting {
+			break
+		}
+		select {
+		case result := <-dialDone:
+			t.Fatalf("stream completed before being queued: %+v", result)
+		case <-ctx.Done():
+			t.Fatal("stream never reached the admission queue")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	stopDial()
+	select {
+	case result := <-dialDone:
+		if result.ack.OK || result.err == nil {
+			t.Fatalf("canceled stream was admitted during the monitor: %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("canceled stream did not return")
+	}
+	p.waitStreams(t, 1)
+	if dials := p.dialCount(); dials != 1 {
 		t.Fatalf("a new dial reached the worker during monitoring: %d calls", dials)
 	}
 	release()
@@ -270,6 +319,144 @@ func TestRouteProxyStreamMonitorOverlay(t *testing.T) {
 		t.Fatal("route monitor did not finish")
 	}
 	echoOnce(t, conn, "after monitoring")
+	next, _, err := OpenProxyStream(ctx, p.socket, p.capability(t, testProxyDestination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	echoOnce(t, next, "in the next traffic window")
+	if opened, dials := p.windowsOpened(), p.dialCount(); opened <= before || dials != 2 {
+		t.Fatalf("post-renewal windows: %d (before %d), worker dials: %d (want 2)", opened, before, dials)
+	}
+}
+
+func TestRouteProxyStreamChangedExitIP(t *testing.T) {
+	template, _, _ := routeProbeEvidenceFixture(t)
+	monitor := routeMonitorTestBackend(func(_ context.Context, _, generation string, _ netip.Addr, _ *MonitorTrafficOverlay) (MultiProbeObservation, error) {
+		_, exit := routeProbeAttemptObservations(template, generation, time.Now().UTC())
+		exit.IPv4 = netip.MustParseAddr("8.8.8.8")
+		for i := range exit.Sources {
+			exit.Sources[i].IPv4 = exit.IPv4
+		}
+		return exit, nil
+	})
+	testRouteProxyStreamMonitorFailure(t, monitor, nil, errLabFaulted)
+}
+
+func TestRouteProxyStreamHealthExpired(t *testing.T) {
+	p := newRouteProxyFixture(t)
+	conn, _, err := p.open(t, p.capability(t, testProxyDestination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	echoOnce(t, conn, "before health expiry")
+
+	labs := p.f.labs
+	// Taking the coordinator exclusively waits for the current fake window to close.
+	// Expire health before the keeper checks whether it can open another window.
+	labs.mu.Lock()
+	labs.tunnelStates.current().preparedLease.monitor.expiresAt = time.Now().Add(-time.Second)
+	opened := p.windows.opened
+	labs.mu.Unlock()
+
+	requireStreamsClosed(t, conn)
+	p.waitPlaneGone(t)
+	requireRouteProxyRefused(t, p, opened)
+}
+
+func TestRouteProxyStreamGenerationContradiction(t *testing.T) {
+	monitor := routeMonitorTestBackend(func(context.Context, string, string, netip.Addr, *MonitorTrafficOverlay) (MultiProbeObservation, error) {
+		return MultiProbeObservation{}, errors.Join(ErrRouteMonitorGenerationMismatch, ErrProbeSourceUnavailable)
+	})
+	p := testRouteProxyStreamMonitorFailure(t, monitor, nil, errLabUncertain)
+	requireRouteProxyRetirementBlocked(t, p)
+}
+
+func TestRouteProxyStreamMonitorCleanupFailure(t *testing.T) {
+	monitor := routeMonitorTestBackend(func(context.Context, string, string, netip.Addr, *MonitorTrafficOverlay) (MultiProbeObservation, error) {
+		return MultiProbeObservation{}, errors.New("injected monitor failure")
+	})
+	p := testRouteProxyStreamMonitorFailure(t, monitor, errors.New("injected cleanup failure"), errLabUncertain)
+	requireRouteProxyRetirementBlocked(t, p)
+}
+
+func testRouteProxyStreamMonitorFailure(t *testing.T, monitor routeMonitorTestBackend, cleanupErr, wantErr error) *proxyFixture {
+	t.Helper()
+	checked := 0
+	checkOverlay := routeMonitorTestBackend(func(ctx context.Context, namespace, generation string, ip netip.Addr, overlay *MonitorTrafficOverlay) (MultiProbeObservation, error) {
+		checked++
+		if overlay == nil || overlay.UID != 1001 || !overlay.Alive() {
+			t.Error("monitor failed without exercising the active stream overlay")
+		}
+		return monitor(ctx, namespace, generation, ip, overlay)
+	})
+	f, windows, prep, lease := newRouteTrafficWindowFixture(t, true, checkOverlay)
+	windows.cleanupErr = cleanupErr
+	p := serveProxyFixture(t, f, windows, prep, lease, true)
+	conn, _, err := p.open(t, p.capability(t, testProxyDestination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	echoOnce(t, conn, "before monitor failure")
+
+	labs := f.labs
+	state := labs.tunnelStates.current()
+	labs.mu.Lock()
+	prepared := state.preparedLease
+	prepared.monitor.checkedAt = time.Now().Add(-egressMonitorInterval)
+	health, opened := prepared.monitor, windows.opened
+	labs.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	renewed, err := awaitRouteProxyMonitor(ctx, labs, state)
+	if renewed != nil || !errors.Is(err, wantErr) || (cleanupErr != nil && !errors.Is(err, cleanupErr)) || checked != 1 {
+		t.Fatalf("monitor returned lease %+v, error %v, after %d checks", renewed, err, checked)
+	}
+	labs.mu.Lock()
+	currentHealth := prepared.monitor
+	labs.mu.Unlock()
+	if currentHealth != health {
+		t.Fatal("failed monitor changed the prior health")
+	}
+	requireStreamsClosed(t, conn)
+	p.waitPlaneGone(t)
+	requireRouteProxyRefused(t, p, opened)
+	return p
+}
+
+func requireRouteProxyRefused(t *testing.T, p *proxyFixture, opened int) {
+	t.Helper()
+	conn, ack, err := p.open(t, p.capability(t, testProxyDestination))
+	if conn != nil {
+		conn.Close()
+	}
+	if conn != nil || ack.OK || ack.Code != CodeAuthorizationDenied || ErrorCode(err) != CodeAuthorizationDenied {
+		t.Fatalf("faulted route admitted another stream: %+v %v", ack, err)
+	}
+	if windows, dials := p.windowsOpened(), p.dialCount(); windows != opened || dials != 1 {
+		t.Fatalf("faulted route opened %d windows (want %d) and dialed %d times (want 1)", windows, opened, dials)
+	}
+	labs := p.f.labs
+	labs.mu.Lock()
+	defer labs.mu.Unlock()
+	if labs.tunnelStates.current().preparedLease != nil || labs.labs.peek(p.lease.ProfileID).State != LabFaulted {
+		t.Fatal("faulted route retained stream authorization")
+	}
+}
+
+func requireRouteProxyRetirementBlocked(t *testing.T, p *proxyFixture) {
+	t.Helper()
+	record := p.f.labs.candidateRetirementSnapshot(p.lease.ReservationNonce)
+	if record == nil || record.retired || record.candidate != p.lease.CandidateInfo || record.reservationID != p.lease.ReservationID {
+		t.Fatalf("fault lost the original unretired reservation record: %+v", record)
+	}
+	resp := rawRequest(t, p.socket, revokeRequest(t, p.f, p.prep))
+	if resp.OK || resp.Code != CodeStateUncertain || resp.RevokedLease != nil {
+		t.Fatalf("expected retirement refusal without a receipt: %+v", resp)
+	}
 }
 
 func TestRouteProxyStreamMixedTopology(t *testing.T) {
@@ -305,9 +492,6 @@ func TestRouteProxyStreamMixedTopology(t *testing.T) {
 	if _, err := callRequest(t.Context(), p.socket, revokeRequest(t, f, prep)); err != nil {
 		t.Fatal(err)
 	}
-	_ = double.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := double.Read(make([]byte, 1)); err == nil {
-		t.Fatal("released route still carried traffic")
-	}
+	requireStreamsClosed(t, double)
 	echoOnce(t, solo, "single hop after route release")
 }

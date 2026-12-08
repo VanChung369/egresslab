@@ -174,21 +174,22 @@ func (p *multiProxyFixture) openB(t *testing.T) *net.UnixConn {
 	return p.open(t, p.capability(t, p.b, multiProxyDestinationB))
 }
 
-// requireStreamsClosed: each read ends with an error that is not a timeout.
 func requireStreamsClosed(t *testing.T, conns ...*net.UnixConn) {
 	t.Helper()
 
 	for _, conn := range conns {
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 
-		_, err := conn.Read(make([]byte, 1))
-		if err == nil {
-			t.Fatal("a stream survived")
+		n, err := conn.Read(make([]byte, 1))
+		if n != 0 || err == nil {
+			t.Fatalf("closed stream read %d bytes: %v", n, err)
 		}
 
 		var networkErr net.Error
 		if errors.As(err, &networkErr) && networkErr.Timeout() {
-			t.Fatal("a stream was not closed")
+			t.Fatal("stream did not close before the read deadline")
 		}
 	}
 }

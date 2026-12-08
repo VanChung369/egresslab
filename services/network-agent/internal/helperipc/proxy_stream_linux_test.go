@@ -358,13 +358,7 @@ func testProxyStreamClosedByRelease(t *testing.T, p *proxyFixture, limit int) {
 		t.Fatalf("release refused while every stream slot was taken: %v", err)
 	}
 
-	for _, conn := range conns {
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-
-		if _, err := conn.Read(make([]byte, 1)); err == nil {
-			t.Fatal("a stream outlived the release")
-		}
-	}
+	requireStreamsClosed(t, conns...)
 
 	p.f.labs.mu.Lock()
 	defer p.f.labs.mu.Unlock()

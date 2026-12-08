@@ -1,12 +1,15 @@
 # Route topology: multi-hop design
 
-Status follows each batch. The controller and helper changes are in the source tree. Runtime
-installation and acceptance await the F01 runs and the remaining kernel checks. Plan steps F, M, O
-and I are distinct from the implementation batches D1 through K.
+Direct Double-hop supports Desktop monitored Connect and opt-in SOCKS5 traffic on a provisioned
+validation runtime. See [H2](#h2-experimental-application-traffic) for the traffic scope and
+[remaining acceptance](#remaining-acceptance) for the deployment gates. Plan steps F, M, O and I
+are distinct from the implementation batches D1 through K.
 
 ## Scope
 
-- One route per profile, of one or two hops: entry and exit. WireGuard only, IPv4, TCP application traffic, SOCKS5 and HTTP CONNECT.
+- One route per profile, of one or two WireGuard hops. Single-hop supports SOCKS5 and HTTP
+  CONNECT for IPv4 TCP traffic. Double-hop application traffic is available through the
+  experimental SOCKS5 listener.
 - Topology and transport are separate settings. This document covers topology; a transport other than direct WireGuard gets its own document (`docs/TRANSPORT-EXTENSIONS.md`) after the multi-hop backend is stable.
 - Out of scope: three or more hops, dynamic hop choice, automatic transport switching, custom cryptography or VPN protocols, UDP and IPv6 application traffic.
 
@@ -141,9 +144,8 @@ connects. Public egress IPv4 must come from the probe response.
 | Sticky IP | Excluded from reservation policy | Required |
 | Unique IP reservation | No | Required |
 
-Entry-side public egress measurement, double-hop evidence checks before reservation and prepared
-lease admission, monitoring, and recovery that rebuilds both hops remain open. The entry worker and
-its source policy need review before implementation. [Per-hop verification](#per-hop-verification),
+F01 established the route evidence contract. Later batches add the Entry worker, lease admission,
+monitoring and rebuild. [Per-hop verification](#per-hop-verification),
 [monitor and recovery](#monitor-and-recovery).
 
 On 2026-12-07, controller vet, the full regular and race suites, and 50 repetitions of both F01
@@ -203,8 +205,8 @@ The entry runner uses the existing `egresslab-probe` executable with its two fix
 policies, bounded output and restricted environment. It verifies the recorded hop's namespace
 descriptor and loopback token, then uses that descriptor to enter the namespace. `setpriv` sets
 the non-root UID and GID, clears supplementary groups and capabilities, and sets `no_new_privs`.
-The existing single-hop runner continues to require a lab name. The entry runner is internal and
-is not configured by the production helper constructor.
+The existing Single-hop runner requires a lab name. The Entry runner is internal and uses the
+explicit [G1 startup provisioning](#g1-opt-in-double-hop-validation).
 
 The combined attempt takes one lab guard and holds the topology read lock from the first entry
 observation through exit validation and the final pin. The 80-second deadline and clock validation
@@ -212,16 +214,15 @@ span both hops. Entry uses consensus from both fixed sources and verifies its ha
 existing exit probe checks both handshakes and its consensus, and invokes the combined evidence
 validator immediately before sticky IP assignment. Entry has no sticky IP. If the generations,
 IPs, source consensus or timing fail validation, the attempt returns no combined evidence and
-does not set an exit pin. Unconfirmed cleanup keeps the route faulted. Reservation and lease
-admission remain separate work.
+does not set an exit pin. Unconfirmed cleanup keeps the route faulted. F04 and F05 consume the
+combined evidence for reservation and lease admission.
 
 The restricted-worker test uses local WireGuard peers and a TCP listener at the source pin inside
 the isolated runtime. It observes the real worker's privileges and namespace during the connection,
 then cancels it and checks process, descriptor and firewall cleanup. The listener holds the
-connection during TLS and returns no public IP evidence. F02 completes the backend and controlled
-test scope. Public egress acceptance, HTTPS latency and production entry runner enablement remain
-open. Keep the current timeouts and capacity while the Lima mixed-load readback failures are
-investigated. [Worker and kernel acceptance](DEV-LINUX-VM.md#f028-to-f0210-restricted-entry-worker-and-combined-evidence).
+connection during TLS. F02 uses local peers and synthetic evidence. See [H2](#h2-experimental-application-traffic)
+for later public HTTPS tests and [remaining acceptance](#remaining-acceptance) for outstanding
+load and timing measurements. [F02 worker and kernel acceptance](DEV-LINUX-VM.md#f028-to-f0210-restricted-entry-worker-and-combined-evidence).
 
 ### Batch F F03 route probe authorization foundation
 
@@ -315,8 +316,8 @@ IPC tests and 73 focused controller tests each passed 50 repetitions. Focused ro
 also passed on native Windows. Agy's read-only F04 review timed out after 90 seconds without
 returning findings.
 
-Production entry-worker provisioning, live HTTPS acceptance through two VPNs, activation and
-full-route rebuild remain open.
+F04 ends at a durable hold. Later batches add worker provisioning, monitored Connect, controlled
+rebuild and [live HTTPS validation](#h2-experimental-application-traffic).
 
 #### F05 Double-hop monitoring
 
@@ -328,8 +329,8 @@ reserved exit address, and the route must already have that address pinned.
 The helper provisions the route monitor separately from the route probe. In a controlled
 runtime, provisioning allows a signed preparation for an admitted route. Preparation inherits
 the original evidence deadline. Subsequent checks renew only monitoring health while the
-previous health is still valid. Application traffic and proxy planes are gated to single-hop.
-The controller's production prepare workflow also remains single-hop.
+previous health is still valid. Interface 5 refuses Double-hop application traffic and proxy
+planes. H2 adds a separate opt-in at interface 6.
 
 | Setting | Limit |
 |---|---:|
@@ -347,9 +348,9 @@ attempt. An explicit generation contradiction stays recorded through cleanup and
 retirement proof for that generation. An uncertain cleanup keeps the retirement record and
 the durable hold. The authority releases holds through the existing retirement protocol.
 
-The controlled tests use synthetic source responses for route-monitor timing. Public HTTPS
-latency and the live load matrix for mixed topology, active streams and CPU contention remain
-open on WSL and Lima. [Kernel acceptance and cycle timings](DEV-LINUX-VM.md#f05-double-hop-exit-monitor-kernel-test).
+The F05 tests use synthetic source responses for route-monitor timing. H2 exercises a public
+stream across renewals on Lima. Public mixed-topology load and latency under CPU contention
+remain open. [F05 kernel acceptance and cycle timings](DEV-LINUX-VM.md#f05-double-hop-exit-monitor-kernel-test).
 
 The mixed-topology helper test completes a Single-hop check while a Double-hop check is blocked.
 It then faults the Double-hop check and confirms the other lease remains healthy. The route
@@ -379,8 +380,8 @@ release and rebuild, including a Single-hop hold.
 
 The result carries the known lab and any confirmed new hold when an attempt stops. An uncertain
 commit requires journal reconciliation before deleting the rebuilt lab. Recovery ends at a
-durable reservation. The production supervisor, CLI recovery entry points and Double-hop
-application activation remain open.
+durable reservation. G2 exposes this attempt through `rebuild-route-once`. The production
+recovery supervisor remains limited to Single-hop.
 
 The disposable WSL and Lima runs verified that a held namespace descriptor blocks confirmed
 retirement, then verified fresh namespace ownership and new combined evidence after retirement
@@ -401,6 +402,7 @@ rules apply. Worker initialization must succeed before the helper serves IPC.
 | 3 | Stage and connect a route. This is the default. |
 | 4 | Discover the route target, verify both public egress observations and issue an Exit candidate. |
 | 5 | Prepare and monitor the verified Exit lease. |
+| 6 | Admit controlled application streams for a healthy, prepared reservation when explicitly provisioned for [H2 traffic](#h2-experimental-application-traffic). |
 
 Run `egresslab-controller-lab -approve -prepare-route reserve-egress PROFILE_ID NAMESPACE`
 for an already-configured Double-hop lab. The opt-in requires interface 5 and discovers the route probe
@@ -428,6 +430,40 @@ An unconfirmed preparation retains the hold. If stdout closes after a mutation c
 The rebuilt hold does not authorize lease preparation or application traffic. The monitor logs
 each successfully published Double-hop renewal's duration separately from status read latency.
 
+#### H1 Desktop monitored Connect
+
+Desktop Connect can create, reserve and monitor a direct Double-hop WireGuard route on interface 5
+or later. A healthy, owned lease appears as **Monitored** with IPC state `attention` and
+`monitor_only: true`. Desktop **Start Endpoint** and automatic recovery remain Single-hop.
+Disconnect uses the retirement and release protocol. [Native macOS acceptance](DEV-LINUX-VM.md#h1-desktop-monitored-double-hop).
+
+#### H2 Experimental application traffic
+
+Provision a disposable Linux helper with `-experimental-route-validation`, `-experimental-route-traffic`,
+`-enable-proxy`, the required worker identities and at least two tunnel slots. Interface 6 reports
+that the helper has the traffic backend, proxy dialer and a valid non-root proxy UID. Each stream
+still requires a signed capability for the exact reservation, route generation and destination.
+`egresslab-controller-lab -approve serve-route-socks RESERVATION_ID PORT` serves authenticated
+SOCKS5 on loopback for a healthy, prepared Double-hop lease. Helper provisioning leaves Desktop
+endpoint activation disabled for Double-hop.
+
+The helper reads back kernel state for both hops and the Exit peer's path through Entry before
+opening each application window. Normal close verifies the sealed policy and reads both hops
+back again. Only the lab namespace opens the IPv4 TCP gate on the Exit interface for the
+dedicated proxy UID and replies from its conntrack-marked connections. The 10-second nftables
+element expires in the kernel even if normal cleanup fails. The Entry namespace carries the
+encrypted Exit underlay and has its separate probe rules.
+
+During an Exit check, the monitor overlay can carry existing admitted streams within their
+previous health deadline. A new dial must wait for an application window and pass admission when
+the window opens. An unanswered source extends no health. Expiry, a changed Exit IP or a generation
+contradiction stops stream authorization. Unproven retirement leaves the durable hold in place.
+
+Lima acceptance observed public HTTPS at the reserved Exit IP, DNS over the route, and a
+download across two renewals. Separate Entry and Exit faults stopped application traffic.
+The Linux IPC regressions exercise active-stream failure with synthetic observations and a fake
+gate backend. [H2 procedure and Lima packet-capture evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence).
+
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).
@@ -451,12 +487,11 @@ Kernel behaviour, checked 2026-12-06 in `egresslab-kernel` (Linux shared with WS
 
 ## Monitor and recovery
 
-Production Double-hop monitoring and rebuild remain pending.
-
-- Each monitor check must verify both namespaces and both hops before probing through the lab.
-  A failed check must fault the route and apply the existing health, window and hold policy.
-- Recovery must rebuild the configured topology, including the lab and hop namespace and both
-  tunnels. SameIP compares the exit address. A failed double-hop rebuild leaves the route blocked.
+Each Double-hop monitor check verifies both namespaces and tunnels before probing through the lab.
+See [F05](#f05-double-hop-monitoring) for health renewal and [H2](#h2-experimental-application-traffic)
+for its interaction with active streams. The explicit [G2 rebuild](#g2-controlled-validation-workflow)
+recreates both hops after proven retirement, requires the same Exit IP and stops at a new durable
+reservation.
 
 ## Capacity (P1.5)
 
@@ -521,7 +556,8 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 ## Progress
 
 - F03, controller side (2026-12-06; integrated, not installed): `RoutingProfile.route` and state version 2 (`docs/ARCHITECTURE.md`, "Data model"); `double_hop` is stored and refused at create-lab, stage, connect, probe, reserve and an endpoint start (`ROUTE_TOPOLOGY_UNSUPPORTED`, before any helper call), at each new stream's guard, and by every signer that builds a route; teardown never checks it; `provider_multi_hop` connects as a single hop. The app decodes the route. One stage per hop (the vault) waits for the helper work.
-- F04: hop namespace naming decided (above). F04 and F05 are otherwise open: the route record and generation come with the route backend.
+- The route record binds the hop namespace, the lab namespace and their shared generation. F04
+  and F05 add [reservation](#f04-shared-reservation-admission) and [monitoring](#f05-double-hop-monitoring).
 - Helper groundwork for M02 and M04 (2026-12-06; tested with fakes, not integrated):
   - Hop namespace: create and seal, read-back before the entry tunnel, delete (`hop_namespace.go`). Markers and recovery list hop namespaces; recovery deletes an orphan one only with `lo` alone and once its lab is gone.
   - Exit drop table `egresslab_xd_<16 hex>`: install and read-back (`exit_underlay.go`); recovery reports it and never removes it.
@@ -568,21 +604,22 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
   A helper from before interface 3 cannot reopen a vault that contains role-bound stages.
 - G adds explicit `create-route-lab`, `route-stage-info`, `route-stage-config` and `connect-route`
   commands to the controller lab CLI. Route staging takes config on stdin. Connect answers
-  `tunnel_configured` and leaves public egress and reservation unverified. The helper reports its
-  built topology in lab, probe target and lease metadata. Desktop activation and the controller's
-  two-hop reservation, monitor and recovery flow are open.
+  `tunnel_configured` and leaves public egress and reservation to the later preparation step.
+  The helper reports its built topology in lab, probe target and lease metadata. G2 and H1 wire
+  monitored preparation into the validation CLI and Desktop Connect.
+
+## Remaining acceptance
 
 | Batch | Scope still open |
 |---|---|
 | D1 | Review pinned creation, identity-based inventories and the shared lock. Accept the root trust boundary before deployment. |
-| D2 | Entry-side observation and production socket evidence for retirement. |
+| D2 | Production acceptance of socket retirement after unexpected resource loss. |
 | D3 | Local mixed single-hop and double-hop traffic windows and queued cleanup measured on Lima. Production workload and end-to-end timings remain open. |
 | D4 | WSL 5.15 and the remaining kernel acceptance cases under load. Lima 6.8 exercised local peers, socket placement, retirement and route rebuild. |
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
-| F | Two-hop reservation, monitoring and full-route rebuild through the controller. |
-| G | Normal controller connect and recovery entry points. The explicit lab CLI reaches a configured route. |
-| H | Hop-specific config import controls and observed topology are wired. Activation and diagnostics for verified traffic still need the F flow. [Desktop walkthrough](DEV-LINUX-VM.md#windows-desktop-two-hop-walkthrough-2026-12-06). |
-| J | Acceptance with two simultaneous VPN configs, regression and soak. |
+| G3 | WSL 6.6 idle, WSL 6.6 under controlled CPU load and WSL 5.15 compatibility. The two Lima H2 cohorts account for 20 of 50 required passes. [Kernel matrix](DEV-LINUX-VM.md#2026-12-08-kernel-baseline). |
+| H | Windows native Desktop monitored Connect and Disconnect. Double-hop Desktop endpoint activation and automatic recovery remain gated. |
+| J | Public mixed-topology load, production workload measurements and soak. One Double-hop route has [public Lima evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence). |
 | K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 
 ## D1 helper review
@@ -696,10 +733,10 @@ and reservation journal. Automatic retirement after unexpected disappearance is 
 Production acceptance and outstanding kernel validation, including WSL 5.15, remain open.
 [Reboot-bound reservation recovery](PRIVILEGED-HELPER.md#reboot-bound-reservation-recovery-step-31e3).
 
-## Gates before the route is wired (slice D)
+## Kernel and performance checks (slice D)
 
 The WSL 6.6 and [Lima 6.8 runs](DEV-LINUX-VM.md#multi-hop-on-macos-and-lima-2026-12-07) cover part of
-D4. WSL 5.15, public egress and production workload measurements remain open.
+D4. See [remaining acceptance](#remaining-acceptance) for the outstanding cohorts and workloads.
 
 - Namespace identity on WSL's 5.15 and 6.x kernels: the nsfs magic and `NS_GET_NSTYPE`, nsid assignment and `EEXIST`, the targeted lookup's `ENOENT` after an unlink with and without a holder, how long death takes, nsid and inode reuse, and `ifalias` in `ip -j link show`.
 - M05: the exit socket's placement (`ss -uan`) and the permit counter across the first handshake.
