@@ -58,7 +58,7 @@ class SummaryTest(unittest.TestCase):
                          {"ok": {"<100 ms": 1, "900-1900 ms (one SYN again)": 1},
                           "timeout": {">=2900 ms (the worker's 3 s limit)": 1}})
         self.assertEqual(s["stages_by_result"]["ok"]["connect"],
-                         {"n": 2, "p50": 532.2, "p90": 1032.5, "p99": 1032.5, "max": 1032.5})
+                         {"n": 2, "p50": 532.2, "p90": 1032.5, "p95": 1032.5, "p99": 1032.5, "max": 1032.5})
         self.assertNotIn("connect", s["stages_by_result"]["LAB_BUSY"])
         self.assertEqual(list(s["connect_ms_by_inflight"]), ["1-8", "9-16", "17-32"])
         self.assertEqual(s["connect_ms_by_inflight"]["17-32"]["n"], 1)

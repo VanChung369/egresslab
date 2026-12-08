@@ -1904,6 +1904,136 @@ loaded run, the accepted Lima cohorts account for 20/50 required passes at `c5bd
 Native Windows acceptance remains at 0/21. The matching hosted CI completed 12/12 jobs,
 including both Go race suites on Linux, macOS and Windows. [Hosted CI](https://github.com/VanChung369/egresslab/actions/runs/48012175218)
 
+### J2 Performance, capacity, churn and soak
+
+Record the controller, helper and probe binary hashes, runtime startup flags, available
+CPUs and configured tunnel slots with each run. Capacity is provisioned per helper.
+
+| Tunnel slots | Reserved per profile | Shared burst | Maximum per profile | Helper total |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 | 0 | 32 | 32 |
+| 2 | 8 | 16 | 24 | 32 |
+| 4 | 4 | 16 | 20 | 32 |
+| 8 | 2 | 16 | 18 | 32 |
+
+For a four-slot helper with two active profiles, use 12:12 or 20:4 for a positive
+test. Reserved capacity for inactive profiles is unavailable to the active profiles.
+The legacy 16:16 and 24:8 layouts exercise a two-slot helper.
+
+#### Controlled load and stream churn
+
+Use one prepared direct Double-hop route with an authenticated SOCKS5 endpoint on an
+interface-6 or newer helper. Use the two-slot configuration for the 24-client tests.
+The scripts check the same held reservation, trusted helper epoch and configured
+Double-hop lab before, during and after the workload.
+
+| Phase | Clients | Rounds | Requests |
+| --- | ---: | ---: | ---: |
+| Baseline | 1 | 20 | 20 |
+| Small | 4 | 3 | 12 |
+| Medium | 8 | 3 | 24 |
+| High | 16 | 3 | 48 |
+| Profile capacity | 24 | 3 | 72 |
+| Churn | 24 | 20 | 480 |
+
+Run each phase separately and use fresh output directories. For the churn run, with
+`EGRESSLAB_BENCH_TOKEN` set from the local secret store and the direct HTTPS origin
+in `EGRESSLAB_BENCH_ORIGIN`:
+
+```bash
+python3 scripts/soak/dual-tunnel-load.py \
+  --controller "$CONTROLLER" --lima-instance "$INSTANCE" \
+  --target "$PROFILE" "$ENDPOINT" --single-clients 24 \
+  --controlled --url "$EGRESSLAB_BENCH_ORIGIN/close/65536" \
+  --bytes 65536 --rounds 20 --gap 1 --budget-mib 30 \
+  --out "$OUTPUT/double-hop-churn"
+
+python3 scripts/soak/verify-controlled-origin.py "$OUTPUT/double-hop-churn" "$ORIGIN_LOG"
+```
+
+For a private test CA, give curl the origin CA with `--origin-cacert`. Keep the
+origin's private key and the benchmark token out of the results. The origin must see
+the client peer address directly. Count strict passes only when isolation, workload
+and lifecycle all pass. Preserve unsuccessful rows and compare each topology
+against a run of the same host, build, destination and workload.
+
+Collect separate runs for `close`, `delay` and `hold`. Wait for the 75-second hold
+lifecycle to finish before checking its log. A curl success records completion of the
+body. Helper stream closure and slot release require their own evidence, including
+under a fault or generation change. Keep kernel gate and stream deadlines as provisioned.
+
+Record the phase's helper-log line range and destination port. The dial trace separates
+admission and window waits from verification and TCP connect. The client samples
+include TLS completion and the full transfer. See the [CONNECT timing breakdown](CONNECT-LATENCY.md#j2-measurement).
+
+#### Stable soak
+
+Copy the script directory and test binaries to a fixed location for the run. Record
+their hashes and verify them again at the end. Run two Single-hop profiles in the
+default mode with two `--target` arguments. Use `--single-double-hop` with one
+`--target` for the Double-hop soak.
+
+```bash
+caffeinate -s -i python3 "$FROZEN_SCRIPTS/dual-tunnel-soak.py" \
+  --controller "$CONTROLLER" --lima-instance "$INSTANCE" \
+  --single-double-hop --target "$PROFILE" "$ENDPOINT" \
+  --hours 24 --interval 120 --timeout 30 --max-failed 0 \
+  --root-script "$ROOT_SCRIPT" --sample-every 60 \
+  --controller-pid "$DESKTOP_CONTROLLER_PID" --out "$OUTPUT/double-hop-soak"
+```
+
+Use `--controller-pid` once when several listeners share the Desktop controller.
+Separate listener processes use one `--endpoint-pid` per target. A completed 24-hour
+run lasts at least 86,400 seconds, with 720 rounds and 720 Double-hop requests or
+1,440 two-profile requests. Check unchanged helper identity, reservation and
+generation. Review namespace and underlay table counts, descriptors, worker processes
+and RSS trends before and after the workload.
+
+#### 2026-12-08 J2 validation at `14a04e5`
+
+The test controller and CLI used an isolated authority and the runtime used the same
+network-agent source as `14a04e5`. The initial Linux race batch hit Go's overall
+ten-minute test timeout. The completed cases and the subsequent split batches recorded
+50 successful runs of each of 23 cases, with 400 additional passing subtests. Individual
+case deadlines were preserved. The capacity microbenchmark had five samples per slot
+configuration, median 191–205 ns per operation, and no slots left allocated after a run.
+
+The Lima 6.8 kernel route test passed with real local WireGuard peers and race
+instrumentation. The mixed Single-hop and Double-hop traffic and cleanup subtest took
+11.17 seconds. The inventory was empty before and after.
+
+The loopback controlled-origin fixture exercised real TLS requests and origin logs with
+the new one-profile workload shape. All three verdicts passed for close, delay
+and hold. The origin recorded 2.001 seconds for delay and 75.002 seconds for hold.
+The fixture used a local SOCKS5 relay and simulated route metadata.
+
+The disposable live Lima runtime served two Single-hop VPN profiles for a 180.23-second
+smoke. All 12 public egress checks matched, with the same helper epoch, generations and
+reservations. At the first and last of seven samples the helper had eight descriptors
+and the shared controller had nine. The samples had two lab namespaces, two underlay
+tables and zero leftover proxy workers. In the 12 successful helper dial traces,
+the window wait reached 3,808.4 ms and TCP connect reached 266.0 ms.
+
+Two live Double-hop attempts swapped the Entry and Exit roles of the two authorized
+VPN configs. Both stopped before opening a listener because the Entry Cloudflare
+verification source returned `HTTPS_NO_ANSWER`. Disconnect retired both test labs.
+
+| J2 gate | Evidence |
+| --- | --- |
+| Single-hop capacity and fairness | Race fixtures and microbenchmark passed. Live saturation is open. |
+| Single-hop 16:16 churn | Pending a strict controlled-origin run. |
+| Single-hop 24:8 | Pending a strict controlled-origin run. |
+| Double-hop profile capacity | Blocked at live route verification. |
+| Double-hop churn | Blocked at live route verification. |
+| Controlled-origin verification | Real TLS and lifecycle verified on loopback. The public route run needs an authorized origin and its logs. |
+| CONNECT latency breakdown | Single-hop helper trace captured. Matching Double-hop and per-layer comparison are open. |
+| Stream retirement and slot accounting | Release, monitor and capacity race fixtures passed. Live churn accounting is open. |
+| Mixed-topology kernel regression | Passed on Lima with local WireGuard peers. |
+| Live mixed-topology load | Requires a third authorized VPN configuration. |
+| Resource stability | Short two-profile smoke passed. Long-run acceptance is open. |
+| 24-hour Single-hop soak | Started with frozen scripts and binaries. Awaiting the full duration. |
+| 24-hour Double-hop soak | Blocked at live route verification. |
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

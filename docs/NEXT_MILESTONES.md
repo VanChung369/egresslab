@@ -4,6 +4,9 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 
 ## Next
 
+- **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
+  for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
+  strict churn and the 24-hour runs remain acceptance gates. [J2 procedure](DEV-LINUX-VM.md#j2-performance-capacity-churn-and-soak)
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06, I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.
   - Done: the F01 gap table, the F02 design (the owner's go-ahead 2026-12-06), the kernel checks it rests on.
   - F03 stores a profile's `route` in state version 2. The default desktop connect and its stream guards still refuse double-hop profiles. The explicit controller lab CLI can configure the route without enabling desktop traffic.

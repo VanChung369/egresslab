@@ -139,6 +139,12 @@ class SnapshotTests(unittest.TestCase):
         self.verify(copy.deepcopy(self.before))
         self.assertEqual(self.owned, [("controller", ["-runtime", "native"], *self.holds)])
 
+    def test_double_hop_snapshot_needs_exactly_one_reservation(self):
+        for holds in ([], self.holds):
+            with self.subTest(count=len(holds)), self.assertRaisesRegex(SmokeFailure, "exactly one reservation"):
+                verify_snapshot("controller", ["-runtime", "native"], self.before, holds, double_hop=True)
+        self.assertFalse(self.owned)
+
     def test_changed_authority(self):
         current = copy.deepcopy(self.before)
         current["authority"]["id"] = "authority-b"

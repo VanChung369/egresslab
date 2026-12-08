@@ -68,7 +68,8 @@ def stats(values):
         return None
 
     return {"n": len(values), "p50": round(statistics.median(values), 1), "p90": round(percentile(values, 0.9), 1),
-            "p99": round(percentile(values, 0.99), 1), "max": round(max(values), 1)}
+            "p95": round(percentile(values, 0.95), 1), "p99": round(percentile(values, 0.99), 1),
+            "max": round(max(values), 1)}
 
 
 def bucket(ms):
@@ -162,9 +163,9 @@ def print_summary(s):
         print(f"  {key}: " + ", ".join(f"{k} {v}" for k, v in sorted(s[key].items(), key=lambda kv: -kv[1])))
 
     for result, stages in s["stages_by_result"].items():
-        print(f"\n{result}: stage ms    n      p50      p90      p99      max")
+        print(f"\n{result}: stage ms    n      p50      p90      p95      p99      max")
         for stage, v in stages.items():
-            print(f"  {stage:<12} {v['n']:>6} {v['p50']:>8} {v['p90']:>8} {v['p99']:>8} {v['max']:>8}")
+            print(f"  {stage:<12} {v['n']:>6} {v['p50']:>8} {v['p90']:>8} {v['p95']:>8} {v['p99']:>8} {v['max']:>8}")
 
     print("\nconnect ms by the worker's connect result:")
     for result, hist in s["connect_ms_by_connect_result"].items():

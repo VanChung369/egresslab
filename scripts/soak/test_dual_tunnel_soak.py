@@ -95,6 +95,12 @@ class SoakTest(unittest.TestCase):
             def verify_owner(binary, options, *holds):
                 test.assertEqual(options, ["-runtime", "wsl", "-wsl-distro", "Ubuntu-22.04"])
                 test.owner_checks += 1
+                hold = holds[0]
+                owner = hold["owner"]
+                return ({"authorization_configured": True, "runtime_id": owner["runtime_id"],
+                         "helper_id": owner["helper_epoch"], "public_key_sha256": hold["public_key_sha256"],
+                         "interface": 6},
+                        [dict(owner, state="tunnel_configured", topology="double_hop")])
 
         return FakeRuntime
 
@@ -105,10 +111,11 @@ class SoakTest(unittest.TestCase):
     def read_holds(self, binary):
         return copy.deepcopy(self.journal)
 
-    def run_main(self, *extra, hours="0.1", sample=True):
+    def run_main(self, *extra, hours="0.1", sample=True, single=False):
         argv = ["dual-tunnel-soak.py", "--controller", "lab", "--wsl-distro", "Ubuntu-22.04",
-                "--target", "profile-0", "proxy_a", "--target", "profile-1", "proxy_b",
+                "--target", "profile-0", "proxy_a",
                 "--hours", hours, "--interval", "120", "--out", str(self.out), *extra]
+        argv += ["--single-double-hop"] if single else ["--target", "profile-1", "proxy_b"]
         if sample:
             argv += ["--root-script", "/root/wsl-root.sh"]
             self.samples = self.samples or [SAMPLE]
@@ -162,6 +169,30 @@ class SoakTest(unittest.TestCase):
                 self.stdout = stdout.getvalue()
 
         return self.stdout
+
+    def test_single_double_hop_soak_keeps_one_target(self):
+        self.run_main(single=True)
+        summary = self.summary()
+        self.assertEqual(summary["workload_kind"], "single-double-hop")
+        self.assertEqual((summary["planned_requests"], summary["requests"]), (3, 3))
+        self.assertEqual(list(summary["counts"]), ["A"])
+        self.assertEqual(self.owner_checks, 5)
+        self.assertTrue(summary["pass"])
+
+    def test_shared_controller_pid_is_sampled_once_and_checked_for_restarts(self):
+        reads = [{"rss_kb": 120, "fds": 9, "threads": 3, "identity": "111:123"},
+                 {"rss_kb": 122, "fds": 9, "threads": 3, "identity": "111:124"}]
+        with mock.patch.dict(scope, {"read_endpoint": mock.Mock(side_effect=reads)}) as env:
+            with self.assertRaisesRegex(SmokeFailure, "Controller process changed"):
+                self.run_main("--controller-pid", "111")
+            self.assertEqual(env["read_endpoint"].call_args_list, [
+                mock.call(111, executable="egresslab-controller"),
+                mock.call(111, executable="egresslab-controller"),
+            ])
+        with (self.out / "samples.csv").open() as f:
+            samples = list(csv.DictReader(f))
+        self.assertEqual([sample["controller_rss_kb"] for sample in samples], ["120", "122"])
+        self.assertTrue(all(not sample["endpoint_a_rss_kb"] and not sample["endpoint_b_rss_kb"] for sample in samples))
 
     def summary(self):
         return json.loads((self.out / "summary.json").read_text())
@@ -544,7 +575,7 @@ def done(stdout, code=0):
 
 
 class EndpointTest(unittest.TestCase):
-    def read(self, platform, outputs, pid=4242):
+    def read(self, platform, outputs, pid=4242, **kwargs):
         calls = []
 
         def command(*args):
@@ -552,7 +583,14 @@ class EndpointTest(unittest.TestCase):
             return outputs[len(calls) - 1]
 
         with mock.patch.dict(read_endpoint.__globals__, {"host_command": command}):
-            return read_endpoint(pid, platform), calls
+            return read_endpoint(pid, platform, **kwargs), calls
+
+    def test_desktop_controller_requires_the_sidecar_executable(self):
+        desktop = {"executable": "egresslab-controller"}
+        sample, _ = self.read("win32", [done("egresslab-controller,10240,151,12,134089407531234567\r\n")], **desktop)
+        self.assertEqual(sample["fds"], 151)
+        with self.assertRaisesRegex(SmokeFailure, "is not egresslab-controller"):
+            self.read("win32", [done("egresslab-controller-lab,10240,151,12,134089407531234567\r\n")], **desktop)
 
     def test_macos(self):
         ps = done("  20480 Wed Dec  3 09:05:53 2026     /Users/x/bin/egresslab-controller-lab\n")

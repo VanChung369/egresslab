@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check two prepared tunnels' egress and ownership at a fixed interval, for hours.
 
-Each round sends one request through both profiles' SOCKS5 endpoints at once; each must come out at its
+Each round sends one request through every selected profile's SOCKS5 endpoint at once. Each must come out at its
 own profile's reserved address, and the authority, holds, ownership and endpoint credentials must stay
 exactly as first read. Failed requests are allowed up to --max-failed, never two rounds in a row for one
 profile. A round late by a whole interval, or a wall clock that ran an interval away from the monotonic
@@ -58,8 +58,10 @@ RUNTIME_FIELDS = ("helper_alive", "helper_rss_kb", "helper_fds", "helper_threads
                   "underlay_tables", "helper_identity")
 ENDPOINT_STATS = ("rss_kb", "fds", "threads", "identity")
 ENDPOINT_FIELDS = tuple(f"endpoint_{label.lower()}_{stat}" for label in LABELS for stat in ENDPOINT_STATS)
+CONTROLLER_FIELDS = tuple(f"controller_{stat}" for stat in ENDPOINT_STATS)
 SAMPLE_FIELDS = ("time", "elapsed_min", *RUNTIME_FIELDS, *ENDPOINT_FIELDS)
 CONTROLLER = "egresslab-controller-lab"
+DESKTOP_CONTROLLER = "egresslab-controller"
 
 
 class Stopped(Exception):
@@ -81,8 +83,8 @@ def host_command(*args):
         raise SmokeFailure(f"Endpoint sample failed: {type(e).__name__}")
 
 
-def read_endpoint(pid, platform=None, proc="/proc"):
-    """One serving endpoint on this host: rss_kb, fds (handles on Windows), threads and its start time."""
+def read_endpoint(pid, platform=None, proc="/proc", *, executable=CONTROLLER):
+    """Read a listener process's RSS, descriptors or handles, threads and start time."""
     platform = platform or sys.platform
 
     if platform == "win32":
@@ -115,8 +117,8 @@ def read_endpoint(pid, platform=None, proc="/proc"):
         rss = values.get("VmRSS", "").split()[0] if values.get("VmRSS", "").split() else ""
         threads = values.get("Threads", "").strip()
 
-    require(Path(name.replace("\\", "/")).name.removesuffix(".exe") == CONTROLLER,
-            f"Endpoint process {pid} is not {CONTROLLER}")
+    require(Path(name.replace("\\", "/")).name.removesuffix(".exe") == executable,
+            f"Endpoint process {pid} is not {executable}")
     require(all(str(v).isdigit() for v in (rss, fds, threads)), f"Endpoint process {pid}: unreadable sample")
 
     return {"rss_kb": int(rss), "fds": int(fds), "threads": int(threads), "identity": f"{pid}:{started}"}
@@ -134,8 +136,10 @@ def endpoint_sample(pids, read=read_endpoint):
 class Report:
     def __init__(self, out, args, planned_rounds):
         self.out = Path(out)
-        self.counts = {label: dict.fromkeys(RESULTS, 0) for label in LABELS}
+        self.labels = LABELS[:len(args.target)]
+        self.counts = {label: dict.fromkeys(RESULTS, 0) for label in self.labels}
         self.summary = {
+            "workload_kind": "single-double-hop" if args.single_double_hop else "dual-profile",
             "started": datetime.now(timezone.utc).isoformat(),
             "ended": None,
             "hours": args.hours,
@@ -144,7 +148,7 @@ class Report:
             "max_failed": args.max_failed,
             "planned_rounds": planned_rounds,
             "completed_rounds": 0,
-            "planned_requests": planned_rounds * len(LABELS),
+            "planned_requests": planned_rounds * len(self.labels),
             "requests": 0,
             "counts": self.counts,
             "failed": 0,
@@ -164,7 +168,9 @@ class Report:
         self.rows = csv.DictWriter(self.rows_file, fieldnames=FIELDS)
         self.rows.writeheader()
         self.samples_file = open(self.out / "samples.csv", "w", newline="")
-        self.samples = csv.DictWriter(self.samples_file, fieldnames=SAMPLE_FIELDS)
+        self.samples = csv.DictWriter(self.samples_file, fieldnames=(
+            (*SAMPLE_FIELDS, *CONTROLLER_FIELDS) if args.controller_pid else SAMPLE_FIELDS
+        ))
         self.samples.writeheader()
 
     def add_round(self, batch, late, drift):
@@ -217,18 +223,20 @@ class Soak:
         if self.first_sample is None:
             self.first_sample = sample
             self.report.summary["helper_identity"] = "stable"
-            if "endpoint_a_identity" in sample:
+            if "endpoint_a_identity" in sample or "controller_identity" in sample:
                 self.report.summary["endpoint_identity"] = "stable"
 
         if sample["helper_identity"] != self.first_sample["helper_identity"]:
             self.report.summary["helper_identity"] = "changed"
             raise SmokeFailure("Helper process identity changed")
 
-        for label in LABELS:
-            key = f"endpoint_{label.lower()}_identity"
+        identities = [(f"endpoint_{label.lower()}_identity", f"Endpoint {label}") for label in self.report.labels]
+        if self.args.controller_pid:
+            identities.append(("controller_identity", "Controller"))
+        for key, name in identities:
             if sample.get(key) != self.first_sample.get(key):
                 self.report.summary["endpoint_identity"] = "changed"
-                raise SmokeFailure(f"Endpoint {label} process changed")
+                raise SmokeFailure(f"{name} process changed")
 
         require(sample["namespaces"] == self.first_sample["namespaces"], "Lab namespace count changed")
         require(sample["underlay_tables"] == self.first_sample["underlay_tables"], "Underlay table count changed")
@@ -256,7 +264,7 @@ class Soak:
         start, wall_start = self.now(), self.wall()
         self.next_sample = start
         a = self.args
-        failed_in_a_row = dict.fromkeys(LABELS, 0)
+        failed_in_a_row = dict.fromkeys(self.report.labels, 0)
 
         for n in range(1, planned_rounds + 1):
             due = start + (n - 1) * a.interval
@@ -310,7 +318,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--controller", required=True, help="path to egresslab-controller-lab")
     parser.add_argument("--target", nargs=2, action="append", required=True, metavar=("PROFILE_ID", "ENDPOINT_ID"),
-                        help="one profile and its endpoint; A first, then B")
+                        help="one profile and its endpoint, A first then B")
+    parser.add_argument("--single-double-hop", action="store_true", help="Soak one direct Double-hop profile")
     runtime = parser.add_mutually_exclusive_group(required=True)
     runtime.add_argument("--lima-instance", help="Lima instance (macOS)")
     runtime.add_argument("--wsl-distro", help="WSL2 distribution (Windows)")
@@ -321,16 +330,20 @@ def main():
     parser.add_argument("--max-failed", type=int, default=0,
                         help="failed requests (no answer, an error, or no address) the run tolerates")
     parser.add_argument("--root-script", help="wsl-root.sh's path inside the runtime; enables resource samples")
-    parser.add_argument("--endpoint-pid", type=int, action="append", dest="endpoint_pids",
-                        help="with --root-script: a serving endpoint's process ID on this host, A first, then B")
+    process = parser.add_mutually_exclusive_group()
+    process.add_argument("--endpoint-pid", type=int, action="append", dest="endpoint_pids",
+                         help="with --root-script: a serving endpoint's process ID on this host, A first then B")
+    process.add_argument("--controller-pid", type=int,
+                         help="with --root-script: sample one shared Desktop controller process on this host")
     parser.add_argument("--sample-every", type=int, default=60, help="seconds between resource samples")
     parser.add_argument("--source", action="append", dest="sources", help="address echo URL (repeatable)")
     parser.add_argument("--out", default=None, help="output directory; default in the temporary directory")
     parser.add_argument("--stop-file", default=None, help="a file whose creation ends the run; default OUT/STOP")
     args = parser.parse_args()
 
-    if len(args.target) != 2:
-        parser.error("Exactly two --target")
+    expected_targets = 1 if args.single_double_hop else 2
+    if len(args.target) != expected_targets:
+        parser.error("Exactly one --target with --single-double-hop" if args.single_double_hop else "Exactly two --target")
     if not 0 < args.hours <= 72:
         parser.error("Invalid hours")
     if not 10 <= args.interval <= 3600:
@@ -341,9 +354,11 @@ def main():
         parser.error("Invalid failed request limit")
     if not 10 <= args.sample_every <= 3600:
         parser.error("Invalid sample interval")
-    if args.endpoint_pids is not None and (len(args.endpoint_pids) != 2 or not args.root_script or
-                                           len(set(args.endpoint_pids)) != 2 or min(args.endpoint_pids) < 1):
-        parser.error("--endpoint-pid needs --root-script, and two distinct process IDs")
+    if args.endpoint_pids is not None and (len(args.endpoint_pids) != expected_targets or not args.root_script or
+                                           len(set(args.endpoint_pids)) != expected_targets or min(args.endpoint_pids) < 1):
+        parser.error("--endpoint-pid needs --root-script and one distinct process ID per target")
+    if args.controller_pid is not None and (not args.root_script or args.controller_pid < 1):
+        parser.error("--controller-pid needs --root-script and a positive process ID")
 
     # The epsilon keeps 4.1 h of 120 s at 123 rounds, which float division puts just under.
     planned_rounds = math.floor(args.hours * 3600 / args.interval + 1e-9)
@@ -352,7 +367,7 @@ def main():
 
     profiles = [t[0] for t in args.target]
     endpoints = [t[1] for t in args.target]
-    if len(set(profiles)) != 2 or len(set(endpoints)) != 2:
+    if len(set(profiles)) != expected_targets or len(set(endpoints)) != expected_targets:
         parser.error("Profiles and endpoints must be distinct")
 
     curl = shutil.which("curl")
@@ -371,7 +386,7 @@ def main():
         s = report.summary
         passed = s["completed_rounds"] == planned_rounds and s["requests"] == s["planned_requests"]
         require(passed, "Not every round completed")
-        unmatched = [label for label in LABELS if report.counts[label]["match"] == 0]
+        unmatched = [label for label in report.labels if report.counts[label]["match"] == 0]
         passed = not unmatched
         require(passed, f"No match for {', '.join(unmatched)}")
         passed = s["elapsed_seconds"] is not None and s["elapsed_seconds"] >= s["duration_seconds"] - 0.001
@@ -389,7 +404,7 @@ def main():
         report.close(exit_reason, passed)
         print(f"Summary: {out / 'summary.json'}")
 
-    for label in LABELS:
+    for label in report.labels:
         print(f"  {label}: " + ", ".join(f"{k} {v}" for k, v in report.counts[label].items()))
     print(f"  failed requests: {report.summary['failed']} (at most {args.max_failed})")
     print("  reservations, generations, helper epoch and credentials unchanged: yes")
@@ -402,20 +417,23 @@ def run_soak(args, report, planned_rounds, profiles, endpoints, curl):
     options = controller_options(args)
     sources = tuple(args.sources) if args.sources else SOURCES
 
-    for label, profile, endpoint in zip(LABELS, profiles, endpoints):
+    for label, profile, endpoint in zip(report.labels, profiles, endpoints):
         print(f"  {label}: {profile} through {endpoint}")
 
     print("Holds before:")
     before = read_holds(args.controller)
     holds = [read_hold(before, profile) for profile in profiles]
     expected = check_ownership(holds)
-    Runtime.verify_owner(args.controller, options, *holds)
-    print("  the runtime's helper and labs own both holds: yes")
+    if args.single_double_hop:
+        verify_snapshot(args.controller, options, before, holds, double_hop=True)
+    else:
+        Runtime.verify_owner(args.controller, options, *holds)
+    print(f"  the runtime's helper and labs own all {len(report.labels)} hold(s)")
 
     credentials = [controller(args.controller, "endpoint-credentials", e) for e in endpoints]
-    require(len({c["listen"] for c in credentials}) == 2, "Endpoints share a listener")
+    require(len({c["listen"] for c in credentials}) == len(report.labels), "Endpoints share a listener")
     ports = [check_credentials(c) for c in credentials]
-    jobs = list(zip(LABELS, credentials, ports, expected))
+    jobs = list(zip(report.labels, credentials, ports, expected))
 
     sample = None
     if args.root_script:
@@ -426,24 +444,27 @@ def run_soak(args, report, planned_rounds, profiles, endpoints, curl):
             s = parse_sample(root.run("bash", args.root_script, "soak-sample"))
             if args.endpoint_pids:
                 s.update(endpoint_sample(args.endpoint_pids))
+            if args.controller_pid:
+                shared = read_endpoint(args.controller_pid, executable=DESKTOP_CONTROLLER)
+                s.update({f"controller_{key}": value for key, value in shared.items()})
             return s
 
     def check():
-        verify_snapshot(args.controller, options, before, holds)
+        verify_snapshot(args.controller, options, before, holds, double_hop=args.single_double_hop)
         require([controller(args.controller, "endpoint-credentials", e) for e in endpoints] == credentials,
                 "Endpoint credentials changed")
 
-    print(f"Soak: {planned_rounds} rounds every {args.interval} s, both endpoints at once; output in {report.out}")
+    print(f"Soak: {planned_rounds} rounds every {args.interval} s across {len(jobs)} endpoint(s), output in {report.out}")
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         def run_round(n):
-            barrier = threading.Barrier(2)
+            barrier = threading.Barrier(len(jobs))
             futures = [pool.submit(probe, curl, job, n, sources, args.timeout, barrier) for job in jobs]
 
             try:
                 return [future.result() for future in futures]
             except threading.BrokenBarrierError:
-                raise SmokeFailure(f"Round {n} could not start both requests together")
+                raise SmokeFailure(f"Round {n} could not start all requests together")
 
         Soak(args, report, check, sample, run_round).run(planned_rounds)
 

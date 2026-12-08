@@ -116,6 +116,23 @@ class VerifyTest(unittest.TestCase):
                          [True, True, True])
         self.assertIn("PASS: isolation, workload, lifecycle", text)
 
+    def test_single_double_hop_requires_the_whole_workload_and_origin_lifecycle(self):
+        self.summary.update(workload_kind="single-double-hop", expected_peer_tags={"A": TAG_A},
+                            layout=[2], planned_bytes=2 * BYTES)
+        cases = (
+            ([("A", 1, "ok"), ("A", 2, "ok")], served(1, TAG_A) + served(2, TAG_A), (True, True, True)),
+            ([("A", 1, "ok")], served(1, TAG_A), (True, False, True)),
+            ([("A", 1, "ok"), ("A", 2, "ok")], served(1, TAG_A) + served(2, TAG_OTHER), (False, False, True)),
+            ([("A", 1, "ok"), ("A", 2, "failed")], served(1, TAG_A), (True, False, True)),
+            ([("A", 1, "ok"), ("A", 2, "ok")], served(1, TAG_A) + served(2, TAG_A)[:-1], (True, True, False)),
+        )
+        for rows, events, want in cases:
+            with self.subTest(want=want, rows=rows):
+                self.write(rows, events)
+                code, text = self.main()
+                self.assertEqual(code, 0 if all(want) else 1, text)
+                self.assertEqual(tuple(self.verdicts().values()), want)
+
     def test_the_workload_must_be_the_whole_plan(self):
         ok = served(1, TAG_A) + served(2, TAG_B) + served(3, TAG_A) + served(4, TAG_B)
         cases = [
@@ -221,8 +238,11 @@ class VerifyTest(unittest.TestCase):
                 self.assertEqual(self.main("--require", "lifecycle")[0], 0)
 
     def test_dial_failures_fail_the_workload_only(self):
-        self.write([("A", 1, "ok"), ("B", 2, "ok"), *(("A", n, "failed") for n in range(3, 640))],
-                   served(1, TAG_A) + served(2, TAG_B))
+        self.summary.update(layout=[8, 1], rounds=planned(71), planned_bytes=639 * BYTES)
+        rows = [("A" if client <= 8 else "B", (n - 1) * 9 + client,
+                 "ok" if n == 1 and client in (1, 9) else "failed", n, client)
+                for n in range(1, 72) for client in range(1, 10)]
+        self.write(rows, served(1, TAG_A) + served(9, TAG_B))
 
         code, text = self.main()
 
@@ -373,7 +393,7 @@ class VerifyTest(unittest.TestCase):
                 code, text = self.main()
 
                 self.assertEqual(code, 1)
-                self.assertIn("no expected peer tags", text)
+                self.assertIn("Invalid expected peer tags", text)
 
     def test_rows_need_their_own_request_ids(self):
         (self.run / "summary.json").write_text(json.dumps(self.summary))

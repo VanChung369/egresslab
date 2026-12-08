@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Load two prepared tunnels with concurrent HTTPS downloads through their SOCKS5 endpoints.
 
-Each round starts every client of both profiles at once, each with its own curl process and HTTPS
+Each round starts every client at once, each with its own curl process and HTTPS
 connection. Requests to the echo services check each profile's egress before and after the load (the
 download URL never serves as one), and the reservations, ownership and endpoint credentials must be
 unchanged at the end. The CSV and summary hold no credentials, URL or public address. It starts, stops
@@ -296,8 +296,10 @@ def latency_stats(rows, field):
     ]
 
     return {
+        "n": len(values),
         "p50": percentile(values, 0.50),
         "p95": percentile(values, 0.95),
+        "p99": percentile(values, 0.99),
         "max": max(values) if values else None,
     }
 
@@ -393,9 +395,9 @@ def main():
     parser.add_argument(
         "--target", nargs=2, action="append", required=True
     )
-    parser.add_argument(
-        "--layout", type=parse_layout, required=True
-    )
+    workload = parser.add_mutually_exclusive_group(required=True)
+    workload.add_argument("--layout", type=parse_layout)
+    workload.add_argument("--single-clients", type=int, help="Clients on one direct Double-hop profile")
     parser.add_argument("--url", required=True)
     parser.add_argument("--bytes", type=int, default=262144)
     parser.add_argument("--rate-kib", type=int, default=32)
@@ -412,6 +414,13 @@ def main():
 
     # Out of this process's environment at once, so no child inherits it.
     token = os.environ.pop("EGRESSLAB_BENCH_TOKEN", "")
+
+    single = args.single_clients is not None
+    if single:
+        require(1 <= args.single_clients <= MAX_PER_PROFILE, "Single Double-hop workload needs 1-24 clients")
+        args.layout = (args.single_clients,)
+    labels = LABELS[:len(args.layout)]
+    require(len(args.target) == len(labels), "Expected one target" if single else "Expected two targets")
 
     validate_url(args.url)
 
@@ -439,13 +448,11 @@ def main():
         cacert = str(Path(args.origin_cacert).resolve())
         cacert_sha256 = hashlib.sha256(raw).hexdigest()[:16]
 
-    require(len(args.target) == 2, "Expected two targets")
-
     profiles = [target[0] for target in args.target]
     endpoints = [target[1] for target in args.target]
 
-    require(len(set(profiles)) == 2, "Duplicate profile")
-    require(len(set(endpoints)) == 2, "Duplicate endpoint")
+    require(len(set(profiles)) == len(labels), "Duplicate profile")
+    require(len(set(endpoints)) == len(labels), "Duplicate endpoint")
     require(1 <= args.rounds <= 100, "Invalid rounds")
     require(0 <= args.gap <= 60, "Invalid gap")
     require(10 <= args.timeout <= 120, "Invalid timeout")
@@ -476,26 +483,31 @@ def main():
     else:
         options = ["-runtime", "lima", "-lima-instance", args.lima_instance or "egresslab"]
 
-    clients = dict(zip(LABELS, args.layout))
+    clients = dict(zip(labels, args.layout))
 
-    for label, profile, endpoint in zip(LABELS, profiles, endpoints):
+    for label, profile, endpoint in zip(labels, profiles, endpoints):
         print(f"  {label}: {profile} through {endpoint}, {clients[label]} client(s)")
 
     print("Holds before:")
     before = read_holds(args.controller)
     holds = [read_hold(before, profile) for profile in profiles]
     check_ownership(holds)
-    verify_snapshot(args.controller, options, before, holds)
+
+    def check_snapshot():
+        verify_snapshot(args.controller, options, before, holds, double_hop=single)
+
+    check_snapshot()
 
     credentials = [controller(args.controller, "endpoint-credentials", e) for e in endpoints]
-    require(len({c["listen"] for c in credentials}) == 2, "Endpoints share a listener")
+    require(len({c["listen"] for c in credentials}) == len(labels), "Endpoints share a listener")
     ports = [check_credentials(c) for c in credentials]
 
     check_timeout = min(args.timeout, 30)
     verify_egress(curl, credentials, ports, holds, check_timeout)
-    print("  egress before the load: both match")
+    print(f"  egress before the load matches all {len(labels)} reservation(s)")
 
-    jobs = [(label, credentials[i], ports[i]) for i, label in enumerate(LABELS) for _ in range(clients[label])]
+    jobs = [(label, credential, port) for label, credential, port in zip(labels, credentials, ports)
+            for _ in range(clients[label])]
     rows = []
 
     print(f"Load: {args.rounds} round(s) of {len(jobs)} downloads of {args.bytes} bytes, "
@@ -506,6 +518,7 @@ def main():
     # validation_pass is written true only once every final check below has passed.
     def write_summary(validation_pass=False):
         summary = {
+            "workload_kind": "single-double-hop" if single else "dual-profile",
             "layout": list(args.layout),
             "rounds": args.rounds,
             "planned_requests": sum(args.layout) * args.rounds,
@@ -523,7 +536,7 @@ def main():
 
         if token:
             summary["expected_peer_tags"] = {label: peer_fingerprint(token, hold["ipv4"])
-                                             for label, hold in zip(LABELS, holds)}
+                                             for label, hold in zip(labels, holds)}
         (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
         return summary
@@ -554,7 +567,7 @@ def main():
                       f"slowest {max(row['ended_mono'] - row['started_mono'] for row in batch):.2f} s", flush=True)
 
                 require(counts["unexpected-transport"] == 0, "A download did not go through its own endpoint")
-                verify_snapshot(args.controller, options, before, holds)
+                check_snapshot()
 
                 if n < args.rounds:
                     time.sleep(args.gap)
@@ -563,11 +576,11 @@ def main():
             summary = write_summary()
 
     verify_egress(curl, credentials, ports, holds, check_timeout)
-    print("  egress after the load: both match")
+    print(f"  egress after the load matches all {len(labels)} reservation(s)")
 
     require([controller(args.controller, "endpoint-credentials", e) for e in endpoints] == credentials,
             "Endpoint credentials changed")
-    verify_snapshot(args.controller, options, before, holds)
+    check_snapshot()
     print("  reservations, ownership and credentials unchanged: yes")
 
     for label, entry in summary["profiles"].items():
@@ -584,7 +597,7 @@ def main():
     require(total == summary["planned_requests"], f"{total} of {summary['planned_requests']} planned downloads ran")
     write_summary(validation_pass=True)
 
-    print(f"PASS: {total} downloads, layout {args.layout[0]}:{args.layout[1]}")
+    print(f"PASS: {total} downloads, layout {':'.join(map(str, args.layout))}")
 
 
 if __name__ == "__main__":

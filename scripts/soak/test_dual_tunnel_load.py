@@ -145,8 +145,9 @@ class StatsTest(unittest.TestCase):
     def test_latency_stats_skip_missing_values(self):
         rows = [{"t": None}, {"t": 2.0}, {"t": 1.0}, {"t": 4.0}]
 
-        self.assertEqual(load["latency_stats"](rows, "t"), {"p50": 2.0, "p95": 4.0, "max": 4.0})
-        self.assertEqual(load["latency_stats"]([{"t": None}], "t"), {"p50": None, "p95": None, "max": None})
+        self.assertEqual(load["latency_stats"](rows, "t"), {"n": 3, "p50": 2.0, "p95": 4.0, "p99": 4.0, "max": 4.0})
+        self.assertEqual(load["latency_stats"]([{"t": None}], "t"),
+                         {"n": 0, "p50": None, "p95": None, "p99": None, "max": None})
 
     def test_peaks(self):
         rows = [
@@ -188,7 +189,7 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(summary["results"], {"ok": 5, "incomplete": 0, "unexpected-transport": 0, "failed": 1})
         self.assertEqual(summary["profiles"]["A"]["results"]["ok"], 4)
         self.assertEqual(summary["profiles"]["A"]["clients"], 2)
-        self.assertEqual(summary["profiles"]["B"]["total_s"], {"p50": 8.0, "p95": 8.0, "max": 8.0})
+        self.assertEqual(summary["profiles"]["B"]["total_s"], {"n": 1, "p50": 8.0, "p95": 8.0, "p99": 8.0, "max": 8.0})
         self.assertEqual([r["ok"] for r in summary["rounds"]], [2, 3])
         self.assertEqual([r["peak_in_flight"] for r in summary["rounds"]], [3, 3])
         self.assertEqual(summary["rounds"][1]["throughput_mbps"], round(3 * 262144 * 8 / 8 / 1e6, 3))
@@ -387,11 +388,13 @@ class MainTest(unittest.TestCase):
         result = self.results(port) if self.results else "ok"
         return parse_download(0, output(port=port, size="262144" if result == "ok" else "1000"), port, expected)
 
-    def run_main(self, *extra):
+    def run_main(self, *extra, targets=None, workload=None):
         holds = {"authority": "a", "reservations": [hold(0), hold(1)]}
 
-        def verify_snapshot(binary, options, before, current):
+        def verify_snapshot(binary, options, before, current, *, double_hop):
             self.assertEqual(options, self.expected_options)
+            self.assertEqual(double_hop, workload is not None and "--single-clients" in workload)
+            self.assertEqual(len(current), 1 if double_hop else 2)
             self.snapshots += 1
             if self.snapshots == self.snapshot_fault:
                 raise SmokeFailure("Reservation changed during validation")
@@ -401,8 +404,9 @@ class MainTest(unittest.TestCase):
             if self.egress == self.egress_fault:
                 raise SmokeFailure("Profile 2: egress check mismatch")
 
-        argv = ["dual-tunnel-load.py", "--controller", "lab", "--target", "profile-0", "proxy_a", "--target",
-                "profile-1", "proxy_b", "--layout", "2:1", "--url", URL, "--rounds", "2", "--gap", "0", "--out",
+        targets = targets or ["--target", "profile-0", "proxy_a", "--target", "profile-1", "proxy_b"]
+        argv = ["dual-tunnel-load.py", "--controller", "lab", *targets, *(workload or ["--layout", "2:1"]),
+                "--url", URL, "--rounds", "2", "--gap", "0", "--out",
                 str(self.out), *extra]
 
         with mock.patch.object(sys, "argv", argv), \
@@ -414,6 +418,40 @@ class MainTest(unittest.TestCase):
             load["main"]()
 
         return stdout.getvalue()
+
+    def test_one_double_hop_target_can_fill_its_24_stream_share(self):
+        self.run_main("--rounds", "1", targets=["--target", "profile-0", "proxy_a"],
+                      workload=["--single-clients", "24"])
+        summary = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(summary["workload_kind"], "single-double-hop")
+        self.assertEqual(summary["layout"], [24])
+        self.assertEqual(summary["results"]["ok"], 24)
+        self.assertEqual(list(summary["profiles"]), ["A"])
+        self.assertEqual(self.snapshots, 3)
+
+    def test_single_workload_rejects_capacity_and_target_mismatches(self):
+        with self.assertRaisesRegex(SmokeFailure, "1-24 clients"):
+            self.run_main(workload=["--single-clients", "25"], targets=["--target", "profile-0", "proxy_a"])
+        with self.assertRaisesRegex(SmokeFailure, "Expected one target"):
+            self.run_main(workload=["--single-clients", "24"])
+
+    def test_single_workload_binds_the_trusted_double_hop(self):
+        reservation = hold(0)
+        owner = reservation["owner"]
+        info = {"authorization_configured": True, "runtime_id": owner["runtime_id"],
+                "helper_id": owner["helper_epoch"], "public_key_sha256": reservation["public_key_sha256"],
+                "interface": 6}
+        lab = {"profile_id": owner["profile_id"], "namespace": owner["namespace"],
+               "topology": "double_hop", "state": "tunnel_configured"}
+        verify_route = load["multi"]["verify_double_hop"]
+        verify_route(info, [lab], reservation)
+        for bad_info, bad_labs in ((dict(info, interface=5), [lab]),
+                                   (dict(info, interface="6"), [lab]),
+                                   (dict(info, helper_id="restarted"), [lab]),
+                                   (info, [dict(lab, topology="single_hop")]),
+                                   (info, [lab, lab])):
+            with self.subTest(helper=bad_info, labs=bad_labs), self.assertRaises(SmokeFailure):
+                verify_route(bad_info, bad_labs, reservation)
 
     def test_a_passing_run(self):
         output_text = self.run_main()

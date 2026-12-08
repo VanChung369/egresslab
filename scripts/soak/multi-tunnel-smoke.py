@@ -104,7 +104,23 @@ def common_overlap(rows):
     return max(row["started_mono"] for row in rows) < min(row["ended_mono"] for row in rows)
 
 
-def verify_snapshot(binary, options, before, holds):
+def verify_double_hop(info, labs, hold):
+    owner = hold["owner"]
+    require(info.get("authorization_configured") is True
+            and info.get("runtime_id") == owner["runtime_id"]
+            and info.get("helper_id") == owner["helper_epoch"]
+            and info.get("public_key_sha256") == hold["public_key_sha256"], "Untrusted Double-hop helper")
+    interface = info.get("interface")
+    require(type(interface) is int and interface >= 6, "Double-hop traffic is not provisioned")
+    matches = [lab for lab in labs if lab.get("profile_id") == owner["profile_id"]]
+    require(len(matches) == 1 and matches[0].get("namespace") == owner["namespace"]
+            and matches[0].get("state") == "tunnel_configured"
+            and matches[0].get("topology") == "double_hop", "Expected the reserved Double-hop lab")
+
+
+def verify_snapshot(binary, options, before, holds, *, double_hop=False):
+    if double_hop:
+        require(len(holds) == 1, "Double-hop validation requires exactly one reservation")
     current = read_holds(binary)
     require(current["authority"] == before["authority"], "Reservation authority changed")
 
@@ -112,7 +128,10 @@ def verify_snapshot(binary, options, before, holds):
         require(read_hold(current, original["owner"]["profile_id"]) == original,
                 "Reservation changed during validation")
 
-    Runtime.verify_owner(binary, options, *holds)
+    observation = Runtime.verify_owner(binary, options, *holds)
+    if double_hop:
+        info, labs = observation
+        verify_double_hop(info, labs, holds[0])
 
 
 def check_results(rows, labels, rounds):

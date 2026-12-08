@@ -175,17 +175,29 @@ def close_seconds(mine):
     return times["close-start"] - times["body-sent"]
 
 
+WORKLOAD_LABELS = {"dual-profile": ("A", "B"), "single-double-hop": ("A",)}
+
+
 def workload_shape_fault(summary, rows):
     layout, rounds, size = summary.get("layout"), summary.get("rounds"), summary.get("bytes")
+    kind = summary.get("workload_kind", "dual-profile")
+    if not isinstance(kind, str) or kind not in WORKLOAD_LABELS:
+        return "Unknown workload kind"
+    labels = WORKLOAD_LABELS[kind]
 
-    if (not isinstance(layout, list) or len(layout) != 2 or any(type(n) is not int or n < 1 for n in layout)
-            or not isinstance(rounds, list) or not rounds
+    if (not isinstance(layout, list) or len(layout) != len(labels)
+            or any(type(n) is not int or not 1 <= n <= 24 for n in layout) or sum(layout) > 32
+            or not isinstance(rounds, list) or not 1 <= len(rounds) <= 100
             or [r.get("round") if isinstance(r, dict) else None for r in rounds] != list(range(1, len(rounds) + 1))
-            or type(size) is not int or size < 1):
+            or type(size) is not int or size not in (65536, 262144)):
         return "Invalid workload shape"
 
     rounds = len(rounds)
-    clients = {"A": range(1, layout[0] + 1), "B": range(layout[0] + 1, sum(layout) + 1)}
+    clients = {}
+    start = 1
+    for label, count in zip(labels, layout):
+        clients[label] = range(start, start + count)
+        start += count
     expected = Counter((str(n), label, str(client)) for n in range(1, rounds + 1)
                        for label, numbers in clients.items() for client in numbers)
 
@@ -208,10 +220,16 @@ def verdict(problems, fine):
 def verify(run_directory, origin_log):
     run = Path(run_directory)
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    kind = summary.get("workload_kind", "dual-profile")
+    if not isinstance(kind, str) or kind not in WORKLOAD_LABELS:
+        raise VerifyFailure("Unknown workload kind")
+    labels = WORKLOAD_LABELS[kind]
     expected = summary.get("expected_peer_tags")
 
-    if not isinstance(expected, dict) or len(expected) != 2 or len(set(expected.values())) != 2:
-        raise VerifyFailure("The run has no expected peer tags: was it run with --controlled?")
+    if (not isinstance(expected, dict) or set(expected) != set(labels)
+            or any(not isinstance(tag, str) or re.fullmatch(r"[0-9a-f]{64}", tag) is None for tag in expected.values())
+            or len(set(expected.values())) != len(labels)):
+        raise VerifyFailure("Invalid expected peer tags for the controlled workload")
 
     with (run / "requests.csv").open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
@@ -279,13 +297,15 @@ def verify(run_directory, origin_log):
     if not completed:
         lifecycle.append("no completed verified row to check")
 
-    workload = [fault for fault in (workload_shape_fault(summary, rows),) if fault]
+    shape_fault = workload_shape_fault(summary, rows)
+    workload = [shape_fault] if shape_fault else []
     if summary.get("validation_pass") is not True:
         workload.append("the load did not pass its own final checks")
     if short:
         workload.append(f"{short} of {len(rows)} row(s) not downloaded in full with verified egress")
 
     report = {
+        "workload_kind": kind,
         "rows": len(rows),
         "classes": counts,
         "profiles": by_profile,

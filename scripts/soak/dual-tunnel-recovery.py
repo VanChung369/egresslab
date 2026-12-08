@@ -115,6 +115,8 @@ class Runtime:
             require(len(matches) == 1 and matches[0]["namespace"] == owner["namespace"] and
                     matches[0]["state"] == "tunnel_configured", "Lab ownership mismatch")
 
+        return info, labs
+
 
 def maximum_match_gap(rows, started, now):
     """The longest stretch on the monotonic clock without a match, ended or still running."""

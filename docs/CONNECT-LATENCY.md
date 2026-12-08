@@ -62,3 +62,23 @@ First measure which part of `window_wait` dominates (gap between windows, window
 2. Option 1, if accepted: controller only, with tests for the stale answer and the retry.
 3. Option 3a or 3b, whichever the measurement points to, in an approved helper pass, validated by a soak run on a test runtime.
 4. Option 2 last: it changes helperctl and needs a runtime install.
+
+## J2 measurement
+
+Compare Single-hop and Double-hop with the same build, host, destination and workload.
+Measure trust reads, journal lookup and signing on the controller. Record the runtime
+process startup and IPC separately from the helper's window wait and kernel verification.
+The dial trace records worker startup and TCP connect. The curl row records TLS
+completion and total transfer time.
+
+```bash
+python3 scripts/soak/dial-trace-summary.py \
+  --lines "$FIRST_LINE:$LAST_LINE" --destination-port "$ORIGIN_PORT" \
+  --json "$OUTPUT/dial-summary.json" "$HELPER_LOG"
+```
+
+Keep p50, p95, p99, max and sample counts by result. Curl's proxy connect time and
+TLS-completion time describe client-observed milestones. The helper trace and
+controller timings determine how much of that interval each layer accounts for.
+Use the [J2 workload procedure](DEV-LINUX-VM.md#j2-performance-capacity-churn-and-soak)
+to match the compared phases.
