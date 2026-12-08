@@ -8,6 +8,16 @@ import (
 	"testing"
 )
 
+func TestRouteTrafficRefusesIncompleteProvisioning(t *testing.T) {
+	for _, tt := range []struct{ validate, proxy bool }{{false, false}, {true, false}, {false, true}} {
+		err := run(1000, 1000, "/nonexistent/key", true, true, true, false, 2000, 2000, true,
+			proxyFlags{enable: tt.proxy, uid: 3000, gid: 3000}, 2, tt.validate, true)
+		if err == nil || !strings.Contains(err.Error(), "route traffic requires") {
+			t.Fatalf("validate=%v proxy=%v: %v", tt.validate, tt.proxy, err)
+		}
+	}
+}
+
 func TestRouteValidationFlags(t *testing.T) {
 	type settings struct {
 		slots     int
@@ -63,7 +73,7 @@ func TestRouteValidationRunRefusesIncompleteStartup(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := run(1000, 1000, missingKeyPath, true, true, true, false, 2000, 2000, true,
-				proxyFlags{enable: tt.proxy, uid: 3000, gid: 3000}, tt.slots, true)
+				proxyFlags{enable: tt.proxy, uid: 3000, gid: 3000}, tt.slots, true, false)
 			if err == nil || !strings.HasPrefix(err.Error(), "route validation requires "+tt.want) {
 				t.Fatalf("route configuration should be refused before worker, key, socket or kernel access: %v", err)
 			}
@@ -71,7 +81,7 @@ func TestRouteValidationRunRefusesIncompleteStartup(t *testing.T) {
 	}
 	t.Run("shared probe identity", func(t *testing.T) {
 		err := run(1000, 1000, missingKeyPath, true, true, true, false, 1000, 2000, true,
-			proxyFlags{enable: true, uid: 3000, gid: 3000}, 2, true)
+			proxyFlags{enable: true, uid: 3000, gid: 3000}, 2, true, false)
 		if err == nil || !strings.Contains(err.Error(), "separate non-root UID and GID") {
 			t.Fatalf("route provisioning bypassed probe identity validation: %v", err)
 		}

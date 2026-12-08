@@ -143,7 +143,7 @@ func (l *LabLifecycle) authorizeProxyRequestLocked(state *profileTunnelState, pl
 	if err != nil {
 		return netip.AddrPort{}, l.refusePreparedOwnerLocked(state, err)
 	}
-	if state.doubleHop {
+	if !l.applicationTrafficAllowed(state) {
 		return netip.AddrPort{}, errLabUnavailable
 	}
 
@@ -224,7 +224,7 @@ func (l *LabLifecycle) joinProxyPlane(ctx context.Context, r *proxyRequest, k pr
 			if state == nil || state.namespace != intent.Namespace {
 				return nil, errLabAuthorization
 			}
-			if state.doubleHop {
+			if !l.applicationTrafficAllowed(state) {
 				return nil, errLabUnavailable
 			}
 
@@ -321,8 +321,7 @@ func (l *LabLifecycle) joinProxyPlaneLocked(ctx context.Context, r *proxyRequest
 	if err != nil {
 		return nil, nil, false, l.refusePreparedOwnerLocked(state, err)
 	}
-	// Route monitor provisioning does not grant application traffic.
-	if state.doubleHop {
+	if !l.applicationTrafficAllowed(state) {
 		return nil, nil, false, errLabUnavailable
 	}
 

@@ -19,6 +19,7 @@ const (
 	HelperInterface       = 3
 	RouteProbeInterface   = 4
 	RouteMonitorInterface = 5
+	RouteTrafficInterface = 6
 )
 
 var runtimeIDPattern = regexp.MustCompile(`^runtime_[0-9a-f]{32}$`)

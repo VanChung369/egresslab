@@ -146,6 +146,51 @@ func tunnelThrough(protocol, addr string, served control.EndpointCredentials, de
 	return c, nil
 }
 
+func TestListenProxyRequiresRouteTrafficInterfacePerStream(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		level int
+		dials int
+	}{
+		{"monitor interface", control.LabRouteMonitorInterface, 0},
+		{"route traffic interface", control.LabRouteTrafficInterface, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEndpointHarness(t)
+			e.rt.info.Interface = tt.level
+			e.rt.stream = newEchoStream
+			hold := heldReservations(t, e.harness)[0]
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &session{d: e.deps(), dataDir: e.dir, provider: e.rt, ctx: ctx}
+			authority, keys, err := s.openReservationAuthority()
+			if err != nil {
+				t.Fatal(err)
+			}
+			served := control.EndpointCredentials{Username: "test", Password: "test-password"}
+			route := &labops.ProxyRoute{ReservationID: hold.ID, MinimumHelperInterface: control.LabRouteTrafficInterface}
+			listener, err := s.ops().ListenProxy(freeLoopbackPort(t), control.ProxyProtocolSOCKS5,
+				func() (control.EndpointCredentials, error) { return served, nil }, authority, keys, func() *labops.ProxyRoute { return route })
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- listener.Serve(ctx, nil) }()
+			conn, dialErr := tunnelThrough(control.ProxyProtocolSOCKS5, listener.Addr(), served, testSocksDestination)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if (dialErr == nil) != (tt.dials > 0) || len(e.rt.streamCalls) != tt.dials {
+				t.Fatalf("interface %d opened %d streams: %v", tt.level, len(e.rt.streamCalls), dialErr)
+			}
+		})
+	}
+}
+
 // The listener's counters through ListenProxy itself: each byte a client sends counts once as upload
 // and each byte it gets back once as download, across concurrent streams, with every stream counted
 // as accepted and none left active once it ends.

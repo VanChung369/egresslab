@@ -1629,6 +1629,57 @@ the lab. A separate IPC trial stopped at verification when the Entry Cloudflare 
 did not answer. The Windows Tauri walkthrough and the three WSL kernel cohorts remain
 pending.
 
+### H2 Controlled Double-hop SOCKS5 traffic
+
+Use a disposable runtime with the normal authorized generation-bound setup, at least two
+tunnel slots, `-experimental-route-validation`, `-enable-proxy`, and the dedicated probe
+and proxy identities. Add `-experimental-route-traffic` to provision interface 6. Confirm
+the interface via `helper-info`, then create and connect the route and run
+`prepare-monitored-route` as in validation. Pass the resulting reservation to the
+foreground listener:
+
+```bash
+egresslab-controller-lab -approve serve-route-socks RESERVATION_ID 1080
+```
+
+The command binds loopback and prints fresh SOCKS5 credentials. Pass them to the client
+through its configuration input and use SOCKS5 hostname resolution to exercise the
+isolated resolver. Each stream requires a signed capability for the held generation.
+The helper checks the prepared lease, current health, and release barrier before each
+dial. The kernel verifies both hops and opens the 10-second application gate in the lab
+namespace. Disconnect the client, stop the listener, and confirm release and lab deletion
+before stopping the helper.
+
+#### 2026-12-08 Lima application evidence
+
+On Lima `6.8.0-151-generic`, interface 5 refused the listener for a prepared Double-hop
+lease. Full provisioning advertised interface 6. The new flag by itself was refused
+before the helper published a socket. Two initial interface-5 attempts failed on a
+Cloudflare HTTPS source before a reservation was committed.
+
+With interface 6, authenticated SOCKS5 HTTPS returned the reserved Exit IP and anonymous
+negotiation was refused. A passive capture of the HTTPS request counted 19 TCP/443
+packets in the lab, including 11 to or from the pinned DoH address, with zero TCP/443
+packets in Entry or the guest's outer namespace. The first capture attempt used a process
+inside Entry and triggered the namespace inventory check, which faulted the route and
+retained its hold. For the successful capture, the observer opened packet sockets before
+lease preparation and ran outside the managed namespaces.
+
+A public download continued across two successful monitor renewals. Dropping Entry and
+Exit in separate trials closed their application gate and refused new streams. Keeping
+the old hop namespace descriptor open across the Entry fault blocked release and retained
+the reservation. Closing it allowed release and deletion. Final inventory contained
+zero holds and zero named namespaces.
+
+Linux IPC regressions exercise a dial attempted during monitoring, release preemption,
+24 streams per route with two slots, and concurrent Single-hop and Double-hop fixtures.
+Changed Exit IP and lost helper receipt are covered by deterministic failure tests.
+
+The isolated kernel matrix was rerun with a race-instrumented H2 binary on Lima
+`6.8.0-147-generic`. The idle and CPU-loaded cohorts each passed 10/10 with all required
+subtests present and empty namespace inventories. Public mixed-topology load and the
+three WSL cohorts remain pending.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

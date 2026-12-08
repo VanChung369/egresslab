@@ -37,10 +37,11 @@ func ValidProxyPort(raw string) bool {
 // ProxyRoute's guard must hold after the mint and before the capability is sent. Its DNS answers live
 // and end with it.
 type ProxyRoute struct {
-	ReservationID string
-	IdentIPv4     string
-	Guard         func() error
-	DNS           *socks5.DNSCache
+	ReservationID          string
+	IdentIPv4              string
+	Guard                  func() error
+	DNS                    *socks5.DNSCache
+	MinimumHelperInterface int
 
 	// Clients are the clients being served on this route, so a recovery can end them and wait.
 	Clients *RouteClients
@@ -288,6 +289,9 @@ func (s *Session) ListenProxy(port int, protocol string, credentials func() (con
 			helper, err := transport.HelperInfo(setup)
 			if err != nil {
 				return nil, err
+			}
+			if helper.Interface < current.MinimumHelperInterface {
+				return nil, labruntime.Errorf(labruntime.CodeOperationDisabled, "helper does not support the selected route traffic")
 			}
 
 			capability, err := authority.MintProxyStream(current.ReservationID, destination, keys, rt, helper, now())

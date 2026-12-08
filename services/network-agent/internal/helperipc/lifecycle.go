@@ -146,12 +146,13 @@ type LabLifecycle struct {
 
 	safety lifecycleSafety
 
-	tunnels          TunnelBackend                // nil unless the managed tunnel is enabled
-	probes           ProbeTunnelBackend           // nil unless the single-source probe is enabled
-	multiProbes      MultiProbeTunnelBackend      // nil unless the multi-source probe is enabled
-	generationProbes GenerationProbeTunnelBackend // nil unless the generation-bound (V2) probe is enabled
-	routeProbes      RouteProbeTunnelBackend      // explicitly configured for combined route probes
-	routeMonitor     RouteMonitorTunnelBackend    // explicitly configured for route monitoring
+	tunnels                 TunnelBackend                // nil unless the managed tunnel is enabled
+	probes                  ProbeTunnelBackend           // nil unless the single-source probe is enabled
+	multiProbes             MultiProbeTunnelBackend      // nil unless the multi-source probe is enabled
+	generationProbes        GenerationProbeTunnelBackend // nil unless the generation-bound (V2) probe is enabled
+	routeProbes             RouteProbeTunnelBackend      // explicitly configured for combined route probes
+	routeMonitor            RouteMonitorTunnelBackend    // explicitly configured for route monitoring
+	routeApplicationTraffic bool                         // immutable startup provisioning
 
 	tunnelStates profileTunnelRegistry
 

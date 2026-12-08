@@ -260,6 +260,15 @@ func (b *ManagedTunnelBackend) WithTrafficWindow(
 		return ErrManagedTunnelUncertain
 	}
 
+	if route := t.route; route != nil {
+		if !route.complete || route.entry == nil || route.exit != t ||
+			route.entry.route != route || route.exit.route != route ||
+			route.generation != generation || route.entry.generation != generation ||
+			route.entry.unusable() || route.entry.expectedIPv4.IsValid() {
+			return ErrManagedTunnelUncertain
+		}
+	}
+
 	if err := b.verifyConfiguredLocked(ctx, t); err != nil {
 		return err
 	}

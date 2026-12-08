@@ -166,8 +166,8 @@ func (l *LabLifecycle) withPreparedTrafficWindow(
 	if err != nil {
 		return l.refusePreparedOwnerLocked(state, err)
 	}
-	// Double-hop preparation currently authorizes monitoring only.
-	if state.doubleHop {
+	// Application traffic requires separate provisioning for this topology.
+	if !l.applicationTrafficAllowed(state) {
 		return errLabUnavailable
 	}
 

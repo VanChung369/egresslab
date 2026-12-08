@@ -365,6 +365,8 @@ func respond(ctx context.Context, req Request, opts ServerOptions) Response {
 		level := HelperInterface
 		if v != nil {
 			switch {
+			case labs.routeTrafficEnabled() && opts.ProxyDial != nil && opts.ProxyUID != 0 && opts.ProxyUID != ^uint32(0):
+				level = RouteTrafficInterface
 			case labs.routeMonitorEnabled():
 				level = RouteMonitorInterface
 			case labs.routeProbeOperationEnabled():

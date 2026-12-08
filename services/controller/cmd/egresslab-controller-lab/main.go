@@ -36,7 +36,7 @@ var approvalRequired = map[string]bool{
 	"create-route-lab": true, "connect-route": true, "route-stage-config": true,
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
 	"prepare-monitored-route": true, "rebuild-route-once": true,
-	"serve-socks": true, "serve-endpoint": true,
+	"serve-socks": true, "serve-route-socks": true, "serve-endpoint": true,
 }
 
 func main() {
@@ -166,8 +166,11 @@ func run(argv []string, d deps) error {
 	}
 
 	// Runs in the foreground until interrupted, with its own context.
-	if args[0] == "serve-socks" {
+	switch args[0] {
+	case "serve-socks":
 		return s.serveSocks(args[1], args[2])
+	case "serve-route-socks":
+		return s.serveRouteSocks(args[1], args[2])
 	}
 
 	// Several helper calls in a row; a ConnectTunnel alone may take up to 135 s with its rollback.
@@ -331,7 +334,7 @@ func checkArgs(args []string) error {
 			control.ValidStageID(args[3]) && args[2] != args[3] {
 			return nil
 		}
-	case "serve-socks":
+	case "serve-socks", "serve-route-socks":
 		if len(args) == 3 && control.ValidReservationID(args[1]) && validSocksPort(args[2]) {
 			return nil
 		}
@@ -470,6 +473,7 @@ func usageError() error {
 		"  release-egress RESERVATION_ID | recover-egress RESERVATION_ID\n" +
 		"  endpoint-credentials ENDPOINT_ID | rotate-endpoint-credentials ENDPOINT_ID\n" +
 		"  serve-socks RESERVATION_ID PORT (127.0.0.1 only, foreground)\n" +
+		"  serve-route-socks RESERVATION_ID PORT (experimental Double-hop, 127.0.0.1 only)\n" +
 		"  serve-endpoint ENDPOINT_ID (its runtime and reservation from the stored configuration)\n" +
 		"    with -recover [-recover-ip same|any] [-recover-attempts N] [-recover-window D]: replace a faulted\n" +
 		"    route automatically; one -recover process per profile")

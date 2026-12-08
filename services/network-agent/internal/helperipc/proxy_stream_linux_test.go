@@ -109,6 +109,12 @@ type proxyFixture struct {
 
 func newProxyFixture(t *testing.T, enabled bool) *proxyFixture {
 	t.Helper()
+	f, windows, prep, lease := newTrafficWindowFixture(t)
+	return serveProxyFixture(t, f, windows, prep, lease, enabled)
+}
+
+func serveProxyFixture(t *testing.T, f *tunnelFixture, windows *fakeTrafficWindowBackend, prep Request, lease PreparedLeaseInfo, enabled bool) *proxyFixture {
+	t.Helper()
 	requireUnprivileged(t)
 
 	// The fake windows last 2 s.
@@ -116,7 +122,6 @@ func newProxyFixture(t *testing.T, enabled bool) *proxyFixture {
 	proxyDialBudget, proxyDialReserve = 600*time.Millisecond, 300*time.Millisecond
 	t.Cleanup(func() { proxyDialBudget, proxyDialReserve = budget, reserve })
 
-	f, windows, prep, lease := newTrafficWindowFixture(t)
 	echo := newProxyEcho(t)
 	dials := &proxyDialRecorder{}
 
@@ -328,11 +333,14 @@ func TestProxyStreamRefusals(t *testing.T) {
 }
 
 func TestProxyStreamClosedByRelease(t *testing.T) {
-	p := newProxyFixture(t, true)
+	testProxyStreamClosedByRelease(t, newProxyFixture(t, true), maxProxyStreams)
+}
 
+func testProxyStreamClosedByRelease(t *testing.T, p *proxyFixture, limit int) {
+	t.Helper()
 	var conns []*net.UnixConn
 
-	for range maxProxyStreams {
+	for range limit {
 		conn, _, err := p.open(t, p.capability(t, testProxyDestination))
 		if err != nil {
 			t.Fatal(err)
@@ -620,7 +628,11 @@ func TestProxyStreamHangupDuringUpload(t *testing.T) {
 // While an authorized release waits for the lock, a new request is refused at once instead of
 // competing for the lock and starting a plane whose window would outlast the release's wait.
 func TestProxyStreamRefusedWhileReleaseWaits(t *testing.T) {
-	p := newProxyFixture(t, true)
+	testProxyStreamRefusedWhileReleaseWaits(t, newProxyFixture(t, true))
+}
+
+func testProxyStreamRefusedWhileReleaseWaits(t *testing.T, p *proxyFixture) {
+	t.Helper()
 	p.windows.window = 8 * time.Second
 
 	conn, _, err := p.open(t, p.capability(t, testProxyDestination))
@@ -690,11 +702,14 @@ func TestProxyStreamWindowFailure(t *testing.T) {
 }
 
 func TestProxyStreamLimit(t *testing.T) {
-	p := newProxyFixture(t, true)
+	testProxyStreamLimit(t, newProxyFixture(t, true), maxProxyStreams)
+}
 
+func testProxyStreamLimit(t *testing.T, p *proxyFixture, limit int) {
+	t.Helper()
 	var conns []*net.UnixConn
 
-	for i := range maxProxyStreams {
+	for i := range limit {
 		conn, _, err := p.open(t, p.capability(t, testProxyDestination))
 		if err != nil {
 			t.Fatalf("stream %d refused: %v", i, err)
@@ -715,7 +730,7 @@ func TestProxyStreamLimit(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 
-	for p.f.labs.proxySlots.count() >= maxProxyStreams {
+	for p.f.labs.proxySlots.count() >= int32(limit) {
 		if time.Now().After(deadline) {
 			t.Fatal("an ended stream still counts")
 		}

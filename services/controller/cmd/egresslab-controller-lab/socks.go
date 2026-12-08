@@ -12,6 +12,7 @@ import (
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 	"github.com/VanChung369/egresslab/services/controller/internal/socks5"
 )
 
@@ -31,6 +32,14 @@ func randomToken(n int) (string, error) {
 // serveSocks serves on 127.0.0.1 only, up to socksMaxClients clients at once. labops.ListenProxy
 // authorizes every CONNECT on its own; nothing changes global readiness or opens on the LAN.
 func (s *session) serveSocks(reservationID, portArg string) error {
+	return s.serveSocksForTopology(reservationID, portArg, false)
+}
+
+func (s *session) serveRouteSocks(reservationID, portArg string) error {
+	return s.serveSocksForTopology(reservationID, portArg, true)
+}
+
+func (s *session) serveSocksForTopology(reservationID, portArg string, doubleHop bool) error {
 	authority, keys, err := s.openReservationAuthority()
 	if err != nil {
 		return err
@@ -44,6 +53,9 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 	// As serve-endpoint reads its endpoint: a profile deleted from the controller, or one whose route
 	// the helper cannot build, gets no new stream.
 	guard := func() error {
+		if doubleHop {
+			return labops.ValidateRouteTrafficProfile(s.dataDir, hold.Owner)
+		}
 		profile, err := loadProfile(s.dataDir, hold.Owner.ProfileID)
 		if err != nil {
 			return err
@@ -67,16 +79,30 @@ func (s *session) serveSocks(reservationID, portArg string) error {
 		parent = context.Background()
 	}
 
-	if err := s.requirePreparingHelper(parent, hold.Owner, hold.PublicKeySHA256); err != nil {
-		return err
-	}
-
-	if err := s.requirePreparedLease(hold.Owner.ProfileID, hold.Owner.Namespace, hold.ID, authority.Info().ID,
-		false); err != nil {
-		return err
-	}
-
 	route := &proxyRoute{ReservationID: reservationID, IdentIPv4: hold.IdentIPv4, Guard: guard, DNS: socks5.NewDNSCache()}
+	if doubleHop {
+		setup, cancel := context.WithTimeout(parent, labops.ProxySetupTimeout)
+		ops := s.ops()
+		ops.Ctx = setup
+		status, err := ops.RequireRouteTraffic(hold.ID)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if status.Reservation.ID != hold.ID || status.Reservation.Owner != hold.Owner ||
+			status.Reservation.IPv4 != hold.IPv4 || status.AuthorityID != authority.Info().ID {
+			return labruntime.Errorf(labruntime.CodeOwnershipMismatch, "route reservation changed")
+		}
+		route.MinimumHelperInterface = control.LabRouteTrafficInterface
+	} else {
+		if err := s.requirePreparingHelper(parent, hold.Owner, hold.PublicKeySHA256); err != nil {
+			return err
+		}
+		if err := s.requirePreparedLease(hold.Owner.ProfileID, hold.Owner.Namespace, hold.ID, authority.Info().ID,
+			false); err != nil {
+			return err
+		}
+	}
 
 	// An ad hoc listener has no endpoint to keep credentials for: new ones on every start.
 	credentials := func() (control.EndpointCredentials, error) {

@@ -10,6 +10,7 @@ const (
 	// Discovery must confirm operation support in addition to the interface level.
 	LabRouteProbeInterface   = 4
 	LabRouteMonitorInterface = 5
+	LabRouteTrafficInterface = 6
 )
 
 // NewLabRouteProbeIntent must match the helper's signed route probe intent.
