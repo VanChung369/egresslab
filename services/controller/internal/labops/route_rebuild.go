@@ -26,6 +26,38 @@ type routeRebuildResult struct {
 	hold             control.EgressReservation
 }
 
+// RebuildRouteOnce performs one explicitly approved same-IP rebuild. It stops at a durable hold.
+func (s *Session) RebuildRouteOnce(reservationID, entryStageID, exitStageID string) (ReserveResult, error) {
+	var empty ReserveResult
+	if !control.ValidReservationID(reservationID) || !control.ValidStageID(entryStageID) ||
+		!control.ValidStageID(exitStageID) || entryStageID == exitStageID {
+		return empty, control.ErrValidation
+	}
+	authority, _, err := s.OpenReservationAuthority()
+	if err != nil {
+		return empty, err
+	}
+	hold, err := authority.Lookup(reservationID)
+	if err != nil {
+		return empty, ReservationError(err)
+	}
+	policy := DefaultRecoveryPolicy()
+	policy.Enabled, policy.SameIP, policy.MaxAttempts = true, true, 1
+	plan := routeRebuildPlan{authorityID: authority.Info().ID, reservationID: hold.ID, owner: hold.Owner,
+		publicKeySHA256: hold.PublicKeySHA256, entryStageID: entryStageID, exitStageID: exitStageID, policy: policy}
+	result, err := s.rebuildFaultedDoubleHopOnce(s.Ctx, DefaultRecoveryTimings(), plan)
+	if err != nil {
+		if result.previousReleased {
+			if result.lab.Namespace != "" {
+				return empty, fmt.Errorf("previous reservation released; inspect rebuilt lab %q and run list-reservations: %w", result.lab.Namespace, err)
+			}
+			return empty, fmt.Errorf("previous reservation released; inspect the route and run list-reservations: %w", err)
+		}
+		return empty, err
+	}
+	return ReserveResult{AuthorityID: authority.Info().ID, Reservation: result.hold, State: "reserved"}, nil
+}
+
 func (p routeRebuildPlan) valid() bool {
 	return p.policy.Enabled && p.policy.Validate() == nil && p.authorityID != "" && p.publicKeySHA256 != "" &&
 		control.ValidReservationID(p.reservationID) && p.owner.Valid() &&

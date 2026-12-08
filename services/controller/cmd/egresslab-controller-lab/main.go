@@ -35,6 +35,7 @@ var approvalRequired = map[string]bool{
 	"connect-tunnel": true, "disconnect": true, "probe-egress": true, "probe-egress-multi": true,
 	"create-route-lab": true, "connect-route": true, "route-stage-config": true,
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
+	"prepare-monitored-route": true, "rebuild-route-once": true,
 	"serve-socks": true, "serve-endpoint": true,
 }
 
@@ -237,6 +238,12 @@ func run(argv []string, d deps) error {
 		}{LabMultiProbeInfo: observation}
 	case "reserve-egress":
 		result, err = s.reserveEgress(args[1], args[2], *retryEvidence, *prepareRoute)
+	case "prepare-monitored-route":
+		result, err = s.ops().PrepareMonitoredRoute(args[1], args[2])
+	case "route-monitor-status":
+		result, err = s.ops().ReadRouteMonitorStatus(args[1])
+	case "rebuild-route-once":
+		result, err = s.ops().RebuildRouteOnce(args[1], args[2], args[3])
 	case "release-egress", "recover-egress":
 		result, err = s.releaseEgress(args[1], args[0] == "recover-egress")
 	}
@@ -249,7 +256,7 @@ func run(argv []string, d deps) error {
 	// read as a refusal, and nothing is rolled back.
 	if err := s.print(result); err != nil {
 		switch args[0] {
-		case "reserve-egress":
+		case "reserve-egress", "prepare-monitored-route", "rebuild-route-once":
 			return labruntime.Errorf(labruntime.CodeStateUncertain,
 				"reservation committed but its receipt was not written; run list-reservations: "+err.Error())
 		case "release-egress", "recover-egress":
@@ -311,12 +318,17 @@ func checkArgs(args []string) error {
 			return nil
 		}
 	case "verify-lab", "delete-lab", "disconnect", "probe-egress", "probe-egress-multi", "multi-probe-target",
-		"reserve-egress":
+		"reserve-egress", "prepare-monitored-route":
 		if len(args) == 3 && control.ValidProfileID(args[1]) && control.ValidLabNamespace(args[2]) {
 			return nil
 		}
-	case "release-egress", "recover-egress":
+	case "release-egress", "recover-egress", "route-monitor-status":
 		if len(args) == 2 && control.ValidReservationID(args[1]) {
+			return nil
+		}
+	case "rebuild-route-once":
+		if len(args) == 4 && control.ValidReservationID(args[1]) && control.ValidStageID(args[2]) &&
+			control.ValidStageID(args[3]) && args[2] != args[3] {
 			return nil
 		}
 	case "serve-socks":
@@ -453,6 +465,8 @@ func usageError() error {
 		"  create-route-lab PROFILE_ID | connect-route PROFILE_ID NAMESPACE ENTRY_STAGE_ID EXIT_STAGE_ID\n" +
 		"  probe-egress PROFILE_ID NAMESPACE | probe-egress-multi PROFILE_ID NAMESPACE\n" +
 		"  multi-probe-target PROFILE_ID NAMESPACE | [-retry-evidence] [-prepare-route] reserve-egress PROFILE_ID NAMESPACE\n" +
+		"  prepare-monitored-route PROFILE_ID NAMESPACE | route-monitor-status RESERVATION_ID\n" +
+		"  rebuild-route-once RESERVATION_ID ENTRY_STAGE_ID EXIT_STAGE_ID\n" +
 		"  release-egress RESERVATION_ID | recover-egress RESERVATION_ID\n" +
 		"  endpoint-credentials ENDPOINT_ID | rotate-endpoint-credentials ENDPOINT_ID\n" +
 		"  serve-socks RESERVATION_ID PORT (127.0.0.1 only, foreground)\n" +

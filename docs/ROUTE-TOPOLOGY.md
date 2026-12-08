@@ -415,6 +415,19 @@ production deployment, and recovery supervisor integration remain outside G1.
 
 Agy's read-only G1 review timed out after 90 seconds without a result.
 
+#### G2 Controlled validation workflow
+
+| Command | Effect |
+| --- | --- |
+| `-approve prepare-monitored-route PROFILE_ID NAMESPACE` | On helper interface 5 or later, verify both hops once, commit the Exit hold and prepare its monitored lease. The report contains the original evidence and elapsed probe, candidate, preparation and total times in milliseconds. |
+| `route-monitor-status RESERVATION_ID` | Read the journal and the original helper's lease status without running a probe. `healthy` is the helper's observation at the time of the read. The journal and helper do not form a single transaction. |
+| `-approve rebuild-route-once RESERVATION_ID ENTRY_STAGE_ID EXIT_STAGE_ID` | Confirm retirement of a faulted Double-hop route, rebuild with the two specified stages and try to reserve the same Exit IP once for the new generation. |
+
+An unconfirmed preparation retains the hold. If stdout closes after a mutation commits,
+`list-reservations` shows the durable result. A successful rebuild stops at `state: reserved`.
+The rebuilt hold does not authorize lease preparation or application traffic. The monitor logs
+each successfully published Double-hop renewal's duration separately from status read latency.
+
 ## Per-hop verification
 
 - Topology: both namespaces own their markers, hold only `lo` and their `wg0`, and match their policies (the hop namespace's with exactly the two permits).

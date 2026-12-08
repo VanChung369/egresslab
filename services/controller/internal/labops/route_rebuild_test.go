@@ -39,10 +39,24 @@ type routeRebuildTestTransport struct {
 	mode       string
 	mutations  []string
 	onDelete   func()
+	onLease    func()
+	lease      control.LabLeaseInfo
+	duplicate  bool
 }
 
 func (f *routeRebuildTestTransport) ListLabs(context.Context) ([]control.LabInfo, error) {
+	if f.duplicate {
+		return []control.LabInfo{f.lab, f.lab}, nil
+	}
 	return []control.LabInfo{f.lab}, nil
+}
+
+func (f *routeRebuildTestTransport) LeaseInfo(context.Context, string, string) (control.LabLeaseInfo, error) {
+	f.mutations = append(f.mutations, "lease")
+	if f.onLease != nil {
+		f.onLease()
+	}
+	return f.lease, nil
 }
 
 func (f *routeRebuildTestTransport) RouteStageInfo(_ context.Context, profileID, role string) (control.LabStageInfo, error) {

@@ -472,6 +472,9 @@ func (l *LabLifecycle) monitorProfilePreparedLocked(ctx context.Context, state *
 	}
 
 	renewed := p.info
+	if state.doubleHop {
+		logDetached("Route monitor renewed: profile=%s duration_ms=%d", lab.ProfileID, time.Since(startedAt).Milliseconds())
+	}
 
 	return &renewed, nil
 }
