@@ -47,6 +47,8 @@ export type Operation = {
   stage_role?: RouteStageRole;
   endpoint_id?: string;
   egress_ip?: string;
+  attempt?: number;
+  attempt_limit?: number;
   step: string;
   error_code?: string;
   created_at: string;

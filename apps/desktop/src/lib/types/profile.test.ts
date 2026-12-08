@@ -28,12 +28,13 @@ describe('routeKind', () => {
   }
 });
 
-it('supports direct Double-hop Connect and endpoint serving with manual recovery', () => {
+it('supports direct Double-hop Connect, endpoint serving and automatic recovery', () => {
   const direct = { topology: 'double_hop', transport: 'direct' } as const;
   expect(supportsMonitoredConnect(direct)).toBe(true);
   expect(supportsRouteConnect(direct)).toBe(true);
   expect(routeSupported(direct)).toBe(true);
-  expect(supportsAutomaticRecovery(direct)).toBe(false);
+  expect(supportsAutomaticRecovery(direct)).toBe(true);
+  expect(supportsAutomaticRecovery({ ...direct, provider_multi_hop: true })).toBe(false);
   expect(supportsAutomaticRecovery()).toBe(true);
   expect(
     supportsAutomaticRecovery({

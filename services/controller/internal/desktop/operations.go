@@ -48,20 +48,22 @@ const (
 )
 
 type Operation struct {
-	ID          string          `json:"id"`
-	Kind        OperationKind   `json:"kind"`
-	Status      OperationStatus `json:"status"`
-	ProfileID   string          `json:"profile_id,omitempty"`
-	RuntimeID   string          `json:"runtime_id,omitempty"`
-	StageID     string          `json:"stage_id,omitempty"`
-	StageRole   string          `json:"stage_role,omitempty"`
-	EndpointID  string          `json:"endpoint_id,omitempty"`
-	EgressIP    string          `json:"egress_ip,omitempty"`
-	Step        string          `json:"step"`
-	ErrorCode   string          `json:"error_code,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
-	StartedAt   *time.Time      `json:"started_at,omitempty"`
-	CompletedAt *time.Time      `json:"completed_at,omitempty"`
+	ID           string          `json:"id"`
+	Kind         OperationKind   `json:"kind"`
+	Status       OperationStatus `json:"status"`
+	ProfileID    string          `json:"profile_id,omitempty"`
+	RuntimeID    string          `json:"runtime_id,omitempty"`
+	StageID      string          `json:"stage_id,omitempty"`
+	StageRole    string          `json:"stage_role,omitempty"`
+	EndpointID   string          `json:"endpoint_id,omitempty"`
+	EgressIP     string          `json:"egress_ip,omitempty"`
+	Attempt      int             `json:"attempt,omitempty"`
+	AttemptLimit int             `json:"attempt_limit,omitempty"`
+	Step         string          `json:"step"`
+	ErrorCode    string          `json:"error_code,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
+	StartedAt    *time.Time      `json:"started_at,omitempty"`
+	CompletedAt  *time.Time      `json:"completed_at,omitempty"`
 }
 
 func (o Operation) active() bool { return o.Status == OpQueued || o.Status == OpRunning }
@@ -680,6 +682,18 @@ func (t *trackedOperation) step(name string, mutating bool) error {
 
 	t.mutating = mutating
 
+	return nil
+}
+
+func (t *trackedOperation) recordAttempt(used, limit int) error {
+	if t == nil {
+		return nil
+	}
+	t.op.Attempt, t.op.AttemptLimit = used, limit
+	if err := t.step("release", true); err != nil {
+		return err
+	}
+	t.m.events.operation(t.op.Operation)
 	return nil
 }
 

@@ -388,10 +388,18 @@ export const en = {
   'profiles.recovery.off': 'Off',
   'profiles.recovery.on': 'On · up to {count} attempts',
   'profiles.recovery.onSameIp': 'On · same IP · up to {count} attempts',
+  'profiles.recovery.onSameExitIp': 'On · same Exit IP · up to {count} attempts',
   'profiles.recovery.unavailable': 'Unavailable',
   'profiles.recovery.unsupportedTitle': 'Automatic recovery unavailable',
   'profiles.recovery.unsupportedBody':
-    'Double-hop endpoint serving requires automatic recovery to be disabled until full-route recovery is supported.',
+    'Turn off automatic recovery before starting endpoints for this topology.',
+  'profiles.recovery.doubleHopTitle': 'Full-route Double-hop recovery',
+  'profiles.recovery.doubleHopBody':
+    'A confirmed fault ends existing connections and allows one rebuild of both approved hops, within the attempt budget. Clients reconnect after the new Exit lease is ready.',
+  'profiles.recovery.sameExitIp': 'Keep the same Exit IP',
+  'profiles.recovery.sameExitIpHint':
+    'Recovery stops if the verified Exit IP changes or another profile holds it.',
+  'profiles.recovery.attemptBudget': 'Attempt {used} of {limit}',
   'profiles.recovery.edit': 'Recovery',
   'profiles.recovery.title': 'Automatic recovery for {name}',
   'profiles.recovery.body':

@@ -27,7 +27,7 @@ export function routeSupported(route?: RouteDefinition): boolean {
 }
 
 export function supportsAutomaticRecovery(route?: RouteDefinition): boolean {
-  return routeKind(route) !== 'double_hop';
+  return routeSupported(route);
 }
 
 export function supportsMonitoredConnect(route?: RouteDefinition): boolean {

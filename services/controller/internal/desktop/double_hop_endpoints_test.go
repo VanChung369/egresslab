@@ -49,6 +49,39 @@ func (r *listenRuntime) ReserveRouteEgressCandidate(ctx context.Context, profile
 	return r.ReserveEgressCandidate(ctx, profileID, namespace, capability)
 }
 
+const testExitStage = "wgstage_ffffffffffffffffffffffffffffffff"
+
+func (r *listenRuntime) RouteStageInfo(ctx context.Context, profileID, role string) (control.LabStageInfo, error) {
+	if err := r.call(ctx, "RouteStageInfo "+role); err != nil {
+		return control.LabStageInfo{}, err
+	}
+	id := testStage
+	if role == control.RouteStageRoleExit {
+		id = testExitStage
+	}
+	return control.LabStageInfo{ProfileID: profileID, StageID: id, Role: role, Compatible: true}, nil
+}
+
+func (r *listenRuntime) StageRouteConfig(context.Context, string, string, []byte, control.LabCapability) (control.LabStageInfo, error) {
+	return control.LabStageInfo{}, fmt.Errorf("unexpected stage mutation")
+}
+
+func (r *listenRuntime) ConnectRoute(ctx context.Context, profileID, namespace, entry, exit string, capability control.LabCapability) (control.LabInfo, error) {
+	if err := r.call(ctx, "ConnectRoute"); err != nil {
+		return control.LabInfo{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	intent := capability.Claims.Intent
+	if profileID != r.profileID || namespace != r.namespace || r.state != control.LabSealed ||
+		entry != testStage || exit != testExitStage || intent.EntryStageID != entry || intent.ExitStageID != exit {
+		return control.LabInfo{}, fmt.Errorf("unapproved route connect")
+	}
+	r.tunnels++
+	r.generation, r.state = fmt.Sprintf("tunnelgen_%032x", r.tunnels), control.LabTunnelConfigured
+	return control.LabInfo{ProfileID: profileID, Namespace: namespace, State: r.state, Topology: r.topology}, nil
+}
+
 func TestDoubleHopTrafficReadiness(t *testing.T) {
 	f := monitoredRouteFixture(t)
 	for _, tc := range []struct {
@@ -98,14 +131,15 @@ func TestDoubleHopEndpointPreflightRefusals(t *testing.T) {
 		mutate func(*testing.T, *listenFixture)
 		code   string
 	}{
-		{"automatic recovery", func(t *testing.T, f *listenFixture) {
+		{"automatic recovery on interface 5", func(t *testing.T, f *listenFixture) {
 			t.Helper()
 			policy := labops.DefaultRecoveryPolicy()
 			policy.Enabled = true
 			if err := f.engine.policies.set(f.profileID, policy, func(string) bool { return true }); err != nil {
 				t.Fatal(err)
 			}
-		}, labops.CodeRouteUnsupported},
+			f.rt.update(func(r *listenRuntime) { r.info.Interface = control.LabRouteMonitorInterface })
+		}, labruntime.CodeRuntimeUntrusted},
 		{"helper restart", func(_ *testing.T, f *listenFixture) {
 			f.rt.update(func(r *listenRuntime) { r.info.HelperID = "helper_ffffffffffffffffffffffffffffffff" })
 		}, labruntime.CodeRuntimeUntrusted},

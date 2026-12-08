@@ -46,7 +46,7 @@
     routeKind,
     routeSupported,
     routeTopologies,
-    supportsMonitoredConnect,
+    supportsAutomaticRecovery,
     type RouteDefinition
   } from '$lib/types/profile';
   import {
@@ -733,7 +733,7 @@
           tone="critical"
           title={t('endpoints.wizard.blockedTitle')}
           description={draftProfile &&
-          supportsMonitoredConnect(draftProfile.route) &&
+          !supportsAutomaticRecovery(draftProfile.route) &&
           policyFor(draftProfile.id)?.enabled
             ? t('profiles.recovery.unsupportedBody')
             : t('endpoints.verifyBlocked')}

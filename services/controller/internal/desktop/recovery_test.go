@@ -63,7 +63,7 @@ func (f *recoveryFixture) serveWith(t *testing.T, endpointID, hold string, liste
 		t.Fatal(err)
 	}
 
-	p, _, err := f.engine.endpoints.join(testLive(endpointID, hold))
+	p, _, err := f.engine.endpoints.join(testLive(endpointID, hold), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,13 +133,13 @@ func TestOneHoldPerProfile(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.serve(t, endpointA, holdOne)
 
-	if _, _, err := f.engine.endpoints.join(testLive(endpointB, holdTwo)); code(err) != labruntime.CodeOwnershipMismatch {
+	if _, _, err := f.engine.endpoints.join(testLive(endpointB, holdTwo), nil); code(err) != labruntime.CodeOwnershipMismatch {
 		t.Fatalf("another hold joined: %v", err)
 	}
 
 	f.engine.endpoints.suspend(f.profile)
 
-	if _, _, err := f.engine.endpoints.join(testLive(endpointB, holdOne)); code(err) != CodeProfileRecovering {
+	if _, _, err := f.engine.endpoints.join(testLive(endpointB, holdOne), nil); code(err) != CodeProfileRecovering {
 		t.Fatalf("joined while recovering: %v", err)
 	}
 
@@ -323,7 +323,7 @@ func TestARouteLostWaitsForTheStartUnderway(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := f.engine.endpoints.join(testLive(endpointB, holdOne)); err != nil {
+	if _, _, err := f.engine.endpoints.join(testLive(endpointB, holdOne), nil); err != nil {
 		t.Fatal(err)
 	}
 

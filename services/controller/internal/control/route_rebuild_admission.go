@@ -113,3 +113,24 @@ func (a *ReservationAuthority) ReserveRebuiltRouteEgress(ctx context.Context, tr
 	constraint := &routeRebuildConstraint{previous: previous, sameIP: sameIP}
 	return reserveVerifiedEgressWithConstraintAt(ctx, journal, transport, signer, trust, constraint, time.Now)
 }
+
+// ReserveAndPrepareRebuiltRouteEgress prepares the exact live hold admitted by this attempt.
+// A preparation failure leaves the new durable reservation in the result and journal.
+func (a *ReservationAuthority) ReserveAndPrepareRebuiltRouteEgress(ctx context.Context, transport LeasePreparationTransport,
+	signer LabSigner, trust ReservationContext, previous EgressReservation, sameIP bool,
+) (PreparedEgressResult, error) {
+	return a.reserveAndPrepareRebuiltRouteAt(ctx, transport, signer, trust, previous, sameIP, time.Now)
+}
+
+func (a *ReservationAuthority) reserveAndPrepareRebuiltRouteAt(ctx context.Context, transport LeasePreparationTransport,
+	signer LabSigner, trust ReservationContext, previous EgressReservation, sameIP bool, now func() time.Time,
+) (PreparedEgressResult, error) {
+	if !trust.Profile.DirectDoubleHop() || trust.Helper.Interface < LabRouteTrafficInterface || !preparationTopologyAllowed(trust) {
+		return PreparedEgressResult{}, ErrReservationCandidateInvalid
+	}
+	if _, ok := transport.(RouteReservationTransport); !ok {
+		return PreparedEgressResult{}, ErrReservationUnavailable
+	}
+	constraint := &routeRebuildConstraint{previous: previous, sameIP: sameIP}
+	return a.reserveAndPrepareWithConstraintAt(ctx, transport, signer, trust, constraint, now)
+}

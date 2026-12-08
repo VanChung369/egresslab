@@ -26,6 +26,12 @@ type routeRebuildResult struct {
 	hold             control.EgressReservation
 }
 
+type routeRebuildHooks struct {
+	beforeRelease func(previous control.EgressReservation) error
+	checkpoint    func(string, bool) error
+	afterPrepared func(context.Context, *Session, ReserveResult) error
+}
+
 // RebuildRouteOnce performs one explicitly approved same-IP rebuild. It stops at a durable hold.
 func (s *Session) RebuildRouteOnce(reservationID, entryStageID, exitStageID string) (ReserveResult, error) {
 	var empty ReserveResult
@@ -41,6 +47,21 @@ func (s *Session) RebuildRouteOnce(reservationID, entryStageID, exitStageID stri
 	if err != nil {
 		return empty, ReservationError(err)
 	}
+	if s.ReservationRoot == nil {
+		return empty, control.ErrReservationUnavailable
+	}
+	root, err := s.ReservationRoot()
+	if err != nil {
+		return empty, err
+	}
+	lock, err := control.LockProfileRecovery(root, hold.Owner.ProfileID)
+	if errors.Is(err, control.ErrProfileSupervised) {
+		return empty, labruntime.Errorf(CodeProfileSupervised, "another process recovers this profile's route")
+	}
+	if err != nil {
+		return empty, err
+	}
+	defer lock.Close()
 	policy := DefaultRecoveryPolicy()
 	policy.Enabled, policy.SameIP, policy.MaxAttempts = true, true, 1
 	plan := routeRebuildPlan{authorityID: authority.Info().ID, reservationID: hold.ID, owner: hold.Owner,
@@ -118,6 +139,10 @@ func (s *Session) checkRouteRebuildOwner(plan routeRebuildPlan, hold control.Egr
 
 // rebuildFaultedDoubleHopOnce performs a controlled rebuild that stops at a durable reservation.
 func (s *Session) rebuildFaultedDoubleHopOnce(ctx context.Context, timings RecoveryTimings, plan routeRebuildPlan) (routeRebuildResult, error) {
+	return s.rebuildFaultedDoubleHop(ctx, timings, plan, routeRebuildHooks{})
+}
+
+func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryTimings, plan routeRebuildPlan, hooks routeRebuildHooks) (routeRebuildResult, error) {
 	var result routeRebuildResult
 	if ctx == nil || !plan.valid() {
 		return result, &RecoveryStop{errors.New("route recovery is not approved")}
@@ -135,6 +160,9 @@ func (s *Session) rebuildFaultedDoubleHopOnce(ctx context.Context, timings Recov
 	op.ExpectHelper = plan.owner.HelperEpoch
 	op.expectRouteRuntime = plan.owner.RuntimeID
 	op.expectRouteKey = plan.publicKeySHA256
+	if hooks.afterPrepared != nil {
+		op.expectRouteInterface = control.LabRouteTrafficInterface
+	}
 
 	authority, keys, err := op.OpenReservationAuthority()
 	if err != nil {
@@ -151,9 +179,8 @@ func (s *Session) rebuildFaultedDoubleHopOnce(ctx context.Context, timings Recov
 	if err != nil {
 		return result, err
 	}
-	if !profile.DirectDoubleHop() || !profile.UniqueIPRequired || !profile.KillSwitchRequired ||
-		profile.Status != control.ProfileUnconfigured || profile.TunnelID != "" {
-		return result, &RecoveryStop{errors.New("approved topology or policy changed")}
+	if err := RequireMonitoredConnectProfile(profile); err != nil {
+		return result, &RecoveryStop{err}
 	}
 
 	rt, err := op.checkRouteRebuildOwner(plan, previous)
@@ -177,6 +204,11 @@ func (s *Session) rebuildFaultedDoubleHopOnce(ctx context.Context, timings Recov
 	}
 	if err := checkRebuildStage(exit, profileID, control.RouteStageRoleExit, plan.exitStageID); err != nil {
 		return result, err
+	}
+	if hooks.beforeRelease != nil {
+		if err := hooks.beforeRelease(previous); err != nil {
+			return result, &RecoveryStop{err}
+		}
 	}
 	if err := op.Ctx.Err(); err != nil {
 		return result, err
@@ -206,6 +238,11 @@ func (s *Session) rebuildFaultedDoubleHopOnce(ctx context.Context, timings Recov
 	}
 	if err := op.Ctx.Err(); err != nil {
 		return result, &RecoveryStop{err}
+	}
+	if hooks.checkpoint != nil {
+		if err := hooks.checkpoint("attempt", true); err != nil {
+			return result, &RecoveryStop{err}
+		}
 	}
 	deleted, err := op.existingLabLocked(profileID, previous.Owner.Namespace, "delete-lab")
 	if err != nil {
@@ -261,12 +298,33 @@ func (s *Session) rebuildFaultedDoubleHopOnce(ctx context.Context, timings Recov
 		return result, &RecoveryStop{err}
 	}
 	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: currentRT, Helper: info, Lab: connected}
-	result.hold, err = authority.ReserveRebuiltRouteEgress(op.Ctx, transport, keys, trust, previous, plan.policy.SameIP)
+	var prepared control.LabPreparedLeaseInfo
+	if hooks.afterPrepared != nil {
+		if hooks.checkpoint != nil {
+			if err := hooks.checkpoint("reserve_ip", true); err != nil {
+				return result, &RecoveryStop{err}
+			}
+		}
+		var admission control.PreparedEgressResult
+		admission, err = authority.ReserveAndPrepareRebuiltRouteEgress(op.Ctx, transport, keys, trust, previous, plan.policy.SameIP)
+		result.hold, prepared = admission.Reservation, admission.PreparedLease
+	} else {
+		result.hold, err = authority.ReserveRebuiltRouteEgress(op.Ctx, transport, keys, trust, previous, plan.policy.SameIP)
+	}
 	if errors.Is(err, control.ErrRouteRebuildExitChanged) {
 		return result, errors.Join(ErrAddressChanged, err)
 	}
 	if err != nil {
 		return result, &RecoveryStop{ReservationError(err)}
+	}
+	if hooks.afterPrepared != nil {
+		if err := op.Ctx.Err(); err != nil {
+			return result, &RecoveryStop{err}
+		}
+		reserved := ReserveResult{AuthorityID: authority.Info().ID, Reservation: result.hold, PreparedLease: prepared, State: "prepared"}
+		if err := hooks.afterPrepared(op.Ctx, op, reserved); err != nil {
+			return result, &RecoveryStop{err}
+		}
 	}
 	return result, nil
 }

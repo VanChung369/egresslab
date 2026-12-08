@@ -226,6 +226,11 @@ func (f *routeRebuildTestTransport) PrepareEgressLease(_ context.Context, profil
 	if f.mode == "prepare refused" {
 		return control.LabPreparedLeaseInfo{}, labruntime.Errorf(labruntime.CodeEvidenceUnavailable, "preparation response unavailable")
 	}
+	f.lease = control.LabLeaseInfo{ProfileID: profileID, Namespace: namespace, Topology: receipt.Topology,
+		AuthorityID: receipt.AuthorityID, ReservationID: receipt.ReservationID, Prepared: true, Healthy: true}
+	if f.mode == "wrong receipt" {
+		receipt.ReservationID = "reservation_ffffffffffffffffffffffffffffffff"
+	}
 	return receipt, nil
 }
 

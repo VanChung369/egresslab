@@ -387,10 +387,18 @@ export const vi: Record<MessageKey, string> = {
   'profiles.recovery.off': 'Tắt',
   'profiles.recovery.on': 'Bật · tối đa {count} lần',
   'profiles.recovery.onSameIp': 'Bật · giữ IP · tối đa {count} lần',
+  'profiles.recovery.onSameExitIp': 'Bật · giữ IP chặng ra · tối đa {count} lượt thử',
   'profiles.recovery.unavailable': 'Không đọc được',
   'profiles.recovery.unsupportedTitle': 'Chưa hỗ trợ tự động khôi phục',
   'profiles.recovery.unsupportedBody':
-    'Hãy tắt tự động khôi phục trước khi khởi động endpoint Double-hop.',
+    'Hãy tắt tự động khôi phục trước khi khởi động endpoint cho kiểu tuyến này.',
+  'profiles.recovery.doubleHopTitle': 'Khôi phục toàn bộ tuyến hai chặng',
+  'profiles.recovery.doubleHopBody':
+    'Khi lỗi được xác nhận, các kết nối đang mở sẽ kết thúc. Ứng dụng dựng lại cả hai chặng đã duyệt một lần nếu còn lượt thử. Client có thể kết nối lại khi lease chặng ra đã sẵn sàng.',
+  'profiles.recovery.sameExitIp': 'Giữ nguyên IP chặng ra',
+  'profiles.recovery.sameExitIpHint':
+    'Quá trình khôi phục dừng nếu IP chặng ra đã xác minh thay đổi hoặc profile khác đang giữ IP đó.',
+  'profiles.recovery.attemptBudget': 'Lượt thử {used}/{limit}',
   'profiles.recovery.edit': 'Khôi phục',
   'profiles.recovery.title': 'Khôi phục tự động cho {name}',
   'profiles.recovery.body':

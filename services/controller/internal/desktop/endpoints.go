@@ -275,6 +275,22 @@ func (r *endpointRegistry) signalStop(ids []string) (stopping, starting []*serve
 			stopping = append(stopping, s)
 		}
 	}
+	for _, s := range stopping {
+		p := r.profiles[s.endpoint.ProfileID]
+		if p == nil || p.approval == nil || p.supervisor == nil {
+			continue
+		}
+		alive := false
+		for id := range p.lives {
+			if !r.endpointStoppingLocked(id) {
+				alive = true
+				break
+			}
+		}
+		if !alive {
+			p.supervisor.stop()
+		}
+	}
 	r.mu.Unlock()
 
 	for _, s := range stopping {
@@ -587,7 +603,14 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		}
 	}
 
-	if err := session.RequireEndpointTraffic(ctx, plan, authority, policy.Enabled); err != nil {
+	var routeApproval *labops.RouteRecoveryApproval
+	if plan.DoubleHop && policy.Enabled {
+		approval, err := session.CaptureRouteRecoveryApproval(ctx, plan, authority, policy)
+		if err != nil {
+			return nil, err
+		}
+		routeApproval = &approval
+	} else if err := session.RequireEndpointTraffic(ctx, plan, authority, policy.Enabled); err != nil {
 		return nil, err
 	}
 
@@ -600,7 +623,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		return nil, err
 	}
 
-	p, first, err := e.endpoints.join(live)
+	p, first, err := e.endpoints.join(live, routeApproval)
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +631,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 	// One supervisor per profile, started with its first endpoint, against the lab CLI's too.
 	var supervisor *os.File
 
-	if first && policy.Enabled && !plan.DoubleHop {
+	if first && policy.Enabled {
 		if supervisor, err = e.lockRecovery(plan.ProfileID); err != nil {
 			e.endpoints.leave(plan.ProfileID, endpointID)
 			return nil, err
@@ -644,7 +667,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 
 	if supervisor != nil {
 		watching := &labops.Session{Deps: e.deps, DataDir: e.dataDir, Provider: provider}
-		e.startSupervisor(p, policy, e.runtimeSupervision(p, watching, authority, policy), supervisor)
+		e.startSupervisor(p, policy, e.runtimeSupervision(p, watching, authority, policy, routeApproval), supervisor)
 	}
 
 	return &servingListener{ProxyListener: listener, serving: serving, endpointID: endpointID}, nil

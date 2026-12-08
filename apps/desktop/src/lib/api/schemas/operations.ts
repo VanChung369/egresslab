@@ -1,6 +1,6 @@
 import { operationKinds, operationStatuses, type Operation } from '$lib/types/operations';
 import { routeStageRoles } from '$lib/types/profile';
-import { array, object, oneOf, optional, string, timestamp } from '../decode';
+import { array, integer, object, oneOf, optional, string, timestamp } from '../decode';
 
 export const decodeOperation = object<Operation>({
   id: string,
@@ -12,6 +12,8 @@ export const decodeOperation = object<Operation>({
   stage_role: optional(oneOf(routeStageRoles)),
   endpoint_id: optional(string),
   egress_ip: optional(string),
+  attempt: optional(integer),
+  attempt_limit: optional(integer),
   step: string,
   error_code: optional(string),
   created_at: timestamp,

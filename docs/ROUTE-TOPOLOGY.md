@@ -1,7 +1,8 @@
 # Route topology: multi-hop design
 
 Direct Double-hop supports Desktop monitored Connect. A provisioned interface 6 runtime also
-supports Desktop SOCKS5 and HTTP CONNECT. See [H3](#h3-desktop-endpoints) for start conditions and
+supports Desktop SOCKS5, HTTP CONNECT and opt-in [full-route recovery](#h4-full-route-recovery).
+See [H3](#h3-desktop-endpoints) for start conditions and
 [remaining acceptance](#remaining-acceptance) for the deployment gates. Plan steps F, M, O and I
 are distinct from the implementation batches D1 through K.
 
@@ -380,8 +381,8 @@ release and rebuild, including a Single-hop hold.
 
 The result carries the known lab and any confirmed new hold when an attempt stops. An uncertain
 commit requires journal reconciliation before deleting the rebuilt lab. Recovery ends at a
-durable reservation. G2 exposes this attempt through `rebuild-route-once`. The production
-recovery supervisor remains limited to Single-hop.
+durable reservation. G2 exposes this attempt through `rebuild-route-once`. H4 shares the
+rebuild with Desktop recovery and adds lease preparation to the automatic attempt.
 
 The disposable WSL and Lima runs verified that a held namespace descriptor blocks confirmed
 retirement, then verified fresh namespace ownership and new combined evidence after retirement
@@ -476,10 +477,36 @@ CONNECT. Endpoints on one profile share its Exit reservation and tunnel generati
 can be rotated after their endpoint stops. Check Connection compares the HTTPS response through
 the listener with the reserved Exit IP.
 
-Disable automatic recovery before starting Double-hop endpoints. A fault blocks new application
-traffic and the listener can show **Degraded**. Stop remains available. Stop all listeners on the
-profile before Disconnect, which still requires retirement evidence to release the hold. A
-controller restart leaves listeners stopped. Full-route automatic recovery is tracked in H4.
+A fault blocks new application traffic. Without a recovery policy the listener can show
+**Degraded**. Stop remains available. Stop all listeners on the profile before Disconnect,
+which requires retirement evidence to release the hold. A controller restart leaves listeners
+stopped.
+
+#### H4 Full-route recovery
+
+Recovery is opt-in. The first served endpoint pins the authority, original helper epoch, both
+role-specific stages and the profile's policy. Endpoints on the same profile share one supervisor
+and one attempt budget. The default policy is disabled, with SameIP enabled and three attempts
+when enabled. `rebuild-route-once` uses the same profile recovery lock and remains a manual
+reservation-only operation.
+
+Only a fault confirmed by the original trusted interface 6 helper starts recovery. The supervisor
+suspends all endpoints and ends the old clients. Before releasing the old hold, it checks the
+approved stages, endpoint bindings, policy and completed client drain. It consumes one attempt
+before the first runtime mutation. An uncertain retirement preserves the old hold and ends the
+attempt.
+
+After confirmed retirement, the rebuild uses a fresh namespace and generation. One combined
+probe verifies both hops. SameIP compares the new Exit IP with the prior Exit IP. A competing
+reservation can claim the released address first. The controller prepares the monitored lease
+from the live result of the same reservation attempt. Failed or unconfirmed preparation leaves
+the new hold available for reconciliation.
+
+The controller revalidates every remaining endpoint and publishes the new generation to all of
+them together. The ports and listener identities carry forward. Each replacement gets a new DNS
+cache and client set. Old TCP connections end, and new connections enter through the usual
+signed helper admission. A failed publication leaves the new hold, and stopping the final
+endpoint cancels recovery. The controller records interrupted work on restart.
 
 ## Per-hop verification
 
@@ -635,7 +662,7 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 | D4 | WSL 5.15 and the remaining kernel acceptance cases under load. Lima 6.8 exercised local peers, socket placement, retirement and route rebuild. |
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
 | G3 | WSL 6.6 idle, WSL 6.6 under controlled CPU load and WSL 5.15 compatibility. The two Lima H2 cohorts account for 20 of 50 required passes. [Kernel matrix](DEV-LINUX-VM.md#2026-12-08-kernel-baseline). |
-| H | Windows native Desktop Double-hop Connect, endpoint serving and Disconnect. Full-route automatic recovery is tracked in H4. |
+| H | Windows native Desktop Double-hop Connect, endpoint serving, full-route recovery and Disconnect. |
 | J | Public mixed-topology load, production workload measurements and soak. One Double-hop route has [public Lima evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence). |
 | K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 

@@ -89,6 +89,7 @@ export function routeSettling(profileId: string): boolean {
       (op.kind === operationKind.connectProfile ||
         op.kind === operationKind.connectMonitoredRoute ||
         op.kind === operationKind.disconnectProfile ||
+        op.kind === operationKind.recoverProfile ||
         op.kind === operationKind.reconnectProfile)
   );
   if (!operation) return false;

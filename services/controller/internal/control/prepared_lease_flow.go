@@ -137,6 +137,16 @@ func (a *ReservationAuthority) reserveAndPrepareEgressAt(
 func (a *ReservationAuthority) reserveAndPrepareTopologyAt(ctx context.Context, transport LeasePreparationTransport,
 	signer LabSigner, trust ReservationContext, now func() time.Time,
 ) (PreparedEgressResult, error) {
+	result, err := a.reserveAndPrepareWithConstraintAt(ctx, transport, signer, trust, nil, now)
+	if err != nil {
+		return PreparedEgressResult{}, err
+	}
+	return result, nil
+}
+
+func (a *ReservationAuthority) reserveAndPrepareWithConstraintAt(ctx context.Context, transport LeasePreparationTransport,
+	signer LabSigner, trust ReservationContext, rebuild *routeRebuildConstraint, now func() time.Time,
+) (PreparedEgressResult, error) {
 	if ctx == nil || transport == nil || signer == nil || now == nil {
 		return PreparedEgressResult{}, ErrReservationUnavailable
 	}
@@ -148,11 +158,12 @@ func (a *ReservationAuthority) reserveAndPrepareTopologyAt(ctx context.Context, 
 		return PreparedEgressResult{}, err
 	}
 
-	if trust.Runtime.PublicKeySHA256 != a.info.PublicKeySHA256 {
+	if trust.Runtime.PublicKeySHA256 != a.info.PublicKeySHA256 ||
+		(rebuild != nil && rebuild.previous.PublicKeySHA256 != a.info.PublicKeySHA256) {
 		return PreparedEgressResult{}, ErrReservationAuthorityMismatch
 	}
 
-	hold, err := reserveVerifiedEgressJournalAt(ctx, journal, transport, signer, trust, now)
+	hold, err := reserveVerifiedEgressWithConstraintAt(ctx, journal, transport, signer, trust, rebuild, now)
 	if err != nil {
 		return PreparedEgressResult{}, err
 	}
@@ -160,7 +171,7 @@ func (a *ReservationAuthority) reserveAndPrepareTopologyAt(ctx context.Context, 
 	// Everything below runs after the durable commit; no path releases the hold.
 	receipt, err := prepareCommittedEgressLease(ctx, journal, hold, transport, signer, trust, now)
 	if err != nil {
-		return PreparedEgressResult{}, fmt.Errorf("%w: reservation %s: %w", ErrLeasePreparationUnconfirmed, hold.ID, err)
+		return PreparedEgressResult{Reservation: hold}, fmt.Errorf("%w: reservation %s: %w", ErrLeasePreparationUnconfirmed, hold.ID, err)
 	}
 
 	return PreparedEgressResult{Reservation: hold, PreparedLease: receipt}, nil

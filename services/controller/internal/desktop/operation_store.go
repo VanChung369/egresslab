@@ -209,6 +209,11 @@ func (s *operationStore) get(id string) (Operation, bool) {
 
 func (s *operationStore) write(ops []storedOperation, imports []TunnelImport) error {
 	durable := slices.DeleteFunc(slices.Clone(ops), func(op storedOperation) bool { return op.listenerOnly() })
+	// The attempt budget belongs to the running supervisor. Keep the on-disk operation format
+	// readable by controllers that only know the durable checkpoints.
+	for i := range durable {
+		durable[i].Attempt, durable[i].AttemptLimit = 0, 0
+	}
 
 	if imports == nil {
 		imports = []TunnelImport{}

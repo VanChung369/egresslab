@@ -197,7 +197,7 @@ func newProtocolCheckFixture(t *testing.T, protocol string) *checkFixture {
 	live := testLive(endpoint.ID, testHold)
 	live.Plan.ProfileID, live.Plan.IPv4 = f.profileID, checkedIPv4
 
-	if f.profile, _, err = f.engine.endpoints.join(live); err != nil {
+	if f.profile, _, err = f.engine.endpoints.join(live, nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -71,6 +71,7 @@
   import {
     routeKind,
     routeSupported,
+    supportsAutomaticRecovery,
     supportsMonitoredConnect,
     supportsRouteConnect,
     topologyOf,
@@ -238,13 +239,17 @@
     );
   }
 
-  function recoveryText(profileId: string): string {
-    const policy = policyFor(profileId);
+  function recoveryText(profile: RoutingProfile): string {
+    const policy = policyFor(profile.id);
     if (!policy) return policies.error ? t('profiles.recovery.unavailable') : t('common.empty');
     if (!policy.enabled) return t('profiles.recovery.off');
-    return t(policy.same_ip ? 'profiles.recovery.onSameIp' : 'profiles.recovery.on', {
-      count: policy.max_attempts
-    });
+    if (!policy.same_ip) return t('profiles.recovery.on', { count: policy.max_attempts });
+    return t(
+      supportsMonitoredConnect(profile.route)
+        ? 'profiles.recovery.onSameExitIp'
+        : 'profiles.recovery.onSameIp',
+      { count: policy.max_attempts }
+    );
   }
 
   function refresh(): void {
@@ -529,6 +534,14 @@
         })}
       >
         {t('profiles.recoveringBody')}
+        {#if recovery?.attempt && recovery.attempt_limit}
+          <p>
+            {t('profiles.recovery.attemptBudget', {
+              used: recovery.attempt,
+              limit: recovery.attempt_limit
+            })}
+          </p>
+        {/if}
       </Banner>
     {:else if route.tunnel?.error_code}
       <Banner tone="warning" title={t('profiles.diagnose')}
@@ -574,7 +587,7 @@
         {/if}
       </section>
       <section class="detail-section">
-        {#if supportsMonitoredConnect(profile.route) && policyFor(profile.id)?.enabled}
+        {#if !supportsAutomaticRecovery(profile.route) && policyFor(profile.id)?.enabled}
           <Banner tone="warning" title={t('profiles.recovery.unsupportedTitle')}>
             {t('profiles.recovery.unsupportedBody')}
           </Banner>
@@ -609,7 +622,7 @@
       </section>
       <KeyValueList
         items={[
-          { label: t('profiles.recovery'), value: recoveryText(profile.id) },
+          { label: t('profiles.recovery'), value: recoveryText(profile) },
           {
             label: t('profiles.lastOperation'),
             value: last

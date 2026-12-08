@@ -82,6 +82,83 @@ func TestRouteRebuildRequiresRetirement(t *testing.T) {
 	check(&altered, ErrRouteRebuildRetirementUnconfirmed)
 }
 
+func TestRouteRebuildPreparation(t *testing.T) {
+	steps := []string{"route target", "route probe", "route candidate", "prepare"}
+	for _, tc := range []struct {
+		name, exit, mode string
+		want             error
+		calls            int
+		newHold          bool
+	}{
+		{"active previous hold", "8.8.4.4", "", ErrRouteRebuildRetirementUnconfirmed, 0, false},
+		{"unconfirmed retirement", "8.8.4.4", "", ErrRouteRebuildRetirementUnconfirmed, 0, false},
+		{"wrong previous digest", "8.8.4.4", "", ErrRouteRebuildIdentity, 0, false},
+		{"interface 5", "8.8.4.4", "", ErrReservationCandidateInvalid, 0, false},
+		{"changed exit", "9.9.8.8", "", ErrRouteRebuildExitChanged, 2, false},
+		{"change approved", "9.9.8.8", "", nil, 4, true},
+		{"same exit", "8.8.4.4", "", nil, 4, true},
+		{"preparation refused", "8.8.4.4", "refused", ErrLeasePreparationUnconfirmed, 4, true},
+		{"wrong receipt topology", "8.8.4.4", "wrong topology", ErrLeasePreparationUnconfirmed, 4, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRebuildAdmissionFixture(t)
+			switch tc.name {
+			case "active previous hold":
+			case "unconfirmed retirement":
+				if err := f.release(t, "lost response"); !errors.Is(err, ErrLeaseRevocationUnconfirmed) {
+					t.Fatal(err)
+				}
+			default:
+				if err := f.release(t, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			previous := f.previous
+			if tc.name == "wrong previous digest" {
+				previous.IPv4 = netip.MustParseAddr("4.2.2.1")
+			}
+			base := reservationTestBase.Add(4 * time.Minute)
+			numbers := testLeaseNumbers{profile: 1, runtime: 1, helper: 1, namespace: 2, generation: 2}
+			a := testRouteReservationAdmissionForNumbers(t, numbers, "4.2.2.1", tc.exit, base)
+			a.helper.Interface = LabRouteTrafficInterface
+			if tc.name == "interface 5" {
+				a.helper.Interface = LabRouteMonitorInterface
+			}
+			transport := &routePreparationFlowTransport{authority: f.authority, prepareMode: tc.mode,
+				routeReservationFlowTransport: routeReservationFlowTransport{reservationFlowTransport{fixture: a, now: base}}}
+			trust := ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime, Helper: a.helper, Lab: a.lab}
+			result, err := f.authority.reserveAndPrepareRebuiltRouteAt(t.Context(), transport, f.signer, trust, previous,
+				tc.name != "change approved", transport.clock)
+			if !errors.Is(err, tc.want) || !slices.Equal(transport.calls, steps[:tc.calls]) {
+				t.Fatalf("result %v, calls %v, want %v and %v", err, transport.calls, tc.want, steps[:tc.calls])
+			}
+			holds, err := f.authority.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.newHold {
+				if result.Reservation.ID == previous.ID || len(holds) != 1 || holds[0].ID != result.Reservation.ID ||
+					holds[0].IPv4.String() != tc.exit || holds[0].Owner.TunnelGeneration == previous.Owner.TunnelGeneration {
+					t.Fatalf("replacement was not committed exactly once: %+v", holds)
+				}
+				if tc.want == nil && (!result.PreparedLease.matchesReservation(f.authority.Info(), result.Reservation) ||
+					result.PreparedLease.Topology != TopologyDoubleHop) {
+					t.Fatal("prepared receipt did not describe the new hold")
+				}
+			} else if result.Reservation.ID != "" || len(holds) > 1 || (len(holds) == 1 && holds[0].ID != previous.ID) {
+				t.Fatalf("refusal produced a new hold: %+v", holds)
+			}
+			if (tc.name == "active previous hold" || tc.name == "unconfirmed retirement") &&
+				(len(holds) != 1 || holds[0] != previous) {
+				t.Fatal("previous hold changed without a confirmed retirement")
+			}
+			if tc.want != nil && result.PreparedLease != (LabPreparedLeaseInfo{}) {
+				t.Fatal("failure returned a prepared receipt")
+			}
+		})
+	}
+}
+
 func TestRouteRebuildConstraint(t *testing.T) {
 	f := newRebuildAdmissionFixture(t)
 	c := &routeRebuildConstraint{previous: f.previous, sameIP: true}

@@ -73,7 +73,7 @@
     refreshPolicies
   } from '$lib/state/recovery-policies.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
-  import { routeSupported, supportsMonitoredConnect } from '$lib/types/profile';
+  import { routeSupported, supportsAutomaticRecovery } from '$lib/types/profile';
   import {
     endpointState,
     endpointStates,
@@ -820,7 +820,7 @@
     {#if actionError?.endpointId === item.endpoint_id}
       <ErrorBanner error={actionError.error} title={t('endpoints.actionFailed')} />
     {/if}
-    {#if supportsMonitoredConnect(profile?.route) && policyFor(item.profile_id)?.enabled}
+    {#if !supportsAutomaticRecovery(profile?.route) && policyFor(item.profile_id)?.enabled}
       <Banner tone="warning" title={t('profiles.recovery.unsupportedTitle')}>
         {t('profiles.recovery.unsupportedBody')}
       </Banner>

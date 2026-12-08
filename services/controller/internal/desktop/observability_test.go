@@ -199,7 +199,7 @@ func TestServedListenersAreReadAndRecorded(t *testing.T) {
 		live := testLive(endpointA, testHold)
 		live.Plan.RuntimeID = testRuntime
 
-		if _, _, err := r.join(live); err != nil {
+		if _, _, err := r.join(live, nil); err != nil {
 			t.Fatal(err)
 		}
 

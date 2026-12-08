@@ -597,8 +597,8 @@
         lockLabel={t('common.enforced')}
       />
       {#if routeType === 'double_hop' && recoveryDraft.enabled}
-        <Banner tone="warning" title={t('profiles.recovery.unsupportedTitle')}>
-          {t('profiles.recovery.unsupportedBody')}
+        <Banner tone="info" title={t('profiles.recovery.doubleHopTitle')}>
+          {t('profiles.recovery.doubleHopBody')}
         </Banner>
       {/if}
       <SettingRow title={t('profiles.recovery.enabled')}>
@@ -611,14 +611,24 @@
         {/snippet}
       </SettingRow>
       <SettingRow
-        title={t('profiles.recovery.sameIp')}
-        description={t('profiles.recovery.sameIpHint')}
+        title={t(
+          routeType === 'double_hop' ? 'profiles.recovery.sameExitIp' : 'profiles.recovery.sameIp'
+        )}
+        description={t(
+          routeType === 'double_hop'
+            ? 'profiles.recovery.sameExitIpHint'
+            : 'profiles.recovery.sameIpHint'
+        )}
       >
         {#snippet control()}
           <Switch
             bind:checked={recoveryDraft.sameIp}
             disabled={saving || recoveryLocked || !recoveryDraft.enabled}
-            label={t('profiles.recovery.sameIp')}
+            label={t(
+              routeType === 'double_hop'
+                ? 'profiles.recovery.sameExitIp'
+                : 'profiles.recovery.sameIp'
+            )}
           />
         {/snippet}
       </SettingRow>

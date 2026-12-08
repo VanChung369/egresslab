@@ -160,6 +160,9 @@ func (s *Session) RouteState(ctx context.Context, plan EndpointPlan) (string, er
 		return "", &RecoveryStop{labruntime.Errorf(labruntime.CodeRuntimeUntrusted,
 			"the helper that prepared the reservation is gone; release it with recover-egress after a reboot")}
 	}
+	if plan.DoubleHop && info.Interface < control.LabRouteTrafficInterface {
+		return "", &RecoveryStop{labruntime.Errorf(labruntime.CodeOperationDisabled, "double-hop traffic is no longer provisioned")}
+	}
 
 	labs, err := transport.ListLabs(readCtx)
 	if err != nil {
@@ -174,6 +177,9 @@ func (s *Session) RouteState(ctx context.Context, plan EndpointPlan) (string, er
 		if lab.ProfileID == plan.ProfileID {
 			if lab.Namespace != plan.Owner.Namespace {
 				return "", &RecoveryStop{labruntime.Errorf(labruntime.CodeOwnershipMismatch, "the profile's lab changed")}
+			}
+			if plan.DoubleHop && lab.Topology != control.TopologyDoubleHop {
+				return "", &RecoveryStop{labruntime.Errorf(labruntime.CodeOwnershipMismatch, "the served route topology changed")}
 			}
 
 			return lab.State, nil
@@ -268,6 +274,10 @@ type Recovery struct {
 	// Exclusive runs each phase that changes the runtime, the release and each attempt with its
 	// cleanup, apart from anything else of the caller's that does; nil runs it as it is.
 	Exclusive func(ctx context.Context, phase string, run func() error) error
+	// Checkpoint records later phases within an exclusive Double-hop attempt.
+	Checkpoint func(name string, mutating bool) error
+	// RecordAttempt persists the Double-hop budget use before the first runtime mutation.
+	RecordAttempt func(used, limit int) error
 
 	// Preflight checks, under the binding lock and before a lab is made, that the served endpoints
 	// are still those the recovery was approved for.
@@ -590,6 +600,12 @@ func RequireServedEndpoint(dataDir string, served EndpointRoute) error {
 
 func (s *Session) RecoveredEndpoint(ctx context.Context, authority *control.ReservationAuthority, reserved ReserveResult,
 	faulted *EndpointLive) (*EndpointLive, error) {
+	if faulted == nil {
+		return nil, &RecoveryStop{control.ErrValidation}
+	}
+	if faulted.Plan.DoubleHop {
+		return s.recoveredDoubleHopEndpoint(ctx, authority, reserved, faulted)
+	}
 	endpointID := faulted.Plan.EndpointID
 
 	plan, err := ReadEndpointPlan(s.DataDir, endpointID, authority)

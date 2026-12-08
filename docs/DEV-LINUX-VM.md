@@ -1684,7 +1684,7 @@ three WSL cohorts remain pending.
 
 Use the H2 traffic flags on a disposable runtime, connect a direct Double-hop profile from
 Desktop, and wait for **Ready**. Create loopback SOCKS5 and HTTP CONNECT endpoints on the
-same profile. Keep automatic recovery off for this profile. Use Check Connection on each
+same profile. Leave automatic recovery off to repeat the H3 listener-only test. Use Check Connection on each
 listener to compare public HTTPS egress with the shared reservation. Stop the endpoints
 before Disconnect. [Readiness and traffic admission](ROUTE-TOPOLOGY.md#h3-desktop-endpoints).
 
@@ -1695,7 +1695,7 @@ gave no answer. Interface 6 showed **Ready** and served SOCKS5 with generated cr
 HTTP CONNECT with custom credentials, and an explicitly unauthenticated loopback SOCKS5
 endpoint. All three matched the reserved Exit IP through hostname-based public HTTPS.
 
-Automatic recovery blocked Start while enabled. Stopping a listener left its peers serving,
+In H3, enabling automatic recovery blocked Start. Stopping a listener left its peers serving,
 Stop All closed their ports, and credential rotation worked after Stop. Restarting the
 controller retained the hold and left the listeners stopped. Separate Entry and Exit faults
 ended live transfers and refused subsequent checks. In the Entry trial, the listener view
@@ -1705,6 +1705,26 @@ until the descriptor closed, at which point Disconnect released the shared hold.
 The native macOS Tauri build displayed **Ready** in WKWebView. Listener actions were exercised
 through the native controller's Desktop IPC. macOS Accessibility permission for automated
 clicks and the native Windows walkthrough remain pending.
+
+### H4 Full-route recovery on macOS and Lima
+
+On 2026-12-08, a macOS ARM64 controller with an isolated test authority served a Double-hop
+profile through a disposable `6.8.0-151-generic` Lima guest with interface 6. Two attempts to
+connect with the original Entry failed closed when the Cloudflare verification source did
+not answer. A fresh profile with the two authorized VPNs' roles swapped passed verification.
+
+The same supervisor recovered after separate Exit and Entry link faults. The active transfers
+ended in 3.72 s and 3.90 s respectively. The operations recorded attempts one and two of three.
+Each recovery replaced the lab namespace and tunnel generation, kept the reserved Exit IP,
+and published one new prepared hold to the existing listener IDs and ports. After both
+recoveries, SOCKS5 and HTTP CONNECT matched the reserved Exit IP through public HTTPS.
+
+A separate trial held a namespace descriptor open through a fault. Automatic recovery stopped
+at `EGRESS_REVOCATION_UNCONFIRMED` on attempt one, closed the listeners and kept the original
+hold. After the descriptor closed, an explicit Disconnect confirmed retirement and released
+the hold. Both trials ended with empty reservation and named namespace inventories and no
+listener ports. WSL H4 acceptance is pending.
+[Recovery contract](ROUTE-TOPOLOGY.md#h4-full-route-recovery).
 
 ### Windows desktop two-hop walkthrough (2026-12-06)
 

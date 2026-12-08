@@ -61,6 +61,7 @@ type profileServe struct {
 	lives      map[string]*labops.EndpointLive // each served endpoint's last route, faulted ones included
 	recovering bool
 	supervisor *profileSupervisor // nil without automatic recovery
+	approval   *labops.RouteRecoveryApproval
 }
 
 type profileSupervisor struct {
@@ -75,7 +76,7 @@ func (s *profileSupervisor) release() { s.once.Do(func() { _ = s.lock.Close() })
 
 // join publishes the route before its listener binds. All of a profile's endpoints serve its one
 // hold, and none joins while the profile recovers.
-func (r *endpointRegistry) join(live *labops.EndpointLive) (*profileServe, bool, error) {
+func (r *endpointRegistry) join(live *labops.EndpointLive, approval *labops.RouteRecoveryApproval) (*profileServe, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -83,16 +84,19 @@ func (r *endpointRegistry) join(live *labops.EndpointLive) (*profileServe, bool,
 
 	p := r.profiles[profileID]
 	if p == nil {
-		p = &profileServe{profileID: profileID, lives: map[string]*labops.EndpointLive{}}
+		p = &profileServe{profileID: profileID, lives: map[string]*labops.EndpointLive{}, approval: approval}
 		r.profiles[profileID] = p
 	}
 
 	if p.recovering {
 		return nil, false, labruntime.Errorf(CodeProfileRecovering, "the profile's route is being recovered")
 	}
+	if (p.approval == nil) != (approval == nil) || (approval != nil && *p.approval != *approval) {
+		return nil, false, labruntime.Errorf(labruntime.CodeOwnershipMismatch, "profile endpoints have different recovery approvals")
+	}
 
 	for _, other := range p.lives {
-		if other.Plan.ReservationID != live.Plan.ReservationID {
+		if other.Plan.ReservationID != live.Plan.ReservationID || other.Plan.Owner != live.Plan.Owner || other.Plan.DoubleHop != live.Plan.DoubleHop {
 			return nil, false, labruntime.Errorf(labruntime.CodeOwnershipMismatch,
 				"the profile's other endpoints serve another hold; stop them first")
 		}
@@ -249,6 +253,75 @@ func (r *endpointRegistry) publish(p *profileServe, next map[string]*labops.Endp
 
 	p.recovering = false
 	p.routes.Publish(p.lives)
+}
+
+func (r *endpointRegistry) endpointStoppingLocked(id string) bool {
+	s := r.served[id]
+	return s != nil && s.stopping
+}
+
+func (r *endpointRegistry) recoveryLives(p *profileServe) map[string]*labops.EndpointLive {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.profiles[p.profileID] != p || !p.recovering {
+		return nil
+	}
+	lives := make(map[string]*labops.EndpointLive, len(p.lives))
+	for id, live := range p.lives {
+		if !r.endpointStoppingLocked(id) {
+			lives[id] = live
+		}
+	}
+	return lives
+}
+
+func (r *endpointRegistry) publishDoubleHop(ctx context.Context, p *profileServe, faulted, next map[string]*labops.EndpointLive) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if r.closed || r.profiles[p.profileID] != p || !p.recovering {
+		return context.Canceled
+	}
+
+	var owner control.LeaseOwner
+	var reservationID string
+	complete := make(map[string]*labops.EndpointLive, len(p.lives))
+	for id, current := range p.lives {
+		if r.endpointStoppingLocked(id) {
+			continue
+		}
+		old, replacement := faulted[id], next[id]
+		if old == nil || current != old || replacement == nil || !old.Plan.DoubleHop ||
+			!labops.SameServedEndpoint(old.Plan.EndpointRoute, replacement.Plan.EndpointRoute) {
+			return errors.New("incomplete rebuilt endpoint set")
+		}
+		plan := replacement.Plan
+		if !control.ValidReservationID(plan.ReservationID) || !plan.Owner.Valid() ||
+			plan.ReservationID == old.Plan.ReservationID || plan.Namespace == old.Plan.Namespace ||
+			plan.Owner.TunnelGeneration == old.Plan.Owner.TunnelGeneration || plan.Owner.HelperEpoch != old.Plan.Owner.HelperEpoch {
+			return control.ErrRouteRebuildIdentity
+		}
+		if reservationID == "" {
+			reservationID, owner = plan.ReservationID, plan.Owner
+		}
+		if plan.ReservationID != reservationID || plan.Owner != owner {
+			return errors.New("rebuilt endpoints disagree on ownership")
+		}
+		complete[id] = replacement
+	}
+	if len(complete) == 0 {
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.lives = complete
+	p.recovering = false
+	p.routes.Publish(complete)
+	return nil
 }
 
 func (r *endpointRegistry) recovering(profileID string) bool {
@@ -492,13 +565,13 @@ func (e *labEngine) drain(ctx context.Context, faulted map[string]*labops.Endpoi
 }
 
 func (e *labEngine) runtimeSupervision(p *profileServe, session *labops.Session, authority *control.ReservationAuthority,
-	policy labops.RecoveryPolicy) supervision {
+	policy labops.RecoveryPolicy, approval *labops.RouteRecoveryApproval) supervision {
 	return supervision{
 		watch: func(ctx context.Context, plan labops.EndpointPlan) error {
 			return session.WatchRoute(ctx, e.recoveryTimings, plan)
 		},
 		recover: func(ctx context.Context, faulted map[string]*labops.EndpointLive, budget *labops.RecoveryBudget) error {
-			return e.recoverProfile(ctx, p, session, authority, policy, budget, faulted)
+			return e.recoverProfileWithApproval(ctx, p, session, authority, policy, budget, faulted, approval)
 		},
 	}
 }
@@ -508,6 +581,12 @@ func (e *labEngine) runtimeSupervision(p *profileServe, session *labops.Session,
 func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session *labops.Session,
 	authority *control.ReservationAuthority, policy labops.RecoveryPolicy, budget *labops.RecoveryBudget,
 	faulted map[string]*labops.EndpointLive) error {
+	return e.recoverProfileWithApproval(ctx, p, session, authority, policy, budget, faulted, nil)
+}
+
+func (e *labEngine) recoverProfileWithApproval(ctx context.Context, p *profileServe, session *labops.Session,
+	authority *control.ReservationAuthority, policy labops.RecoveryPolicy, budget *labops.RecoveryBudget,
+	faulted map[string]*labops.EndpointLive, approval *labops.RouteRecoveryApproval) error {
 	op := e.track(OpRecoverProfile, p.profileID)
 
 	var representative *labops.EndpointLive
@@ -532,14 +611,19 @@ func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session
 				defer e.gate.Unlock()
 			}
 
-			// No phase changes the runtime before its intent is on disk.
-			if err := op.step(phase, true); err != nil {
+			// Double-hop records the mutating release in RecordAttempt after its read-only checks.
+			if err := op.step(phase, approval == nil); err != nil {
 				return err
 			}
 
 			return run()
 		},
+		Checkpoint:    op.step,
+		RecordAttempt: op.recordAttempt,
 		Preflight: func() error {
+			if approval != nil {
+				return e.preflightDoubleHopRecovery(p, faulted, policy, authority)
+			}
 			for _, live := range e.endpoints.lives(p) {
 				if err := labops.RequireServedEndpoint(e.dataDir, live.Plan.EndpointRoute); err != nil {
 					return err
@@ -550,8 +634,12 @@ func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session
 		},
 		Rebuilt: func(ctx context.Context, s *labops.Session, reserved labops.ReserveResult) error {
 			next := map[string]*labops.EndpointLive{}
+			lives := e.endpoints.lives(p)
+			if approval != nil {
+				lives = e.endpoints.recoveryLives(p)
+			}
 
-			for id, live := range e.endpoints.lives(p) {
+			for id, live := range lives {
 				rebuilt, err := s.RecoveredEndpoint(ctx, authority, reserved, live)
 				if err != nil {
 					return err
@@ -560,6 +648,12 @@ func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session
 				next[id] = rebuilt
 			}
 
+			if approval != nil {
+				if err := op.step("publish_routes", false); err != nil {
+					return err
+				}
+				return e.endpoints.publishDoubleHop(ctx, p, faulted, next)
+			}
 			_ = op.step("publish_routes", false)
 			e.endpoints.publish(p, next)
 
@@ -567,8 +661,49 @@ func (e *labEngine) recoverProfile(ctx context.Context, p *profileServe, session
 		},
 	}
 
-	err := recovery.Run(ctx, representative)
+	var err error
+	if approval == nil {
+		err = recovery.Run(ctx, representative)
+	} else {
+		err = recovery.RunDoubleHop(ctx, representative, *approval)
+	}
 	op.finish(ctx, err)
 
 	return err
+}
+
+func (e *labEngine) preflightDoubleHopRecovery(p *profileServe, faulted map[string]*labops.EndpointLive,
+	policy labops.RecoveryPolicy, authority *control.ReservationAuthority) error {
+	if e.policies == nil {
+		return errors.New("recovery policy unavailable")
+	}
+	currentPolicy, err := e.policies.policy(p.profileID)
+	if err != nil {
+		return err
+	}
+	if currentPolicy != policy {
+		return errors.New("recovery policy changed")
+	}
+	lives := e.endpoints.recoveryLives(p)
+	if len(lives) == 0 {
+		return context.Canceled
+	}
+	for _, old := range faulted {
+		if clients := old.Route.Clients; clients != nil && clients.Count() != 0 {
+			return errors.New("old generation clients did not drain")
+		}
+	}
+	for id, live := range lives {
+		if faulted[id] != live {
+			return errors.New("served endpoint changed during recovery")
+		}
+		current, err := labops.ReadDesktopEndpointPlan(e.dataDir, id, authority)
+		if err != nil {
+			return err
+		}
+		if current != live.Plan {
+			return errors.New("endpoint approval no longer matches")
+		}
+	}
+	return nil
 }

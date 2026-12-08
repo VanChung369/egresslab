@@ -178,7 +178,7 @@ func (r *listenRuntime) VerifyLab(ctx context.Context, profileID, namespace stri
 		return control.LabInfo{}, labruntime.Errorf(labruntime.CodeLabNotFound, "no lab for this profile")
 	}
 
-	return control.LabInfo{ProfileID: profileID, Namespace: namespace, State: r.state}, nil
+	return control.LabInfo{ProfileID: profileID, Namespace: namespace, State: r.state, Topology: r.topology}, nil
 }
 
 func (r *listenRuntime) DeleteLab(ctx context.Context, profileID, namespace string) (control.LabInfo, error) {
