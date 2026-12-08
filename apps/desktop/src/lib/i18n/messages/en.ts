@@ -366,9 +366,9 @@ export const en = {
   'profiles.route.double_hop': 'Double hop',
   'profiles.hop.entry': 'Entry hop',
   'profiles.hop.exit': 'Exit hop',
-  'profiles.routeUnsupported': 'Application traffic is disabled during double-hop validation.',
+  'profiles.routeUnsupported': 'This route topology does not support desktop endpoints.',
   'profiles.monitoredSummary':
-    'Entry and Exit verified. Application traffic is disabled during validation.',
+    'Entry and Exit verified. Starting endpoints requires a runtime with Double-hop traffic enabled.',
   'profiles.topologyChanged':
     "The profile's route changed while its tunnel runs, so new streams are refused. Disconnect to end the tunnel.",
   'profiles.delete': 'Delete',
@@ -389,6 +389,9 @@ export const en = {
   'profiles.recovery.on': 'On · up to {count} attempts',
   'profiles.recovery.onSameIp': 'On · same IP · up to {count} attempts',
   'profiles.recovery.unavailable': 'Unavailable',
+  'profiles.recovery.unsupportedTitle': 'Automatic recovery unavailable',
+  'profiles.recovery.unsupportedBody':
+    'Double-hop endpoint serving requires automatic recovery to be disabled until full-route recovery is supported.',
   'profiles.recovery.edit': 'Recovery',
   'profiles.recovery.title': 'Automatic recovery for {name}',
   'profiles.recovery.body':

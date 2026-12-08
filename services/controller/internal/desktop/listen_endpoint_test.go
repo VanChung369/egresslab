@@ -39,6 +39,7 @@ type listenRuntime struct {
 	info       control.LabHelperInfo
 	namespace  string // the profile's lab; empty once deleted
 	state      string
+	topology   string
 	generation string
 	labs       int
 	tunnels    int
@@ -144,7 +145,7 @@ func (r *listenRuntime) ListLabs(context.Context) ([]control.LabInfo, error) {
 		return []control.LabInfo{}, nil
 	}
 
-	return []control.LabInfo{{ProfileID: r.profileID, Namespace: r.namespace, State: r.state}}, nil
+	return []control.LabInfo{{ProfileID: r.profileID, Namespace: r.namespace, State: r.state, Topology: r.topology}}, nil
 }
 
 func (r *listenRuntime) CreateLab(ctx context.Context, profileID string, _ control.LabCapability) (control.LabInfo, error) {
@@ -226,7 +227,11 @@ func (r *listenRuntime) ConnectTunnel(ctx context.Context, profileID, namespace,
 
 // policy is called with mu held.
 func (r *listenRuntime) policy() control.LabMultiProbePolicy {
-	return control.LabMultiProbePolicy{Policy: control.LabMultiProbeV2Op, IdentIPv4: "9.9.9.9", HelperID: r.info.HelperID,
+	policy := control.LabMultiProbeV2Op
+	if r.topology == control.TopologyDoubleHop {
+		policy = control.LabRouteProbeOp
+	}
+	return control.LabMultiProbePolicy{Policy: policy, IdentIPv4: "9.9.9.9", HelperID: r.info.HelperID,
 		RuntimeID: r.info.RuntimeID, PublicKeySHA256: r.info.PublicKeySHA256}
 }
 
@@ -242,7 +247,7 @@ func (r *listenRuntime) MultiProbeTarget(ctx context.Context, profileID, namespa
 		return control.LabMultiProbeTarget{}, labruntime.Errorf(labruntime.CodeInvalidRequest, "no configured tunnel")
 	}
 
-	return control.LabMultiProbeTarget{ProfileID: profileID, Namespace: namespace, TunnelGeneration: r.generation,
+	return control.LabMultiProbeTarget{ProfileID: profileID, Namespace: namespace, TunnelGeneration: r.generation, Topology: r.topology,
 		LabMultiProbePolicy: r.policy()}, nil
 }
 
@@ -299,7 +304,7 @@ func (r *listenRuntime) ReserveEgressCandidate(ctx context.Context, profileID, n
 	r.probe = nil
 	r.candidate = &control.LabCandidateInfo{
 		LabMultiProbeTarget: control.LabMultiProbeTarget{ProfileID: profileID, Namespace: namespace,
-			TunnelGeneration: r.generation, LabMultiProbePolicy: r.policy()},
+			TunnelGeneration: r.generation, Topology: r.topology, LabMultiProbePolicy: r.policy()},
 		EvidenceNonce:    probe.AttemptNonce,
 		ReservationNonce: capability.Claims.Nonce,
 		IPv4:             probe.IPv4,
@@ -345,7 +350,7 @@ func (r *listenRuntime) LeaseInfo(ctx context.Context, profileID, namespace stri
 		return control.LabLeaseInfo{}, labruntime.Errorf(labruntime.CodeLabFaulted, "lab is faulted; delete the lab")
 	}
 
-	lease := control.LabLeaseInfo{ProfileID: profileID, Namespace: namespace}
+	lease := control.LabLeaseInfo{ProfileID: profileID, Namespace: namespace, Topology: r.topology}
 	if p := r.prepared; p != nil && p.TunnelGeneration == r.generation {
 		lease.Prepared, lease.AuthorityID, lease.ReservationID, lease.Healthy = true, p.AuthorityID, p.ReservationID, true
 	}
@@ -380,6 +385,10 @@ func (r *listenRuntime) RevokeEgressLease(ctx context.Context, _, namespace stri
 
 func (r *listenRuntime) OpenProxyStream(_ context.Context, c control.LabCapability) (labruntime.Stream, error) {
 	r.mu.Lock()
+	if r.topology == control.TopologyDoubleHop && (r.state != control.LabTunnelConfigured || r.prepared == nil) {
+		r.mu.Unlock()
+		return nil, labruntime.Errorf(labruntime.CodeLabFaulted, "lab is faulted")
+	}
 	r.streams = append(r.streams, c)
 	open := r.open
 	r.mu.Unlock()
@@ -619,6 +628,11 @@ func skipIfClockStepped(t *testing.T, began time.Time, failure string) {
 
 func newListenFixture(t *testing.T) *listenFixture {
 	t.Helper()
+	return newListenFixtureForTopology(t, false)
+}
+
+func newListenFixtureForTopology(t *testing.T, doubleHop bool) *listenFixture {
+	t.Helper()
 
 	f := &listenFixture{engineFixture: newEngineFixture(t, testNamespace), keys: fakeKeys{seed: 7}, began: time.Now()}
 
@@ -638,6 +652,12 @@ func newListenFixture(t *testing.T) *listenFixture {
 	}
 
 	f.rt = newListenRuntime(f.profileID, fingerprint)
+	if doubleHop {
+		setFixtureDoubleHop(t, f.engineFixture)
+		f.rt.topology = control.TopologyDoubleHop
+		f.rt.info.Interface = control.LabRouteTrafficInterface
+		f.engine.open = f.engine.openSession
+	}
 
 	f.engine.deps.OpenKeys = func(string) (keystore.KeyStore, error) { return f.keys, nil }
 	f.engine.newRuntime = func(string, labruntime.Options) (labruntime.RuntimeProvider, error) { return f.rt, nil }
@@ -648,7 +668,11 @@ func newListenFixture(t *testing.T) *listenFixture {
 		t.Fatal(err)
 	}
 
-	reserved, err := session.ReserveEgress(f.profileID, testNamespace)
+	reserve := session.ReserveEgress
+	if doubleHop {
+		reserve = session.ReserveMonitoredRouteEgress
+	}
+	reserved, err := reserve(f.profileID, testNamespace)
 	if err != nil {
 		skipIfClockStepped(t, f.began, err.Error())
 		t.Fatal(err)

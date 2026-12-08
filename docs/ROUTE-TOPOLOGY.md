@@ -1,15 +1,15 @@
 # Route topology: multi-hop design
 
-Direct Double-hop supports Desktop monitored Connect and opt-in SOCKS5 traffic on a provisioned
-validation runtime. See [H2](#h2-experimental-application-traffic) for the traffic scope and
+Direct Double-hop supports Desktop monitored Connect. A provisioned interface 6 runtime also
+supports Desktop SOCKS5 and HTTP CONNECT. See [H3](#h3-desktop-endpoints) for start conditions and
 [remaining acceptance](#remaining-acceptance) for the deployment gates. Plan steps F, M, O and I
 are distinct from the implementation batches D1 through K.
 
 ## Scope
 
 - One route per profile, of one or two WireGuard hops. Single-hop supports SOCKS5 and HTTP
-  CONNECT for IPv4 TCP traffic. Double-hop application traffic is available through the
-  experimental SOCKS5 listener.
+  CONNECT for IPv4 TCP traffic. Double-hop supports both Desktop endpoint protocols when its
+  runtime has experimental application traffic enabled.
 - Topology and transport are separate settings. This document covers topology; a transport other than direct WireGuard gets its own document (`docs/TRANSPORT-EXTENSIONS.md`) after the multi-hop backend is stable.
 - Out of scope: three or more hops, dynamic hop choice, automatic transport switching, custom cryptography or VPN protocols, UDP and IPv6 application traffic.
 
@@ -433,8 +433,8 @@ each successfully published Double-hop renewal's duration separately from status
 #### H1 Desktop monitored Connect
 
 Desktop Connect can create, reserve and monitor a direct Double-hop WireGuard route on interface 5
-or later. A healthy, owned lease appears as **Monitored** with IPC state `attention` and
-`monitor_only: true`. Desktop **Start Endpoint** and automatic recovery remain Single-hop.
+or later. On interface 5, a healthy, owned lease appears as **Monitored** with IPC state `attention`
+and `monitor_only: true`. H3 adds [Desktop endpoints](#h3-desktop-endpoints) on interface 6.
 Disconnect uses the retirement and release protocol. [Native macOS acceptance](DEV-LINUX-VM.md#h1-desktop-monitored-double-hop).
 
 #### H2 Experimental application traffic
@@ -444,8 +444,8 @@ Provision a disposable Linux helper with `-experimental-route-validation`, `-exp
 that the helper has the traffic backend, proxy dialer and a valid non-root proxy UID. Each stream
 still requires a signed capability for the exact reservation, route generation and destination.
 `egresslab-controller-lab -approve serve-route-socks RESERVATION_ID PORT` serves authenticated
-SOCKS5 on loopback for a healthy, prepared Double-hop lease. Helper provisioning leaves Desktop
-endpoint activation disabled for Double-hop.
+SOCKS5 on loopback for a healthy, prepared Double-hop lease. Desktop activation through this
+interface was added in H3.
 
 The helper reads back kernel state for both hops and the Exit peer's path through Entry before
 opening each application window. Normal close verifies the sealed policy and reads both hops
@@ -463,6 +463,23 @@ Lima acceptance observed public HTTPS at the reserved Exit IP, DNS over the rout
 download across two renewals. Separate Entry and Exit faults stopped application traffic.
 The Linux IPC regressions exercise active-stream failure with synthetic observations and a fake
 gate backend. [H2 procedure and Lima packet-capture evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence).
+
+#### H3 Desktop endpoints
+
+A Double-hop route shows **Ready** once the original trusted interface 6 helper reports the bound
+Double-hop lab and a healthy prepared lease for the journal's reservation. Readiness helps the UI
+offer Start. The controller checks the lease again before binding a port. The helper checks traffic
+admission separately for each stream, including streams used for hostname resolution.
+
+Start and Stop use the existing loopback listener and authentication settings for SOCKS5 and HTTP
+CONNECT. Endpoints on one profile share its Exit reservation and tunnel generation. Credentials
+can be rotated after their endpoint stops. Check Connection compares the HTTPS response through
+the listener with the reserved Exit IP.
+
+Disable automatic recovery before starting Double-hop endpoints. A fault blocks new application
+traffic and the listener can show **Degraded**. Stop remains available. Stop all listeners on the
+profile before Disconnect, which still requires retirement evidence to release the hold. A
+controller restart leaves listeners stopped. Full-route automatic recovery is tracked in H4.
 
 ## Per-hop verification
 
@@ -618,7 +635,7 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 | D4 | WSL 5.15 and the remaining kernel acceptance cases under load. Lima 6.8 exercised local peers, socket placement, retirement and route rebuild. |
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
 | G3 | WSL 6.6 idle, WSL 6.6 under controlled CPU load and WSL 5.15 compatibility. The two Lima H2 cohorts account for 20 of 50 required passes. [Kernel matrix](DEV-LINUX-VM.md#2026-12-08-kernel-baseline). |
-| H | Windows native Desktop monitored Connect and Disconnect. Double-hop Desktop endpoint activation and automatic recovery remain gated. |
+| H | Windows native Desktop Double-hop Connect, endpoint serving and Disconnect. Full-route automatic recovery is tracked in H4. |
 | J | Public mixed-topology load, production workload measurements and soak. One Double-hop route has [public Lima evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence). |
 | K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 

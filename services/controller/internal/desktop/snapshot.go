@@ -38,15 +38,16 @@ type ProfileRoute struct {
 	DesiredTopology  string // the profile's; "" when the profile or the store cannot be read
 	ObservedTopology string // the one the helper built; "" while it shows no lab
 
-	recorded       string // the binding's namespace
-	recordedEpoch  string // the binding's helper epoch
-	runtimeKey     string // pinned at trust-runtime
-	helperEpoch    string // of the helper that answered
-	holdRuntime    string
-	holdEpoch      string
-	holdKey        string
-	holdNamespace  string
-	holdGeneration string
+	recorded        string // the binding's namespace
+	recordedEpoch   string // the binding's helper epoch
+	runtimeKey      string // pinned at trust-runtime
+	helperEpoch     string // of the helper that answered
+	helperInterface int
+	holdRuntime     string
+	holdEpoch       string
+	holdKey         string
+	holdNamespace   string
+	holdGeneration  string
 }
 
 // owned: the binding, the hold and the helper that answered name one owner: the bound runtime and
@@ -57,11 +58,16 @@ func (r *ProfileRoute) owned() bool {
 		r.helperEpoch != "" && r.recordedEpoch == r.helperEpoch && r.holdEpoch == r.helperEpoch
 }
 
-func (r *ProfileRoute) monitorOnlyHealthy() bool {
-	return r.State == RouteAttention && r.ErrorCode == "" && r.LabState == control.LabTunnelConfigured &&
+func (r *ProfileRoute) doubleHopHealthy() bool {
+	return r.ErrorCode == "" && r.LabState == control.LabTunnelConfigured &&
 		r.DesiredTopology == control.TopologyDoubleHop && r.ObservedTopology == control.TopologyDoubleHop &&
+		r.helperInterface >= control.LabRouteMonitorInterface &&
 		r.owned() && r.LeasePrepared && r.MonitorHealthy &&
 		control.ValidLabTunnelGeneration(r.Generation) && r.Generation == r.holdGeneration
+}
+
+func (r *ProfileRoute) monitorOnlyHealthy() bool {
+	return r.State == RouteAttention && r.doubleHopHealthy() && r.helperInterface < control.LabRouteTrafficInterface
 }
 
 type Snapshot struct {
@@ -341,6 +347,7 @@ func (e *labEngine) readHelper(ctx context.Context, state *control.RuntimeState,
 
 		for _, r := range routes {
 			r.helperEpoch = info.HelperID
+			r.helperInterface = info.Interface
 
 			for _, lab := range labs {
 				if lab.ProfileID != r.ProfileID {
@@ -422,6 +429,8 @@ func routeState(r *ProfileRoute, journalRead bool) string {
 		return RouteDisconnected
 	case r.LabState == control.LabTunnelConfigured && r.owned() && r.LeasePrepared && r.MonitorHealthy &&
 		r.DesiredTopology == control.TopologySingleHop && r.DesiredTopology == r.ObservedTopology:
+		return RouteReady
+	case r.doubleHopHealthy() && r.helperInterface >= control.LabRouteTrafficInterface:
 		return RouteReady
 	default:
 		return RouteAttention

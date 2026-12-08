@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto, replaceState } from '$app/navigation';
   import Button from '$lib/components/buttons/Button.svelte';
@@ -43,6 +43,7 @@
   } from '$lib/features/presentation';
   import { formatDateTime, locale, t } from '$lib/i18n/index.svelte';
   import { openCreateProxy } from '$lib/state/modals.svelte';
+  import { startPolling } from '$lib/state/polling';
   import {
     activeOperation,
     checkedAddress,
@@ -66,7 +67,13 @@
     removeProxyEndpoint,
     shownState
   } from '$lib/state/proxy-endpoints.svelte';
+  import {
+    endpointRecoveryAllowsStart,
+    policyFor,
+    refreshPolicies
+  } from '$lib/state/recovery-policies.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
+  import { routeSupported, supportsMonitoredConnect } from '$lib/types/profile';
   import {
     endpointState,
     endpointStates,
@@ -84,6 +91,7 @@
 
   const endpoints = endpointsState();
   const profiles = profilesState();
+  onMount(() => startPolling(refreshPolicies));
 
   const running = $derived(activeOperation());
   const items = $derived(endpoints.view?.items ?? []);
@@ -182,15 +190,7 @@
   );
 
   const selectedEndpoints = $derived(items.filter((item) => selection.includes(item.endpoint_id)));
-  const startable = $derived(
-    selectedEndpoints.filter(
-      (item) =>
-        !isServed(item) &&
-        item.name &&
-        routeStateOf(item.profile_id) === routeState.ready &&
-        !profileRecovering(item.profile_id)
-    )
-  );
+  const startable = $derived(selectedEndpoints.filter(canStart));
   const stoppable = $derived(
     selectedEndpoints.filter(
       (item) =>
@@ -242,7 +242,21 @@
     }
   }
 
+  function canStart(item: EndpointStatus): boolean {
+    const profile = profiles.profiles.find((profile) => profile.id === item.profile_id);
+    return (
+      !isServed(item) &&
+      Boolean(item.name) &&
+      profile !== undefined &&
+      routeSupported(profile.route) &&
+      routeStateOf(item.profile_id) === routeState.ready &&
+      !profileRecovering(item.profile_id) &&
+      endpointRecoveryAllowsStart(profile)
+    );
+  }
+
   function start(item: EndpointStatus): void {
+    if (!canStart(item)) return;
     void act(item.endpoint_id, () =>
       submit({ kind: operationKind.startEndpoint, endpoint_id: item.endpoint_id })
     );
@@ -559,7 +573,6 @@
           {@const served = isServed(item)}
           {@const routeReady = routeStateOf(item.profile_id) === routeState.ready}
           {@const last = latestForEndpoint(item.endpoint_id)}
-          {@const recovering = profileRecovering(item.profile_id)}
           {@const checked = state === endpointState.ready ? checkedAddress(item) : undefined}
           <tr
             class:open={inspectorId === item.endpoint_id}
@@ -674,7 +687,7 @@
                     size="sm"
                     variant="primary"
                     icon="play"
-                    disabled={mutationsLocked() || !routeReady || !item.name || recovering}
+                    disabled={mutationsLocked() || !canStart(item)}
                     title={routeReady ? undefined : t('endpoints.needsReadyRoute')}
                     onclick={() => start(item)}
                   >
@@ -774,6 +787,7 @@
   {@const state = shownState(item)}
   {@const rState = routeStateOf(item.profile_id)}
   {@const ready = rState === routeState.ready}
+  {@const profile = profiles.profiles.find((profile) => profile.id === item.profile_id)}
   {@const served = isServed(item)}
   {@const last = latestForEndpoint(item.endpoint_id)}
   {@const checked = checkedAddress(item)}
@@ -805,6 +819,11 @@
     {/snippet}
     {#if actionError?.endpointId === item.endpoint_id}
       <ErrorBanner error={actionError.error} title={t('endpoints.actionFailed')} />
+    {/if}
+    {#if supportsMonitoredConnect(profile?.route) && policyFor(item.profile_id)?.enabled}
+      <Banner tone="warning" title={t('profiles.recovery.unsupportedTitle')}>
+        {t('profiles.recovery.unsupportedBody')}
+      </Banner>
     {/if}
 
     {#if inspectorTab === 'overview'}
@@ -977,7 +996,7 @@
         <Button
           variant="primary"
           icon="play"
-          disabled={mutationsLocked() || !ready || !item.name || profileRecovering(item.profile_id)}
+          disabled={mutationsLocked() || !canStart(item)}
           onclick={() => start(item)}>{t('endpoints.start')}</Button
         >
       {/if}

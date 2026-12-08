@@ -303,6 +303,13 @@ func windowNote(window time.Duration) string {
 // Run releases the faulted hold before it builds a new route. Any release failure, uncertain state or
 // exhausted budget stops it, leaving what it holds; every step acts only on the faulted hold's helper.
 func (r *Recovery) Run(ctx context.Context, faulted *EndpointLive) error {
+	if faulted == nil {
+		return &RecoveryStop{control.ErrValidation}
+	}
+	if faulted.Plan.DoubleHop {
+		return &RecoveryStop{errors.New("double-hop requires full-route recovery")}
+	}
+
 	s := *r.Session
 	s.ExpectHelper = faulted.Plan.Owner.HelperEpoch
 	profileID := faulted.Plan.ProfileID
@@ -564,7 +571,8 @@ func (s *Session) requireRecoveringHelper(ctx context.Context, plan EndpointPlan
 // helper epoch are what a recovery replaces.
 func SameServedEndpoint(a, b EndpointRoute) bool {
 	return a.EndpointID == b.EndpointID && a.Protocol == b.Protocol && a.Port == b.Port && a.ProfileID == b.ProfileID &&
-		a.RuntimeID == b.RuntimeID && a.Provider == b.Provider && a.Target == b.Target && a.PublicKeySHA256 == b.PublicKeySHA256
+		a.RuntimeID == b.RuntimeID && a.Provider == b.Provider && a.Target == b.Target && a.PublicKeySHA256 == b.PublicKeySHA256 &&
+		a.DoubleHop == b.DoubleHop
 }
 
 func RequireServedEndpoint(dataDir string, served EndpointRoute) error {

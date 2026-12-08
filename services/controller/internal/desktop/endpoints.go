@@ -481,7 +481,7 @@ func (e *labEngine) admitEndpoint(endpointID string) (string, error) {
 		return "", err
 	}
 
-	if err := labops.RequireSingleHop(profile); err != nil {
+	if err := labops.RequireEndpointProfile(profile); err != nil {
 		return "", err
 	}
 
@@ -521,7 +521,7 @@ func (e *labEngine) StartEndpoint(ctx context.Context, endpointID string, step S
 	if err != nil {
 		return err
 	}
-	if err := labops.RequireSingleHop(profile); err != nil {
+	if err := labops.RequireEndpointProfile(profile); err != nil {
 		return err
 	}
 
@@ -567,7 +567,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		return nil, err
 	}
 
-	plan, err := labops.ReadEndpointPlan(e.dataDir, endpointID, authority)
+	plan, err := labops.ReadDesktopEndpointPlan(e.dataDir, endpointID, authority)
 	if err != nil {
 		return nil, labops.ReservationError(err)
 	}
@@ -587,14 +587,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		}
 	}
 
-	// Each helper read has its own bound; a busy lease is read again for up to the lease busy wait.
-	if err := session.RequirePreparingHelper(ctx, plan.Owner, plan.PublicKeySHA256); err != nil {
-		return nil, err
-	}
-
-	// With a supervisor, a faulted lab passes: its first reading replaces the route.
-	if err := session.RequirePreparedLease(plan.ProfileID, plan.Namespace, plan.ReservationID, authority.Info().ID,
-		policy.Enabled); err != nil {
+	if err := session.RequireEndpointTraffic(ctx, plan, authority, policy.Enabled); err != nil {
 		return nil, err
 	}
 
@@ -615,7 +608,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 	// One supervisor per profile, started with its first endpoint, against the lab CLI's too.
 	var supervisor *os.File
 
-	if first && policy.Enabled {
+	if first && policy.Enabled && !plan.DoubleHop {
 		if supervisor, err = e.lockRecovery(plan.ProfileID); err != nil {
 			e.endpoints.leave(plan.ProfileID, endpointID)
 			return nil, err

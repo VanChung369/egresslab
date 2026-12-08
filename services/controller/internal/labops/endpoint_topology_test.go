@@ -1,0 +1,86 @@
+//go:build windows || linux || darwin
+
+package labops
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+)
+
+func TestDesktopDoubleHopEndpointPlan(t *testing.T) {
+	s, f, profile, binding := newConfiguredRouteSession(t)
+	f.info.Interface = control.LabRouteTrafficInterface
+	report, err := s.PrepareMonitoredRoute(profile.ID, binding.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := control.NewStore(filepath.Join(s.DataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, _, err := s.OpenReservationAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.lease = control.LabLeaseInfo{ProfileID: profile.ID, Namespace: binding.Namespace, Topology: control.TopologyDoubleHop,
+		AuthorityID: authority.Info().ID, ReservationID: report.Reservation.ID, Prepared: true, Healthy: true}
+	for i, protocol := range []string{control.ProxyProtocolSOCKS5, control.ProxyProtocolHTTPConnect} {
+		endpoint, err := store.CreateEndpoint("Route "+protocol, protocol, profile.ID, 18080+i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := ReadDesktopEndpointPlan(s.DataDir, endpoint.ID, authority)
+		if err != nil || !plan.DoubleHop || plan.Protocol != protocol || plan.Owner != report.Reservation.Owner ||
+			plan.ReservationID != report.Reservation.ID {
+			t.Fatalf("endpoint plan: %+v %v", plan, err)
+		}
+		live, err := s.EndpointLive(endpoint.ID, plan, authority)
+		if err != nil || live.Route.MinimumHelperInterface != control.LabRouteTrafficInterface {
+			t.Fatalf("endpoint live lost the interface 6 requirement: %v", err)
+		}
+		if _, err := ReadEndpointPlan(s.DataDir, endpoint.ID, authority); labruntime.ErrorCode(err) != CodeRouteUnsupported {
+			t.Fatalf("legacy reader admitted Double-hop: %v", err)
+		}
+		changed := plan
+		changed.Owner.TunnelGeneration = rebuildNewGen
+		if _, err := s.EndpointLive(endpoint.ID, changed, authority); labruntime.ErrorCode(err) != labruntime.CodeOwnershipMismatch {
+			t.Fatalf("live accepted a mismatched hold: %v", err)
+		}
+		s.LeaseBusyGap = time.Millisecond
+		calls := 0
+		f.leaseErr = labruntime.Errorf(labruntime.CodeLabBusy, "occupied by a traffic window")
+		f.onLease = func() {
+			calls++
+			if calls == 2 {
+				f.leaseErr = nil
+			}
+		}
+		if err := s.RequireEndpointTraffic(t.Context(), plan, authority, false); err != nil || calls != 2 {
+			t.Fatalf("contention preflight: %v, %d reads", err, calls)
+		}
+		f.leaseErr = labruntime.Errorf(labruntime.CodeOwnershipMismatch, "lease belongs to another hold")
+		if err := s.RequireEndpointTraffic(t.Context(), plan, authority, false); labruntime.ErrorCode(err) != labruntime.CodeOwnershipMismatch || calls != 3 {
+			t.Fatalf("ownership mismatch preflight: %v, %d reads", err, calls)
+		}
+	}
+}
+
+func TestDoubleHopEndpointRejectsSingleHopRecoveryBeforeRelease(t *testing.T) {
+	// An incomplete recovery has no Session. Its guard must run before it can read or release anything.
+	var recovery Recovery
+	plan := EndpointPlan{EndpointRoute: EndpointRoute{DoubleHop: true}}
+	var stop *RecoveryStop
+	if err := recovery.Run(t.Context(), &EndpointLive{Plan: plan}); !errors.As(err, &stop) {
+		t.Fatalf("recovery did not stop at topology guard: %v", err)
+	}
+	single := plan.EndpointRoute
+	single.DoubleHop = false
+	if SameServedEndpoint(single, plan.EndpointRoute) {
+		t.Fatal("recovery accepted topology change")
+	}
+}

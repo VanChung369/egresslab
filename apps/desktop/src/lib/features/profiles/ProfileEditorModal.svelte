@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import Button from '$lib/components/buttons/Button.svelte';
+  import Banner from '$lib/components/feedback/Banner.svelte';
   import ErrorBanner from '$lib/components/feedback/ErrorBanner.svelte';
   import Field from '$lib/components/inputs/Field.svelte';
   import Fieldset from '$lib/components/inputs/Fieldset.svelte';
@@ -595,6 +596,11 @@
         description={t('profiles.requirement.egress')}
         lockLabel={t('common.enforced')}
       />
+      {#if routeType === 'double_hop' && recoveryDraft.enabled}
+        <Banner tone="warning" title={t('profiles.recovery.unsupportedTitle')}>
+          {t('profiles.recovery.unsupportedBody')}
+        </Banner>
+      {/if}
       <SettingRow title={t('profiles.recovery.enabled')}>
         {#snippet control()}
           <Switch

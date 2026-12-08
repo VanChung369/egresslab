@@ -35,12 +35,18 @@
     endpointsState,
     shownState
   } from '$lib/state/proxy-endpoints.svelte';
+  import {
+    endpointRecoveryAllowsStart,
+    policyFor,
+    refreshPolicies
+  } from '$lib/state/recovery-policies.svelte';
   import { operationKind } from '$lib/types/operations';
   import {
     nameLengthRange,
     routeKind,
     routeSupported,
     routeTopologies,
+    supportsMonitoredConnect,
     type RouteDefinition
   } from '$lib/types/profile';
   import {
@@ -128,6 +134,7 @@
   $effect(() => {
     if (open && !wasOpen) {
       wasOpen = true;
+      void refreshPolicies();
       const supported = profiles.profiles.filter((profile) => routeSupported(profile.route));
       const preferred =
         supported.find((profile) => routeStateOf(profile.id) === routeState.ready) ?? supported[0];
@@ -222,7 +229,10 @@
       readiness === routeState.ready &&
       !mutationsLocked() &&
       Boolean(
-        draftProfile && routeSupported(draftProfile.route) && !profileRecovering(draftProfile.id)
+        draftProfile &&
+        routeSupported(draftProfile.route) &&
+        !profileRecovering(draftProfile.id) &&
+        endpointRecoveryAllowsStart(draftProfile)
       )
   );
 
@@ -327,7 +337,7 @@
   async function verifyRoute(): Promise<void> {
     verifying = true;
     try {
-      await refreshProfiles();
+      await Promise.all([refreshProfiles(), refreshPolicies()]);
       checkedRoute = true;
     } finally {
       verifying = false;
@@ -722,7 +732,11 @@
         <ResultBox
           tone="critical"
           title={t('endpoints.wizard.blockedTitle')}
-          description={t('endpoints.verifyBlocked')}
+          description={draftProfile &&
+          supportsMonitoredConnect(draftProfile.route) &&
+          policyFor(draftProfile.id)?.enabled
+            ? t('profiles.recovery.unsupportedBody')
+            : t('endpoints.verifyBlocked')}
         />
         <div class="stack-sm">
           <span class="text-label">{t('endpoints.wizard.remedyTitle')}</span>

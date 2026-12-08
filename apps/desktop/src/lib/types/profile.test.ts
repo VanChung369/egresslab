@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   routeKind,
   routeSupported,
+  supportsAutomaticRecovery,
   supportsMonitoredConnect,
   supportsRouteConnect,
   type RouteDefinition
@@ -17,7 +18,7 @@ describe('routeKind', () => {
       'provider_multi_hop',
       true
     ],
-    ['double hop', { topology: 'double_hop', transport: 'direct' }, 'double_hop', false]
+    ['double hop', { topology: 'double_hop', transport: 'direct' }, 'double_hop', true]
   ];
 
   for (const [name, route, kind, supported] of cases) {
@@ -27,11 +28,20 @@ describe('routeKind', () => {
   }
 });
 
-it('offers Double-hop Connect with application serving disabled', () => {
+it('supports direct Double-hop Connect and endpoint serving with manual recovery', () => {
   const direct = { topology: 'double_hop', transport: 'direct' } as const;
   expect(supportsMonitoredConnect(direct)).toBe(true);
   expect(supportsRouteConnect(direct)).toBe(true);
-  expect(routeSupported(direct)).toBe(false);
+  expect(routeSupported(direct)).toBe(true);
+  expect(supportsAutomaticRecovery(direct)).toBe(false);
+  expect(supportsAutomaticRecovery()).toBe(true);
+  expect(
+    supportsAutomaticRecovery({
+      topology: 'single_hop',
+      transport: 'direct',
+      provider_multi_hop: true
+    })
+  ).toBe(true);
   expect(supportsRouteConnect({ ...direct, provider_multi_hop: true })).toBe(false);
   expect(supportsRouteConnect()).toBe(true);
 });

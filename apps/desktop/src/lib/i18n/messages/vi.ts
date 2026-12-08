@@ -365,10 +365,9 @@ export const vi: Record<MessageKey, string> = {
   'profiles.route.double_hop': 'Hai chặng',
   'profiles.hop.entry': 'Chặng vào',
   'profiles.hop.exit': 'Chặng ra',
-  'profiles.routeUnsupported':
-    'Lưu lượng ứng dụng bị khóa trong quá trình xác minh tuyến hai chặng.',
+  'profiles.routeUnsupported': 'Kiểu tuyến này chưa hỗ trợ endpoint trên Desktop.',
   'profiles.monitoredSummary':
-    'Đã xác minh Entry và Exit. Lưu lượng ứng dụng bị khóa trong quá trình xác minh.',
+    'Đã xác minh chặng vào và chặng ra. Để khởi động endpoint, runtime phải bật lưu lượng hai chặng.',
   'profiles.topologyChanged':
     'Route của profile đã đổi trong khi tunnel đang chạy nên các luồng mới bị từ chối. Hãy ngắt kết nối để dừng tunnel.',
   'profiles.delete': 'Xóa',
@@ -389,6 +388,9 @@ export const vi: Record<MessageKey, string> = {
   'profiles.recovery.on': 'Bật · tối đa {count} lần',
   'profiles.recovery.onSameIp': 'Bật · giữ IP · tối đa {count} lần',
   'profiles.recovery.unavailable': 'Không đọc được',
+  'profiles.recovery.unsupportedTitle': 'Chưa hỗ trợ tự động khôi phục',
+  'profiles.recovery.unsupportedBody':
+    'Hãy tắt tự động khôi phục trước khi khởi động endpoint Double-hop.',
   'profiles.recovery.edit': 'Khôi phục',
   'profiles.recovery.title': 'Khôi phục tự động cho {name}',
   'profiles.recovery.body':

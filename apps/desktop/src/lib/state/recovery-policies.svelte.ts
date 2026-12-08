@@ -1,6 +1,7 @@
 import { toApiError, type ApiError } from '$lib/api/errors';
 import { getRecoveryPolicies, setRecoveryPolicy } from '$lib/api/services/recovery-policies';
 import { createRefreshGate } from '$lib/refresh';
+import { supportsAutomaticRecovery, type RoutingProfile } from '$lib/types/profile';
 import type { RecoveryPolicy, RecoveryPolicyView } from '$lib/types/recovery-policies';
 
 type PoliciesState = {
@@ -38,6 +39,10 @@ export async function refreshPolicies(quiet = false): Promise<void> {
 
 export function policyFor(profileId: string): RecoveryPolicyView | undefined {
   return state.items.find((item) => item.profile_id === profileId);
+}
+
+export function endpointRecoveryAllowsStart(profile: RoutingProfile): boolean {
+  return supportsAutomaticRecovery(profile.route) || policyFor(profile.id)?.enabled === false;
 }
 
 export async function savePolicy(profileId: string, policy: RecoveryPolicy): Promise<void> {

@@ -41,15 +41,21 @@ func (f fakeMonitoredOps) ConnectMonitoredRoute(profileID, runtimeID string, ste
 func monitoredRouteFixture(t *testing.T) *engineFixture {
 	t.Helper()
 	f := readyRouteFixture(t)
+	setFixtureDoubleHop(t, f)
+	f.ops.helperAhead = control.LabRouteMonitorInterface - control.LabHelperInterface
+	f.ops.labs[0].Topology = control.TopologyDoubleHop
+	f.ops.leases[0].Topology = control.TopologyDoubleHop
+	return f
+}
+
+func setFixtureDoubleHop(t *testing.T, f *engineFixture) {
+	t.Helper()
 	editState(t, f, func(state map[string]any) {
 		state["version"] = 2
 		state["profiles"].([]any)[0].(map[string]any)["route"] = map[string]any{
 			"topology": control.TopologyDoubleHop, "transport": control.TransportDirect,
 		}
 	})
-	f.ops.labs[0].Topology = control.TopologyDoubleHop
-	f.ops.leases[0].Topology = control.TopologyDoubleHop
-	return f
 }
 
 func TestConnectMonitoredRouteOperation(t *testing.T) {
@@ -180,21 +186,22 @@ func TestMonitoredRouteSnapshot(t *testing.T) {
 	}
 }
 
-func TestMonitoredRouteEndpointRefusal(t *testing.T) {
-	f := monitoredRouteFixture(t)
-	endpointID := f.store.Endpoints()[0].ID
+func TestDoubleHopEndpointInterface5Refusal(t *testing.T) {
+	f := newListenFixtureForTopology(t, true)
+	f.rt.update(func(r *listenRuntime) { r.info.Interface = control.LabRouteMonitorInterface })
 	for _, request := range []OperationRequest{
 		{Kind: OpStartProfile, ProfileID: f.profileID},
-		{Kind: OpStartProxy, EndpointID: endpointID},
+		{Kind: OpStartProxy, EndpointID: f.endpointID},
 	} {
-		if _, err := f.engine.Admit(request); code(err) != labops.CodeRouteUnsupported {
+		if runtime, err := f.engine.Admit(request); err != nil || runtime != testRuntime {
 			t.Fatalf("admit %s: %v", request.Kind, err)
 		}
 	}
-	if err := f.engine.StartEndpoint(t.Context(), endpointID, f.step); code(err) != labops.CodeRouteUnsupported ||
-		!slices.Equal(f.steps, []string{"check_endpoint"}) || f.engine.endpoints.active(endpointID) {
+	if err := f.start(); code(err) != labruntime.CodeOperationDisabled ||
+		!slices.Equal(f.steps, []string{"check_endpoint"}) || f.engine.endpoints.active(f.endpointID) || portListening(f.port) {
 		t.Fatalf("start: %v, steps %v", err, f.steps)
 	}
+	f.requireHold(t)
 }
 
 func TestMonitoredRouteDisconnect(t *testing.T) {

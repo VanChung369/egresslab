@@ -40,6 +40,7 @@ type routeRebuildTestTransport struct {
 	mutations  []string
 	onDelete   func()
 	onLease    func()
+	leaseErr   error
 	lease      control.LabLeaseInfo
 	duplicate  bool
 }
@@ -56,7 +57,7 @@ func (f *routeRebuildTestTransport) LeaseInfo(context.Context, string, string) (
 	if f.onLease != nil {
 		f.onLease()
 	}
-	return f.lease, nil
+	return f.lease, f.leaseErr
 }
 
 func (f *routeRebuildTestTransport) RouteStageInfo(_ context.Context, profileID, role string) (control.LabStageInfo, error) {

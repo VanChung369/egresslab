@@ -21,8 +21,12 @@ export function routeKind(route?: RouteDefinition): RouteKind {
   return route?.provider_multi_hop ? 'provider_multi_hop' : 'single_hop';
 }
 
-// Desktop activation currently supports single-hop profiles and provider-managed chains.
+// This describes supported topologies. A helper observation determines readiness.
 export function routeSupported(route?: RouteDefinition): boolean {
+  return routeKind(route) !== 'double_hop' || supportsMonitoredConnect(route);
+}
+
+export function supportsAutomaticRecovery(route?: RouteDefinition): boolean {
   return routeKind(route) !== 'double_hop';
 }
 
@@ -33,7 +37,7 @@ export function supportsMonitoredConnect(route?: RouteDefinition): boolean {
 }
 
 export function supportsRouteConnect(route?: RouteDefinition): boolean {
-  return routeSupported(route) || supportsMonitoredConnect(route);
+  return routeSupported(route);
 }
 
 export function topologyOf(route?: RouteDefinition): RouteDefinition['topology'] {

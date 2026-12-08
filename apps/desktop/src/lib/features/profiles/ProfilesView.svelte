@@ -60,7 +60,12 @@
     servedFor,
     shownState
   } from '$lib/state/proxy-endpoints.svelte';
-  import { policiesState, policyFor, refreshPolicies } from '$lib/state/recovery-policies.svelte';
+  import {
+    endpointRecoveryAllowsStart,
+    policiesState,
+    policyFor,
+    refreshPolicies
+  } from '$lib/state/recovery-policies.svelte';
   import { refreshRuntimes, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import { isUnfinished, operationKind, operationStatus } from '$lib/types/operations';
   import {
@@ -112,7 +117,6 @@
     }))
   );
 
-  // Only this screen shows the policies: read here, not by the shell on every screen.
   onMount(() => startPolling(refreshPolicies));
 
   let disconnecting = $state<RoutingProfile | null>(null);
@@ -221,6 +225,8 @@
   }
 
   function startEndpoints(profile: RoutingProfile): void {
+    if (routeStateOf(profile.id) !== routeState.ready || !endpointRecoveryAllowsStart(profile))
+      return;
     void act(profile.id, () =>
       submit({ kind: operationKind.startProfileEndpoints, profile_id: profile.id })
     );
@@ -568,6 +574,11 @@
         {/if}
       </section>
       <section class="detail-section">
+        {#if supportsMonitoredConnect(profile.route) && policyFor(profile.id)?.enabled}
+          <Banner tone="warning" title={t('profiles.recovery.unsupportedTitle')}>
+            {t('profiles.recovery.unsupportedBody')}
+          </Banner>
+        {/if}
         <div class="ep-head">
           <span class="text-overline">{t('profiles.endpoints')}</span>
           {#if routeSupported(profile.route)}
@@ -702,7 +713,7 @@
       {#if state === routeState.ready && served < owned.length}
         <Button
           icon="play"
-          disabled={mutationsLocked() || recovering}
+          disabled={mutationsLocked() || recovering || !endpointRecoveryAllowsStart(profile)}
           onclick={() => startEndpoints(profile)}>{t('profiles.startEndpoints')}</Button
         >
       {/if}

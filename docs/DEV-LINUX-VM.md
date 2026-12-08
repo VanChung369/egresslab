@@ -1680,6 +1680,32 @@ The isolated kernel matrix was rerun with a race-instrumented H2 binary on Lima
 subtests present and empty namespace inventories. Public mixed-topology load and the
 three WSL cohorts remain pending.
 
+### H3 Desktop Double-hop endpoints
+
+Use the H2 traffic flags on a disposable runtime, connect a direct Double-hop profile from
+Desktop, and wait for **Ready**. Create loopback SOCKS5 and HTTP CONNECT endpoints on the
+same profile. Keep automatic recovery off for this profile. Use Check Connection on each
+listener to compare public HTTPS egress with the shared reservation. Stop the endpoints
+before Disconnect. [Readiness and traffic admission](ROUTE-TOPOLOGY.md#h3-desktop-endpoints).
+
+On 2026-12-08, a macOS ARM64 controller used a separate test authority and an isolated Lima
+`6.8.0-151-generic` guest. Interface 5 showed **Monitored** and refused Start before binding
+a port. One earlier interface 5 attempt stopped at verification when the Cloudflare source
+gave no answer. Interface 6 showed **Ready** and served SOCKS5 with generated credentials,
+HTTP CONNECT with custom credentials, and an explicitly unauthenticated loopback SOCKS5
+endpoint. All three matched the reserved Exit IP through hostname-based public HTTPS.
+
+Automatic recovery blocked Start while enabled. Stopping a listener left its peers serving,
+Stop All closed their ports, and credential rotation worked after Stop. Restarting the
+controller retained the hold and left the listeners stopped. Separate Entry and Exit faults
+ended live transfers and refused subsequent checks. In the Entry trial, the listener view
+showed **Degraded** after the runtime observer's next round. A held namespace descriptor blocked retirement
+until the descriptor closed, at which point Disconnect released the shared hold.
+
+The native macOS Tauri build displayed **Ready** in WKWebView. Listener actions were exercised
+through the native controller's Desktop IPC. macOS Accessibility permission for automated
+clicks and the native Windows walkthrough remain pending.
+
 ### Windows desktop two-hop walkthrough (2026-12-06)
 
 - Ran the Windows Tauri build with a separate controller store, reservation directory and WebView

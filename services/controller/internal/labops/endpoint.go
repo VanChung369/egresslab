@@ -30,6 +30,7 @@ type EndpointRoute struct {
 	Provider        string
 	Target          string
 	PublicKeySHA256 string
+	DoubleHop       bool
 }
 
 // EndpointPlan authorizes nothing by itself.
@@ -72,15 +73,23 @@ func lookupEndpoint(dataDir, endpointID string) (control.ProxyEndpoint, control.
 	return control.ProxyEndpoint{}, control.RoutingProfile{}, control.ErrNotFound
 }
 
-// ReadEndpointRoute is read when an endpoint starts, before every stream and by a recovery: a profile
-// whose route the helper cannot build is never served.
+// ReadEndpointRoute resolves a legacy Single-hop endpoint or recovery route.
 func ReadEndpointRoute(dataDir, endpointID string) (EndpointRoute, error) {
+	return readEndpointRoute(dataDir, endpointID, false)
+}
+
+func readEndpointRoute(dataDir, endpointID string, allowDoubleHop bool) (EndpointRoute, error) {
 	endpoint, profile, err := lookupEndpoint(dataDir, endpointID)
 	if err != nil {
 		return EndpointRoute{}, err
 	}
 
-	if err := RequireSingleHop(profile); err != nil {
+	if allowDoubleHop {
+		err = RequireEndpointProfile(profile)
+	} else {
+		err = RequireSingleHop(profile)
+	}
+	if err != nil {
 		return EndpointRoute{}, err
 	}
 
@@ -112,6 +121,7 @@ func ReadEndpointRoute(dataDir, endpointID string) (EndpointRoute, error) {
 				Provider:        rt.Provider,
 				Target:          rt.Target,
 				PublicKeySHA256: rt.PublicKeySHA256,
+				DoubleHop:       profile.DirectDoubleHop(),
 			}, nil
 		}
 	}
@@ -121,7 +131,15 @@ func ReadEndpointRoute(dataDir, endpointID string) (EndpointRoute, error) {
 
 // ReadEndpointPlan resolves the route and the profile's hold; both must agree.
 func ReadEndpointPlan(dataDir, endpointID string, authority *control.ReservationAuthority) (EndpointPlan, error) {
-	route, err := ReadEndpointRoute(dataDir, endpointID)
+	return readEndpointPlan(dataDir, endpointID, authority, false)
+}
+
+func ReadDesktopEndpointPlan(dataDir, endpointID string, authority *control.ReservationAuthority) (EndpointPlan, error) {
+	return readEndpointPlan(dataDir, endpointID, authority, true)
+}
+
+func readEndpointPlan(dataDir, endpointID string, authority *control.ReservationAuthority, allowDoubleHop bool) (EndpointPlan, error) {
+	route, err := readEndpointRoute(dataDir, endpointID, allowDoubleHop)
 	if err != nil {
 		return EndpointPlan{}, err
 	}
@@ -257,7 +275,7 @@ func (s *Session) EndpointLive(endpointID string, plan EndpointPlan, authority *
 	// The hold itself is looked up again when each stream is minted, just before this check; a hold
 	// never changes owner.
 	guard := func() error {
-		current, err := ReadEndpointRoute(dataDir, endpointID)
+		current, err := readEndpointRoute(dataDir, endpointID, plan.DoubleHop)
 		if err != nil {
 			return err
 		}
@@ -277,11 +295,14 @@ func (s *Session) EndpointLive(endpointID string, plan EndpointPlan, authority *
 	if err != nil {
 		return nil, ReservationError(err)
 	}
+	if !holdMatchesEndpointPlan(hold, plan) {
+		return nil, labruntime.Errorf(labruntime.CodeOwnershipMismatch, "endpoint hold does not match the approved plan")
+	}
+	route := ProxyRoute{ReservationID: plan.ReservationID, IdentIPv4: hold.IdentIPv4, Guard: guard,
+		DNS: socks5.NewDNSCache(), Clients: NewRouteClients()}
+	if plan.DoubleHop {
+		route.MinimumHelperInterface = control.LabRouteTrafficInterface
+	}
 
-	return &EndpointLive{
-		Plan: plan,
-		Hold: hold,
-		Route: ProxyRoute{ReservationID: plan.ReservationID, IdentIPv4: hold.IdentIPv4, Guard: guard, DNS: socks5.NewDNSCache(),
-			Clients: NewRouteClients()},
-	}, nil
+	return &EndpointLive{Plan: plan, Hold: hold, Route: route}, nil
 }

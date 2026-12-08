@@ -34,7 +34,7 @@ func (e *labEngine) admitProfileStart(profileID string) (string, error) {
 		return "", labruntime.Errorf(CodeProfileNotFound, "profile not found")
 	}
 
-	if err := labops.RequireSingleHop(profile); err != nil {
+	if err := labops.RequireEndpointProfile(profile); err != nil {
 		return "", err
 	}
 

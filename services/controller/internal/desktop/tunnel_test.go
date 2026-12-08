@@ -659,7 +659,7 @@ func TestConnectAndImportRefuseAnUnsupportedRoute(t *testing.T) {
 		t.Fatalf("calls %v, steps %v", f.ops.calls, f.steps)
 	}
 
-	// Admission refuses first, before an unbound profile would read as PROFILE_NOT_BOUND.
+	// Single-hop commands refuse this profile. Desktop endpoint admission reaches the binding check.
 	endpoint, err := f.store.CreateEndpoint("Chained", "socks5", chain.ID, 1081)
 	if err != nil {
 		t.Fatal(err)
@@ -668,10 +668,16 @@ func TestConnectAndImportRefuseAnUnsupportedRoute(t *testing.T) {
 	for _, r := range []OperationRequest{
 		{Kind: OpConnect, ProfileID: chain.ID, RuntimeID: testRuntime},
 		{Kind: OpImportConfig, ProfileID: chain.ID, RuntimeID: testRuntime},
+	} {
+		if _, err := f.engine.Admit(r); code(err) != labops.CodeRouteUnsupported {
+			t.Errorf("admit %s: %v", r.Kind, err)
+		}
+	}
+	for _, r := range []OperationRequest{
 		{Kind: OpStartProxy, EndpointID: endpoint.ID},
 		{Kind: OpStartProfile, ProfileID: chain.ID},
 	} {
-		if _, err := f.engine.Admit(r); code(err) != labops.CodeRouteUnsupported {
+		if _, err := f.engine.Admit(r); code(err) != CodeProfileNotBound {
 			t.Errorf("admit %s: %v", r.Kind, err)
 		}
 	}
