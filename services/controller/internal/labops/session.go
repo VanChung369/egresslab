@@ -116,7 +116,7 @@ func (s *Session) CurrentRuntime(state *control.RuntimeState) (control.TrustedRu
 	rt, ok := state.RuntimeFor(s.Provider.Kind(), s.Provider.Target())
 	if !ok {
 		hint := "run trust-runtime first"
-		if s.Provider.Kind() == "wsl" && s.Provider.Target() == "" {
+		if s.defaultWSL() {
 			hint = "name the distribution with -wsl-distro"
 		}
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -37,7 +38,7 @@ var approvalRequired = map[string]bool{
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
 	"prepare-monitored-route": true, "rebuild-route-once": true,
 	"serve-socks": true, "serve-route-socks": true, "serve-endpoint": true,
-	"with-runtime-maintenance": true,
+	"with-runtime-maintenance": true, "trust-ready-runtime": true,
 }
 
 func main() {
@@ -200,6 +201,10 @@ func run(argv []string, d deps) error {
 		}{append([]control.LabInfo{}, labs...)}
 	case "trust-runtime":
 		result, err = s.trustRuntime()
+	case "verify-runtime-readiness":
+		result, err = s.ops().VerifyRuntimeReadiness(args[1], readinessInterface(args[2]))
+	case "trust-ready-runtime":
+		result, err = s.ops().TrustReadyRuntime(args[1], readinessInterface(args[2]))
 	case "untrust-runtime":
 		result, err = s.untrustRuntime(args[1])
 	case "create-lab":
@@ -327,6 +332,10 @@ func checkArgs(args []string) error {
 		if len(args) == 2 && control.ValidRuntimeID(args[1]) {
 			return nil
 		}
+	case "verify-runtime-readiness", "trust-ready-runtime":
+		if len(args) == 3 && control.ValidRuntimeID(args[1]) && labops.ValidReadinessInterface(readinessInterface(args[2])) {
+			return nil
+		}
 	case "verify-lab", "delete-lab", "disconnect", "probe-egress", "probe-egress-multi", "multi-probe-target",
 		"reserve-egress", "prepare-monitored-route":
 		if len(args) == 3 && control.ValidProfileID(args[1]) && control.ValidLabNamespace(args[2]) {
@@ -365,6 +374,16 @@ func checkArgs(args []string) error {
 	}
 
 	return usageError()
+}
+
+// readinessInterface reads a canonical decimal level; anything else is 0, which no check accepts.
+func readinessInterface(raw string) int {
+	level, err := strconv.Atoi(raw)
+	if err != nil || strconv.Itoa(level) != raw {
+		return 0
+	}
+
+	return level
 }
 
 func (s *session) print(value any) error {
@@ -470,6 +489,7 @@ func usageError() error {
 		"  init-reservations | list-reservations\n" +
 		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
 		"  trust-runtime | untrust-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
+		"  verify-runtime-readiness RUNTIME_ID MIN_INTERFACE | trust-ready-runtime RUNTIME_ID MIN_INTERFACE\n" +
 		"  create-lab PROFILE_ID | verify-lab PROFILE_ID NAMESPACE | delete-lab PROFILE_ID NAMESPACE\n" +
 		"  stage-info PROFILE_ID | connect-tunnel PROFILE_ID NAMESPACE STAGE_ID | disconnect PROFILE_ID NAMESPACE\n" +
 		"  route-stage-info PROFILE_ID entry|exit | route-stage-config PROFILE_ID entry|exit < config.conf\n" +

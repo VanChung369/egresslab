@@ -130,7 +130,9 @@ version, revision, architecture and executable digests.
 Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. It reports
 `absent`, `unmanaged` (binaries without a receipt), `interrupted` (an open transaction),
 `modified` (an installed binary no longer matches the receipt), `active` (the helper
-runs or its socket exists) or `activation_pending`. If it reports
+runs or its socket exists), `activated` (stopped, and a helper has registered an epoch
+here) or `activation_pending` (stopped, never activated). Provisioning runs only at
+`activation_pending`; `provision-status` also reads an `activated` runtime. If it reports
 `interrupted`, use the same host maintenance command and substitute `resume` or
 `rollback` for `install`, omitting the archive, version and digest arguments and
 keeping `--reservations -` for an existing runtime. Resume verifies the staged archive
@@ -146,7 +148,7 @@ manages (a receipt or an open transaction) and takes the same maintenance lock.
 
 Installation ends at `activation_pending`. Before provisioning, run
 `sudo python3 -I "$INSTALLER" provision-status --agent-user "$(id -un)"`. It reads, and
-changes nothing: the installation must be `activation_pending`, each worker account is
+changes nothing: the installation must be `activation_pending` or `activated`, each worker account is
 `missing` or `present` with its IDs (refused if shared, root, a login shell or with
 supplementary groups), and the vault is `uninitialized`, `key_present`, `recovery_required`
 or `pending_import`. It always reports `activation_allowed: false` for now.
@@ -189,9 +191,73 @@ Both commands hold `maintenance.lock`, and `vault.lock` once the vault directory
 Neither authenticates the helper: `authenticated` and `activation_allowed` stay `false`
 until the helper is started and verified.
 
-Then start the helper
-using the intended flags. Verify its runtime ID, helper epoch, authorization and
-public-key fingerprint before trusting it. Read the interface from `helper-info`.
+Then install the ident.me pin. Choose and verify the address as in
+[Multi-source helper](#multi-source-helper-step-29c4b) (resolve `4.ident.me`, check it
+with pinned HTTPS), then let the installer write it:
+
+```bash
+sudo python3 -I "$INSTALLER" set-multi-probe-pin --runtime-id "$RUNTIME_ID" --address "$PIN" --approve
+```
+
+It accepts only a canonical IPv4 address and refuses anything but a fresh runtime. It
+writes the file in a root-only staging directory under `/etc/egresslab` and runs
+`egresslab-helper check-multi-probe-pin` on it, so the helper's own rules decide (no
+`1.1.1.1`, no private address). Only then does it move the file to
+`/etc/egresslab/multi-probe-pin` (root, 0600). The same address again is `unchanged`. A
+different address is refused, never replaced; to move the pin on a used runtime, follow
+the manual procedure with the helper stopped. `provision-status` reports
+`multi_probe_pin: missing` or `present`.
+
+Then start the helper in the foreground for managed activation.
+
+```bash
+sudo /usr/local/bin/egresslab-helper -uid "$(id -u)" -gid "$(id -g)" \
+  -auth-public-key-file /etc/egresslab/helper-auth.pub \
+  -enable-lab-lifecycle -enable-vault -enable-tunnel \
+  -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
+  -enable-proxy -proxy-uid "$(id -u egresslab-proxy)" -proxy-gid "$(id -g egresslab-proxy)" \
+  -experimental-tunnel-slots 2 -experimental-route-validation -experimental-route-traffic \
+  -expected-runtime-id "$RUNTIME_ID" -expected-public-key-sha256 "$FINGERPRINT"
+```
+
+With `-expected-runtime-id` and `-expected-public-key-sha256` (both or neither), the
+helper refuses to start unless every one of these holds:
+- The installation receipt exists, there is no unfinished transaction, and every
+  installed digest matches.
+- Lifecycle, vault, tunnel, the multi-source probe and the proxy are all enabled.
+- The key file holds a controller key with that fingerprint.
+- `/etc/machine-id` gives that runtime ID.
+
+These checks run before the vault, the epoch witness and the socket. The managed
+tunnel's preflight then has 30 s to pass: the kernel checks, no lab left behind, and no
+EgressLab WireGuard link in the root namespace. A refused start leaves no socket, no
+epoch entry and both locks free. The preflight refuses any lab left behind, so after a crash run
+`egresslab-lab-recover` before a managed restart. Without the two flags the helper
+starts as before: the preflight only logs, and `CreateLab` is refused later.
+
+On the host, check readiness, then trust:
+
+```bash
+"$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" verify-runtime-readiness "$RUNTIME_ID" 6
+"$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" -approve trust-ready-runtime "$RUNTIME_ID" 6
+```
+
+`MIN_INTERFACE` is 3 (route) or 6 (Double-hop traffic). `verify-runtime-readiness`
+reads `HelperInfo`, the controller key, the multi-source policy, the lab list and
+`HelperInfo` again, and writes nothing. It requires all of the following:
+- An authorized, valid identity with this runtime ID and this controller's fingerprint.
+- At least the given interface.
+- A `PermitMultiProbeV2` or `PermitRouteProbeV1` policy for the same helper epoch.
+- No labs.
+- No helper restart between the two `HelperInfo` reads.
+
+`trust-ready-runtime` runs the same check and trusts exactly the identity that check
+returned, in the same runtime store `trust-runtime` uses. On WSL, both commands need
+`-wsl-distro`. `HelperInfo` is unsigned. Readiness shows only that the helper reports
+this key and runtime, not that it holds them, so the output has no `authenticated`
+field. Signed capability checks come in J3.C.10. `trust-runtime` and the desktop flow
+are unchanged.
+
 State, signing keys, vault contents and reservation history stay in their existing
 locations across the binary transaction. Use the existing format readers when
 checking a migration. A binary rollback only reconciles a pending installation.
@@ -245,6 +311,106 @@ keychain. The helper was never started. Logs are in `~/egresslab-j3c-20261209/lo
   and mtime, and another key was refused with the file untouched.
 - The runtime ended at `activation_pending`, with no helper socket or process. The real
   keychain list and the real data directory on the Mac were unchanged.
+
+#### J3.C.07 and J3.C.08 validation (2026-12-09)
+
+**Setup**
+- The same guest and scratch controller key as above.
+- A local release, `v0.3.0-j3c.1209`, built with `build-release.sh` from a scratch clone of
+  the tree with one throwaway commit (869fb58). Its runtime and its macOS controller CLI
+  come from that one build.
+- The upgrade went through the controller's `with-runtime-maintenance` with a scratch
+  reservation authority under the scratch HOME. The child `limactl` needs
+  `LIMA_HOME=~/.lima` when HOME is replaced. The runtime stayed `activation_pending`.
+- The ident.me pin was installed by hand; `set-multi-probe-pin` came later.
+- Logs are in `~/egresslab-j3c-20261209/logs/j3c78`.
+
+**Refused starts.** Each case below ended with exit 1. Each left no socket, no
+`helper-epochs.json` and both locks free, and the installation read `activation_pending`
+again afterwards.
+- An invalid runtime ID, a missing fingerprint and an uppercase fingerprint were refused at
+  flag parsing.
+- A wrong fingerprint, a wrong runtime ID, no key file, no proxy, and no tunnel or probe were
+  refused before the vault.
+- The receipt moved aside was refused (the installation read `unmanaged` meanwhile).
+- An empty `transaction.json` was refused as interrupted.
+- `maintenance.lock` held by `flock` was refused as unavailable.
+- `vault.lock` held by `flock` was refused as "vault is in use".
+
+**Legacy start.** A read-only start with only `-uid -gid` still listened, reported
+`authorization_configured: false` and stopped cleanly.
+
+**Managed start.**
+- The socket appeared 0.10 s after launch. That bounds the strict preflight from above,
+  well under its 30 s limit on Lima; the preflight was not timed alone.
+- `helper-info` reported interface 6, and the policy was `PermitMultiProbeV2`.
+- `verify-runtime-readiness` passed at levels 6 and 3. Another runtime ID was refused with
+  `RUNTIME_UNTRUSTED`, level 5 with usage, and `trust-ready-runtime` without `-approve` was
+  refused. The scratch `runtimes.json` did not exist through all of these.
+- `-approve trust-ready-runtime` then wrote the runtime with the reported identity. A second
+  run returned the same record.
+
+**Shutdown and restart.**
+- SIGTERM stopped the helper in about 50 ms with exit 0, removed the socket and freed both
+  locks.
+- A restart with the same flags kept the runtime ID and fingerprint, took a new helper epoch
+  (the ledger now holds both), passed readiness, and left `runtimes.json` unchanged. A
+  second SIGTERM stopped it cleanly.
+
+**After the run.**
+- The guest gained only `/etc/egresslab/multi-probe-pin` and `helper-epochs.json`.
+- The real keychain list and data files on the Mac were unchanged.
+- Not run live: a kernel preflight failure, a modified digest, a secure-storage failure and
+  fresh WSL. Unit tests cover `activationPreflight`, the receipt and digest checks, and the
+  controller's key errors. A live preflight refusal came later, on the gap-fix build (a root
+  tunnel link, below).
+- The network-agent suites ran on this guest as the normal user without `-race`, and again
+  with and without `-race` on the `egresslab` guest; root-only tests skipped.
+- Afterwards the guest, the scratch clone, keychain, authority and data were deleted. Only
+  the logs were kept.
+
+#### J3.C gap fixes validation (2026-12-09)
+
+The fixes add `set-multi-probe-pin`, the `activated` installation state, and the managed
+tunnel's preflight at a managed start.
+
+**Setup**
+- A new Lima guest, `egresslab-j3c2`.
+- A local `v0.3.0-j3c.2` release, built from a scratch clone of the tree with one
+  throwaway commit (6d09e13).
+- A new scratch controller key.
+- Logs are in `~/egresslab-j3c2-20261209/logs`.
+
+**Provisioning**
+- The fresh install, `prepare-provisioning`, `vault-init` and `pair` passed.
+  `provision-status` reported `multi_probe_pin: missing`.
+
+**`set-multi-probe-pin`**
+- It refused, leaving no file or staging directory:
+  - a missing `--approve`;
+  - another runtime ID;
+  - `09.9.9.9`;
+  - `1.1.1.1` and `10.0.0.1`, which the helper's check refused.
+- It then wrote the verified address (root, 0600, one link). A second run reported
+  `unchanged`, and another address was refused with the tree unchanged.
+- `provision-status` then reported `present`.
+
+**Managed starts** (this build ran only these; the refusal set, legacy start and restart
+above ran on 869fb58)
+- With a dummy `egwg0000abcd` link in the root namespace, a managed start was refused at
+  the preflight ("unexpected root tunnel link"). It left no socket or epoch, and both
+  locks were free.
+- After the link was removed, the managed start passed: the socket came up in about
+  100 ms. Readiness at level 6 and `trust-ready-runtime` passed.
+
+**After SIGTERM**
+- The helper exited 0. `inspect` and `provision-status` read `activated`.
+- `prepare-provisioning`, `pair` and `set-multi-probe-pin` were refused with "not
+  activated".
+
+**Cleanup**
+- The guest, the scratch clone, key and data were deleted. The real keychain list and data
+  files on the Mac were unchanged.
 
 ## Windows and WSL2 quickstart
 

@@ -18,7 +18,7 @@ func TestMaintenanceStartupLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := uint32(os.Geteuid())
-	helper, err := lockRuntimeInstallation(root, "", owner)
+	helper, err := lockRuntimeInstallation(root, "", owner, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestMaintenanceStartupLock(t *testing.T) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := lockRuntimeInstallation(root, "", owner); err == nil {
+	if held, err := lockRuntimeInstallation(root, "", owner, false); err == nil {
 		_ = held.Close()
 		t.Fatal("helper could start during maintenance")
 	}
@@ -75,22 +75,52 @@ func TestInterruptedAndMixedInstallationRefuseHelper(t *testing.T) {
 	}
 	write(receiptPath, encoded, 0o644)
 	executable := filepath.Join(bin, "egresslab-helper")
-	if err := verifyRuntimeInstallation(root, executable, owner); err != nil {
+	if err := verifyRuntimeInstallation(root, executable, owner, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyRuntimeInstallation(root, filepath.Join(bin, "egresslab-agent"), owner); err == nil {
+	if err := verifyRuntimeInstallation(root, filepath.Join(bin, "egresslab-agent"), owner, false); err == nil {
 		t.Fatal("a different running executable passed")
 	}
 	marker := filepath.Join(root, maintenanceDirectory, "transaction.json")
 	write(marker, nil, 0o600)
-	if err := verifyRuntimeInstallation(root, executable, owner); err == nil || !strings.Contains(err.Error(), "interrupted") {
+	if err := verifyRuntimeInstallation(root, executable, owner, false); err == nil || !strings.Contains(err.Error(), "interrupted") {
 		t.Fatalf("incomplete transaction did not block startup: %v", err)
 	}
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
 	write(filepath.Join(bin, "egresslab-probe"), []byte("old probe"), 0o755)
-	if err := verifyRuntimeInstallation(root, executable, owner); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+	if err := verifyRuntimeInstallation(root, executable, owner, false); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("mixed executable set did not block startup: %v", err)
+	}
+}
+
+func TestManagedActivationRequiresReceipt(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owner := uint32(os.Geteuid())
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(installationFile)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyRuntimeInstallation(root, "", owner, false); err != nil {
+		t.Fatalf("legacy start without a receipt: %v", err)
+	}
+	if err := verifyRuntimeInstallation(root, "", owner, true); err == nil ||
+		!strings.Contains(err.Error(), "requires an installation receipt") {
+		t.Fatalf("managed activation without a receipt: %v", err)
+	}
+	if held, err := lockRuntimeInstallation(root, "", owner, true); err == nil {
+		_ = held.Close()
+		t.Fatal("managed activation started without a receipt")
+	}
+	file, err := os.Open(filepath.Join(root, maintenanceDirectory, "maintenance.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("refused activation kept the maintenance lock: %v", err)
 	}
 }

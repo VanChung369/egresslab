@@ -115,6 +115,7 @@ today".
 | `-enable-proxy` | `OpenProxyStreamV1` |
 | `-experimental-route-validation` (needs two or more tunnel slots and the authorized lifecycle, vault, tunnel, multi-probe and proxy, without the single probe) | `RouteProbeTarget`, `PermitRouteProbeV1`, `ReserveRouteEgressCandidateV1` (interface 4); Double-hop lease preparation and the route monitor (interface 5) |
 | `-experimental-route-traffic` (needs the route validation and the proxy) | `OpenProxyStreamV1` for a prepared Double-hop lease (interface 6) |
+| `-expected-runtime-id` with `-expected-public-key-sha256` (needs the key, lifecycle, vault, tunnel, multi-probe and proxy) | No new operation. The start is refused without the installation receipt, on another runtime ID or key fingerprint, or when the managed tunnel's preflight (kernel, leftovers, a root-namespace WireGuard link) fails within 30 s, all before the socket exists |
 
   Covered by `TestPeerRejection`, `TestPeerIdentityAndReadOnlyOperations`,
   `TestMutationWithValidCapabilityIsRefused`, `TestLabLifecycleIPCRefusals`, `TestListLabsRefusals`,
@@ -593,6 +594,11 @@ The lab CLI keeps `runtimes.json` next to `state.json`:
   (`RUNTIME_UNTRUSTED`); signing commands (`create-lab`, `connect-tunnel`, `stage-info`) also refuse a
   helper reporting another key. Trusting again after a key replacement pins the new key and keeps the
   bindings.
+- **`verify-runtime-readiness RUNTIME_ID MIN_INTERFACE`** (3 or 6) writes nothing. It requires an
+  authorized helper reporting that runtime ID, this controller's fingerprint and at least that interface,
+  a matching `PermitMultiProbeV2` or `PermitRouteProbeV1` policy, no labs, and the same `HelperInfo` on a
+  second read. **`trust-ready-runtime`** (`-approve`) runs that check and pins the identity it returned,
+  as `trust-runtime` does. Both read unsigned metadata and never report the helper as authenticated.
 - **A profile is bound to one runtime for good**, from its first `create-lab`. The binding is saved
   before the kernel changes, so an uncertain result can only be a lab on that runtime.
 - **The lab record** (namespace, epoch) is valid only while that helper process runs. A record from an

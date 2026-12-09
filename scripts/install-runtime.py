@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 import grp
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,15 @@ PUBLIC_KEY_FILE = "helper-auth.pub"
 PUBLIC_KEY_MODE = 0o600
 ED25519_PUBLIC_KEY = re.compile(rb"[0-9a-fA-F]{64}")
 RUNTIME_ID = re.compile(r"runtime_[0-9a-f]{32}")
+# As the helper reads it (multi_probe_config_linux.go); the helper checks the address.
+PIN_FILE = "multi-probe-pin"
+PIN_MODE = 0o600
+MAX_PIN = 64
+PIN_CHECK_TIMEOUT = 10
+ACTIVATION_PENDING = "activation_pending"
+# A helper has registered an epoch on this runtime; it is not running now.
+ACTIVATED = "activated"
+STOPPED_STATES = frozenset((ACTIVATION_PENDING, ACTIVATED))
 
 
 def trusted(info, kind, owners, path):
@@ -94,6 +104,13 @@ def version_key(version):
             for part in suffix.split(".")
         ),
     )
+
+
+def canonical_ipv4(address):
+    try:
+        return str(ipaddress.IPv4Address(address)) == address
+    except ValueError:
+        return False
 
 
 def require(condition, message):
@@ -716,7 +733,7 @@ class Installer:
         self.check_processes()
         installation = self.inspect()
         require(
-            installation["state"] == "activation_pending",
+            installation["state"] == ACTIVATION_PENDING,
             f"Expected a stopped, verified runtime, not {installation['state']}",
         )
         require(
@@ -802,6 +819,64 @@ class Installer:
             "activation_allowed": False,
         }
 
+    def check_pin(self, path, address):
+        result = subprocess.run(
+            [str(self.bin / "egresslab-helper"), "check-multi-probe-pin", str(path)],
+            check=True,
+            timeout=PIN_CHECK_TIMEOUT,
+            env={"PATH": SYSTEM_PATH},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        )
+        require(
+            result.stdout == address.encode() + b"\n",
+            "Helper read another multi-probe pin",
+        )
+
+    # The address is chosen and verified by the operator; the helper's own rules decide the file.
+    def set_multi_probe_pin(self, expected_runtime_id, address):
+        require(canonical_ipv4(address), "Invalid multi-probe pin address")
+        self.require_fresh_provisioning(expected_runtime_id)
+        path = self.config / PIN_FILE
+        data = address.encode() + b"\n"
+        try:
+            existing = self.owned_file(path, PIN_MODE, MAX_PIN)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            require(
+                existing.removesuffix(b"\n") == address.encode(),
+                "Runtime already has another multi-probe pin",
+            )
+            self.check_pin(path, address)
+            state = "unchanged"
+        else:
+            stage = Path(tempfile.mkdtemp(prefix=f".{PIN_FILE}.", dir=self.config))
+            staged = stage / PIN_FILE
+            try:
+                fd = os.open(
+                    staged,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    PIN_MODE,
+                )
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                self.check_pin(staged, address)
+                os.rename(staged, path)
+                fsync_directory(self.config)
+            finally:
+                staged.unlink(missing_ok=True)
+                stage.rmdir()
+            state = "configured"
+        return {
+            "runtime_id": self.runtime_id(),
+            "pin_state": state,
+            "authenticated": False,
+            "activation_allowed": False,
+        }
+
     def provision(
         self,
         command,
@@ -810,11 +885,13 @@ class Installer:
         approved,
         public_key_data=None,
         fingerprint=None,
+        address=None,
     ):
         require(approved, "Explicit provisioning approval required")
+        state = self.inspect()["state"]
         require(
-            self.inspect()["state"] == "activation_pending",
-            "Expected a stopped, verified runtime",
+            state == ACTIVATION_PENDING,
+            f"Expected a stopped, verified runtime, not {state}",
         )
         self.directory(self.maintenance)
         with ExitStack() as locked:
@@ -825,6 +902,8 @@ class Installer:
                 locked.enter_context(self.lock(vault / "vault.lock"))
             if command == "prepare-provisioning":
                 return self.prepare_provisioning(agent_user, expected_runtime_id)
+            if command == "set-multi-probe-pin":
+                return self.set_multi_probe_pin(expected_runtime_id, address)
             return self.pair_controller(
                 agent_user, expected_runtime_id, public_key_data, fingerprint
             )
@@ -832,14 +911,16 @@ class Installer:
     def provision_status(self, agent_user):
         installation = self.inspect()
         require(
-            installation["state"] == "activation_pending",
+            installation["state"] in STOPPED_STATES,
             f"Provisioning requires a stopped, verified installation, not {installation['state']}",
         )
+        pin = self.provision_file_exists(self.config / PIN_FILE, PIN_MODE)
         return {
             "installation_state": installation["state"],
             "runtime_id": self.runtime_id(),
             "workers": self.provision_workers_status(agent_user),
             "vault": self.provision_vault_status(),
+            "multi_probe_pin": "present" if pin else "missing",
             "authenticated": False,
             "activation_allowed": False,
         }
@@ -860,8 +941,10 @@ class Installer:
             state = "modified"
         elif os.path.lexists(self.socket) or self.helper_process():
             state = "active"
+        elif os.path.lexists(self.state / "vault" / EPOCH_LEDGER_NAME):
+            state = ACTIVATED
         else:
-            state = "activation_pending"
+            state = ACTIVATION_PENDING
         return {"state": state, "installation": receipt}
 
 
@@ -880,11 +963,17 @@ def main():
     pair = commands.add_parser(
         "pair", help="configure the controller public key, read from stdin"
     )
+    pin = commands.add_parser(
+        "set-multi-probe-pin",
+        help="install the verified ident.me address on a fresh runtime",
+    )
     for command in (prepare, pair):
         command.add_argument("--agent-user", required=True)
+    for command in (prepare, pair, pin):
         command.add_argument("--runtime-id", required=True)
         command.add_argument("--approve", action="store_true")
     pair.add_argument("--fingerprint", required=True)
+    pin.add_argument("--address", required=True)
     install = commands.add_parser("install")
     install.add_argument("archive", type=Path)
     install.add_argument("--sha256", required=True)
@@ -925,7 +1014,7 @@ def main():
                 )
             )
             return 0
-        if args.command in {"prepare-provisioning", "pair"}:
+        if args.command in {"prepare-provisioning", "pair", "set-multi-probe-pin"}:
             key_data = (
                 sys.stdin.buffer.read(MAX_PUBLIC_KEY + 1)
                 if args.command == "pair"
@@ -933,11 +1022,12 @@ def main():
             )
             result = installer.provision(
                 args.command,
-                args.agent_user,
+                getattr(args, "agent_user", None),
                 args.runtime_id,
                 args.approve,
                 key_data,
                 getattr(args, "fingerprint", None),
+                getattr(args, "address", None),
             )
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0

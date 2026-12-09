@@ -368,6 +368,7 @@ class InstallTests(RuntimeFixture):
 AGENT = "agent"
 NOLOGIN = "/usr/sbin/nologin"
 PROBE, PROXY = "egresslab-probe", "egresslab-proxy"
+PIN = "9.9.9.9"
 KEY = b"ab" * 32
 OTHER_KEY = b"cd" * 32
 
@@ -386,6 +387,7 @@ class ProvisionTests(RuntimeFixture):
             set(),
             999,
         )
+        self.pin_checks, self.pin_check_fails, self.pin_check_output = [], False, None
         self.add_account(AGENT, 1000, 1000, "/bin/bash")
         nologin = self.root / NOLOGIN.removeprefix("/")
         nologin.parent.mkdir(parents=True, exist_ok=True)
@@ -431,6 +433,14 @@ class ProvisionTests(RuntimeFixture):
             )
 
         def run(argv, **kwargs):
+            if argv[1:2] == ["check-multi-probe-pin"]:
+                path = Path(argv[2])
+                info = path.lstat()
+                self.pin_checks.append((path, info.st_mode & 0o777, path.read_bytes()))
+                if self.pin_check_fails:
+                    raise subprocess.CalledProcessError(1, argv)
+                output = self.pin_check_output or path.read_bytes().removesuffix(b"\n")
+                return subprocess.CompletedProcess(argv, 0, stdout=output + b"\n")
             self.commands.append(list(argv))
             name = argv[-1]
             if name in self.useradd_fails:
@@ -561,6 +571,7 @@ class ProvisionTests(RuntimeFixture):
                     PROXY: {"state": "missing"},
                 },
                 "vault": "uninitialized",
+                "multi_probe_pin": "missing",
                 "authenticated": False,
                 "activation_allowed": False,
             },
@@ -820,7 +831,7 @@ class ProvisionTests(RuntimeFixture):
 
     def test_prepare_refuses_runtime_state_or_history(self):
         self.install(1)
-        for name in ("wg-vault.json", "import.conf", "helper-epochs.json"):
+        for name in ("wg-vault.json", "import.conf"):
             with self.subTest(name=name):
                 path = self.vault_dir(self.installer.state) / name
                 self.vault_file(path, b"{}")
@@ -830,6 +841,181 @@ class ProvisionTests(RuntimeFixture):
                     self.prepare()
                 path.unlink()
         self.assertEqual(self.commands, [])
+
+    def activate(self):
+        self.vault_file(
+            self.vault_dir(self.installer.state) / "helper-epochs.json", b"{}"
+        )
+
+    def test_inspect_reports_an_activated_runtime(self):
+        self.install(1)
+        self.activate()
+        metadata = self.package(1)[0]
+        self.assertEqual(
+            self.installer.inspect(), {"state": "activated", "installation": metadata}
+        )
+        self.installer.helper_process.return_value = True
+        self.assertEqual(self.installer.inspect()["state"], "active")
+        self.installer.helper_process.return_value = False
+        helper = self.installer.bin / "egresslab-helper"
+        MODULE["atomic_write"](helper, b"changed", 0o755)
+        self.assertEqual(self.installer.inspect()["state"], "modified")
+
+    def test_an_activated_runtime_reports_status_and_refuses_provisioning(self):
+        self.ready_to_pair()
+        self.pair()
+        self.activate()
+        self.commands.clear()
+        status = self.installer.provision_status(AGENT)
+        self.assertEqual(
+            (status["installation_state"], status["vault"]),
+            ("activated", "key_present"),
+        )
+        before = self.tree()
+        for operation in (self.prepare, self.pair, self.set_pin):
+            with self.assertRaisesRegex(
+                REFUSED, "Expected a stopped, verified runtime, not activated"
+            ):
+                operation()
+        with self.assertRaisesRegex(
+            REFUSED, "Existing runtime state requires review: helper-epochs.json"
+        ):
+            with mock.patch.object(
+                Installer, "inspect", return_value={"state": "activation_pending"}
+            ):
+                self.installer.require_fresh_provisioning(self.runtime_id)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual((self.commands, self.pin_checks), ([], []))
+
+    def set_pin(self, address=PIN, runtime_id=None, approved=True):
+        return self.installer.provision(
+            "set-multi-probe-pin",
+            None,
+            runtime_id or self.runtime_id,
+            approved,
+            address=address,
+        )
+
+    def test_set_pin_configures_the_file(self):
+        self.install(1)
+        self.assertEqual(
+            self.set_pin(),
+            {
+                "runtime_id": self.runtime_id,
+                "pin_state": "configured",
+                "authenticated": False,
+                "activation_allowed": False,
+            },
+        )
+        path = self.installer.config / "multi-probe-pin"
+        self.assertEqual(path.read_bytes(), PIN.encode() + b"\n")
+        info = path.lstat()
+        self.assertEqual(
+            (info.st_mode & 0o777, info.st_uid, info.st_nlink), (0o600, os.geteuid(), 1)
+        )
+        [(staged, mode, data)] = self.pin_checks
+        self.assertEqual(staged.name, "multi-probe-pin")
+        self.assertEqual(staged.parent.parent, self.installer.config)
+        self.assertTrue(staged.parent.name.startswith(".multi-probe-pin."))
+        self.assertEqual((mode, data), (0o600, PIN.encode() + b"\n"))
+        self.assertEqual(
+            sorted(p.name for p in self.installer.config.iterdir()),
+            ["installation.json", "multi-probe-pin"],
+        )
+        self.add_account(PROBE, 990, 990)
+        self.add_account(PROXY, 991, 991)
+        self.assertEqual(
+            self.installer.provision_status(AGENT)["multi_probe_pin"], "present"
+        )
+
+    def test_set_pin_again_changes_nothing(self):
+        self.install(1)
+        self.set_pin()
+        before = self.tree()
+        self.assertEqual(self.set_pin()["pin_state"], "unchanged")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(
+            self.pin_checks[-1][0], self.installer.config / "multi-probe-pin"
+        )
+
+    def test_set_pin_refuses_another_address(self):
+        self.install(1)
+        self.set_pin()
+        before = self.tree()
+        with self.assertRaisesRegex(
+            REFUSED, "Runtime already has another multi-probe pin"
+        ):
+            self.set_pin("9.9.9.10")
+        self.assertEqual(self.tree(), before)
+
+    def test_set_pin_refuses_a_malformed_address(self):
+        self.install(1)
+        with self.installer.lock(self.installer.maintenance / "maintenance.lock"):
+            pass
+        before = self.tree()
+        for address in (
+            "",
+            "9.9.9",
+            "09.9.9.9",
+            " 9.9.9.9",
+            "9.9.9.9\n",
+            "9.9.9.9:443",
+            "::1",
+            "ident.me",
+        ):
+            with self.subTest(address=address):
+                with self.assertRaisesRegex(REFUSED, "Invalid multi-probe pin address"):
+                    self.set_pin(address)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.pin_checks, [])
+
+    def test_set_pin_keeps_nothing_the_helper_refuses(self):
+        self.install(1)
+        before = self.tree()
+        self.pin_check_fails = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.set_pin()
+        self.pin_check_fails, self.pin_check_output = False, b"9.9.9.10"
+        with self.assertRaisesRegex(REFUSED, "Helper read another multi-probe pin"):
+            self.set_pin()
+        after = self.tree()
+        self.assertEqual({path for path in after if "multi-probe-pin" in path}, set())
+        self.assertEqual(len(self.pin_checks), 2)
+        self.assertEqual(
+            {
+                path
+                for path in before.keys() | after.keys()
+                if before.get(path) != after.get(path)
+            },
+            {
+                "etc/egresslab",
+                "var/lib/egresslab/maintenance",
+                "var/lib/egresslab/maintenance/maintenance.lock",
+            },
+        )
+
+    def test_set_pin_refuses_an_unsafe_existing_file(self):
+        self.install(1)
+        path = self.installer.config / "multi-probe-pin"
+        path.write_bytes(PIN.encode() + b"\n")
+        path.chmod(0o644)
+        with self.assertRaisesRegex(REFUSED, "Unsafe file owner, type or permissions"):
+            self.set_pin()
+        self.assertEqual(self.pin_checks, [])
+
+    def test_set_pin_requires_approval_and_the_runtime(self):
+        self.install(1)
+        before = self.tree()
+        with self.assertRaisesRegex(REFUSED, "Explicit provisioning approval required"):
+            self.set_pin(approved=False)
+        with self.assertRaisesRegex(REFUSED, "Runtime identity mismatch"):
+            self.set_pin(runtime_id="runtime_" + "f" * 32)
+        with self.installer.lock(self.installer.maintenance / "maintenance.lock"):
+            with self.assertRaisesRegex(REFUSED, "Runtime is busy: maintenance.lock"):
+                self.set_pin()
+        self.assertNotIn("etc/egresslab/multi-probe-pin", self.tree())
+        self.assertEqual(self.pin_checks, [])
+        self.assertEqual(before.keys() - self.tree().keys(), set())
 
     def test_prepare_refuses_a_symlinked_vault_directory(self):
         self.install(1)
