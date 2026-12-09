@@ -111,9 +111,8 @@ func (f *LabFirewall) closeHopProbeWindowLocked(
 	return nil
 }
 
-// withHopProbeWindowLocked is only called by tests until the entry worker is reviewed. The caller
-// holds manager.mu exclusively, or its read lock and the associated lab guard. The callback must
-// honor its context and wait for any processes it starts before returning.
+// withHopProbeWindowLocked's caller holds manager.mu exclusively, or its read lock and the associated lab
+// guard. The callback must honor its context and wait for any processes it starts before returning.
 func (f *LabFirewall) withHopProbeWindowLocked(
 	ctx context.Context, hop string, permits hopPermits, destination netip.Addr, probe func(context.Context) error,
 ) (resultErr error) {

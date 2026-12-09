@@ -22,6 +22,11 @@ import (
 const (
 	maxCapabilityBytes = 8192
 	maxStageInputBytes = 32 * 1024
+
+	callTimeout = 135 * time.Second
+
+	// A probe's worst case (failed probe plus independent cleanups) is longer than other operations.
+	probeCallTimeout = 200 * time.Second
 )
 
 // stageInput is stage-config's stdin: the config travels base64-encoded beside its capability.
@@ -66,6 +71,15 @@ func main() {
 	}
 }
 
+func commandTimeout(command string) time.Duration {
+	switch command {
+	case "probe-egress", "probe-egress-multi", "probe-egress-route":
+		return probeCallTimeout
+	default:
+		return callTimeout
+	}
+}
+
 func invalid(message string) error {
 	return &helperipc.Error{Code: helperipc.CodeInvalidRequest, Message: message}
 }
@@ -92,13 +106,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		return usageError()
 	}
 
-	// A probe's worst case (failed probe plus independent cleanups) is longer than other operations.
-	timeout := 135 * time.Second
-	if args[0] == "probe-egress" || args[0] == "probe-egress-multi" {
-		timeout = 200 * time.Second
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(args[0]))
 	defer cancel()
 
 	var result helperipc.Response

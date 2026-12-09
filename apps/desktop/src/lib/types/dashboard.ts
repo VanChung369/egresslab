@@ -16,6 +16,13 @@ export const incidentLevels = Object.values(incidentLevel);
 
 export type IncidentLevel = (typeof incidentLevels)[number];
 
+// An incident's code is its resource's kind and state, such as "endpoint.faulted".
+export const incidentKind = { route: 'route', endpoint: 'endpoint' } as const;
+
+export const incidentCode = (kind: string, state: string) => `${kind}.${state}`;
+
+export const incidentKindOf = (code: string) => code.split('.', 1)[0];
+
 export type Incident = {
   level: IncidentLevel;
   code: string;

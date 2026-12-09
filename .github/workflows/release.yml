@@ -56,11 +56,11 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python3 -B -m unittest discover -s scripts -p 'test_verify_release.py'
-          python3 -B -m unittest discover -s scripts -p 'test_install_runtime.py'
+          python3 -I -B -m unittest discover -s scripts -p 'test_verify_release.py'
+          python3 -I -B -m unittest discover -s scripts -p 'test_install_runtime.py'
           for host_os in windows darwin linux; do
             for arch in amd64 arm64; do
-              python3 scripts/verify-release.py "dist/$VERSION" \
+              python3 -I -B scripts/verify-release.py "dist/$VERSION" \
                 --version "$VERSION" --commit "$COMMIT" \
                 --host-os "$host_os" --host-arch "$arch" --guest-arch "$arch"
             done

@@ -26,7 +26,7 @@ if ! grep -qiE 'microsoft|wsl' <<<"$osrelease" &&
   exit 1
 fi
 
-# The lab CLIs resolve ip, nft and wg only from these directories
+# The lab CLIs and the helper resolve their system tools only from these directories
 # (internal/agent/system_binary.go), not from PATH, so check the same places.
 find_system_binary() {
   local dir
@@ -40,7 +40,7 @@ find_system_binary() {
 }
 
 missing=0
-for program in ip nft wg; do
+for program in ip nft wg sysctl ss cat setpriv nsenter; do
   if ! find_system_binary "$program" >/dev/null; then
     echo "Required command missing: $program (looked in /usr/sbin /usr/bin /sbin /bin)" >&2
     missing=1
@@ -55,7 +55,7 @@ for program in sudo od tr grep; do
 done
 
 if [[ "$missing" -ne 0 ]]; then
-  echo "Install the missing tools, for example: sudo apt install -y iproute2 nftables wireguard-tools" >&2
+  echo "Install the missing tools, for example: sudo apt install -y iproute2 nftables wireguard-tools procps util-linux" >&2
   exit 1
 fi
 

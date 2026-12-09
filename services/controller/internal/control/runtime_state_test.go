@@ -103,6 +103,7 @@ func TestRuntimeStateRejectsBadFiles(t *testing.T) {
 		"unknown field":    `{"version":1,"runtimes":[],"bindings":[],"admin":true}`,
 		"bad version":      `{"version":2,"runtimes":[],"bindings":[]}`,
 		"trailing data":    `{"version":1,"runtimes":[],"bindings":[]}{}`,
+		"repeated key":     `{"version":1,"runtimes":[],"bindings":[],"Bindings":[]}`,
 		"dangling binding": `{"version":1,"runtimes":[],"bindings":[{"profile_id":"profile_0123456789abcdef","runtime_id":"` + testRuntimeA + `","updated_at":"2026-01-01T00:00:00Z"}]}`,
 	} {
 		dir := t.TempDir()

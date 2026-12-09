@@ -30,8 +30,10 @@ func main() {
 		*address = net.JoinHostPort("127.0.0.1", port)
 	}
 	controlToken := os.Getenv("EGRESSLAB_CONTROL_TOKEN")
-	if !*desktopIPC && controlToken == "" {
-		log.Fatal("set EGRESSLAB_CONTROL_TOKEN to use the loopback HTTP control API")
+	if !*desktopIPC {
+		if err := control.CheckControlToken(controlToken); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	root := os.Getenv("EGRESSLAB_DATA_DIR")

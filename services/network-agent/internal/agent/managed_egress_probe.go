@@ -29,7 +29,7 @@ var (
 type ManagedProbeObservation struct {
 	IPv4         netip.Addr `json:"ipv4"`
 	ObservedAt   time.Time  `json:"observed_at"`
-	HandshakeAt  time.Time  `json:"handshake_at"` // a route's older hop's
+	HandshakeAt  time.Time  `json:"handshake_at"`
 	Source       string     `json:"source"`
 	NetworkReady bool       `json:"network_ready"`
 }
@@ -57,8 +57,8 @@ func (b *ManagedTunnelBackend) requireIdleProbeNamespaceLocked(ctx context.Conte
 	return nil
 }
 
-// ProbeConfigured's caller must already have authorized the operation. Once the attempt starts, any
-// failure faults and removes the tunnel and discards the result.
+// ProbeConfigured's caller must already have authorized the operation. A route's lab is refused. Once
+// the attempt starts, any failure faults and removes the tunnel and discards the result.
 func (b *ManagedTunnelBackend) ProbeConfigured(
 	ctx context.Context,
 	namespace string,
@@ -78,6 +78,10 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 	t := b.trackedTunnel(namespace)
 	if t == nil {
 		return ManagedProbeObservation{}, ErrNoManagedTunnel
+	}
+
+	if t.route != nil {
+		return ManagedProbeObservation{}, errRouteTunnel
 	}
 
 	if t.unusable() {
@@ -156,10 +160,6 @@ func (b *ManagedTunnelBackend) ProbeConfigured(
 
 	handshake, err := oldestHandshake(read, time.Now())
 	if err != nil {
-		return ManagedProbeObservation{}, err
-	}
-
-	if err := b.requireExitCrossedEntryLocked(ctx, t); err != nil {
 		return ManagedProbeObservation{}, err
 	}
 

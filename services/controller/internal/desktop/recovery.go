@@ -60,7 +60,7 @@ type profileServe struct {
 	routes     profileRoutes
 	lives      map[string]*labops.EndpointLive // each served endpoint's last route, faulted ones included
 	recovering bool
-	supervisor *profileSupervisor // nil without automatic recovery
+	supervisor *profileSupervisor // nil without automatic recovery, and once stopped
 	approval   *labops.RouteRecoveryApproval
 }
 
@@ -105,7 +105,16 @@ func (r *endpointRegistry) join(live *labops.EndpointLive, approval *labops.Rout
 	p.lives[live.Plan.EndpointID] = live
 	p.routes.Publish(p.lives)
 
-	return p, len(p.lives) == 1 && p.supervisor == nil, nil
+	return p, p.supervisor == nil, nil
+}
+
+func (r *endpointRegistry) hasSupervisor(profileID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	p := r.profiles[profileID]
+
+	return p != nil && p.supervisor != nil
 }
 
 // leave: the last endpoint to leave ends its profile's supervisor.
@@ -177,6 +186,10 @@ func (r *endpointRegistry) unsupervised(supervisor *profileSupervisor) {
 	defer r.mu.Unlock()
 
 	delete(r.supervisors, supervisor)
+
+	if p := r.profiles[supervisor.profileID]; p != nil && p.supervisor == supervisor {
+		p.supervisor = nil
+	}
 }
 
 func (r *endpointRegistry) endingSupervisors(profileID string) []*profileSupervisor {
@@ -398,11 +411,11 @@ func (e *labEngine) endProfile(ctx context.Context, p *profileServe, code string
 		defer e.gate.Unlock()
 	}
 
-	// Once nothing of the profile is served, the next operation the gate admits finds it unlocked.
-	if e.endpoints.endProfile(p, code, e.stopWait) {
-		if supervisor := e.endpoints.supervisorFor(p); supervisor != nil {
-			supervisor.release()
-		}
+	// Once nothing of the profile is served, the next operation the gate admits finds it unlocked. A
+	// Double-hop stop clears the supervisor, so it is read first.
+	supervisor := e.endpoints.supervisorFor(p)
+	if e.endpoints.endProfile(p, code, e.stopWait) && supervisor != nil {
+		supervisor.release()
 	}
 }
 
@@ -564,6 +577,17 @@ func (e *labEngine) drain(ctx context.Context, faulted map[string]*labops.Endpoi
 	}
 }
 
+// undrained refuses a recovery while a client of a faulted route remains after the drain.
+func undrained(faulted map[string]*labops.EndpointLive) error {
+	for _, old := range faulted {
+		if clients := old.Route.Clients; clients != nil && clients.Count() != 0 {
+			return errors.New("old generation clients did not drain")
+		}
+	}
+
+	return nil
+}
+
 func (e *labEngine) runtimeSupervision(p *profileServe, session *labops.Session, authority *control.ReservationAuthority,
 	policy labops.RecoveryPolicy, approval *labops.RouteRecoveryApproval) supervision {
 	return supervision{
@@ -662,10 +686,11 @@ func (e *labEngine) recoverProfileWithApproval(ctx context.Context, p *profileSe
 	}
 
 	var err error
-	if approval == nil {
-		err = recovery.Run(ctx, representative)
-	} else {
+	if approval != nil {
 		err = recovery.RunDoubleHop(ctx, representative, *approval)
+	} else if err = undrained(faulted); err == nil {
+		// Single-hop releases first: a client still on the faulted hold must not outlive it.
+		err = recovery.Run(ctx, representative)
 	}
 	op.finish(ctx, err)
 
@@ -688,10 +713,8 @@ func (e *labEngine) preflightDoubleHopRecovery(p *profileServe, faulted map[stri
 	if len(lives) == 0 {
 		return context.Canceled
 	}
-	for _, old := range faulted {
-		if clients := old.Route.Clients; clients != nil && clients.Count() != 0 {
-			return errors.New("old generation clients did not drain")
-		}
+	if err := undrained(faulted); err != nil {
+		return err
 	}
 	for id, live := range lives {
 		if faulted[id] != live {

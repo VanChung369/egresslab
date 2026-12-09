@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -66,9 +65,14 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 	handler := newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.OpenContext,
 		credentialsWait: control.EndpointCredentialRequestTimeout, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
 	return handler, func(shutdownCtx context.Context) error {
-		cancel()
-		return engine.endpoints.shutdown(shutdownCtx)
+		return shutdown(shutdownCtx, cancel, engine, manager)
 	}
+}
+
+// shutdown cancels the operations, recoveries and listeners, and waits for them only within ctx.
+func shutdown(ctx context.Context, cancel context.CancelFunc, engine *labEngine, manager *Manager) error {
+	cancel()
+	return errors.Join(engine.endpoints.shutdown(ctx), manager.await(ctx))
 }
 
 func endpointCredentialSigner(ctx context.Context, dataDir string) (control.LabSigner, error) {
@@ -137,7 +141,7 @@ func (a endpointAccess) profileIDs() []string {
 const maxPolicyRequest = 1024
 
 func decodePolicy(r *http.Request) (labops.RecoveryPolicy, error) {
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	if !control.JSONContentType(r) {
 		return labops.RecoveryPolicy{}, errInvalidRequest
 	}
 
@@ -147,14 +151,19 @@ func decodePolicy(r *http.Request) (labops.RecoveryPolicy, error) {
 		MaxAttempts *int  `json:"max_attempts"`
 	}
 
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxPolicyRequest))
+	data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxPolicyRequest))
+	if err != nil {
+		return labops.RecoveryPolicy{}, errInvalidRequest
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&input); err != nil || input.Enabled == nil || input.SameIP == nil || input.MaxAttempts == nil {
 		return labops.RecoveryPolicy{}, errInvalidRequest
 	}
 
-	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) || control.RejectRepeatedKeys(data) != nil {
 		return labops.RecoveryPolicy{}, errInvalidRequest
 	}
 
@@ -400,7 +409,7 @@ func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointA
 const maxOperationRequest = 24 * 1024
 
 func decodeRequest(r *http.Request) (OperationRequest, error) {
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	if !control.JSONContentType(r) {
 		return OperationRequest{}, errInvalidRequest
 	}
 
@@ -409,6 +418,11 @@ func decodeRequest(r *http.Request) (OperationRequest, error) {
 
 	if err != nil {
 		return OperationRequest{}, err
+	}
+
+	// Before decoding: each decoded config is a new slice, and one a repeated key replaced is never cleared.
+	if control.RejectRepeatedKeys(data) != nil {
+		return OperationRequest{}, errInvalidRequest
 	}
 
 	var request OperationRequest

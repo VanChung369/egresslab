@@ -1,6 +1,7 @@
 package labops
 
 import (
+	"context"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -17,10 +18,74 @@ func (s *Session) PrepareMonitoredRoute(profileID, namespace string) (control.Ro
 		return empty, err
 	}
 	defer unlock()
-	return s.prepareMonitoredRouteLocked(profileID, namespace)
+	return s.prepareMonitoredRouteLocked(profileID, namespace, callBounds{})
 }
 
-func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string) (control.RouteValidationReport, error) {
+// callBounds bound each helper call of a monitored preparation on its own; zero leaves a call to the
+// session's context.
+type callBounds struct {
+	read, step, probe time.Duration
+	faulted           *bool // set once the route probe faulted the route
+}
+
+func (b callBounds) call(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if bound <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, bound)
+}
+
+func (b callBounds) within(s *Session, bound time.Duration, run func(*Session) error) error {
+	ctx, cancel := b.call(s.Ctx, bound)
+	defer cancel()
+	op := *s
+	op.Ctx = ctx
+	return run(&op)
+}
+
+// boundedRouteCalls gives the reservation's probe, candidate and preparation each its own bound, so a
+// slow probe does not cut the calls after it.
+type boundedRouteCalls struct {
+	control.LeasePreparationTransport
+	route  control.RouteReservationTransport
+	bounds callBounds
+}
+
+func (t boundedRouteCalls) RouteProbeTarget(ctx context.Context, profileID, namespace string) (control.LabMultiProbeTarget, error) {
+	ctx, cancel := t.bounds.call(ctx, t.bounds.read)
+	defer cancel()
+	return t.route.RouteProbeTarget(ctx, profileID, namespace)
+}
+
+func (t boundedRouteCalls) ProbeEgressRoute(ctx context.Context, profileID, namespace string,
+	capability control.LabCapability,
+) (control.LabRouteProbeInfo, error) {
+	ctx, cancel := t.bounds.call(ctx, t.bounds.probe)
+	defer cancel()
+	info, err := t.route.ProbeEgressRoute(ctx, profileID, namespace, capability)
+	if t.bounds.faulted != nil && labruntime.ErrorCode(err) == labruntime.CodeLabFaulted {
+		*t.bounds.faulted = true
+	}
+	return info, err
+}
+
+func (t boundedRouteCalls) ReserveRouteEgressCandidate(ctx context.Context, profileID, namespace string,
+	capability control.LabCapability,
+) (control.LabCandidateInfo, error) {
+	ctx, cancel := t.bounds.call(ctx, t.bounds.step)
+	defer cancel()
+	return t.route.ReserveRouteEgressCandidate(ctx, profileID, namespace, capability)
+}
+
+func (t boundedRouteCalls) PrepareEgressLease(ctx context.Context, profileID, namespace string,
+	capability control.LabCapability,
+) (control.LabPreparedLeaseInfo, error) {
+	ctx, cancel := t.bounds.call(ctx, t.bounds.step)
+	defer cancel()
+	return t.LeasePreparationTransport.PrepareEgressLease(ctx, profileID, namespace, capability)
+}
+
+func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string, bounds callBounds) (control.RouteValidationReport, error) {
 	var empty control.RouteValidationReport
 	profile, err := LoadProfile(s.DataDir, profileID)
 	if err != nil {
@@ -37,8 +102,14 @@ func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string) (cont
 	if err != nil {
 		return empty, err
 	}
-	rt, info, err := s.CurrentRuntime(state)
-	if err != nil {
+	var (
+		rt   control.TrustedRuntime
+		info control.LabHelperInfo
+	)
+	if err := bounds.within(s, bounds.read, func(read *Session) (err error) {
+		rt, info, err = read.CurrentRuntime(state)
+		return err
+	}); err != nil {
 		return empty, err
 	}
 	if err := RequireSigningRuntime(rt, info); err != nil {
@@ -55,11 +126,15 @@ func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string) (cont
 		return empty, labruntime.Errorf(labruntime.CodeOwnershipMismatch, "missing or stale route binding")
 	}
 	transport := s.Provider.Transport()
-	if _, ok := transport.(control.RouteReservationTransport); !ok {
+	route, ok := transport.(control.RouteReservationTransport)
+	if !ok {
 		return empty, labruntime.Errorf(CodeRouteUnsupported, "runtime lacks combined route verification")
 	}
-	labs, err := transport.ListLabs(s.Ctx)
-	if err != nil {
+	var labs []control.LabInfo
+	if err := bounds.within(s, bounds.read, func(read *Session) (err error) {
+		labs, err = transport.ListLabs(read.Ctx)
+		return err
+	}); err != nil {
 		return empty, err
 	}
 	var lab control.LabInfo
@@ -79,7 +154,8 @@ func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string) (cont
 		return empty, labruntime.Errorf(labruntime.CodeStateUncertain, "route lab identity or state mismatch")
 	}
 	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab}
-	report, err := authority.ValidateMonitoredRoute(s.Ctx, transport, keys, trust)
+	calls := boundedRouteCalls{LeasePreparationTransport: transport, route: route, bounds: bounds}
+	report, err := authority.ValidateMonitoredRoute(s.Ctx, calls, keys, trust)
 	return report, ReservationError(err)
 }
 

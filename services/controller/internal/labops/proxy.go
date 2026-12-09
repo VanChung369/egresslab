@@ -23,6 +23,10 @@ const (
 	proxyMaxClients = 32
 	proxySlotWait   = 10 * time.Second
 	proxyMaxWaiting = 32
+
+	// A temporary accept failure, out of descriptors say, is retried as net/http does, the gap doubling.
+	proxyAcceptRetryFirst = 5 * time.Millisecond
+	proxyAcceptRetryMax   = time.Second
 )
 
 var ErrRouteRecovering = errors.New("the route is being recovered")
@@ -199,9 +203,15 @@ func (s *Session) TrustedRuntime() (control.TrustedRuntime, error) {
 	return rt, nil
 }
 
+type tcpAcceptor interface {
+	AcceptTCP() (*net.TCPConn, error)
+	Addr() net.Addr
+	Close() error
+}
+
 // ProxyListener is a bound listener on 127.0.0.1: nothing is accepted before Serve.
 type ProxyListener struct {
-	listener    *net.TCPListener
+	listener    tcpAcceptor
 	serveConn   func(ctx context.Context, conn *net.TCPConn, username, password string, dial socks5.DialFunc, resolve socks5.ResolveFunc) error
 	credentials control.EndpointCredentials
 	first       string
@@ -391,6 +401,7 @@ func (p *ProxyListener) Serve(ctx context.Context, clientError func(error)) erro
 	}()
 
 	username, password := p.credentials.Username, p.credentials.Password
+	var retry time.Duration
 
 	for {
 		conn, err := listener.AcceptTCP()
@@ -399,9 +410,20 @@ func (p *ProxyListener) Serve(ctx context.Context, clientError func(error)) erro
 				return nil
 			}
 
-			return err
+			var failure net.Error
+			if !errors.As(err, &failure) || !failure.Temporary() {
+				return err
+			}
+
+			retry = min(max(2*retry, proxyAcceptRetryFirst), proxyAcceptRetryMax)
+			if sleep(ctx, retry) != nil {
+				return nil
+			}
+
+			continue
 		}
 
+		retry = 0
 		p.metrics.accepted.Add(1)
 
 		select {

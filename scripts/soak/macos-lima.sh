@@ -14,6 +14,17 @@ instance=egresslab hours=1 fault_after=30 attempts=3 port=1090 endpoint_id="" re
 download_url=https://proof.ovh.net/files/100Mb.dat download_rate=2k
 hosts=(api4.ipify.org ifconfig.co)
 controller_dir="" profile="" out=""
+# Options and the controller's answers are checked against these before any command, URL or JSON uses them.
+NUMBER='^(0|[1-9][0-9]*)$'
+DECIMAL='^(0|[1-9][0-9]*)([.][0-9]+)?$'
+PORT='^[1-9][0-9]{0,4}$'
+MAX_PORT=65535
+PROFILE_ID='^profile_[0-9a-f]{16}$'
+ENDPOINT_ID='^proxy_[0-9a-f]{16}$'
+LAB_NAMESPACE='^egresslab-lab-[0-9a-f]{16}$'
+STAGE_ID='^wgstage_[0-9a-f]{32}$'
+RESERVATION_ID='^reservation_[0-9a-f]{32}$'
+INSTANCE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
 
 while getopts "c:p:o:i:h:f:a:P:e:" opt; do
   case $opt in
@@ -24,6 +35,14 @@ while getopts "c:p:o:i:h:f:a:P:e:" opt; do
 done
 
 [ -n "$controller_dir" ] && [ -n "$profile" ] && [ -n "$out" ] || { echo "usage: see the header" >&2; exit 2; }
+invalid() { echo "invalid $1" >&2; exit 2; }
+[[ $profile =~ $PROFILE_ID ]] || invalid "-p PROFILE"
+[[ $instance =~ $INSTANCE ]] || invalid "-i INSTANCE"
+[[ $hours =~ $DECIMAL ]] || invalid "-h HOURS"
+[[ $fault_after =~ $NUMBER ]] || invalid "-f MINUTES"
+[[ $attempts =~ $NUMBER ]] || invalid "-a ATTEMPTS"
+[[ $port =~ $PORT ]] && [ "$port" -le "$MAX_PORT" ] || invalid "-P PORT"
+[ -z "$endpoint_id" ] || [[ $endpoint_id =~ $ENDPOINT_ID ]] || invalid "-e ENDPOINT"
 
 lab=$controller_dir/egresslab-controller-lab
 api=$controller_dir/egresslab-controller
@@ -78,6 +97,7 @@ teardown() {
   for id in $(python3 -I -c 'import json,sys
 for r in json.load(open(sys.argv[1]))["reservations"]:
     if (r.get("owner") or {}).get("profile_id") == sys.argv[2]: print(r["id"])' "$out/.holds.json" "$profile" 2>/dev/null); do
+    [[ $id =~ $RESERVATION_ID ]] || { event "release skipped: unexpected reservation ID"; continue; }
     ctl -approve release-egress "$id" > "$out/.release.json" 2> "$out/.release.err"
     event "release: $([ -s "$out/.release.err" ] && code_of "$out/.release.err" || echo ok), generation retired: $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["revoked_lease"].get("generation_retired"))' "$out/.release.json" 2>/dev/null)"
   done
@@ -86,6 +106,7 @@ for r in json.load(open(sys.argv[1]))["reservations"]:
   for ns in $(python3 -I -c 'import json,sys
 for l in json.load(open(sys.argv[1]))["labs"]:
     if l.get("profile_id") == sys.argv[2]: print(l["namespace"])' "$out/.labs.json" "$profile" 2>/dev/null); do
+    [[ $ns =~ $LAB_NAMESPACE ]] || { event "delete-lab skipped: unexpected namespace"; continue; }
     ctl -approve delete-lab "$profile" "$ns" > /dev/null 2> "$out/.delete.err"
     event "delete-lab: $([ -s "$out/.delete.err" ] && code_of "$out/.delete.err" || echo ok)"
   done
@@ -160,8 +181,10 @@ json() { python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))$2)" 
 
 ctl -approve create-lab "$profile" > "$out/.step.json" 2> "$out/.step.err" || fail "create-lab: $(code_of "$out/.step.err")"
 ns=$(json "$out/.step.json" "['namespace']")
+[[ $ns =~ $LAB_NAMESPACE ]] || fail "create-lab: unexpected namespace"
 ctl stage-info "$profile" > "$out/.step.json" 2> "$out/.step.err" || fail "stage-info: $(code_of "$out/.step.err")"
 stage=$(json "$out/.step.json" "['stage_id']")
+[[ $stage =~ $STAGE_ID ]] || fail "stage-info: unexpected stage ID"
 ctl -approve connect-tunnel "$profile" "$ns" "$stage" > /dev/null 2> "$out/.step.err" || fail "connect-tunnel: $(code_of "$out/.step.err")"
 
 probed=""
@@ -183,7 +206,7 @@ if [ -z "$endpoint_id" ]; then
     -d "{\"name\":\"Soak $stamp\",\"protocol\":\"socks5\",\"profile_id\":\"$profile\",\"port\":$port}" \
     http://127.0.0.1:8787/api/v1/endpoints | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null)
   api_down
-  [ -n "$endpoint_id" ] || fail "endpoint not created"
+  [[ $endpoint_id =~ $ENDPOINT_ID ]] || fail "endpoint not created"
   created_endpoint=$endpoint_id
 fi
 
@@ -193,11 +216,12 @@ serve_pid=$!
 for _ in $(seq 1 100); do grep -q password "$out/endpoint-out.json" 2>/dev/null && break; sleep 0.2; done
 python3 -I -c 'import json,sys
 d,_ = json.JSONDecoder().raw_decode(open(sys.argv[1]).read())
-print("proxy-user = \"%s:%s\"\nsocks5-hostname = \"%s\"" % (d["username"], d["password"], d["listen"]))' \
+print("proxy-user = \"%s:%s\"\nsocks5-hostname = \"%s\"\nnoproxy = \"\"" % (d["username"], d["password"], d["listen"]))' \
   "$out/endpoint-out.json" > "$out/.curlrc" 2>/dev/null || fail "serve-endpoint did not start"
 event "endpoint serving with automatic recovery"
 
-proxied_curl() { curl -q --config "$out/.curlrc" -4 -s "$@"; }
+# NO_PROXY must not bypass the endpoint; the control API calls keep the caller's environment.
+proxied_curl() { env -u NO_PROXY -u no_proxy curl -q --config "$out/.curlrc" -4 -s "$@"; }
 
 limactl shell --workdir / "$instance" sudo bash "$root_script" clocksteps "$(python3 -I -c "print(int($hours * 3600))")" \
   > "$out/clocksteps.log" 2>/dev/null < /dev/null &
@@ -226,7 +250,7 @@ while [ "$(date +%s)" -lt "$end" ]; do
       restarts=$((restarts + 1))
     fi
     download_started=$(date +%Y-%m-%dT%H:%M:%S%z)
-    curl -q --config "$out/.curlrc" -4 -s -o /dev/null --limit-rate "$download_rate" --max-time 86400 \
+    env -u NO_PROXY -u no_proxy curl -q --config "$out/.curlrc" -4 -s -o /dev/null --limit-rate "$download_rate" --max-time 86400 \
       -w '%{http_code} %{size_download} %{time_total}' "$download_url" > "$out/download-current.out" 2>/dev/null < /dev/null &
     download_pid=$!
   fi
@@ -246,8 +270,12 @@ while [ "$(date +%s)" -lt "$end" ]; do
     current=$(ctl list-labs 2>/dev/null | python3 -I -c 'import json,sys
 for l in json.load(sys.stdin)["labs"]:
     if l.get("profile_id") == sys.argv[1]: print(l["namespace"])' "$profile")
-    root linkdown "$current" > /dev/null 2>&1
-    event "fault injected: wg0 down (exit $?)"
+    if [[ $current =~ $LAB_NAMESPACE ]]; then
+      root linkdown "$current" > /dev/null 2>&1
+      event "fault injected: wg0 down (exit $?)"
+    else
+      event "fault not injected: no lab namespace listed"
+    fi
     faulted=1
   fi
 

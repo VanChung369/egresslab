@@ -34,9 +34,10 @@ func testLive(endpointID, hold string) *labops.EndpointLive {
 }
 
 type recoveryFixture struct {
-	engine  *labEngine
-	stored  []control.ProxyEndpoint
-	profile *profileServe
+	engine   *labEngine
+	stored   []control.ProxyEndpoint
+	profile  *profileServe
+	approval *labops.RouteRecoveryApproval // a Double-hop profile's, nil for Single-hop
 }
 
 func newRecoveryFixture(t *testing.T) *recoveryFixture {
@@ -63,7 +64,7 @@ func (f *recoveryFixture) serveWith(t *testing.T, endpointID, hold string, liste
 		t.Fatal(err)
 	}
 
-	p, _, err := f.engine.endpoints.join(testLive(endpointID, hold), nil)
+	p, _, err := f.engine.endpoints.join(testLive(endpointID, hold), f.approval)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,19 +572,24 @@ func (c gateCloser) Close() error {
 }
 
 func TestAnEndedProfileIsUnlockedBeforeTheGateIsFree(t *testing.T) {
-	f := newRecoveryFixture(t)
-	gate := &sync.Mutex{}
-	f.engine.gate = gate
-	f.serve(t, endpointA, holdOne)
+	for name, approval := range map[string]*labops.RouteRecoveryApproval{"single-hop": nil, "double-hop": {}} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			f.approval = approval
+			gate := &sync.Mutex{}
+			f.engine.gate = gate
+			f.serve(t, endpointA, holdOne)
 
-	lock := gateCloser{gate: gate, underGate: make(chan bool, 1)}
+			lock := gateCloser{gate: gate, underGate: make(chan bool, 1)}
 
-	f.engine.startSupervisor(f.profile, labops.DefaultRecoveryPolicy(), supervision{
-		watch: func(context.Context, labops.EndpointPlan) error { return errors.New("route unreadable") },
-	}, lock)
+			f.engine.startSupervisor(f.profile, labops.DefaultRecoveryPolicy(), supervision{
+				watch: func(context.Context, labops.EndpointPlan) error { return errors.New("route unreadable") },
+			}, lock)
 
-	if !<-lock.underGate {
-		t.Fatal("the recovery lock was given up after the gate: the next operation finds the profile supervised")
+			if !<-lock.underGate {
+				t.Fatal("the recovery lock was given up after the gate: the next operation finds the profile supervised")
+			}
+		})
 	}
 }
 
@@ -1003,5 +1009,141 @@ func TestServedEndpointShowsItsMetrics(t *testing.T) {
 
 	if got := f.state(t, Snapshot{}); got.Metrics != nil {
 		t.Fatalf("stopped: %+v", got)
+	}
+}
+
+func TestShutdownEndsSupervisorsAndOperations(t *testing.T) {
+	f := newRecoveryFixture(t)
+	gate := &sync.Mutex{}
+	f.engine.gate = gate
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	running := make(chan struct{})
+	m := newManagerContext(ctx, t.TempDir(), &fakeEngine{connect: func(ctx context.Context, _ Step) (string, error) {
+		close(running)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		return "", ctx.Err()
+	}}, gate, time.Now, nil, nil, nil)
+	m.Wait()
+
+	f.serve(t, endpointA, holdOne)
+
+	lock, err := control.LockProfileRecovery(t.TempDir(), testProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	watching := make(chan struct{})
+	f.engine.startSupervisor(f.profile, labops.DefaultRecoveryPolicy(), supervision{
+		watch: func(ctx context.Context, _ labops.EndpointPlan) error {
+			close(watching)
+			<-ctx.Done()
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		},
+	}, lock)
+
+	supervisor := f.engine.endpoints.supervisorFor(f.profile)
+	<-watching
+
+	op, err := m.Submit(OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: testRuntime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-running
+
+	budget, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+
+	if err := shutdown(budget, cancel, f.engine, m); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-supervisor.done:
+	default:
+		t.Fatal("the shutdown returned before the supervisor ended")
+	}
+
+	if got, _, _ := m.Operation(op.ID); got.active() {
+		t.Fatalf("the shutdown returned before the operation ended: %+v", got)
+	}
+}
+
+func TestShutdownGivesUpAtItsBudget(t *testing.T) {
+	f := newRecoveryFixture(t)
+	gate := &sync.Mutex{}
+	f.engine.gate = gate
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	release := make(chan struct{})
+	defer close(release)
+
+	running := make(chan struct{})
+	m := newManagerContext(ctx, t.TempDir(), &fakeEngine{connect: func(context.Context, Step) (string, error) {
+		close(running)
+		<-release
+		return "", nil
+	}}, gate, time.Now, nil, nil, nil)
+	m.Wait()
+
+	if _, err := m.Submit(OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: testRuntime}); err != nil {
+		t.Fatal(err)
+	}
+	<-running
+
+	budget, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+
+	started := time.Now()
+	if err := shutdown(budget, cancel, f.engine, m); code(err) != labruntime.CodeStateUncertain || time.Since(started) > time.Second {
+		t.Fatalf("shutdown after %v: %v", time.Since(started), err)
+	}
+
+	if _, err := m.Submit(OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: testRuntime}); err == nil {
+		t.Fatal("an operation was admitted after the shutdown")
+	}
+}
+
+func TestShutdownKeepsItsBudgetWhileARecordIsWritten(t *testing.T) {
+	m := newManagerContext(context.Background(), t.TempDir(), &fakeEngine{}, &sync.Mutex{}, time.Now, nil, nil, nil)
+	m.Wait()
+
+	m.mu.Lock()
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			m.mu.Unlock()
+		}
+	}
+	defer unlock()
+
+	budget, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+
+	result := make(chan error, 1)
+	go func() { result <- m.await(budget) }()
+
+	select {
+	case err := <-result:
+		if code(err) != labruntime.CodeStateUncertain {
+			t.Fatalf("shutdown during a record write: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		unlock()
+		<-result
+		t.Fatal("the shutdown waited for a record write past its budget")
+	}
+
+	unlock()
+
+	if _, err := m.Submit(OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: testRuntime}); err == nil {
+		t.Fatal("an operation was admitted after the shutdown")
 	}
 }

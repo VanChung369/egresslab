@@ -328,6 +328,32 @@ func TestSealedStoreKeyRules(t *testing.T) {
 	}
 }
 
+func TestVaultKeyCreationSyncsItsDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory this user can write but not read")
+	}
+
+	dir := filepath.Join(t.TempDir(), "keys")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The key can be created there, but the directory cannot be opened for its sync.
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	key := filepath.Join(dir, "wg.key")
+	if err := GenerateVaultKeyFile(key); err == nil {
+		t.Fatal("key reported created without a directory sync")
+	}
+
+	if _, err := os.Lstat(key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unsynced key left behind: %v", err)
+	}
+}
+
 func TestPersistFailureLeavesVaultUnchanged(t *testing.T) {
 	paths := newStorePaths(t)
 	configPath, _ := writeVaultFixture(t, "198.51.100.7")

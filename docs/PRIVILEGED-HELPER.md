@@ -111,8 +111,10 @@ today".
 | `-enable-vault` (needs the lifecycle) | `StageInfo`, `StageWireGuardConfigV1` |
 | `-enable-tunnel` (needs the vault and a runtime ID) | `ConnectTunnel`, `Disconnect` |
 | `-enable-probe` (needs the tunnel, `-probe-uid`, `-probe-gid`) | `PermitProbe` |
-| `-enable-multi-probe` (same needs, plus the pin file) | `MultiProbePolicy`, `MultiProbeTarget`, `PermitMultiProbeV2`, `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`, `RecoverRetiredGenerationV1` |
+| `-enable-multi-probe` (same needs, plus the pin file) | `MultiProbePolicy`, `MultiProbeTarget`, `PermitMultiProbeV2`, `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`, `RecoverRetiredGenerationV1`; with the vault and the tunnel, the role-bound `RouteStageInfoV1`, `StageRouteWireGuardConfigV1` and `ConnectRouteV1` (interface 3) |
 | `-enable-proxy` | `OpenProxyStreamV1` |
+| `-experimental-route-validation` (needs two or more tunnel slots and the authorized lifecycle, vault, tunnel, multi-probe and proxy, without the single probe) | `RouteProbeTarget`, `PermitRouteProbeV1`, `ReserveRouteEgressCandidateV1` (interface 4); Double-hop lease preparation and the route monitor (interface 5) |
+| `-experimental-route-traffic` (needs the route validation and the proxy) | `OpenProxyStreamV1` for a prepared Double-hop lease (interface 6) |
 
   Covered by `TestPeerRejection`, `TestPeerIdentityAndReadOnlyOperations`,
   `TestMutationWithValidCapabilityIsRefused`, `TestLabLifecycleIPCRefusals`, `TestListLabsRefusals`,
@@ -188,7 +190,9 @@ namespace}`, `LeaseInfo{profile_id, namespace}`. `RecoverClean` is typed but not
   `STATE_UNCERTAIN`.
 - `HelperInfo` returns the helper ID, the key fingerprint, the runtime ID and `interface`, the level
   of operations a controller may call (`HelperInterface`; 1 adds `LeaseInfo`, 2 adds
-  `StageWireGuardConfigV1`). A helper older than the field reports none; the desktop app reads a
+  `StageWireGuardConfigV1`, 3 the role-bound stages and `ConnectRouteV1`; the route flags raise it to
+  4 for the combined route probe and candidate, 5 for Double-hop lease preparation and monitoring,
+  6 for Double-hop proxy traffic). A helper older than the field reports none; the desktop app reads a
   helper below the level it needs as `incompatible` and connects nothing through it.
   `egresslab-helperctl helper-info` prints the reply without `interface` (controllers built before
   the level decode strictly and fail on an unknown key); `helper-interface` prints it with the

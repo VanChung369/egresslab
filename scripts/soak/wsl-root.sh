@@ -4,7 +4,14 @@
 set -u
 
 SOCK=/run/egresslab/helper.sock
+BIN=/usr/local/bin
 BINS="egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent"
+# install-runtime.py's receipt and maintenance lock: install refuses a runtime it manages and holds
+# the lock as it does, against a helper or an offline vault command starting meanwhile.
+RECEIPT=/etc/egresslab/installation.json
+MAINTENANCE=/var/lib/egresslab/maintenance
+MAINTENANCE_LOCK=$MAINTENANCE/maintenance.lock
+TRANSACTION=$MAINTENANCE/transaction.json
 IMPORT=/var/lib/egresslab/vault/import.conf
 # Ownership markers: one left may stand for a namespace without a name that still lives.
 MARKERS=/run/egresslab/netns
@@ -17,8 +24,26 @@ LOCK=/var/lib/egresslab/runner.lock
 RUNNER_PID=$LOCK/helper.pid
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 RUN_ID='^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$'
+NUMBER='^[0-9]+$'
+LAB_NAMESPACE='^egresslab-lab-[0-9a-f]{16}$'
 
 lock_holder() { cat "$LOCK/run" 2>/dev/null; }
+
+require_number() {
+  [[ ${2:-} =~ $NUMBER ]] || { echo "invalid $1" >&2; exit 2; }
+}
+
+# Exclusive, on descriptor 9 until this script exits; the file stays empty, as install-runtime.py requires.
+lock_maintenance() {
+  mkdir -p -m 0755 "${MAINTENANCE%/*}" || return 1
+  [ -d "$MAINTENANCE" ] || mkdir -m 0700 "$MAINTENANCE" || return 1
+  if [ -L "$MAINTENANCE" ] || [ -L "$MAINTENANCE_LOCK" ]; then
+    echo "refused: a symbolic link in $MAINTENANCE"; return 1
+  fi
+  umask 077
+  exec 9<> "$MAINTENANCE_LOCK" || return 1
+  flock -n -x 9 || { echo "refused: runtime maintenance in progress ($MAINTENANCE_LOCK)"; return 1; }
+}
 
 require_lock() {
   [[ ${1:-} =~ $RUN_ID ]] || { echo "invalid RUN_ID" >&2; exit 2; }
@@ -159,7 +184,9 @@ start-helper)
   # start-helper RUN_ID LOG UID GID [SLOTS] [trace]: returns when the helper exits. Only the run that
   # holds the lock, once per run. exec keeps this shell's PID and start time, written to RUNNER_PID first.
   require_lock "${2:-}"
-  log=$3 uid=$4 gid=$5
+  log=$3 uid=${4:-} gid=${5:-}
+  require_number UID "$uid"
+  require_number GID "$gid"
   if pidof egresslab-helper >/dev/null; then echo "refused: a helper is running" >&2; exit 1; fi
   if [ -e "$RUNNER_PID" ]; then echo "refused: run $2 already started a helper" >&2; exit 1; fi
   extra=()
@@ -186,25 +213,34 @@ start-helper)
     >>"$log" 2>&1 ;;
 
 install)
-  # install SRC BACKUP: the runtime binaries into /usr/local/bin over no leftovers, after copying the
-  # installed set to BACKUP unless it exists; a failed copy stays in BACKUP.partial.
+  # install SRC BACKUP, development only: the runtime binaries into BIN over no leftovers, after
+  # copying the installed set to BACKUP unless it exists; a failed copy stays in BACKUP.partial.
   src=${2:?SRC} backup=${3:?BACKUP}
   for b in $BINS; do [ -f "$src/$b" ] || { echo "missing $src/$b"; exit 1; }; done
+  lock_maintenance || exit 1
+  if [ -e "$RECEIPT" ] || [ -L "$RECEIPT" ]; then
+    echo "refused: $RECEIPT exists: install-runtime.py manages this runtime; upgrade it with install-runtime.py"
+    exit 1
+  fi
+  if [ -e "$TRANSACTION" ] || [ -L "$TRANSACTION" ]; then
+    echo "refused: an install-runtime.py transaction is interrupted; resume or roll it back with install-runtime.py"
+    exit 1
+  fi
   # Without a RUN_ID, precheck also refuses while any run holds the lock.
   bash "$0" precheck || { echo "refused: leftovers"; exit 1; }
   if [ ! -d "$backup" ]; then
     [ -e "$backup.partial" ] && { echo "refused: $backup.partial exists"; exit 1; }
     install -d -m 0700 "$backup.partial" || exit 1
     for b in $BINS; do
-      cp -p "/usr/local/bin/$b" "$backup.partial/$b" || { echo "backup of $b failed"; exit 1; }
+      cp -p "$BIN/$b" "$backup.partial/$b" || { echo "backup of $b failed"; exit 1; }
     done
     mv "$backup.partial" "$backup" || exit 1
     echo "backup: $(sha256sum "$backup/egresslab-helper" | cut -c1-8) helper in $backup"
   fi
   for b in $BINS; do
-    install -o root -g root -m 0755 "$src/$b" "/usr/local/bin/$b" ||
+    install -o root -g root -m 0755 "$src/$b" "$BIN/$b" ||
       { echo "install of $b failed: the runtime is mixed; restore it from $backup"; exit 1; }
-    echo "$(sha256sum "/usr/local/bin/$b" | cut -c1-8)  $b"
+    echo "$(sha256sum "$BIN/$b" | cut -c1-8)  $b"
   done ;;
 
 stage)
@@ -387,7 +423,8 @@ soak-sample)
 
 logcounts)
   # logcounts LOG FROM_LINE: counts in the helper log after FROM_LINE, as key=value pairs.
-  log=$2 from=$3
+  log=$2 from=${3:-}
+  require_number FROM_LINE "$from"
   tail -n +"$((from + 1))" "$log" | awk '
     /Egress monitor healthy/ {healthy++}
     /health not renewed/ {soft++; if (/pin confirmed by/) pin_confirmed++}
@@ -412,10 +449,12 @@ loglines)
 
 linkdown)
   # Takes the lab's wg0 down from the root namespace, as a dropped tunnel would.
+  [[ ${2:-} =~ $LAB_NAMESPACE ]] || { echo "invalid lab namespace" >&2; exit 2; }
   ip -n "$2" link set wg0 down && echo "wg0 down in $2" ;;
 
 clocksteps)
   # clocksteps SECONDS: prints every wall-clock step of more than 50 ms against monotonic time.
+  require_number SECONDS "${2:-}"
   exec python3 -I -c '
 import sys, time
 end = time.monotonic() + float(sys.argv[1])
@@ -430,5 +469,6 @@ while time.monotonic() < end:
 
 *)
   echo "usage: $0 lock|unlock|start-helper|wait-helper|stop-helper|precheck|leftovers|sample|soak-sample|logcounts|loglines|linkdown|clocksteps|install|stage|inventory|syncount-start|syncount-stop|syncount-show" >&2
+  echo "install is for development runtimes only: install and upgrade a release runtime with install-runtime.py" >&2
   exit 2 ;;
 esac

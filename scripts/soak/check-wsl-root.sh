@@ -11,12 +11,17 @@ sed -e "s#/usr/local/bin/egresslab-helper#$T/egresslab-helper#g" \
     -e "s#^LOCK=.*#LOCK=$T/runner.lock#" \
     -e "s#^SOCK=.*#SOCK=$T/helper.sock#" \
     -e "s#^IMPORT=.*#IMPORT=$T/import.conf#" \
-    -e "s#^MARKERS=.*#MARKERS=$T/netns#" "$src" > "$T/wsl-root.sh"
+    -e "s#^MARKERS=.*#MARKERS=$T/netns#" \
+    -e "s#^BIN=.*#BIN=$T/bin#" \
+    -e "s#^RECEIPT=.*#RECEIPT=$T/installation.json#" \
+    -e "s#^MAINTENANCE=.*#MAINTENANCE=$T/maintenance#" "$src" > "$T/wsl-root.sh"
 for want in "$T/egresslab-helper" "^LOCK=$T/runner.lock\$" "^SOCK=$T/helper.sock\$" "^IMPORT=$T/import.conf\$" "^MARKERS=$T/netns\$" \
-    '^RUNNER_PID=\$LOCK/helper.pid$'; do
+    "^BIN=$T/bin\$" "^RECEIPT=$T/installation.json\$" "^MAINTENANCE=$T/maintenance\$" '^RUNNER_PID=\$LOCK/helper.pid$'; do
   grep -q "$want" "$T/wsl-root.sh" || { echo "sed failed: $want"; exit 1; }
 done
 grep -q '/var/lib/egresslab/runner' "$T/wsl-root.sh" && { echo "the real runner lock path left"; exit 1; }
+grep -qE '/usr/local/bin/\$|/etc/egresslab/installation|/var/lib/egresslab/maintenance' "$T/wsl-root.sh" &&
+  { echo "a real install path left"; exit 1; }
 PIDFILE=$T/runner.lock/helper.pid
 BOOT=$(cat /proc/sys/kernel/random/boot_id)
 OTHER_BOOT=00000000-0000-0000-0000-000000000000
@@ -77,6 +82,11 @@ kill -KILL $foreign; wait $foreign 2>/dev/null
 out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $OTHER "$T/log" 1000 1000 2>&1); code=$?
 check "start-helper by a run without the lock: refused, no helper, no pidfile ($out)" \
   $([ $code = 1 ] && ! pidof egresslab-helper >/dev/null && [ ! -e "$PIDFILE" ] && echo 1)
+for ids in x:1000 1000:-1 1000:; do
+  out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" "${ids%%:*}" "${ids#*:}" 2>&1); code=$?
+  check "start-helper, UID:GID $ids: exit 2, no helper, no pidfile ($out)" \
+    $([ $code = 2 ] && ! pidof egresslab-helper >/dev/null && [ ! -e "$PIDFILE" ] && echo 1)
+done
 
 setsid bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2 trace < /dev/null > /dev/null 2>&1 &
 sleep 0.5
@@ -270,5 +280,52 @@ check "leftovers, pgrep finds none: zero ($out)" $([ $code = 0 ] && [ "$out" = "
 printf '#!/bin/sh\necho 101\necho 102\n' > "$T/stub/pgrep"
 out=$(PATH="$T/stub:$PATH" R leftovers); code=$?
 check "leftovers, two worker processes each: counted ($out)" $([ $code = 0 ] && [ "$out" = "namespaces=0 tables=0 probe_processes=2 proxy_processes=2 socket=0 markers=0" ] && echo 1)
+rm -f "$T/stub/pgrep"
+
+printf '#!/bin/sh\necho "$*" >> %s/ip-called\n' "$T" > "$T/stub/ip"; chmod +x "$T/stub/ip"
+for ns in egresslab-lab-0123 -n egresslab-hop-0123456789abcdef egresslab-lab-0123456789ABCDEF; do
+  out=$(PATH="$T/stub:$PATH" R linkdown "$ns" 2>&1); code=$?
+  check "linkdown $ns: exit 2, ip not run ($out)" $([ $code = 2 ] && [ ! -e "$T/ip-called" ] && echo 1)
+done
+out=$(PATH="$T/stub:$PATH" R linkdown egresslab-lab-0123456789abcdef); code=$?
+check "linkdown, a lab namespace: ip run on it ($out)" \
+  $([ $code = 0 ] && [ "$(cat "$T/ip-called")" = "-n egresslab-lab-0123456789abcdef link set wg0 down" ] && echo 1)
+rm -f "$T/stub/ip" "$T/ip-called"
+printf 'Egress monitor healthy\nEgress monitor healthy\n' > "$T/log"
+for from in 'SOCK[$(touch '"$T"'/evaluated)]' -1 1.5 ''; do
+  out=$(R logcounts "$T/log" "$from" 2>&1); code=$?
+  check "logcounts, FROM_LINE $from: exit 2, nothing evaluated ($out)" $([ $code = 2 ] && [ ! -e "$T/evaluated" ] && echo 1)
+done
+out=$(R logcounts "$T/log" 1); code=$?
+check "logcounts, FROM_LINE 1: counts the lines after it ($out)" $([ $code = 0 ] && [ "${out%% *}" = healthy=1 ] && echo 1)
+for seconds in 1.5 inf ''; do
+  out=$(R clocksteps "$seconds" 2>&1); code=$?
+  check "clocksteps $seconds: exit 2 ($out)" $([ $code = 2 ] && echo 1)
+done
+
+# install refusals only: a working install would replace BIN.
+mkdir "$T/src" && for b in egresslab-helper egresslab-helperctl egresslab-probe egresslab-proxy-dial egresslab-lab-recover egresslab-agent; do
+  : > "$T/src/$b"
+done
+echo '{}' > "$T/installation.json"
+out=$(R install "$T/src" "$T/backup"); code=$?
+check "install over a runtime install-runtime.py manages: refused, points at it, lock left empty, nothing copied ($out)" \
+  $([ $code = 1 ] && [ "${out#*install-runtime.py}" != "$out" ] && [ "$(stat -c %a "$T/maintenance")" = 700 ] &&
+    [ "$(stat -c '%a %s' "$T/maintenance/maintenance.lock")" = "600 0" ] && [ ! -e "$T/backup" ] && [ ! -e "$T/bin" ] && echo 1)
+rm "$T/installation.json"
+echo '{}' > "$T/maintenance/transaction.json"
+out=$(R install "$T/src" "$T/backup"); code=$?
+check "install over an interrupted install-runtime.py transaction: refused, nothing copied ($out)" \
+  $([ $code = 1 ] && [ "${out#*install-runtime.py}" != "$out" ] && [ ! -e "$T/backup" ] && echo 1)
+rm "$T/maintenance/transaction.json"
+exec 8< "$T/maintenance/maintenance.lock"
+flock -s 8
+out=$(R install "$T/src" "$T/backup"); code=$?
+check "install while a helper holds the maintenance lock: refused, nothing copied ($out)" \
+  $([ $code = 1 ] && [ "${out#refused: runtime maintenance in progress}" != "$out" ] && [ ! -e "$T/backup" ] && echo 1)
+exec 8<&-
+out=$(R 2>&1); code=$?
+check "usage: install marked development only ($out)" $([ $code = 2 ] && [ "${out#*install is for development runtimes only}" != "$out" ] && echo 1)
+
 echo "failed: $fail"
 [ "$fail" = 0 ]

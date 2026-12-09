@@ -37,6 +37,10 @@ func readJSONFile(path string, value any) (bool, error) {
 		return false, fmt.Errorf("read %s: trailing data", filepath.Base(path))
 	}
 
+	if err := control.RejectRepeatedKeys(data); err != nil {
+		return false, fmt.Errorf("read %s: %w", filepath.Base(path), err)
+	}
+
 	return true, nil
 }
 

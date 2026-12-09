@@ -86,8 +86,15 @@ func (b *ManagedTunnelBackend) disconnectManagedLocked(ctx context.Context, t *m
 		return fmt.Errorf("%w: removed tunnel link reappeared", ErrManagedTunnelUncertain)
 	}
 
-	if err := b.removeUnderlayTable(ctx, underlay.table); err != nil {
+	present, err := b.rootTablePresentLocked(ctx, underlay.table)
+	if err != nil {
 		return err
+	}
+
+	if present {
+		if err := b.deleteRootTableLocked(ctx, underlay.table); err != nil {
+			return err
+		}
 	}
 
 	return b.retireManagedRecords(t, underlay)

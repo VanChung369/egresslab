@@ -34,42 +34,6 @@ func (k *routeKernel) busyHop() error {
 	return nil
 }
 
-// The single-source probe runs in the lab through both hops; its handshake is the older hop's, and a
-// process left in the hop namespace after its window faults the route.
-func TestRouteSingleSourceProbe(t *testing.T) {
-	for name, busy := range map[string]bool{"clean": false, "hop busy after": true} {
-		t.Run(name, func(t *testing.T) {
-			b, k := connectedRoute(t)
-			want := k.setHandshake(routeHop, "", 100*time.Second)
-
-			var during func() error
-			if busy {
-				during = k.busyHop
-			}
-
-			b.multiProbe = nil
-			b.vpn.probe = func(_ context.Context, namespace, _ string) ([]byte, error) {
-				if namespace != routeLab {
-					return nil, errors.New("probe outside the lab")
-				}
-
-				return []byte("fl=1\nip=" + routeEgressIP + "\nts=1\n"), k.inLabWindow(during)
-			}
-
-			observation, err := b.ProbeConfigured(context.Background(), routeLab)
-			if busy {
-				requireProbeFaulted(t, b, k, err, ErrNetNSBusy)
-				return
-			}
-
-			if err != nil || observation.HandshakeAt.Unix() != want || observation.IPv4.String() != routeEgressIP ||
-				k.opened[routeLab] != 1 {
-				t.Fatalf("probe: %+v %v", observation, err)
-			}
-		})
-	}
-}
-
 // A traffic window on a route opens in the lab only, and only with the hop namespace idle before it;
 // a process found there after it refuses the window's result.
 func TestRouteTrafficWindow(t *testing.T) {

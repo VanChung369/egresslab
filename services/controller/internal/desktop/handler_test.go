@@ -153,6 +153,35 @@ func TestOperationsThroughDesktopIPC(t *testing.T) {
 	}
 }
 
+func TestRepeatedBodyKeyRefusesOnlyItsRequest(t *testing.T) {
+	gate := &sync.Mutex{}
+	engine := &fakeEngine{}
+	m := NewManager(t.TempDir(), engine, gate, time.Now, nil)
+	t.Cleanup(m.Wait)
+
+	h := newHandler(m, newRuntimeObserver(t.TempDir(), gate, time.Now), testEndpointAccess(t), testTargets(), nil, http.NotFoundHandler())
+
+	replies := ipcExchange(t, h,
+		`{"method":"POST","path":"/operations","body":{"kind":"disconnect_profile","profile_id":"`+testProfile+`","Kind":"connect"}}`,
+		`{"method":"GET","path":"/operations","body":null}`,
+	)
+
+	if replies[0].Status != http.StatusBadRequest || !strings.Contains(string(replies[0].Body), CodeInvalidRequest) ||
+		replies[1].Status != http.StatusOK {
+		t.Fatalf("replies %d %s, %d", replies[0].Status, replies[0].Body, replies[1].Status)
+	}
+	if ops, err := m.Operations(); err != nil || len(ops) != 0 {
+		t.Fatalf("a refused request was submitted: %+v, %v", ops, err)
+	}
+
+	r := httptest.NewRequest(http.MethodPut, "/api/v1/profiles/"+testProfile+"/recovery",
+		strings.NewReader(`{"enabled":false,"same_ip":true,"max_attempts":3,"Enabled":true}`))
+	r.Header.Set("Content-Type", "application/json")
+	if policy, err := decodePolicy(r); err == nil {
+		t.Fatalf("a policy with a repeated key decoded as %+v", policy)
+	}
+}
+
 // ipcExchange sends each line once the one before it is answered, as the app's awaited calls do.
 // A line is a request without version or ID.
 func ipcExchange(t *testing.T, h http.Handler, lines ...string) []control.DesktopResponse {
@@ -512,6 +541,28 @@ func TestReadRoutesShowOnlyMetadata(t *testing.T) {
 
 		if got := slices.Sorted(maps.Keys(items[0])); !slices.Equal(got, keys) {
 			t.Fatalf("%s keys: %v", section, got)
+		}
+	}
+}
+
+func TestRequestsNeedTheJSONMediaType(t *testing.T) {
+	for contentType, ok := range map[string]bool{
+		"application/json":                true,
+		"application/json; charset=utf-8": true,
+		"application/jsonx":               false,
+		"text/plain":                      false,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/operations", strings.NewReader(`{"kind":"stop_profile","profile_id":"`+testProfile+`"}`))
+		r.Header.Set("Content-Type", contentType)
+		if _, err := decodeRequest(r); (err == nil) != ok {
+			t.Errorf("operation, Content-Type %q: %v", contentType, err)
+		}
+
+		r = httptest.NewRequest(http.MethodPut, "/api/v1/recovery-policies/"+testProfile,
+			strings.NewReader(`{"enabled":false,"same_ip":true,"max_attempts":3}`))
+		r.Header.Set("Content-Type", contentType)
+		if _, err := decodePolicy(r); (err == nil) != ok {
+			t.Errorf("policy, Content-Type %q: %v", contentType, err)
 		}
 	}
 }

@@ -289,6 +289,7 @@ func (r *endpointRegistry) signalStop(ids []string) (stopping, starting []*serve
 		}
 		if !alive {
 			p.supervisor.stop()
+			p.supervisor = nil
 		}
 	}
 	r.mu.Unlock()
@@ -315,8 +316,41 @@ func (r *endpointRegistry) shutdown(ctx context.Context) error {
 	for id := range r.served {
 		ids = append(ids, id)
 	}
+	for supervisor := range r.supervisors {
+		supervisor.stop()
+	}
 	r.mu.Unlock()
-	return r.stopAllContext(ctx, ids, true)
+	return errors.Join(r.stopAllContext(ctx, ids, true), r.endSupervisors(ctx))
+}
+
+// endSupervisors cancels every supervisor, one that started meanwhile included, and waits for them.
+func (r *endpointRegistry) endSupervisors(ctx context.Context) error {
+	for {
+		var next *profileSupervisor
+
+		r.mu.Lock()
+		for supervisor := range r.supervisors {
+			supervisor.stop()
+			next = supervisor
+		}
+		r.mu.Unlock()
+
+		if next == nil {
+			return nil
+		}
+
+		select {
+		case <-next.done:
+			continue
+		default:
+		}
+
+		select {
+		case <-next.done:
+		case <-ctx.Done():
+			return labruntime.Errorf(labruntime.CodeStateUncertain, "a recovery did not end in time")
+		}
+	}
 }
 
 func (r *endpointRegistry) stopAllContext(ctx context.Context, ids []string, shuttingDown bool) error {
@@ -603,8 +637,23 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		}
 	}
 
+	// One supervisor per profile, started with its first endpoint, against the lab CLI's too.
+	var supervisor *os.File
+	supervising := false
+	defer func() {
+		if supervisor != nil && !supervising {
+			_ = supervisor.Close()
+		}
+	}()
+
 	var routeApproval *labops.RouteRecoveryApproval
 	if plan.DoubleHop && policy.Enabled {
+		// A rebuild holds the recovery lock through its binding lock: refused now, not after the binding wait.
+		if !e.endpoints.hasSupervisor(plan.ProfileID) {
+			if supervisor, err = e.lockRecovery(plan.ProfileID); err != nil {
+				return nil, err
+			}
+		}
 		approval, err := session.CaptureRouteRecoveryApproval(ctx, plan, authority, policy)
 		if err != nil {
 			return nil, err
@@ -628,10 +677,7 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 		return nil, err
 	}
 
-	// One supervisor per profile, started with its first endpoint, against the lab CLI's too.
-	var supervisor *os.File
-
-	if first && policy.Enabled {
+	if first && policy.Enabled && supervisor == nil {
 		if supervisor, err = e.lockRecovery(plan.ProfileID); err != nil {
 			e.endpoints.leave(plan.ProfileID, endpointID)
 			return nil, err
@@ -656,16 +702,13 @@ func (e *labEngine) listenEndpoint(ctx context.Context, endpointID string, step 
 			_ = serving.Close()
 		}
 
-		if supervisor != nil {
-			_ = supervisor.Close()
-		}
-
 		e.endpoints.leave(plan.ProfileID, endpointID)
 
 		return nil, endpointCredentialsError(err)
 	}
 
-	if supervisor != nil {
+	if first && supervisor != nil {
+		supervising = true
 		watching := &labops.Session{Deps: e.deps, DataDir: e.dataDir, Provider: provider}
 		e.startSupervisor(p, policy, e.runtimeSupervision(p, watching, authority, policy, routeApproval), supervisor)
 	}

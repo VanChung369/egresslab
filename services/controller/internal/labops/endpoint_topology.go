@@ -38,10 +38,9 @@ func (s *Session) RequireEndpointTraffic(ctx context.Context, plan EndpointPlan,
 		return labruntime.Errorf(CodeRouteUnsupported, "disable automatic recovery before starting Double-hop endpoints")
 	}
 
-	deadline, cancel := context.WithTimeout(ctx, s.leaseBusyWait())
-	defer cancel()
-	for deadline.Err() == nil {
-		readCtx, stop := context.WithTimeout(deadline, ProxySetupTimeout)
+	var deadline time.Time
+	for {
+		readCtx, stop := context.WithTimeout(ctx, ProxySetupTimeout)
 		read.Ctx = readCtx
 		status, err := read.RequireRouteTraffic(plan.ReservationID)
 		stop()
@@ -50,19 +49,21 @@ func (s *Session) RequireEndpointTraffic(ctx context.Context, plan EndpointPlan,
 			if status.AuthorityID != authority.Info().ID || !holdMatchesEndpointPlan(status.Reservation, plan) {
 				return labruntime.Errorf(labruntime.CodeOwnershipMismatch, "endpoint reservation changed")
 			}
-			return deadline.Err()
+			return nil
 		}
 		if labruntime.ErrorCode(err) != labruntime.CodeLabBusy {
 			return err
 		}
 
-		timer := time.NewTimer(s.leaseBusyGap())
-		select {
-		case <-deadline.Done():
-			timer.Stop()
-			return deadline.Err()
-		case <-timer.C:
+		if deadline.IsZero() {
+			deadline = time.Now().Add(s.leaseBusyWait())
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		if err := sleep(ctx, min(s.leaseBusyGap(), remaining)); err != nil {
+			return err
 		}
 	}
-	return deadline.Err()
 }

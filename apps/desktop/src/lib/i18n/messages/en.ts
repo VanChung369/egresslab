@@ -10,6 +10,7 @@ export const en = {
   'common.close': 'Close',
   'common.copy': 'Copy',
   'common.copied': 'Copied',
+  'common.copyFailed': 'Copy failed: the clipboard refused it',
   'common.copyWhat': 'Copy: {what}',
   'common.dismiss': 'Dismiss',
   'common.notifications': 'Notifications',
@@ -30,6 +31,7 @@ export const en = {
   'app.commands': 'Search',
   'app.new': 'New',
   'app.commandShortcut': 'Ctrl K',
+  'app.commandShortcutMac': 'Cmd K',
   'app.commandSearch': 'Find a page, profile, endpoint or action',
   'app.noCommands': 'No matching results.',
   'settings.title': 'Settings',
@@ -105,7 +107,7 @@ export const en = {
   'errors.HELPER_INCOMPATIBLE':
     'The helper on this runtime is older than this app needs. Update the runtime first.',
   'errors.CONFIG_INVALID':
-    'The helper refused the config. It needs one peer, an IPv4 address, AllowedIPs with 0.0.0.0/0 and an endpoint, and no scripts or unsupported options.',
+    'The config is not accepted. It needs one [Interface] then one [Peer], an IPv4 address, AllowedIPs with 0.0.0.0/0 and an endpoint, no byte-order mark, and no scripts or unsupported options.',
   'errors.CONFIG_EMPTY': 'The file is empty.',
   'errors.CONFIG_TOO_LARGE': 'The file is larger than 16 KiB.',
   'errors.CONFIG_UNREADABLE': 'The file could not be read.',
@@ -293,6 +295,7 @@ export const en = {
   'profiles.name': 'Name',
   'profiles.nameHint': '2 to 64 characters, unique.',
   'profiles.nameTaken': 'Another profile already has this name.',
+  'profiles.nameTooLong': 'At most {max} characters.',
   'profiles.wireguardOn': 'WireGuard · {runtime}',
   'profiles.unbound': 'not bound',
   'profiles.egress': 'Egress',
@@ -1027,6 +1030,7 @@ export const en = {
   'app.allRoutesVerified': 'All routes verified',
   'app.controllerLabel': 'Controller',
   'app.degradedIncidents': 'Degraded · {count} incidents',
+  'app.healthUnknown': 'Status unknown',
   'app.escKey': 'Esc',
   'app.enterKey': 'Enter',
   'app.noRuntimeConnected': 'No runtime connected',
@@ -1169,29 +1173,7 @@ export const en = {
   'tunnels.import.readyBody': 'The tunnel and its isolated routing profile are ready.',
   'tunnels.import.createProxyOnTunnel': 'Create proxy on this tunnel',
 
-  'tunnels.ovpn.title': 'Import OpenVPN configuration',
-  'tunnels.ovpn.subtitle':
-    'Inspect .ovpn directives locally before staging to an OpenVPN-capable runtime.',
-  'tunnels.ovpn.step.pick': 'Choose file',
-  'tunnels.ovpn.step.review': 'Review',
-  'tunnels.ovpn.chooseFile': 'Choose an .ovpn file',
-  'tunnels.ovpn.chooseHint': 'Click to browse or drag and drop an OpenVPN .ovpn profile.',
-  'tunnels.ovpn.chooseAnother': 'Choose another',
-  'tunnels.ovpn.makeProfileHint':
-    'openvpn runs inside an isolated namespace with a locked-down uplink.',
-  'tunnels.ovpn.check.remoteOk': '{value}',
-  'tunnels.ovpn.check.remoteMissing': 'Missing remote server directive',
-  'tunnels.ovpn.check.value': '{value}',
-  'tunnels.ovpn.check.cipherMissing': 'No cipher directive specified',
-  'tunnels.ovpn.check.caOk': 'Inline CA certificate found',
-  'tunnels.ovpn.check.caMissing': 'No inline <ca> block found',
-  'tunnels.ovpn.check.tlsOk': 'Inline tls-crypt / tls-auth key found',
-  'tunnels.ovpn.check.redirectIgnored': 'Ignored — routes are managed per namespace',
-  'tunnels.ovpn.check.scriptIgnored': 'Ignored — EgressLab never runs config scripts',
-  'tunnels.ovpn.check.dnsManaged': 'Becomes the tunnel resolver inside the namespace',
-  'tunnels.ovpn.check.authRequired': 'Username and password required',
-  'tunnels.ovpn.tag.ignored': 'Ignored',
-  'tunnels.ovpn.tag.managed': 'Managed'
+  'tunnels.ovpn.title': 'Import OpenVPN configuration'
 };
 
 export type MessageKey = keyof typeof en;

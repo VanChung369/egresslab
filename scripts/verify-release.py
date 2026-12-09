@@ -34,6 +34,12 @@ RUNTIME_BINARIES = (
 )
 METADATA_FIELDS = {"version", "commit", "role", "goos", "goarch"}
 ARCHES = ("amd64", "arm64")
+ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+ZIP_LOCAL_HEADER = struct.Struct("<4s5H3I2H")
+ZIP_LOCAL_SIGNATURE = b"PK\x03\x04"
+ZIP_DATA_DESCRIPTOR = 0x08
+# Encrypted, compressed patched data and strong encryption: Python's reader refuses all three.
+ZIP_UNSUPPORTED_FLAGS = 0x01 | 0x20 | 0x40
 
 
 class VerificationError(ValueError):
@@ -133,37 +139,75 @@ def unpack_tar(data, expected, binaries):
     return members
 
 
+def zip_contents(data, member, directory, spans):
+    offset = member.header_offset
+    if offset < 0 or offset + ZIP_LOCAL_HEADER.size > directory:
+        raise VerificationError(f"Invalid zip member header: {member.filename}")
+    signature, _, flags, method, _, _, crc, compressed, size, name_size, extra_size = ZIP_LOCAL_HEADER.unpack_from(
+        data, offset)
+    start = offset + ZIP_LOCAL_HEADER.size
+    name = data[start:start + name_size]
+    start += name_size + extra_size
+    stop = start + member.compress_size
+    if (signature != ZIP_LOCAL_SIGNATURE or flags != member.flag_bits or method != member.compress_type
+            or name != member.orig_filename.encode("ascii") or stop > directory
+            or (not flags & ZIP_DATA_DESCRIPTOR
+                and (crc, compressed, size) != (member.CRC, member.compress_size, member.file_size))):
+        raise VerificationError(f"Invalid zip member header: {member.filename}")
+    if any(offset < high and low < stop for low, high in spans):
+        raise VerificationError(f"Overlapping zip members: {member.filename}")
+    spans.append((offset, stop))
+    raw = data[start:stop]
+    if method == zipfile.ZIP_STORED:
+        contents = raw
+    else:
+        inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+        contents = inflater.decompress(raw, member.file_size + 1)
+        if not inflater.eof or inflater.unconsumed_tail or inflater.unused_data:
+            raise VerificationError(f"Zip member does not match its declared size: {member.filename}")
+    if len(contents) != member.file_size or zlib.crc32(contents) != member.CRC:
+        raise VerificationError(f"Zip member does not match its declared size or CRC: {member.filename}")
+    return contents
+
+
 def unpack_zip(data, expected):
     members = {}
+    spans = []
     total = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if not 0 <= archive.start_dir <= len(data):
+            raise VerificationError("Invalid zip central directory")
         for member in archive.infolist():
             name = member.filename
             if member.orig_filename != name or name not in expected or name in members:
                 raise VerificationError("Unexpected or duplicate zip member")
             file_type = stat.S_IFMT(member.external_attr >> 16)
             expected_type = stat.S_IFDIR if name == "docs/" else stat.S_IFREG
-            if (file_type not in (0, expected_type) or member.flag_bits & 1
+            if (file_type not in (0, expected_type) or member.flag_bits & ZIP_UNSUPPORTED_FLAGS
+                    or member.compress_type not in ZIP_METHODS
                     or (name == "docs/" and member.file_size != 0)):
                 raise VerificationError(f"Unsafe zip member: {name}")
             total += member.file_size
             if total > MAX_UNPACKED or (name == "RELEASE-INFO.txt" and member.file_size > MAX_MANIFEST):
                 raise VerificationError("Zip member size limit exceeded")
-            members[name] = archive.read(member)
+            members[name] = zip_contents(data, member, archive.start_dir, spans)
     verify_members(members, expected)
     return members
 
 
 def verify_archive(path, digest, version, commit, role, os_name, arch):
-    data = read_file(path, MAX_ARCHIVE)
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise VerificationError(f"SHA-256 mismatch: {path.name}")
     binaries = RUNTIME_BINARIES if role == "runtime" else CONTROLLER_BINARIES
-    if os_name == "windows":
-        binaries = tuple(name + ".exe" for name in binaries)
-        members = unpack_zip(data, COMMON_FILES | set(binaries) | {"docs/"})
-    else:
-        members = unpack_tar(data, COMMON_FILES | set(binaries), binaries)
+    try:
+        data = read_file(path, MAX_ARCHIVE)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise VerificationError(f"SHA-256 mismatch: {path.name}")
+        if os_name == "windows":
+            binaries = tuple(name + ".exe" for name in binaries)
+            members = unpack_zip(data, COMMON_FILES | set(binaries) | {"docs/"})
+        else:
+            members = unpack_tar(data, COMMON_FILES | set(binaries), binaries)
+    except (MemoryError, zlib.error) as exc:
+        raise VerificationError(f"Archive cannot be read or unpacked: {path.name}") from exc
     metadata = dict(version=version, commit=commit, role=role, goos=os_name, goarch=arch)
     if release_info(members["RELEASE-INFO.txt"]) != metadata:
         raise VerificationError(f"Release metadata mismatch: {path.name}")

@@ -22,6 +22,7 @@ func TestCombinedRouteProbe(t *testing.T) {
 		{name: "entry disagreement", wantErr: ErrManagedProbeIPMismatch, entry: 2, wantFaulted: true},
 		{name: "entry failure", wantErr: injected, entry: 1, wantFaulted: true},
 		{name: "exit failure", wantErr: injected, entry: 2, exit: 1, wantFaulted: true},
+		{name: "exit no answer", wantErr: ErrManagedProbeSourceUnavailable, entry: 2, exit: 1, wantFaulted: true},
 		{name: "wrong generation", wantErr: ErrManagedTunnelGenerationMismatch},
 		{name: "clock step between hops", wantErr: ErrManagedClockStepped, entry: 2, wantFaulted: true},
 		{name: "clock step at exit start", wantErr: ErrManagedClockStepped, entry: 2, exit: 2, wantFaulted: true},
@@ -106,6 +107,9 @@ func TestCombinedRouteProbe(t *testing.T) {
 					}
 					if tt.name == "exit failure" {
 						return nil, injected
+					}
+					if tt.name == "exit no answer" {
+						return nil, ErrManagedProbeNoAnswer
 					}
 					if tt.name == "cancel exit" {
 						cancel()

@@ -1,74 +1,79 @@
 package control
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-// rejectRepeatedKeys refuses a JSON document in which an object names a key twice. Decoders keep the
+// RejectRepeatedKeys refuses a JSON document in which an object names a key twice. Decoders keep the
 // last value, so two readers of one document could see two different profiles. Keys are compared as
-// encoding/json matches them to fields: "route" and "Route" are one key.
-func rejectRepeatedKeys(data []byte) error {
+// encoding/json matches them to fields: "route" and "Route" are one key. Only keys are copied, never
+// a value: a request body may carry a secret its reader clears.
+func RejectRepeatedKeys(data []byte) error {
+	return rejectRepeatedKeys(data, false)
+}
+
+// rejectRepeatedKeys compares the outermost object's keys alone when outermost is set: a desktop
+// request line's body is its handler's to refuse.
+func rejectRepeatedKeys(data []byte, outermost bool) error {
+	if !json.Valid(data) {
+		return errors.New("invalid JSON")
+	}
+
 	type frame struct {
 		keys    map[string]bool // nil in an array
 		wantKey bool
 	}
 
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	var stack []frame
 
-	var stack []*frame
-
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-
-		if err != nil {
-			return err
-		}
-
-		switch token {
-		case json.Delim('{'):
-			stack = append(stack, &frame{keys: map[string]bool{}, wantKey: true})
-			continue
-		case json.Delim('['):
-			stack = append(stack, &frame{})
-			continue
-		case json.Delim('}'), json.Delim(']'):
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '{':
+			stack = append(stack, frame{keys: map[string]bool{}, wantKey: true})
+		case '[':
+			stack = append(stack, frame{})
+		case '}', ']':
 			stack = stack[:len(stack)-1]
-			if len(stack) > 0 && stack[len(stack)-1].keys != nil {
-				stack[len(stack)-1].wantKey = true
+		case ',':
+			if top := &stack[len(stack)-1]; top.keys != nil {
+				top.wantKey = true
 			}
-			continue
+		case '"':
+			end := i + 1
+			for data[end] != '"' {
+				if data[end] == '\\' {
+					end++
+				}
+				end++
+			}
+
+			if len(stack) > 0 && stack[len(stack)-1].wantKey && (!outermost || len(stack) == 1) {
+				top := &stack[len(stack)-1]
+
+				var key string
+				if err := json.Unmarshal(data[i:end+1], &key); err != nil {
+					return err
+				}
+
+				folded := foldKey(key)
+				if top.keys[folded] {
+					return fmt.Errorf("key %q repeated", key)
+				}
+
+				top.keys[folded] = true
+				top.wantKey = false
+			}
+
+			i = end
 		}
-
-		if len(stack) == 0 || stack[len(stack)-1].keys == nil {
-			continue
-		}
-
-		top := stack[len(stack)-1]
-		if !top.wantKey {
-			top.wantKey = true
-			continue
-		}
-
-		key, _ := token.(string)
-
-		folded := foldKey(key)
-		if top.keys[folded] {
-			return fmt.Errorf("key %q repeated", key)
-		}
-
-		top.keys[folded] = true
-		top.wantKey = false
 	}
+
+	return nil
 }
 
 // foldKey is encoding/json's case folding of a field name: ASCII upper case, and the smallest rune of

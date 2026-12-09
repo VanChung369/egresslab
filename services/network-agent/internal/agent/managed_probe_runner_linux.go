@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 const managedProbeBinary = "/usr/local/bin/egresslab-probe"
@@ -72,8 +71,7 @@ func managedProbeFailureReason(stderr string) string {
 	}
 
 	switch line {
-	case "probe must not run as root", "probe must have no supplementary groups", "unexpected probe privileges",
-		"incomplete probe privilege information":
+	case "probe must not run as root", "probe must have no supplementary groups", "unexpected probe privileges":
 		return "WORKER_PRIVILEGE_CHECK_FAILED"
 	case "cannot inspect probe privileges":
 		return "WORKER_STATUS_UNAVAILABLE"
@@ -113,7 +111,6 @@ func runManagedProbeCommand(ctx context.Context, cmd *exec.Cmd) ([]byte, error) 
 	// No proxy, TLS, HOME or loader variables are inherited.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LANG=C", "LC_ALL=C"}
-	cmd.WaitDelay = time.Second
 
 	var output, stderr boundedProbeOutput
 	cmd.Stdout = &output

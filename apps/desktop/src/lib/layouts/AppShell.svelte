@@ -23,7 +23,7 @@
   import Modal from '$lib/components/overlays/Modal.svelte';
   import OverflowTooltip from '$lib/components/overlays/OverflowTooltip.svelte';
   import Popover from '$lib/components/overlays/Popover.svelte';
-  import { pushLayer } from '$lib/components/overlays/layers';
+  import { showModal } from '$lib/components/overlays/layers';
   import Kbd from '$lib/components/status/Kbd.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import type { Tone } from '$lib/components/tone';
@@ -51,6 +51,7 @@
   } from '$lib/state/operations.svelte';
   import { refreshUntil, startPolling } from '$lib/state/polling';
   import { preferences } from '$lib/state/preferences.svelte';
+  import { commandShortcutKey } from '$lib/state/platform';
   import { profilesState, readRoutes, refreshProfiles } from '$lib/state/profiles.svelte';
   import { endpointsState, refreshEndpoints } from '$lib/state/proxy-endpoints.svelte';
   import {
@@ -60,6 +61,12 @@
     runtimeState
   } from '$lib/state/runtime.svelte';
   import { refreshShell } from '$lib/state/shell';
+  import {
+    routeHealthKnown,
+    shownIncidents,
+    startTopBarPolling,
+    topBarHealth
+  } from '$lib/state/top-bar';
   import { dismissUnconfirmed, unconfirmed } from '$lib/state/unconfirmed.svelte';
   import { theme, toggleTheme } from '$lib/theme/index.svelte';
   import { incidentLevel } from '$lib/types/dashboard';
@@ -82,6 +89,10 @@
   let commandIndex = $state(0);
   let statusOpen = $state(false);
   let commandInput = $state<HTMLInputElement>();
+  let commandScrim = $state<HTMLDivElement>();
+  let commandDialog = $state<HTMLDialogElement>();
+  const paletteId = $props.id();
+  const optionId = (index: number) => `${paletteId}-option-${index}`;
 
   type Section = { href: string; icon: IconName; label: MessageKey };
 
@@ -128,10 +139,8 @@
   const recentErrors = $derived(
     events.items.filter((item) => item.level === eventLevel.error).length
   );
-  const activeIncidents = $derived(dash.view?.incidents ?? []);
-  const criticalCount = $derived(
-    activeIncidents.filter((item) => item.level === incidentLevel.error).length
-  );
+  const activeIncidents = $derived(shownIncidents(dash.view));
+  const alertsKnown = $derived(routeHealthKnown(dash.view));
 
   const envTone = $derived<Tone>(
     controller.error
@@ -157,25 +166,13 @@
         : t('app.connecting')
   );
 
-  const healthTone = $derived<Tone>(
-    controller.error
-      ? 'critical'
-      : criticalCount > 0
-        ? 'critical'
-        : activeIncidents.length > 0 || trustedRuntimes.length === 0
-          ? 'warning'
-          : 'success'
-  );
-  const healthLabel = $derived(
-    controller.error
-      ? t('app.controllerUnavailable')
-      : trustedRuntimes.length === 0
-        ? t('app.setupRequired')
-        : criticalCount > 0
-          ? t('app.degradedIncidents', { count: activeIncidents.length })
-          : activeIncidents.length > 0
-            ? t('app.warningCount', { count: activeIncidents.length })
-            : t('app.allRoutesVerified')
+  const health = $derived(
+    topBarHealth({
+      controllerUnavailable: Boolean(controller.error),
+      runtimesRead: runtime.config !== null,
+      trustedRuntimes: trustedRuntimes.length,
+      view: dash.view
+    })
   );
 
   function navCount(href: string): { count?: number; tone?: 'warning' | 'critical' } {
@@ -279,6 +276,9 @@
       .slice(0, 28);
   });
 
+  // The list can shrink under the palette while a poll lands: the choice stays on a listed command.
+  const selectedCommand = $derived(Math.min(commandIndex, Math.max(0, commands.length - 1)));
+
   const groupedCommands = $derived.by(() => {
     const out: { group: string; items: { item: CommandItem; index: number }[] }[] = [];
     let currentGroup = '';
@@ -305,23 +305,25 @@
   }
 
   $effect(() => {
-    if (!commandOpen) return;
-    const release = pushLayer(() => (commandOpen = false));
-    queueMicrotask(() => commandInput?.focus());
-    return () => release();
+    if (!commandOpen || !commandScrim || !commandDialog || !commandInput) return;
+    return showModal(commandScrim, commandDialog, () => (commandOpen = false), commandInput);
   });
 
   function handleShortcut(event: KeyboardEvent): void {
-    if (event.defaultPrevented || document.querySelector('dialog[open][aria-modal="true"]')) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    if (event.defaultPrevented) return;
+    const commandKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
+    if (document.querySelector('dialog[open][aria-modal="true"]')) {
+      if (commandKey && commandOpen) event.preventDefault();
+      return;
+    }
+    if (commandKey) {
       event.preventDefault();
       openCommands();
     } else if (event.altKey && !event.ctrlKey && !event.metaKey) {
       const target = event.target;
       if (
-        commandOpen ||
-        (target instanceof HTMLElement &&
-          (target.isContentEditable || target.closest('input, textarea, select')))
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest('input, textarea, select'))
       )
         return;
       const pages = [
@@ -346,11 +348,12 @@
   function commandKeydown(event: KeyboardEvent): void {
     const count = commands.length;
     if (!count) return;
-    if (event.key === 'ArrowDown') commandIndex = (commandIndex + 1) % count;
-    else if (event.key === 'ArrowUp') commandIndex = (commandIndex + count - 1) % count;
-    else if (event.key === 'Enter') runCommand(commands[commandIndex]);
+    if (event.key === 'ArrowDown') commandIndex = (selectedCommand + 1) % count;
+    else if (event.key === 'ArrowUp') commandIndex = (selectedCommand + count - 1) % count;
+    else if (event.key === 'Enter') runCommand(commands[selectedCommand]);
     else return;
     event.preventDefault();
+    document.getElementById(optionId(selectedCommand))?.scrollIntoView({ block: 'nearest' });
   }
 
   // The pages share one scrolling area: a new page starts at its top.
@@ -367,6 +370,7 @@
       startClock(),
       startHealthMonitor(),
       startPolling(refreshShell),
+      startTopBarPolling(),
       refreshUntil(
         () => {
           const r = profilesState();
@@ -467,10 +471,14 @@
         >
           <Icon name="search" size={16} />
           <span class="cmdk-text text-truncate">{t('app.commandSearch')}</span>
-          <Kbd>{t('app.commandShortcut')}</Kbd>
+          <Kbd>{t(commandShortcutKey())}</Kbd>
         </button>
 
-        <HealthButton tone={healthTone} label={healthLabel} onclick={() => (statusOpen = true)} />
+        <HealthButton
+          tone={health.tone}
+          label={t(health.key, { count: health.count ?? 0 })}
+          onclick={() => (statusOpen = true)}
+        />
 
         <Popover label={t('app.alerts')} align="end">
           {#snippet trigger(props)}
@@ -484,11 +492,13 @@
           <div class="alerts-pop">
             <div class="alerts-head">
               <strong>{t('app.alerts')}</strong>
-              <span class="text-caption">{activeIncidents.length}</span>
+              <span class="text-caption">
+                {activeIncidents.length > 0 || alertsKnown
+                  ? activeIncidents.length
+                  : t('common.empty')}
+              </span>
             </div>
-            {#if activeIncidents.length === 0}
-              <EmptyState icon="shield-check" title={t('overview.attention.emptyTitle')} />
-            {:else}
+            {#if activeIncidents.length > 0}
               <ul class="alerts-list">
                 {#each activeIncidents.slice(0, 6) as incident, i (i)}
                   {@const sub = subjectText(incident)}
@@ -504,6 +514,10 @@
                   </li>
                 {/each}
               </ul>
+            {:else if alertsKnown}
+              <EmptyState icon="shield-check" title={t('overview.attention.emptyTitle')} />
+            {:else}
+              <EmptyState icon="dashed-circle" title={t('app.healthUnknown')} />
             {/if}
             <div class="alerts-foot">
               <a href="/" class="alerts-link">{t('overview.title')}</a>
@@ -561,14 +575,13 @@
 </div>
 
 {#if commandOpen}
-  <div
-    class="cmd-scrim"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target === event.currentTarget) commandOpen = false;
-    }}
-  >
-    <div class="cmd-panel" role="dialog" aria-modal="true" aria-label={t('app.commands')}>
+  <div class="cmd-scrim" bind:this={commandScrim}>
+    <dialog
+      class="cmd-panel"
+      aria-modal="true"
+      aria-label={t('app.commands')}
+      bind:this={commandDialog}
+    >
       <div class="cmd-in">
         <Icon name="search" size={18} />
         <input
@@ -578,22 +591,38 @@
           onkeydown={commandKeydown}
           placeholder={t('app.commandSearch')}
           aria-label={t('app.commandSearch')}
+          role="combobox"
+          aria-expanded={commands.length > 0}
+          aria-controls="{paletteId}-list"
+          aria-autocomplete="list"
+          aria-activedescendant={commands.length > 0 ? optionId(selectedCommand) : undefined}
+          autocomplete="off"
+          spellcheck="false"
         />
         <Kbd>{t('app.escKey')}</Kbd>
       </div>
-      <div class="cmd-list" role="listbox">
-        {#if commands.length === 0}
-          <EmptyState icon="search" title={t('app.noCommands')} />
-        {:else}
-          {#each groupedCommands as group (group.group)}
-            <div class="cmd-group text-overline">{group.group}</div>
+      {#if commands.length === 0}
+        <EmptyState icon="search" title={t('app.noCommands')} />
+      {/if}
+      <div
+        class="cmd-list"
+        id="{paletteId}-list"
+        role="listbox"
+        aria-label={t('app.commands')}
+        hidden={commands.length === 0}
+      >
+        {#each groupedCommands as group (group.group)}
+          <div class="cmd-section" role="group" aria-label={group.group}>
+            <div class="cmd-group text-overline" aria-hidden="true">{group.group}</div>
             {#each group.items as entry (entry.item.id)}
               <button
                 type="button"
+                tabindex="-1"
+                id={optionId(entry.index)}
                 class="cmd-item"
-                class:current={entry.index === commandIndex}
+                class:current={entry.index === selectedCommand}
                 role="option"
-                aria-selected={entry.index === commandIndex}
+                aria-selected={entry.index === selectedCommand}
                 onmousemove={() => (commandIndex = entry.index)}
                 onclick={() => runCommand(entry.item)}
               >
@@ -604,15 +633,15 @@
                 {/if}
               </button>
             {/each}
-          {/each}
-        {/if}
+          </div>
+        {/each}
       </div>
       <div class="cmd-foot text-caption">
         <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> {t('cmd.move')}</span>
         <span><Kbd>{t('app.enterKey')}</Kbd> {t('cmd.open')}</span>
         <span><Kbd>{t('app.escKey')}</Kbd> {t('common.close')}</span>
       </div>
-    </div>
+    </dialog>
   </div>
 {/if}
 
@@ -913,6 +942,10 @@
   }
 
   .cmd-panel {
+    position: static;
+    margin: 0;
+    padding: 0;
+    color: inherit;
     width: min(640px, 100%);
     background: var(--color-surface);
     border: 1px solid var(--color-border-strong);
@@ -948,6 +981,16 @@
     max-height: 380px;
     overflow: auto;
     padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .cmd-list[hidden] {
+    display: none;
+  }
+
+  .cmd-section {
     display: flex;
     flex-direction: column;
     gap: 1px;

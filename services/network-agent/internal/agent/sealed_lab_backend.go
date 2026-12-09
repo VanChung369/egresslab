@@ -17,8 +17,9 @@ type SealedLabBackend struct {
 	kernelCheck func() error
 	sysctlPath  string
 
-	// routeHeld, set by the managed tunnel backend, reports a lab whose route is still tracked.
-	routeHeld func(lab string) bool
+	// labHeld, set by the managed tunnel backend, names what is still tracked in a lab: "a route",
+	// "a tunnel", or "" for nothing.
+	labHeld func(lab string) string
 }
 
 func NewSealedLabBackend() (*SealedLabBackend, error) {
@@ -175,8 +176,10 @@ func (b *SealedLabBackend) Delete(ctx context.Context, name string) error {
 	b.manager.mu.Lock()
 	defer b.manager.mu.Unlock()
 
-	if b.routeHeld != nil && b.routeHeld(name) {
-		return fmt.Errorf("lab %s still has a route; clean it up first", name)
+	if b.labHeld != nil {
+		if held := b.labHeld(name); held != "" {
+			return fmt.Errorf("lab %s still has %s; clean it up first", name, held)
+		}
 	}
 
 	return b.deleteSealedLocked(ctx, name)

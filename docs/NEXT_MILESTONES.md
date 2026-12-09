@@ -78,7 +78,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - **Shipping the app.** The release archives carry no desktop app, so a release user creates profiles and endpoints over the HTTP API (README quickstart, step 4). Shipping the app means Tauri bundles per platform and their signing.
 - **Legacy HTTP routes.** `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery` are called by no UI but still served, also through the desktop allowlist: keep or remove. That API still refuses activation (`POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`), and its `/tunnels` lists only discovered interfaces.
 - **Sidecar watch.** A dead controller restarts only when the UI sends a request; the supervisor's reader sees the exit at once but reports nothing. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar and report its exit as an event. Needs the go-ahead, since it changes the Rust supervisor.
-- **Config copies left in memory** (freed, not cleared, until reused): the base64 request the Rust supervisor writes to the sidecar (a change to `controller.rs`); the copies made by Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader; and, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer.
+- **Config copies left in memory** (freed, not cleared, until reused): the copies made by Go's JSON decoders, `io.ReadAll`, `os/exec`'s stdin and the helper's frame reader; and, for a request line over about 16 KiB (a config over about 12 KiB), the part the controller's line scanner read before moving the line to the front of its buffer.
 - **Disconnect:** whether it should stop the app's listeners (it now refuses with `ENDPOINT_ACTIVE`) and how to detect an ad-hoc `serve-socks`; whether it should offer `recover-egress` after a helper restart (an Unbind operation now clears a stale binding).
 - **The observer's 30 s interval** keeps a WSL distribution awake while the app is open.
 - **UI scope:** which whole-screen parts to build, and when (topology canvas, lanes map, crosshair chart, the incident, recovery and connection-test flows, command palette, wizard, log rows, settings rows); the tones for `RuntimeStatus`, `TunnelStatus` and `EndpointStatus`; whether the component gallery (`src/routes/dev/`) is eventually deleted (it stays for UI work for now).
@@ -102,6 +102,118 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - From the held-stream finding (2026-12-02): the 60 s half-close bound is not shortened for now, `LAB_BUSY` is not retried, and the capacity is not raised to 64.
 - A stop during a recovery phase cancels the helper call in flight (2026-12-04; see "Recovery supervisor" below).
 - The lab-side SYN count needs a packet socket inside the lab's namespace, which is stopped for now: `syn-count.py` stays in the repository for research, and the runs no longer use it.
+
+## Findings: review of `e70f03f..db9ae5b` (2026-12-09)
+
+An external review list, agy on the controller's `desktop` and `labops` packages and on `services/network-agent`, and four independent agents, every point checked against the code at `db9ae5b`. Severity is ours, from the code. The review's tests and Lima run: "Review, tests and a real run of `e70f03f..db9ae5b`" in `docs/DEV-LINUX-VM.md`; the fixes, their tests and the live run on a disposable guest: "Fix run of 2026-12-09" there.
+
+**Fixed (uncommitted, 2026-12-09)**, each with a test that failed before the fix where the code allows one:
+
+- Controller, Double-hop:
+  - Monitored connect is bounded per helper call, a little above helperctl's own limits (`labops/helper_bounds.go`): reads (current runtime, labs, target, both stage reads) 45 s, create, connect, candidate and prepare 150 s, the probe 215 s. Once the binding is held the whole connect ends within 10 min (the worst case was about 33 min). The CLI passes no bound.
+  - A route probe that faults the route is retried: with no hold, the lab is deleted as Disconnect does and the route built again, up to 3 attempts 5 s apart. Live on Lima (Entry CA-28, Exit JP-34): 10 of 10 connects succeeded; the first absorbed two probe faults.
+  - `DefaultLongBindingWait` is 215 s, longer than the route probe's 200 s.
+  - Its create and connect retry `LAB_BUSY` like Single-hop (`labops.WhileLabBusy`).
+  - A stopped supervisor is cleared (`signalStop`, `unsupervised`). `endProfile` releases its recovery lock while the gate is held.
+  - A start with recovery on takes the recovery lock before the binding wait.
+  - `RequireEndpointTraffic` has its own busy budget and returns the last `LAB_BUSY`.
+  - The rebuild gives each phase its own 300 s, and an attempt, its binding wait included, ends within 10 min (`RouteAttemptLimit`; the gate was held up to about 37.5 min).
+  - A lookup error reads as its `ReservationError` code.
+- Controller, both topologies:
+  - Single-hop recovery refuses after an unfinished drain (`undrained`).
+  - Shutdown ends the supervisors and waits for the operations (`endSupervisors`, `Manager.await`) within its budget, also while an operation record is being written.
+  - SOCKS5 keeps its handshake deadline until the request is read.
+  - `Accept` errors are retried from 5 ms up to 1 s.
+  - The control token must be 64 hex characters.
+  - CORS for the Vite origins applies only to the unstamped development build.
+  - `RejectRepeatedKeys` covers desktop IPC lines, checked before decoding (envelope keys end the session; a repeated key in a body answers 400 for that request only), the operation store, the served record and the recovery policy. It no longer copies values.
+  - The Content-Type check is exact (`control.JSONContentType`).
+  - The binding wait watches its context.
+  - Single-hop recovery records each attempt.
+- Network engine:
+  - The agent and helperctl privilege check reads every `Uid:`/`Gid:` field and `CapPrm`/`CapEff`/`CapAmb`.
+  - helperctl's route probe waits 200 s.
+  - `vault-init` syncs the directory.
+  - A Single-hop underlay delete trusts the table inventory, not the delete's report.
+  - The Entry probe gets the hop namespace as `--namespace-fd 3`; the worker checks it is a network namespace (fstatfs and `NS_GET_NSTYPE`) and closes it before any request. The first version compared `readlink`, which names a bind-mounted handle by its path, so every Entry probe was refused; the real-kernel cohorts caught it.
+  - The helper and `egresslab-probe` must ship together.
+  - A probe ending at the final commit cleans up.
+  - Agent-level probes refuse a route's tunnel (`errRouteTunnel`), and `SealedLabBackend.Delete` refuses a lab with a tracked tunnel.
+  - An Exit source without an answer faults the route, as the Entry does.
+  - Root commands get a 1 s `WaitDelay`.
+  - Private files open with `O_NONBLOCK`.
+  - The revocation log goes through `logDetached`.
+  - `ip -j` stderr is read apart.
+  - The agent's HTTP server sets every timeout.
+  - The stale "only called by tests" comments are gone.
+- Desktop app:
+  - The top bar polls its own reads on every screen and says "Status unknown" until one succeeds.
+  - A finished recovery no longer settles the screen, and one poll follows each operation.
+  - The import preview refuses what the helper's parser refuses. The file is opened once, non-blocking, and checked through its handle. Buffers are `Zeroizing`, and a page load clears the pending config; a picker or clipboard read begun before the load keeps nothing.
+  - The command palette is a native `dialog` with a combobox. Overlays trap and return focus, and the background is `inert`. Topology's Escape yields to an open layer, and modals describe their step.
+  - Names are measured in runes.
+  - A copied secret is cleared from the clipboard after 30 s if unchanged, by the app process (a webview reload kept it before), and at exit; a refused copy says so. A shown password hides after 30 s.
+  - The CSP adds `base-uri`, `form-action` and `frame-ancestors 'none'`, and a navigation guard keeps the window on the app.
+  - `import_wireguard_config` and the OpenVPN parser and its keys are deleted.
+  - Settings shows ⌘K on macOS, a draft profile's skipped checks no longer fail its Verification step, and `AreaChart` guards a narrow width.
+- Scripts, CI and docs:
+  - CI runs the installer and verifier tests, the controlled origin with `-race`, and Rust pinned to 1.92.0.
+  - `release.yml` runs Python with `-I -B`.
+  - The installer runs `verify-release.py` only when it and its directory are root-owned and not group- or world-writable.
+  - The installer caps the machine ID at 64 bytes and the snapshot at 64 KiB. `inspect` reports `modified`, `active` or `activation_pending`. Staging is cleaned only after the refusal checks. The tool check covers 8 tools.
+  - `verify-release.py` reads ZIPs itself: stored and deflated members only, bounded inflate, CRC, offsets and overlaps checked, and the local header must match the central one. Members flagged encrypted, patched or strongly encrypted are refused, as Python's reader refuses them.
+  - `wsl-root.sh install` refuses a receipt-managed runtime and takes `maintenance.lock`. Its arguments are validated.
+  - `windows-wsl.ps1` calls `wsl.exe -e`, runs `curl -q`, and keeps its credentials directory private. `macos-lima.sh` clears `NO_PROXY`.
+  - The `.env.example` files name both tokens, and nine scripts are executable.
+  - The docs drift is corrected.
+
+**Decided by the user (2026-12-09).** The binding wait, the rebuild gate, the monitored connect's bounds and its retry are fixed above. The slow monitor admission window was assessed and left unchanged:
+- A topology operation of another profile needs 35 s of the monitored health left, and the health runs 60 s from the check's start, so a check that succeeds after more than 25 s leaves no window until the next check (reproduced in `~/egresslab-fix-20261209/slow_monitor_repro_test.go`).
+- Only checks in a row that each succeed after 25 to 30 s keep the window shut. A check past 30 s fails, and the fault clears the lease, which then blocks nothing. One slow check costs at most about 30 s of `LAB_BUSY`, inside the controller's 45 s retry.
+- On the Lima guest the monitor's checks took 2.2 s at the median and 4.7 s at most (18 checks).
+
+**Codex review of the tree (2026-12-09).** Four findings were real and are fixed above with failing tests first: the shutdown wait on the record lock, the pending import after a reload, the clipboard expiry after a reload, and the ZIP flags. One was refuted: the Windows soak summary reads `$serveErr`, which is still `OutDir/endpoint-err.log`.
+
+**Still open:**
+
+- Controller:
+  - Operation outcome edge cases are not written down. The monitored connect answers `STATE_UNCERTAIN` on a lost step record (`desktop/operations.go:489`), which departs from the documented rule; after a complete connect a lost `route_monitored` record reads `uncertain`. A lost record before a confirmation step (`confirm_retirement`, `confirm_lease`) reads `failed`/`OPERATION_STORE_UNAVAILABLE` instead of the confirmation's `uncertain` code. `verify_egress` is a read step while `labops` reports a failed probe as uncertain, so a probe that faults the lab reads `failed`. `LockBinding` reports a cancelled or expired wait as `LAB_BUSY` (message only).
+  - The desktop IPC reader goroutine is not joined; the process exits after it.
+  - `limactl` is found through `PATH`, so a `PATH` entry earlier than Homebrew's decides which binary runs.
+  - Endpoint client refusals (bad credentials, refused destination, unsupported command) are logged as `client: INTERNAL` (`desktop/endpoints.go:221`, new, nit).
+  - JSON read from other processes (DoH answers, helper replies, proxy-stream acks, agent replies) is not checked for repeated keys (checklist 2.1).
+  - A failed desktop operation logs its error text verbatim (`desktop/operations.go:582`, also `:752`); a test engine whose error carried an import's config put it in the log. The real engine's errors were not seen to carry one (the live secret scan found none), but nothing enforces it.
+- Network engine:
+  - A Double-hop cleanup's wait for the write lock holds every profile off (low, read from the code). Each route cleanup goes through `lockTopology`, which raises `cleanups`, and `tryLockTrafficNamespace` then refuses every new guard; another profile's route probe holds the read lock for up to 60 s plus a 20 s window close. The cleanup gives up after 40 s (`ErrManagedTunnelUncertain`, retried). Meanwhile a third profile's traffic windows get `ErrTrafficGateBusy` and its monitor read can wait past its health, which then tears it down. The hold-off itself is by design (`ROUTE-TOPOLOGY.md`).
+  - A route cleanup whose exit `link add` failed retires the route without having seen the link (fail-closed: the link was never configured and a failed connect has no candidate generation).
+  - Revoke shows a lab `sealed` before its verification, and a safety stop during it leaves that state (connect is refused under the block).
+  - The generation-contradiction paths have no test; one needs a backend that changes generations.
+  - Staging (`helperipc/stage_config.go:42`) consumes its capability outside `commitAuthorization`.
+  - `ConnectStage` and `ConnectRouteStage` (`agent/managed_tunnel_backend.go:74`, `agent/managed_route_connect.go:16`) wait for the manager lock without the context and resolve the endpoint (up to 5 s) while holding it.
+  - `VPNEgressLab` (`agent/netns_vpn_egress_lab.go`, used by the `egresslab-vpn-lab` CLI only) deletes the underlay table when `wg0` is renamed.
+  - `runIP` (`agent/netns_identity_linux.go:297`) runs with `requireQuiet=false`, so a link inventory accepts output that `ip` also wrote a diagnostic for.
+  - The privilege self-check, `logDetached` (`helperipc/egress_monitor.go:32`, `helperauth/epoch.go:26`) and the reserved-range list are duplicated.
+  - Marker v3 has a writer used only by tests.
+  - The `ip -j` readers do not call `requireUniqueKeys` (checklist 2.2; nft, marker and loopback paths do).
+- Desktop app: the clipboard expiry (now native), the pending import's reload guard and the focus fixes passed unit tests only. They were not exercised in a live webview.
+
+**Already recorded or refuted.**
+- Recorded:
+  - the lost-record rule and `publish_routes` (`ARCHITECTURE.md:254-259, 433`);
+  - the cumulative limits, the per-CONNECT work and the gallery route;
+  - settling after every kind, and the startup loop while hidden;
+  - the i18n check's `label=` props, the `LeaseInfo` patch and archive checksums;
+  - route operations behind the vault and multi-probe flags (interface 3 by design; a route stays inert without route validation);
+  - the review's own list of known limits;
+  - from agy on the helper: the unread-index cleanup wedge (`ROUTE-TOPOLOGY.md`), the Single-hop rollback when the link was never created ("A failed connect blocks the other profiles" below), and the socket evidence matched by port (test-only).
+- Refuted:
+  - the netlink timeout rounded to zero (`NsecToTimeval` rounds up);
+  - the Keychain command buffer (it never moves after the hex is written);
+  - the ignored port parse in `socks.go` (validated first);
+  - the chart spread (bounded inputs);
+  - telemetry while hidden (it sends nothing);
+  - the dev port on `[::1]`;
+  - a lost record in `delete_profile` (one mutating step).
 
 ## Open findings: desktop app and controller
 

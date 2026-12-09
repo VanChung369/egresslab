@@ -219,6 +219,89 @@ func (e endingEcho) Done() <-chan struct{}   { return e.done }
 func (endingEcho) ReadEndedByFin() bool      { return true }
 func (e endingEcho) Exited() <-chan struct{} { return e.exited }
 
+type acceptError struct{ temporary bool }
+
+func (e acceptError) Error() string   { return "accept failed" }
+func (e acceptError) Timeout() bool   { return false }
+func (e acceptError) Temporary() bool { return e.temporary }
+
+// failingAcceptor fails its first accepts with failures, as a listener out of descriptors does.
+type failingAcceptor struct {
+	*net.TCPListener
+	failures chan error
+}
+
+func (a failingAcceptor) AcceptTCP() (*net.TCPConn, error) {
+	select {
+	case err := <-a.failures:
+		return nil, err
+	default:
+		return a.TCPListener.AcceptTCP()
+	}
+}
+
+func TestProxyListenerOutlivesATemporaryAcceptError(t *testing.T) {
+	for _, temporary := range []bool{true, false} {
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		failures := make(chan error, 3)
+		for range cap(failures) {
+			failures <- acceptError{temporary: temporary}
+		}
+
+		served := make(chan struct{}, 1)
+		p := &ProxyListener{
+			listener: failingAcceptor{TCPListener: listener, failures: failures},
+			route:    func() *ProxyRoute { return nil },
+			metrics:  &ProxyMetrics{},
+			handlers: func(*ProxyRoute) (socks5.DialFunc, socks5.ResolveFunc) { return nil, nil },
+			serveConn: func(_ context.Context, conn *net.TCPConn, _, _ string, _ socks5.DialFunc, _ socks5.ResolveFunc) error {
+				served <- struct{}{}
+				return conn.Close()
+			},
+		}
+
+		// Queued before Serve: the first accept that succeeds takes it.
+		conn, err := net.Dial("tcp4", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		ended := make(chan error, 1)
+		go func() { ended <- p.Serve(ctx, nil) }()
+
+		if temporary {
+			select {
+			case <-served:
+			case err := <-ended:
+				t.Fatalf("a temporary accept error ended Serve: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("a client after temporary accept errors was not served")
+			}
+			cancel()
+			if err := <-ended; err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			select {
+			case err := <-ended:
+				var failed acceptError
+				if !errors.As(err, &failed) {
+					t.Fatalf("a permanent accept error ended Serve with %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a permanent accept error did not end Serve")
+			}
+			cancel()
+		}
+		_ = conn.Close()
+	}
+}
+
 func TestCountedStreamKeepsItsEnd(t *testing.T) {
 	var _ endingStream = (*labruntime.ProxyStream)(nil)
 

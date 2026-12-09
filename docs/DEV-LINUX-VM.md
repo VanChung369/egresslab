@@ -67,7 +67,9 @@ macOS: `shasum -a 256 -c SHA256SUMS`. Linux: `sha256sum -c SHA256SUMS`.
 **2. Controller** (host): extract `egresslab-controller-<os>-<arch>` anywhere and run `egresslab-controller-lab` and `egresslab-controller` from there.
 
 **3. Runtime** (Linux guest, WSL2 or Lima). Copy `install-runtime.py` and
-`verify-release.py` from the approved source revision to a trusted guest directory.
+`verify-release.py` from the approved source revision to a trusted guest directory:
+the installer runs the verifier beside it only when that file and its directory are
+owned by root or the invoking user and not group- or world-writable (under `sudo`, root only).
 The installer takes the Linux archive matching `uname -m` and verifies its approved
 digest immediately before staging. On a new guest, with a unique machine ID and no
 previous runtime files or vault, install the candidate as root.
@@ -125,7 +127,10 @@ unfinished transaction, a mixed installed binary set or a stale running executab
 The committed receipt at `/etc/egresslab/installation.json` contains only the
 version, revision, architecture and executable digests.
 
-Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. If it reports
+Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. It reports
+`absent`, `unmanaged` (binaries without a receipt), `interrupted` (an open transaction),
+`modified` (an installed binary no longer matches the receipt), `active` (the helper
+runs or its socket exists) or `activation_pending`. If it reports
 `interrupted`, use the same host maintenance command and substitute `resume` or
 `rollback` for `install`, omitting the archive, version and digest arguments and
 keeping `--reservations -` for an existing runtime. Resume verifies the staged archive
@@ -133,6 +138,11 @@ contents before finishing the switch. Rollback verifies the staged prior binarie
 restores the previous receipt and restores the previous helper last. A fresh
 installation can resume or roll back directly on the new guest. Keep the transaction
 and its staging directory until it has been reconciled.
+
+The helper and `egresslab-probe` ship and install together: the Entry probe passes the hop
+namespace as `--namespace-fd 3`, which an older worker refuses. `scripts/soak/wsl-root.sh install`
+is a development shortcut for a guest without a receipt; it refuses a runtime this installer
+manages (a receipt or an open transaction) and takes the same maintenance lock.
 
 Installation ends at `activation_pending`. Provision worker accounts and the vault
 only for a new runtime, pair using the controller's public key, then start the helper
@@ -2130,6 +2140,146 @@ verification source returned `HTTPS_NO_ANSWER`. Disconnect retired both test lab
 | Resource stability | Short two-profile smoke passed. Long-run acceptance is open. |
 | 24-hour Single-hop soak | Started with frozen scripts and binaries. Awaiting the full duration. |
 | 24-hour Double-hop soak | Blocked at live route verification. |
+
+### Fix run of 2026-12-09 (macOS and a disposable Lima guest)
+
+The fixes listed in `docs/NEXT_MILESTONES.md`, "Findings: review of `e70f03f..db9ae5b`", uncommitted. The live run used a guest made for it, `egresslab-fix` (Ubuntu 24.04 arm64, kernel 6.8.0-147, Go 1.26.11, clock setup applied); `egresslab` and `egresslab-b` stayed stopped.
+
+**Tests:**
+- **macOS**, with a scratch HOME and data folder:
+  - gofmt, and vet for linux, darwin and windows on both modules;
+  - `-race` on both modules: controller 1414 passed including subtests, 1 skipped; network-agent 2035 passed;
+  - desktop: 545 vitest tests in 29 files, svelte-check with 0 errors, the build, cargo fmt and clippy, 33 Rust unit tests and 4 window-permission tests;
+  - scripts: 15 verifier, 17 installer and 208 soak tests.
+- **Linux `-race` on the guest**, final tree: network-agent 2515 passed, 0 failed, 5 opt-in skips; controller 1422 passed.
+- **Real-kernel cohorts** (`run-route-kernel-cohort.sh`, lima68-idle and lima68-loaded):
+  - The first run failed `restricted_entry_worker` 10 of 10. The worker compared `readlink` of the inherited descriptor, which names a handle opened through `/run/netns` by its path, so it refused every Entry probe.
+  - After the fstatfs and `NS_GET_NSTYPE` check, both cohorts passed 10 of 10: `restricted_entry_worker` p50 0.16 s idle and 0.25 s loaded, no namespace left.
+- **Release:** `build-release.sh v0.3.0-fix.1209` ran in a scratch clone (`f856b24`, `db9ae5b` plus the tree). It predates the last fix (repeated IPC keys checked before decoding) and the tests added after the live run; the live run used this build.
+  - Checksums matched.
+  - `verify-release.py` accepted the 7 host and guest pairs and refused a wrong commit.
+
+**Setup:**
+- The runtime was installed with `install-runtime.py` from a root-owned directory. `inspect` read `activation_pending`, then `active` once the helper ran.
+- The controller ran under a scratch HOME with a throwaway Keychain, a new authority and a scratch data folder. The real Keychain, authority and journal were not touched; the journal is still 182,753 bytes.
+- The helper ran with route validation and traffic and two slots, at interface 6. `trust_runtime` over IPC read `online`; the stopped instances were listed `running: false` and not started.
+- The driver was the sidecar over desktop IPC. IPs were logged only as salted hashes, and the credentials stayed in memory.
+
+**IPC:**
+- A repeated key in a body answered 400 for that request and the session went on: `BAD_JSON` on the control routes, `INVALID_REQUEST` on `/operations` and the recovery PUT.
+- A repeated envelope key ended the session, as did a body followed by trailing data.
+- `limit=501` answered `BAD_PAGE`; `limit=0` is outside the IPC allowlist (403).
+
+**Single-hop, CA-28:**
+- Import took 0.5 s and connect 7.6 to 8.1 s. The route was `ready` with one owner, and `/routes` carried no nonce or key.
+- SOCKS5 and HTTP CONNECT exited at the held address, and `check_connection` matched on both endpoints.
+- Refusals:
+  - bad or missing credentials: SOCKS `0x01`, HTTP 407;
+  - `4.ident.me` by name: reply 1; the pin and `1.1.1.1`: reply 2; IPv6: reply 8; UDP ASSOCIATE and BIND: reply 7;
+  - an IPv4 address, sent as a name or as an address, connected.
+- While served: rotation, endpoint delete and patch, and the recovery PUT answered `ENDPOINT_ACTIVE`; `delete_profile` answered `PROFILE_HAS_ENDPOINTS`.
+- Listeners bound `127.0.0.1` only, and nothing listened on 8787.
+- **Streams:** with two tunnel slots a profile gets 24 streams (8 reserved, 16 shared).
+  - The 25th SOCKS stream and an HTTP CONNECT on the same profile (502) were refused while the 24 stayed open.
+  - One freed slot admitted a new stream.
+  - During a monitor check, new streams got `LAB_BUSY` for about 5 s.
+- **Fault with recovery off** (`ip -n <lab> link set wg0 down`):
+  - `degraded` and `attention` after about 19 s;
+  - new streams refused (`AUTHORIZATION_DENIED`), the hold kept, nothing recovered within 60 s;
+  - stop and disconnect left 0 holds, labs and namespaces.
+- **Fault with recovery on** (same IP, 3 attempts):
+  - the held stream closed first;
+  - the route was replaced at +17 s at the same address in a new namespace, and the old hold was released;
+  - events: `route_faulted`, `recover_profile` running twice, succeeded, `route_replaced`.
+- **Sidecar SIGKILL while serving:** the new sidecar showed both endpoints `faulted`/`LISTENER_LOST` and opened no listener. Route and hold were intact, and a manual start served again.
+
+**Double-hop, Entry CA-28 and Exit JP-34** (both of the second account's tunnels):
+- Refused as expected:
+  - `connect_profile`: `ROUTE_TOPOLOGY_UNSUPPORTED`;
+  - an import without a role: refused;
+  - a connect before staging: `STAGE_NOT_FOUND`.
+- `connect_monitored_route` failed twice with `LAB_FAULTED`: first the Entry's `cloudflare_trace` (`HTTPS_NO_ANSWER`), then the Exit's. The third attempt passed in 9.1 s (`route_monitored`). This is the installed helper and probe pair's Entry probe over `--namespace-fd`.
+- Traffic exited at the Exit's address.
+- Recovery on:
+  - an Exit fault was replaced at +19 s;
+  - an Entry fault (the hop namespace's `wg0`) at +17 s;
+  - a third fault at +13 s, all at the same address;
+  - a fourth fault, after 3 of 3 attempts, ended both endpoints (`faulted`, listener closed) and kept the hold for Disconnect.
+- Disconnect left 0 holds, labs, namespaces, WireGuard links and nft tables; `ip rule` was back to its 3 rules.
+
+**Crash and reboot:**
+- SIGKILL of the helper holding a Single-hop hold:
+  - the socket and the hold stayed;
+  - `egresslab-lab-recover` reported the orphan namespace and underlay table and changed nothing;
+  - the endpoints read `ROUTE_LOST` and the route `unknown`/`RUNTIME_UNAVAILABLE`.
+- A new epoch in the same boot (after removing the stale socket):
+  - `CreateLab` was refused until recovery;
+  - the app's disconnect and `release-egress` answered `INVALID_EGRESS_RELEASE`;
+  - `recover-egress` answered `EGRESS_REVOCATION_UNCONFIRMED`;
+  - a connect answered `EGRESS_RESERVATION_HELD`.
+- After `limactl stop` and `start` (a new boot ID):
+  - `recover-egress` released the hold, and a second one answered `EGRESS_RESERVATION_NOT_FOUND`;
+  - a disconnect and a full lifecycle (connect 8.1 s, serve, disconnect) ended clean.
+
+**Secrets:**
+- What was checked: the two WireGuard private keys, the configs' base64 and the four endpoint passwords.
+- Where: the data folder, the authority folder, the sidecar and driver logs, the guest's journal for the day, and `/etc/egresslab`, `/var/lib/egresslab`, `/run/egresslab` and `/tmp`.
+- Result: none of them appeared. A positive control found the key in its own file.
+
+**After the user's decisions and the Codex fixes:** a controller built from the tree (`0.3.0-fix.1209b`, darwin-arm64) with the guest's helper unchanged.
+- Ten Double-hop connects (Entry CA-28, Exit JP-34), each followed by Disconnect: 10 of 10 succeeded.
+  - The first took 27.7 s: the helper logged two faulted probes (15:35:47 and 15:35:58), and the third attempt passed. The others took 8.6 to 9.6 s.
+  - Each connect held one address, and each Disconnect left none; at the end the guest had no lab namespace or nft table.
+- The new release build was not made; the archives above predate these changes.
+
+**Not run:**
+- a 24 h soak;
+- Windows and WSL;
+- an upgrade with a held journal;
+- a live webview (clipboard and focus);
+- 32 streams across two profiles;
+- nft or conntrack reads inside a lab (no process runs in a live lab namespace).
+
+### Review, tests and a real run of `e70f03f..db9ae5b` (2026-12-09, macOS and Lima)
+
+Findings are in `docs/NEXT_MILESTONES.md`, "Findings: review of `e70f03f..db9ae5b`". Nothing was changed in the tree at that point; the fixes followed the same day ("Fix run of 2026-12-09" above).
+
+- **macOS 15.3.2, the CI steps:**
+  - gofmt and `go vet` on all six targets, for both modules;
+  - `go test -race -count=1 ./...` for both modules;
+  - the acceptance-hook build and the controlled origin with `-race`;
+  - Python 3.14: 205 soak tests and 6 + 8 release tests, with `-I -B`;
+  - desktop: Prettier, `svelte-check` with the i18n check (1063 keys), 355 Vitest cases, `vite build`, the sidecar;
+  - Rust: `cargo fmt`, clippy `-D warnings`, 26 tests.
+  - All passed. On macOS the Linux-only tests do not run.
+- **Lima `egresslab` (6.8.0-151, 2 vCPUs, Go 1.26.11):** `go test -race -count=1 -json ./...`.
+  - Controller: 1369 tests passed (169 s).
+  - Network agent: 2495 passed (104 s).
+  - The five opt-in real-kernel tests skipped: `TestManagedRouteRealKernel`, `TestUDPCookiePortReuseRealKernel`, `TestManagedTunnelRegistryRealKernel`, `TestNetNSRollbackAfterAttachRealKernel`, `TestNetNSRetirementRealKernel`.
+  - The kernel cohorts were not run: `egresslab` is not a disposable guest.
+- **Real run, 10:20 to 10:25.**
+  - **Setup:**
+    - a `db9ae5b` controller (`457feb63`) as a desktop IPC version 2 sidecar, driven by a script on the real data folder, with the app not running;
+    - runtime `egresslab` with helper `f2906eee`, interface 2 (unchanged since 2026-12-04);
+    - profile C (`profile_8ac0406712275d35`, CA-28) and endpoint `proxy_ba8e8a7cdcaf0f93`;
+    - recovery on (same IP, 3 attempts) for each run, then back off;
+    - the fault was `ip -n <lab> link set wg0 down`.
+  - The `db9ae5b` lab CLI read the journal (177,728 bytes, no hold) before the runs.
+  - **Plain pass:**
+    - Connect took 15.1 s and Start 1.0 s; Check Connection succeeded.
+    - The route faulted about 16 s after the link went down.
+    - The recovery released the hold and prepared a new one with the same address on attempt 1 of 3. It took 8.7 s and ended 24.7 s after the fault.
+    - The endpoint read `degraded` right after publication and `ready` 15 s later.
+    - Check Connection matched the earlier address.
+    - Stop and Disconnect left no hold and no lab.
+  - **Stop 2 s into the attempt:**
+    - The stop took 2.5 s and the recovery read `interrupted` at `attempt` ("helperctl probe-egress-multi failed: signal: killed").
+    - The attempt's lab was left with no hold, and the route read `attention` for 30 s.
+    - Disconnect deleted the lab, and nothing was left.
+    - This matches the kept decision and the 2026-12-04 run.
+  - `egresslab-lab-recover` found nothing after either run.
+  - The journal grew to 182,753 bytes (three holds, three releases); `state.json` was not written.
+- **Not covered:** helper interfaces 3 to 6 and anything Double-hop. That needs `egresslab` reinstalled from this tree and both configs staged by role.
 
 ### Windows desktop two-hop walkthrough (2026-12-06)
 

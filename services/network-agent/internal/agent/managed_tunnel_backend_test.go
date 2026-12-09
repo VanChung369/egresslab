@@ -113,6 +113,17 @@ func newManagedTunnelFixture(t *testing.T) (*ManagedTunnelBackend, *managedTestK
 	sealed := &SealedLabBackend{manager: vpn.manager, firewall: vpn.firewall, sysctlPath: testSysctlPath}
 	backend := &ManagedTunnelBackend{sealed: sealed, vpn: vpn}
 
+	// A table inventory only: with no manager of its own, the recovery gate still refuses.
+	sealed.recovery = &LabRecovery{env: recoveryEnv{listTables: func(context.Context) ([]string, error) {
+		if kernel.tableCreates <= kernel.tableRemovals {
+			return []string{}, nil
+		}
+
+		table, err := underlayTableName(kernel.labNamespace())
+
+		return []string{table}, err
+	}}}
+
 	firewallData := encodeRuleset(t, sealedRulesetFixture(t))
 
 	baseline, err := labRulesetFingerprint(firewallData)

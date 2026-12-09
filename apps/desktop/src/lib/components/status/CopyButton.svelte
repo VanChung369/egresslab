@@ -1,35 +1,60 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import Icon from '$lib/components/icons/Icon.svelte';
+  import { showToast } from '$lib/components/feedback/toasts.svelte';
   import { t } from '$lib/i18n/index.svelte';
+  import { copyText } from '$lib/state/clipboard';
 
-  // label: what is copied, for the button's name when several share a view.
-  let { value, label }: { value: string; label?: string } = $props();
+  // label: what is copied, for the button's name when several share a view. secret: a credential,
+  // cleared from the clipboard after a while.
+  let {
+    value,
+    label,
+    secret = false
+  }: { value: string; label?: string; secret?: boolean } = $props();
 
   const copiedMs = 1500;
 
-  let copied = $state(false);
+  let outcome = $state<'copied' | 'failed' | null>(null);
   const name = $derived(
-    copied ? t('common.copied') : label ? t('common.copyWhat', { what: label }) : t('common.copy')
+    outcome === 'copied'
+      ? t('common.copied')
+      : outcome === 'failed'
+        ? t('common.copyFailed')
+        : label
+          ? t('common.copyWhat', { what: label })
+          : t('common.copy')
   );
   let timer: number | undefined;
 
   async function copy(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value, secret);
+      outcome = 'copied';
     } catch {
-      return;
+      outcome = 'failed';
+      showToast({ tone: 'critical', title: t('common.copyFailed') });
     }
-    copied = true;
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => (copied = false), copiedMs);
+    timer = window.setTimeout(() => (outcome = null), copiedMs);
   }
 
   onDestroy(() => window.clearTimeout(timer));
 </script>
 
-<button type="button" class="copy" class:copied aria-label={name} title={name} onclick={copy}>
-  <Icon name={copied ? 'check' : 'copy'} size={14} />
+<button
+  type="button"
+  class="copy"
+  class:copied={outcome === 'copied'}
+  class:failed={outcome === 'failed'}
+  aria-label={name}
+  title={name}
+  onclick={copy}
+>
+  <Icon
+    name={outcome === 'copied' ? 'check' : outcome === 'failed' ? 'x-circle' : 'copy'}
+    size={14}
+  />
 </button>
 
 <style>
@@ -51,5 +76,9 @@
 
   .copied {
     color: var(--color-success);
+  }
+
+  .failed {
+    color: var(--color-critical);
   }
 </style>

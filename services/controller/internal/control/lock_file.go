@@ -62,6 +62,8 @@ func lockNamedFileContext(ctx context.Context, path string, wait, poll time.Dura
 // restarted at once is not refused by its own predecessor. Tests shorten it in TestMain.
 var ProfileLockWait = 2 * time.Second
 
+var profileLockPoll = 50 * time.Millisecond
+
 // LockProfileRecovery: two supervisors of one profile would race to release, delete and recreate
 // the same route. root is the reservation authority's folder: the holds live there whatever data
 // folder a process uses.
@@ -74,7 +76,7 @@ func LockProfileRecovery(root, profileID string) (*os.File, error) {
 		return nil, err
 	}
 
-	file, err := lockNamedFileWithin(filepath.Join(root, "recover-"+profileID+".lock"), ProfileLockWait, 50*time.Millisecond)
+	file, err := lockNamedFileWithin(filepath.Join(root, "recover-"+profileID+".lock"), ProfileLockWait, profileLockPoll)
 	if errors.Is(err, ErrReservationBusy) {
 		return nil, ErrProfileSupervised
 	}
@@ -113,7 +115,12 @@ func LockProfileBinding(ctx context.Context, dataDir, profileID string, wait tim
 			return nil, ErrProfileBindingBusy
 		}
 
-		// A canceled context is seen at the top of the next round.
-		time.Sleep(min(left, 50*time.Millisecond))
+		timer := time.NewTimer(min(left, profileLockPoll))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("%w: %w", ErrProfileBindingBusy, ctx.Err())
+		case <-timer.C:
+		}
 	}
 }

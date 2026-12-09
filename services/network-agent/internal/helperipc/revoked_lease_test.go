@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -897,6 +899,44 @@ func TestRevocationFaultLogOffResponsePath(t *testing.T) {
 	case line := <-lines:
 		if !strings.Contains(line, "synthetic firewall drift") || locked.Load() {
 			t.Fatalf("fault log %q, written under the lifecycle lock: %t", line, locked.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fault was not logged")
+	}
+}
+
+type stackRecordingWriter chan string
+
+func (w stackRecordingWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "synthetic firewall drift") {
+		stack := make([]byte, 1<<16)
+		select {
+		case w <- string(stack[:runtime.Stack(stack, false)]):
+		default:
+		}
+	}
+
+	return len(p), nil
+}
+
+// The fault line goes through the bounded log queue, so a stalled log sink parks no goroutine per record.
+func TestRevocationFaultLogIsQueued(t *testing.T) {
+	f, _, preparation := newPreparedLeaseFixture(t)
+	f.backend.verifyErr = errors.New("synthetic firewall drift")
+
+	stacks := make(stackRecordingWriter, 1)
+	output := log.Writer()
+	log.SetOutput(stacks)
+	t.Cleanup(func() { log.SetOutput(output) })
+
+	if _, err := runRevokeLease(f, revokeRequest(t, f, preparation)); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case stack := <-stacks:
+		if !strings.Contains(stack, "logDetached") {
+			t.Fatalf("fault logged outside the log queue:\n%s", stack)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the fault was not logged")

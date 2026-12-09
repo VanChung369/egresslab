@@ -70,6 +70,54 @@ func TestDesktopDoubleHopEndpointPlan(t *testing.T) {
 	}
 }
 
+func TestRequireEndpointTrafficBusyWait(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		busy     bool
+		slow     time.Duration
+		wantCode string
+	}{
+		{name: "busy past its wait", busy: true, wantCode: labruntime.CodeLabBusy},
+		{name: "a passing read ends after the wait", slow: 150 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, f, profile, binding := newConfiguredRouteSession(t)
+			f.info.Interface = control.LabRouteTrafficInterface
+			report, err := s.PrepareMonitoredRoute(profile.ID, binding.Namespace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := control.NewStore(filepath.Join(s.DataDir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			authority, _, err := s.OpenReservationAuthority()
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint, err := store.CreateEndpoint("Route", control.ProxyProtocolSOCKS5, profile.ID, 18080)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := ReadDesktopEndpointPlan(s.DataDir, endpoint.ID, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.lease = control.LabLeaseInfo{ProfileID: profile.ID, Namespace: binding.Namespace, Topology: control.TopologyDoubleHop,
+				AuthorityID: authority.Info().ID, ReservationID: report.Reservation.ID, Prepared: true, Healthy: true}
+			s.LeaseBusyWait, s.LeaseBusyGap = 100*time.Millisecond, 5*time.Millisecond
+			if tt.busy {
+				f.leaseErr = labruntime.Errorf(labruntime.CodeLabBusy, "occupied by a traffic window")
+			}
+			f.onLease = func() { time.Sleep(tt.slow) }
+			err = s.RequireEndpointTraffic(t.Context(), plan, authority, false)
+			if tt.wantCode == "" && err != nil || tt.wantCode != "" && labruntime.ErrorCode(err) != tt.wantCode {
+				t.Fatalf("traffic check: %v, want %q", err, tt.wantCode)
+			}
+		})
+	}
+}
+
 func TestDoubleHopEndpointRejectsSingleHopRecoveryBeforeRelease(t *testing.T) {
 	// An incomplete recovery has no Session. Its guard must run before it can read or release anything.
 	var recovery Recovery

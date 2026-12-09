@@ -53,6 +53,17 @@ func routeMultiProbe(t *testing.T, b *ManagedTunnelBackend, k *routeKernel, duri
 	return asked
 }
 
+// probeRouteExit probes a route's exit through the path its monitor and its combined probe share.
+func probeRouteExit(ctx context.Context, b *ManagedTunnelBackend) (ManagedMultiProbeObservation, error) {
+	release, err := b.sealed.manager.lockProbeNamespace(ctx, routeLab)
+	if err != nil {
+		return ManagedMultiProbeObservation{}, err
+	}
+	defer release()
+
+	return b.probeConfiguredMultiLocked(ctx, routeLab, "", nil, nil, nil)
+}
+
 // setHandshake makes ns's wg0 report a handshake ago old for peer, the hop's own when empty, and
 // returns its time.
 func (k *routeKernel) setHandshake(ns, peer string, ago time.Duration) int64 {
@@ -82,7 +93,7 @@ func TestRouteMultiProbe(t *testing.T) {
 			asked := routeMultiProbe(t, b, k, nil)
 			want := k.setHandshake(older, "", 100*time.Second)
 
-			observation, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+			observation, err := probeRouteExit(context.Background(), b)
 			if err != nil || observation.HandshakeAt.Unix() != want {
 				t.Fatalf("handshake %v, not the older hop's: %v", observation.HandshakeAt, err)
 			}
@@ -128,13 +139,13 @@ func TestRouteProbeRefusesAHopHandshake(t *testing.T) {
 			b, k := connectedRoute(t)
 			routeMultiProbe(t, b, k, nil)
 
-			if _, err := b.ProbeConfiguredMulti(context.Background(), routeLab); err != nil {
+			if _, err := probeRouteExit(context.Background(), b); err != nil {
 				t.Fatal(err)
 			}
 
 			set(k)
 
-			_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+			_, err := probeRouteExit(context.Background(), b)
 			if b.routes[routeLab].exit.expectedIPv4.String() != routeEgressIP {
 				t.Fatal("the pin changed")
 			}
@@ -175,7 +186,7 @@ func TestRouteProbeRefusesABusyOrDriftedHop(t *testing.T) {
 			asked := routeMultiProbe(t, b, k, change)
 			_ = change(-1)
 
-			_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+			_, err := probeRouteExit(context.Background(), b)
 			if len(*asked) != c.asked || k.opened[routeLab] != c.asked {
 				t.Fatalf("asked %v in %d windows", *asked, k.opened[routeLab])
 			}
@@ -192,7 +203,7 @@ func TestRouteProbeNoAnswer(t *testing.T) {
 		b, k := connectedRoute(t)
 		routeMultiProbe(t, b, k, func(int) error { return ErrManagedProbeNoAnswer })
 
-		_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+		_, err := probeRouteExit(context.Background(), b)
 		if !errors.Is(err, ErrManagedProbeSourceUnavailable) || b.routes[routeLab].exit.unusable() || len(k.windows) != 0 {
 			t.Fatalf("probe: %v", err)
 		}
@@ -208,7 +219,7 @@ func TestRouteProbeNoAnswer(t *testing.T) {
 			return ErrManagedProbeNoAnswer
 		})
 
-		_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+		_, err := probeRouteExit(context.Background(), b)
 		requireProbeFaulted(t, b, k, err, ErrNetNSBusy)
 	})
 }
@@ -226,7 +237,7 @@ func TestRouteProbeClockStepAtTheFinish(t *testing.T) {
 				k.wg[routeHop].handshake = k.wg[routeHop].peer + " 1"
 			}
 
-			_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
+			_, err := probeRouteExit(context.Background(), b)
 			if malformed {
 				requireProbeFaulted(t, b, k, err, ErrManagedHandshake)
 				return
@@ -239,35 +250,59 @@ func TestRouteProbeClockStepAtTheFinish(t *testing.T) {
 	}
 }
 
-// An exit handshake with no packet through the hop permit did not cross the entry: either probe faults
-// the route.
-func TestRouteProbeRequiresTheExitThroughTheEntry(t *testing.T) {
-	for name, probe := range map[string]func(*testing.T, *ManagedTunnelBackend, *routeKernel) error{
-		"single source": func(_ *testing.T, b *ManagedTunnelBackend, _ *routeKernel) error {
+// The single-hop probe operations refuse a route's lab before any window and leave the route as it is: a
+// route is probed through its own operations.
+func TestAgentLevelProbesRefuseARoute(t *testing.T) {
+	ctx := context.Background()
+
+	for name, probe := range map[string]func(*ManagedTunnelBackend) error{
+		"single source": func(b *ManagedTunnelBackend) error {
 			b.multiProbe = nil
 			b.vpn.probe = func(context.Context, string, string) ([]byte, error) {
 				return []byte("fl=1\nip=" + routeEgressIP + "\nts=1\n"), nil
 			}
 
-			_, err := b.ProbeConfigured(context.Background(), routeLab)
+			_, err := b.ProbeConfigured(ctx, routeLab)
 
 			return err
 		},
-		"multi source": func(t *testing.T, b *ManagedTunnelBackend, k *routeKernel) error {
-			routeMultiProbe(t, b, k, nil)
-			_, err := b.ProbeConfiguredMulti(context.Background(), routeLab)
-
+		"multi source": func(b *ManagedTunnelBackend) error {
+			_, err := b.ProbeConfiguredMulti(ctx, routeLab)
+			return err
+		},
+		"for generation": func(b *ManagedTunnelBackend) error {
+			_, err := b.ProbeConfiguredMultiForGeneration(ctx, routeLab, b.routes[routeLab].generation)
+			return err
+		},
+		"with overlay": func(b *ManagedTunnelBackend) error {
+			_, err := b.ProbeConfiguredMultiForGenerationWithOverlay(ctx, routeLab, b.routes[routeLab].generation,
+				MonitorTrafficOverlay{})
 			return err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, k := connectedRoute(t)
+			asked := routeMultiProbe(t, b, k, nil)
 
-			k.mu.Lock()
-			k.crossed = 0
-			k.mu.Unlock()
-
-			requireProbeFaulted(t, b, k, probe(t, b, k), ErrManagedHandshake)
+			err := probe(b)
+			if r := b.routes[routeLab]; !errors.Is(err, errRouteTunnel) || errors.Is(err, ErrManagedProbeFailed) || len(*asked) != 0 ||
+				len(k.opened) != 0 || r.exit.unusable() || r.entry.unusable() {
+				t.Fatalf("route probed as a single hop: %v, asked %v", err, *asked)
+			}
 		})
 	}
+}
+
+// An exit handshake with no packet through the hop permit did not cross the entry: the probe faults the
+// route.
+func TestRouteProbeRequiresTheExitThroughTheEntry(t *testing.T) {
+	b, k := connectedRoute(t)
+	routeMultiProbe(t, b, k, nil)
+
+	k.mu.Lock()
+	k.crossed = 0
+	k.mu.Unlock()
+
+	_, err := probeRouteExit(context.Background(), b)
+	requireProbeFaulted(t, b, k, err, ErrManagedHandshake)
 }

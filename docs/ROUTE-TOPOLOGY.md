@@ -185,7 +185,9 @@ focused F02 tests passed on Linux.
 #### F02.7 Entry probe window lifecycle
 
 The lifecycle verifies the owned hop's identity, closed firewall and empty process inventory before
-opening. On Linux the nftables check and transaction use a pinned descriptor validated against the
+opening. The Entry worker gets the hop namespace as descriptor 3 (`--namespace-fd 3`); it checks
+the descriptor is a network namespace (`fstatfs`, `NS_GET_NSTYPE`) and closes it before any request,
+so the hop namespace is never kept alive by the worker. On Linux the nftables check and transaction use a pinned descriptor validated against the
 recorded namespace identity and token. The callback runs only after a valid active readback. It
 must honor its deadline and wait for any processes it starts.
 Afterward the lifecycle checks the active policy and rule handles again. The exit packet counter may
@@ -434,7 +436,15 @@ each successfully published Double-hop renewal's duration separately from status
 #### H1 Desktop monitored Connect
 
 Desktop Connect can create, reserve and monitor a direct Double-hop WireGuard route on interface 5
-or later. On interface 5, a healthy, owned lease appears as **Monitored** with IPC state `attention`
+or later. Each helper call has its own bound, a little longer than helperctl's own limit so only a
+hung launcher reaches it (`labops/helper_bounds.go`): 45 s for each read (runtime, labs, target, the
+two stages), 150 s for create, connect, the candidate and the preparation, 215 s for the combined
+probe; create and connect retry `LAB_BUSY` like Single-hop. Once the binding is held (it waits up to
+215 s), the whole connect ends within 10 min. The CLI sets no bound. Any probe error after the
+capability is accepted faults the lab, a source without an answer among them, common right after a
+connect. When the probe faulted the route and the profile has no hold, the controller deletes the
+lab as Disconnect does and builds the route again, up to 3 attempts 5 s apart. Any other failure, a
+hold, or a cleanup that fails ends the connect; the last faulted lab stays for Disconnect. On interface 5, a healthy, owned lease appears as **Monitored** with IPC state `attention`
 and `monitor_only: true`. H3 adds [Desktop endpoints](#h3-desktop-endpoints) on interface 6.
 Disconnect uses the retirement and release protocol. [Native macOS acceptance](DEV-LINUX-VM.md#h1-desktop-monitored-double-hop).
 
@@ -495,6 +505,12 @@ suspends all endpoints and ends the old clients. Before releasing the old hold, 
 approved stages, endpoint bindings, policy and completed client drain. It consumes one attempt
 before the first runtime mutation. An uncertain retirement preserves the old hold and ends the
 attempt.
+
+Each phase of a rebuild (release; list and delete; create; connect; reserve and prepare; after the
+preparation) has its own 300 s, and the attempt, its 215 s binding wait included, ends within 10 min
+(`RouteAttemptLimit`). An attempt holds the operation gate throughout, so no longer than that, and
+releases it before the backoff. An attempt cut at its limit stops like a failed phase: what it made
+stays for the snapshot and a disconnect.
 
 After confirmed retirement, the rebuild uses a fresh namespace and generation. One combined
 probe verifies both hops. SameIP compares the new Exit IP with the prior Exit IP. A competing

@@ -3,7 +3,6 @@ package helperipc
 import (
 	"context"
 	"fmt"
-	"log"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
@@ -202,7 +201,7 @@ func (l *LabLifecycle) revokeEgressLease(
 
 	logf := l.logf
 	if logf == nil {
-		logf = log.Printf
+		logf = logDetached
 	}
 
 	defer func() {

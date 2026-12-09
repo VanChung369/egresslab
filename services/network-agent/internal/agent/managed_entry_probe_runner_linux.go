@@ -7,7 +7,23 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 )
+
+// An entry worker inherits its hop namespace through nsenter and setpriv as its only extra descriptor,
+// which egresslab-probe closes before anything else when the flag names it.
+const (
+	EntryProbeNamespaceFlag = "--namespace-fd"
+	EntryProbeNamespaceFD   = 3
+)
+
+func entryProbeCommandArgs(setpriv string, uid, gid int, source managedProbeHTTPSource) []string {
+	fd := strconv.Itoa(EntryProbeNamespaceFD)
+	args := []string{"--net=/proc/self/fd/" + fd, "--", setpriv}
+
+	return append(args, managedProbeWorkerArgs(uid, gid, EntryProbeNamespaceFlag, fd,
+		"--source", source.id, source.destination.String())...)
+}
 
 // The caller holds the route's lab guard and manager read lock, or the exclusive topology lock.
 func newSystemManagedEntryProbeRunner(manager *NetNSLabManager, uid, gid int) (managedMultiProbeRunner, error) {
@@ -57,9 +73,7 @@ func newSystemManagedEntryProbeRunner(manager *NetNSLabManager, uid, gid int) (m
 			if err := checkToken(); err != nil {
 				return err
 			}
-			args := []string{"--net=/proc/self/fd/3", "--", setpriv}
-			args = append(args, managedProbeWorkerArgs(uid, gid, "--source", source.id, source.destination.String())...)
-			cmd := exec.CommandContext(ctx, kernel.nsenter, args...)
+			cmd := exec.CommandContext(ctx, kernel.nsenter, entryProbeCommandArgs(setpriv, uid, gid, source)...)
 			cmd.ExtraFiles = []*os.File{file}
 			body, workerErr = runManagedProbeCommand(ctx, cmd)
 			if err := ctx.Err(); err != nil {

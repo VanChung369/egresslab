@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,6 +248,44 @@ type cancellingProbe struct {
 func (c *cancellingProbe) ProbeConfigured(ctx context.Context, namespace string) (ProbeObservation, error) {
 	c.cancel()
 	return c.fakeProbeTunnelBackend.ProbeConfigured(ctx, namespace)
+}
+
+// commitExpiringContext, once armed, has ended for the checks made inside commitAuthorization only.
+type commitExpiringContext struct {
+	context.Context
+	armed atomic.Bool
+}
+
+func (c *commitExpiringContext) Err() error {
+	if !c.armed.Load() {
+		return c.Context.Err()
+	}
+
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".commitAuthorization") {
+			return context.Canceled
+		}
+
+		if !more {
+			return c.Context.Err()
+		}
+	}
+}
+
+func TestProbeContextEndsAtTheFinalCommit(t *testing.T) {
+	f, backend := newProbeFixture(t)
+	ctx := &commitExpiringContext{Context: context.Background()}
+	backend.during = func() { ctx.armed.Store(true) }
+
+	_, err := f.labs.executeProbe(ctx, f.mint(probeIntent(f.lab)), f.verifier)
+	if labCode(err) != CodeLabFaulted || backend.cleanups != 1 || f.labs.tunnelStates.current().tunnelProfile != "" ||
+		f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
+		t.Fatalf("a probe that ended at its final commit kept its tunnel: %v", err)
+	}
 }
 
 func TestProbeResponseValidation(t *testing.T) {

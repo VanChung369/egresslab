@@ -21,6 +21,7 @@ BIN="$(realpath -e -- "$2")"
 RESULTS="$(realpath -m -- "$3")"
 CPU="${4:-}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+REPO_OWNER="$(stat -c '%u:%g' -- "$REPO")"
 ANALYZER="$REPO/scripts/soak/route-kernel-acceptance.py"
 WORKER="/usr/local/bin/egresslab-probe"
 
@@ -93,6 +94,13 @@ trap stop_load EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# The checkout's owner runs git: as root, git would run whatever the checkout's configuration names.
+repo_git() {
+    setpriv --reuid="${REPO_OWNER%:*}" --regid="${REPO_OWNER#*:}" --clear-groups --no-new-privs \
+        env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 \
+        git -C "$REPO" "$@"
+}
+
 record_environment() {
     date -u
     printf 'cohort=%s\ncpu_worker=%s\n' "$COHORT" "${CPU:-none}"
@@ -110,8 +118,8 @@ record_environment() {
     printf 'mount_namespace='
     readlink /proc/self/ns/mnt
 
-    git -c safe.directory="$REPO" -C "$REPO" rev-parse HEAD
-    git -c safe.directory="$REPO" -C "$REPO" status --porcelain
+    repo_git rev-parse HEAD
+    repo_git status --porcelain
     sha256sum -- "$BIN" "$WORKER"
     go version -m "$BIN" "$WORKER"
 }
@@ -172,7 +180,7 @@ if ! sha256sum -c "$RESULTS/binaries.sha256" > "$RESULTS/binary-verification.txt
     COLLECTOR_FAILED=1
 fi
 ANALYZER_STATUS=0
-python3 "$ANALYZER" "$RESULTS" --runs 10 > "$RESULTS/acceptance.json" 2>> "$RESULTS/collector.stderr" ||
+python3 -I -B "$ANALYZER" "$RESULTS" --runs 10 > "$RESULTS/acceptance.json" 2>> "$RESULTS/collector.stderr" ||
     ANALYZER_STATUS=$?
 record_environment > "$RESULTS/environment-after.txt" 2>> "$RESULTS/collector.stderr"
 if [[ "$ANALYZER_STATUS" -ne 0 || "$COLLECTOR_FAILED" -ne 0 ]]; then

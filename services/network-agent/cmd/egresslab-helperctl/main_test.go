@@ -38,6 +38,20 @@ func TestReadCapability(t *testing.T) {
 	}
 }
 
+func TestCommandTimeout(t *testing.T) {
+	for _, command := range []string{"probe-egress", "probe-egress-multi", "probe-egress-route"} {
+		if got := commandTimeout(command); got != probeCallTimeout {
+			t.Errorf("%s: %v, want the probe limit %v", command, got, probeCallTimeout)
+		}
+	}
+
+	for _, command := range []string{"ping", "create-lab", "connect-route", "disconnect", "route-probe-target"} {
+		if got := commandTimeout(command); got != callTimeout {
+			t.Errorf("%s: %v, want %v", command, got, callTimeout)
+		}
+	}
+}
+
 func TestRunRejectsBadArguments(t *testing.T) {
 	for _, args := range [][]string{
 		nil,

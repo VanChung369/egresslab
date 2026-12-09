@@ -334,6 +334,36 @@ func TestMultiProbeFailureFaultsLab(t *testing.T) {
 	}
 }
 
+type armingMultiProbe struct {
+	*fakeMultiProbeTunnelBackend
+	arm func()
+}
+
+func (a armingMultiProbe) ProbeConfiguredMulti(ctx context.Context, namespace string) (MultiProbeObservation, error) {
+	defer a.arm()
+	return a.fakeMultiProbeTunnelBackend.ProbeConfiguredMulti(ctx, namespace)
+}
+
+// Evidence, or a source without an answer, whose context ends at the final commit faults the lab and
+// removes its tunnel.
+func TestMultiProbeContextEndsAtTheFinalCommit(t *testing.T) {
+	for name, probeErr := range map[string]error{"evidence": nil, "no answer": errTestSourceNoAnswer} {
+		t.Run(name, func(t *testing.T) {
+			f, backend := newMultiProbeFixture(t)
+			backend.probeErr = probeErr
+
+			ctx := &commitExpiringContext{Context: context.Background()}
+			f.labs.multiProbes = armingMultiProbe{fakeMultiProbeTunnelBackend: backend, arm: func() { ctx.armed.Store(true) }}
+
+			_, err := f.labs.executeMultiProbe(ctx, f.mint(multiProbeIntent(f.lab, backend.pin.String())), f.verifier)
+			if labCode(err) != CodeLabFaulted || backend.cleanups != 1 || f.labs.tunnelStates.current().tunnelProfile != "" ||
+				f.labs.labs.peek(f.lab.ProfileID).State != LabFaulted {
+				t.Fatalf("a probe that ended at its final commit kept its tunnel: %v", err)
+			}
+		})
+	}
+}
+
 func TestMultiProbeNoSingleSourceFallback(t *testing.T) {
 	f, multi := newMultiProbeFixture(t)
 	legacy := &fakeProbeTunnelBackend{fakeTunnelBackend: f.tunnels}

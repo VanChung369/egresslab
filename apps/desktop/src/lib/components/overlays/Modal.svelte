@@ -5,7 +5,7 @@
   import type { IconName } from '$lib/components/icons';
   import { t } from '$lib/i18n/index.svelte';
   import { toneIcon, type Tone } from '../tone';
-  import { focusableIn, inertOutside, pushLayer, trapFocus } from './layers';
+  import { focusableIn, showModal } from './layers';
 
   let {
     open = $bindable(false),
@@ -55,33 +55,8 @@
 
   $effect(() => {
     if (!open || !backdrop || !dialog) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const panel = dialog;
-    const releaseLayer = pushLayer(close);
-    const onBackdropClick = (event: MouseEvent) => {
-      if (event.target === backdrop) close();
-    };
-    const onKeydown = (event: KeyboardEvent) => trapFocus(event, panel);
-    backdrop.addEventListener('click', onBackdropClick);
-    panel.addEventListener('keydown', onKeydown);
-    const restoreOutside = inertOutside(backdrop);
-    panel.show();
-    const main = panel.querySelector<HTMLElement>('.modal-main') ?? panel;
-    (focusableIn(main)[0] ?? main).focus();
-    return () => {
-      panel.close();
-      restoreOutside();
-      releaseLayer();
-      backdrop?.removeEventListener('click', onBackdropClick);
-      panel.removeEventListener('keydown', onKeydown);
-      queueMicrotask(() => {
-        if (!previous?.isConnected || previous.closest('[inert]')) return;
-        const activeModal = [...document.querySelectorAll('dialog[open][aria-modal="true"]')]
-          .filter((candidate) => !candidate.closest('[inert]'))
-          .at(-1);
-        if (!activeModal || activeModal.contains(previous)) previous.focus();
-      });
-    };
+    const main = dialog.querySelector<HTMLElement>('.modal-main') ?? dialog;
+    return showModal(backdrop, dialog, close, focusableIn(main)[0] ?? main);
   });
 </script>
 
@@ -94,7 +69,9 @@
       class:lg={side === undefined && width === 'lg'}
       aria-modal="true"
       aria-labelledby="{id}-title"
-      aria-describedby={description ? `${id}-description` : undefined}
+      aria-describedby={(side !== undefined ? stepDescription : description)
+        ? `${id}-description`
+        : undefined}
       tabindex="-1"
       bind:this={dialog}
     >

@@ -272,3 +272,88 @@ func TestDoubleHopRecoveryPolicyChanged(t *testing.T) {
 		t.Fatalf("read-only recovery preflight was reported as mutating: %+v, %v", ops, err)
 	}
 }
+
+func TestDoubleHopStartAfterAStopThatOutlastedItsWait(t *testing.T) {
+	f := newListenFixtureForTopology(t, true)
+	enableTestRouteRecovery(t, f)
+	other := createRouteTestEndpoint(t, f, "Other SOCKS", control.ProxyProtocolSOCKS5, `{"mode":"random"}`)
+	stuck, release := make(chan struct{}), make(chan struct{})
+	opened := sync.OnceFunc(func() { close(stuck) })
+	t.Cleanup(sync.OnceFunc(func() { close(release) }))
+	f.rt.update(func(r *listenRuntime) {
+		r.open = func(control.LabCapability) (labruntime.Stream, error) {
+			opened()
+			<-release
+			return newEchoStream(), nil
+		}
+	})
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+	f.engine.endpoints.mu.Lock()
+	first := f.engine.endpoints.profiles[f.profileID].supervisor
+	f.engine.endpoints.mu.Unlock()
+	if first == nil {
+		t.Fatal("no supervisor")
+	}
+	credentials := f.credentials(t, f.endpointID)
+	go func() { _, _ = socksConnect(loopbackAddr(f.port), credentials, socksDestination) }()
+	awaitClosed(t, "a stream that never opens", stuck)
+
+	f.engine.stopWait = 200 * time.Millisecond
+	if err := f.stop(); code(err) != labruntime.CodeStateUncertain {
+		t.Fatalf("stop: %v", err)
+	}
+	awaitClosed(t, "the stopped supervisor", first.done)
+
+	f.rt.update(func(r *listenRuntime) { r.open = nil })
+	if err := f.engine.StartEndpoint(t.Context(), other.ID, f.step); err != nil {
+		t.Fatal(err)
+	}
+	f.engine.endpoints.mu.Lock()
+	next := f.engine.endpoints.profiles[f.profileID].supervisor
+	f.engine.endpoints.mu.Unlock()
+	if next == nil || next == first {
+		t.Fatal("the endpoint started without a supervisor")
+	}
+	if lock, err := control.LockProfileRecovery(f.root, f.profileID); !errors.Is(err, control.ErrProfileSupervised) {
+		if lock != nil {
+			_ = lock.Close()
+		}
+		t.Fatalf("the recovery lock is not held: %v", err)
+	}
+}
+
+func TestDoubleHopStartWhileARebuildHoldsTheProfile(t *testing.T) {
+	f := newListenFixtureForTopology(t, true)
+	enableTestRouteRecovery(t, f)
+	recovering, err := control.LockProfileRecovery(f.root, f.profileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovering.Close()
+	binding, err := control.LockProfileBinding(t.Context(), f.dataDir, f.profileID, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unbind := sync.OnceFunc(func() { _ = binding.Close() })
+	defer unbind()
+	mark := f.rt.mark()
+
+	started := make(chan error, 1)
+	go func() { started <- f.start() }()
+	select {
+	case err := <-started:
+		if code(err) != labops.CodeProfileSupervised || f.engine.endpoints.active(f.endpointID) || portListening(f.port) {
+			t.Fatalf("start: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		unbind()
+		<-started
+		t.Fatal("the start waited for the binding lock")
+	}
+	if calls, _ := f.rt.recorded(mark); len(calls) != 0 {
+		t.Fatalf("helper calls %v", calls)
+	}
+	f.requireHold(t)
+}

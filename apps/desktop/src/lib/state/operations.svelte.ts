@@ -3,7 +3,6 @@ import { controllerErrorCodes, isUnreachable, toApiError, type ApiError } from '
 import {
   getOperation,
   getOperations,
-  importWireGuardConfig,
   stageWireGuardConfig,
   submitOperation
 } from '$lib/api/services/operations';
@@ -45,7 +44,8 @@ const state = $state<OperationsState>({
 
 const refreshes = createRefreshGate();
 
-let following: string | null = null;
+// Each operation followed has its own poll: a wait for one is not dropped when another starts.
+const following = new Set<string>();
 // Settles running now: a recovery's may overlap a user operation's, and the first to end unlocks nothing.
 let settles = 0;
 // Counts operations a submit added, so that a list read that started before one is not applied over it.
@@ -205,15 +205,6 @@ export function submit(request: OperationRequest): Promise<Operation> {
   return launch(() => submitOperation(request));
 }
 
-// Mutations stay locked while the picker is open. Null: the user cancelled it.
-export function importConfig(
-  profileId: string,
-  runtimeId: string,
-  stageRole?: RouteStageRole
-): Promise<Operation | null> {
-  return launch(() => importWireGuardConfig(profileId, runtimeId, stageRole));
-}
-
 export function stagePreparedConfig(
   profileId: string,
   runtimeId: string,
@@ -230,32 +221,68 @@ function upsert(op: Operation): void {
 
 const delay = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
+type Waiter = { resolve: (op: Operation) => void; reject: (reason: unknown) => void };
+
+// Callers waiting for an operation share the one poll that follows it.
+const waiters = new Map<string, Set<Waiter>>();
+
+function release(id: string, outcome: { op: Operation } | { error: unknown }): void {
+  const waiting = waiters.get(id);
+  if (!waiting) return;
+  waiters.delete(id);
+  for (const waiter of waiting) {
+    if ('op' in outcome) waiter.resolve(outcome.op);
+    else waiter.reject(outcome.error);
+  }
+}
+
 export async function waitForOperation(
   initial: Operation,
   signal: AbortSignal
 ): Promise<Operation> {
-  let operation = initial;
-  while (isActive(operation)) {
-    await delay(apiConfig.operationPollMs);
-    signal.throwIfAborted();
-    operation = await getOperation(operation.id);
-  }
   signal.throwIfAborted();
-  upsert(operation);
-  finished(operation);
-  return operation;
+  const known = state.items.find((item) => item.id === initial.id);
+  const latest = known && !isActive(known) ? known : initial;
+  if (!isActive(latest)) {
+    upsert(latest);
+    finished(latest);
+    return latest;
+  }
+
+  return new Promise<Operation>((resolve, reject) => {
+    const waiter: Waiter = {
+      resolve: (op) => {
+        signal.removeEventListener('abort', abort);
+        resolve(op);
+      },
+      reject: (reason) => {
+        signal.removeEventListener('abort', abort);
+        reject(reason);
+      }
+    };
+    const abort = () => {
+      const waiting = waiters.get(initial.id);
+      waiting?.delete(waiter);
+      if (waiting?.size === 0) waiters.delete(initial.id);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    const waiting = waiters.get(initial.id) ?? new Set<Waiter>();
+    waiting.add(waiter);
+    waiters.set(initial.id, waiting);
+    void follow(initial.id);
+  });
 }
 
 async function follow(id: string): Promise<void> {
-  if (following === id) return;
-  following = id;
+  if (following.has(id)) return;
+  following.add(id);
   watched.add(id);
 
   let wait = apiConfig.operationPollMs;
   try {
     for (;;) {
       await delay(wait);
-      if (following !== id) return;
 
       let op: Operation;
       try {
@@ -265,9 +292,14 @@ async function follow(id: string): Promise<void> {
         state.error = failure;
         wait *= 2;
         // The operations poll follows it again once a read succeeds.
-        if (failure.code === controllerErrorCodes.operationNotFound || isUnreachable(failure))
+        if (
+          failure.code === controllerErrorCodes.operationNotFound ||
+          isUnreachable(failure) ||
+          wait > apiConfig.refreshIntervalMs
+        ) {
+          release(id, { error: failure });
           return;
-        if (wait > apiConfig.refreshIntervalMs) return;
+        }
         continue;
       }
 
@@ -281,11 +313,12 @@ async function follow(id: string): Promise<void> {
       }
     }
   } finally {
-    if (following === id) following = null;
+    following.delete(id);
   }
 }
 
 function finished(op: Operation): void {
+  release(op.id, { op });
   if (announced.has(op.id)) return;
   announced.add(op.id);
 
@@ -307,8 +340,12 @@ async function settle(op: Operation): Promise<void> {
   const deadline = Date.now() + apiConfig.settleTimeoutMs;
   const fresh = (at: string | undefined) => at !== undefined && Date.parse(at) >= ended;
 
-  settles += 1;
-  state.settling = true;
+  // A recovery the controller ran on its own locks nothing, as while it runs.
+  const locks = !controllerKinds.includes(op.kind);
+  if (locks) {
+    settles += 1;
+    state.settling = true;
+  }
   try {
     for (;;) {
       await Promise.all([refreshProfiles(), refreshRuntimes(), refreshEndpoints()]);
@@ -327,7 +364,9 @@ async function settle(op: Operation): Promise<void> {
       await delay(Math.min(apiConfig.operationPollMs, remaining));
     }
   } finally {
-    settles -= 1;
-    state.settling = settles > 0;
+    if (locks) {
+      settles -= 1;
+      state.settling = settles > 0;
+    }
   }
 }

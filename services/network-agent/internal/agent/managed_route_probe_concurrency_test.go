@@ -20,7 +20,7 @@ func heldRouteProbe(t *testing.T, b *ManagedTunnelBackend, k *routeKernel) (prob
 	})
 
 	probed = k.goErr(func() error {
-		_, err := b.ProbeConfiguredMulti(k.ctx, routeLab)
+		_, err := probeRouteExit(k.ctx, b)
 		return err
 	})
 	await(t, entered, "the probe's window")

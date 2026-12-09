@@ -562,6 +562,7 @@ func TestDesktopIPCEndsOnMalformedRequest(t *testing.T) {
 		"not JSON":      `GET /profiles`,
 		"unknown field": `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null,"admin":true}`,
 		"trailing data": `{"version":2,"id":1,"method":"GET","path":"/profiles","body":null} {}`,
+		"repeated key":  `{"version":2,"id":1,"method":"GET","path":"/profiles","Method":"POST","body":null}`,
 		"version 1":     `{"version":1,"method":"GET","path":"/profiles","body":null}`,
 		"version 1, ID": `{"version":1,"id":1,"method":"GET","path":"/profiles","body":null}`,
 		"no ID":         `{"version":2,"method":"GET","path":"/profiles","body":null}`,
@@ -598,6 +599,45 @@ func TestDesktopIPCClearsEachLine(t *testing.T) {
 		if !bytes.Equal(line, make([]byte, len(line))) {
 			t.Fatalf("%s: line kept", name)
 		}
+	}
+}
+
+func TestDesktopIPCRefusesRepeatedKeys(t *testing.T) {
+	for name, text := range map[string]string{
+		"path":        `{"version":2,"id":1,"method":"GET","path":"/profiles","path":"/runtime-targets","body":null}`,
+		"folded path": `{"version":2,"id":1,"method":"GET","path":"/profiles","Path":"/runtime-targets","body":null}`,
+		"body":        `{"version":2,"id":1,"method":"POST","path":"/profiles","body":{"name":"One"},"body":null}`,
+	} {
+		line := []byte(text)
+		request, err := decodeDesktopLine(line)
+		if err == nil || request.Body != nil || !bytes.Equal(line, make([]byte, len(line))) {
+			t.Errorf("%s: %+v, %v", name, request, err)
+		}
+	}
+
+	// A body's own keys are its handler's to refuse, for that request alone.
+	for name, text := range map[string]string{
+		"in the body": `{"version":2,"id":1,"method":"POST","path":"/profiles","body":{"name":"One","Name":"Two"}}`,
+		"nested":      `{"version":2,"id":1,"method":"POST","path":"/profiles","body":{"route":{"topology":"a","topology":"b"}}}`,
+		"distinct":    `{"version":2,"id":1,"method":"POST","path":"/profiles","body":{"name":"a \"name\": \\","items":[{"name":1},{"name":2}],"route":{"name":3}}}`,
+	} {
+		request, err := decodeDesktopLine([]byte(text))
+		if err != nil || request.Path != "/profiles" || len(request.Body) == 0 {
+			t.Errorf("%s: %+v, %v", name, request, err)
+		}
+	}
+}
+
+func TestDesktopIPCAnswersARepeatedBodyKey(t *testing.T) {
+	api := desktopTestAPI(t)
+
+	replies := desktopExchange(t, api.Handler(),
+		`{"method":"POST","path":"/profiles","body":{"name":"One","Name":"Two"}}`,
+		`{"method":"GET","path":"/profiles","body":null}`,
+	)
+
+	if replies[0].Status != http.StatusBadRequest || replies[1].Status != http.StatusOK || len(api.Store.Profiles()) != 0 {
+		t.Fatalf("replies %d %s, %d; profiles %d", replies[0].Status, replies[0].Body, replies[1].Status, len(api.Store.Profiles()))
 	}
 }
 

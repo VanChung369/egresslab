@@ -103,7 +103,7 @@
   );
 
   function onpointermove(event: PointerEvent): void {
-    if (shown.length === 0) return;
+    if (shown.length === 0 || plotWidth <= 0) return;
     const bounds = (event.currentTarget as SVGElement).getBoundingClientRect();
     const at = from + ((event.clientX - bounds.left - margin.left) / plotWidth) * (to - from);
     let nearest = shown[0];

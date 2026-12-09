@@ -44,9 +44,12 @@
   } from '$lib/state/recovery-policies.svelte';
   import { observation, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import {
+    nameFits,
     nameLengthRange,
+    nameTooLong,
     routeKind,
     routeStageRoles,
+    trimName,
     type RouteDefinition,
     type RouteKind,
     type RouteStageRole,
@@ -180,10 +183,10 @@
   const stepIndex = $derived(stepOrder.indexOf(editorStep));
   const nameTaken = $derived(
     profiles.profiles.some(
-      (p) => p.id !== editing?.id && p.name.toLowerCase() === name.trim().toLowerCase()
+      (p) => p.id !== editing?.id && p.name.toLowerCase() === trimName(name).toLowerCase()
     )
   );
-  const basicsValid = $derived(name.trim().length >= nameLengthRange.min && !nameTaken);
+  const basicsValid = $derived(nameFits(name) && !nameTaken);
 
   const editorBinding = $derived(editing ? bindingOf(editing.id) : undefined);
   const shownPreferredRuntime = $derived(editorBinding?.runtime_id ?? preferredRuntime);
@@ -341,7 +344,7 @@
 
     const previous = editing;
     const runtimeId = editorRuntime;
-    const profileName = name.trim();
+    const profileName = trimName(name);
     const route = routeType !== routeKind(previous?.route) ? draftRoute() : undefined;
     const runtime =
       preferredRuntime !== (previous?.preferred_runtime_id ?? '') ? preferredRuntime : undefined;
@@ -464,14 +467,17 @@
         label={t('profiles.name')}
         for="profile-name"
         hint={t('profiles.nameHint')}
-        error={nameTaken ? t('profiles.nameTaken') : undefined}
+        error={nameTaken
+          ? t('profiles.nameTaken')
+          : nameTooLong(name)
+            ? t('profiles.nameTooLong', { max: nameLengthRange.max })
+            : undefined}
       >
         <TextInput
           id="profile-name"
           bind:value={name}
-          invalid={nameTaken}
+          invalid={nameTaken || nameTooLong(name)}
           disabled={saving}
-          maxlength={nameLengthRange.max}
           autocomplete="off"
         />
       </Field>

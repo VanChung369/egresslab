@@ -75,6 +75,10 @@ func LoadRuntimeState(dataDir string) (*RuntimeState, error) {
 		return nil, fmt.Errorf("read %s: %w: trailing data", path, ErrInvalidState)
 	}
 
+	if err := RejectRepeatedKeys(data); err != nil {
+		return nil, fmt.Errorf("read %s: %w: %v", path, ErrInvalidState, err)
+	}
+
 	if snap.Version != 1 {
 		return nil, fmt.Errorf("read %s: unsupported version %d", path, snap.Version)
 	}

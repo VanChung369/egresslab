@@ -305,6 +305,10 @@ func desktopChanges(method, path string) bool {
 func decodeDesktopLine(line []byte) (DesktopRequest, error) {
 	defer clear(line)
 
+	if err := rejectRepeatedKeys(line, true); err != nil {
+		return DesktopRequest{}, errors.New("malformed desktop request")
+	}
+
 	var request DesktopRequest
 
 	decoder := json.NewDecoder(bytes.NewReader(line))

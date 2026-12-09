@@ -52,7 +52,7 @@ Each step is detailed in [docs/DEV-LINUX-VM.md](docs/DEV-LINUX-VM.md), including
 1. **Install.** Verify the release archives, install the controller on the host and the runtime in an Ubuntu 24.04 Lima VM named `egresslab` ("Installing a release", "Install Linux Networking Tools").
 2. **Key.** On the host run `egresslab-controller-lab init-key`, then install the output of `egresslab-controller-lab public-key` as `/etc/egresslab/helper-auth.pub` in the VM ("Controller lab CLI").
 3. **Runtime setup, once, in the VM:** the `egresslab-probe` and `egresslab-proxy` system users ("Managed probe worker", "Kernel traffic gate test"), the ident.me pin ("Multi-source helper"), and `egresslab-helper vault-init` ("Managed WireGuard vault").
-4. **Profile and endpoint.** The desktop app creates both, but the release archives do not include it yet (build it from `apps/desktop`). For the loopback HTTP API, set a control token and start `egresslab-controller` at `127.0.0.1:8787`.
+4. **Profile and endpoint.** The desktop app creates both, but the release archives do not include it yet (build it from `apps/desktop`). For the loopback HTTP API, set a control token (64 hex characters; the controller refuses any other) and start `egresslab-controller` at `127.0.0.1:8787`.
    ```sh
    export EGRESSLAB_CONTROL_TOKEN=$(openssl rand -hex 32)
    egresslab-controller &

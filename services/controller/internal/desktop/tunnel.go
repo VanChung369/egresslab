@@ -38,7 +38,9 @@ type labEngine struct {
 	ips          *ipHistory // nil: checks are not kept
 
 	stepTimeout time.Duration // per labops call, as per CLI command
-	readTimeout time.Duration
+
+	monitoredTimings labops.MonitoredConnectTimings
+	readTimeout      time.Duration
 
 	// Retried where serve-endpoint's recovery retries them, and as often.
 	probeAttempts int // EVIDENCE_UNAVAILABLE
@@ -55,23 +57,24 @@ type labEngine struct {
 
 func newLabEngine(dataDir string, deps labops.Deps, profiles profileStore) *labEngine {
 	e := &labEngine{
-		dataDir:       dataDir,
-		profiles:      profiles,
-		deps:          deps,
-		newRuntime:    labruntime.New,
-		stepTimeout:   300 * time.Second,
-		readTimeout:   45 * time.Second,
-		probeAttempts: 4,
-		probeGap:      5 * time.Second,
-		busyAttempts:  6,
-		busyGap:       time.Second,
-		labBusyWait:   labops.DefaultLeaseBusyWait, // as recovery: a foreign monitor check runs up to 30 s
-		labBusyGap:    time.Second,
-		leaseReadWait: 10 * time.Second,
-		healthWait:    30 * time.Second, // the helper monitor's renewal budget
-		healthGap:     2 * time.Second,
-		endpoints:     newEndpointRegistry(),
-		stopWait:      10 * time.Second,
+		dataDir:          dataDir,
+		profiles:         profiles,
+		deps:             deps,
+		newRuntime:       labruntime.New,
+		stepTimeout:      labops.OpBound,
+		readTimeout:      labops.HelperReadBound,
+		monitoredTimings: labops.DefaultMonitoredConnectTimings(),
+		probeAttempts:    4,
+		probeGap:         5 * time.Second,
+		busyAttempts:     6,
+		busyGap:          time.Second,
+		labBusyWait:      labops.DefaultLeaseBusyWait, // as recovery: a foreign monitor check runs up to 30 s
+		labBusyGap:       time.Second,
+		leaseReadWait:    10 * time.Second,
+		healthWait:       30 * time.Second, // the helper monitor's renewal budget
+		healthGap:        2 * time.Second,
+		endpoints:        newEndpointRegistry(),
+		stopWait:         10 * time.Second,
 
 		policies:        newRecoveryPolicies(dataDir),
 		recoveryTimings: labops.DefaultRecoveryTimings(),
@@ -535,24 +538,9 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// whileLabBusy repeats a create, connect or delete while the helper refuses it with LAB_BUSY, which
-// changes nothing. Another profile's due monitor check, after a clock step say, clears within
-// labBusyWait; every tunnel slot taken does not, and is refused once labBusyWait ends.
+// whileLabBusy: another profile's due monitor check, after a clock step say, clears within labBusyWait.
 func (e *labEngine) whileLabBusy(ctx context.Context, op func() error) error {
-	deadline := time.Now().Add(e.labBusyWait)
-
-	for {
-		err := op()
-
-		remaining := time.Until(deadline)
-		if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || remaining <= 0 {
-			return err
-		}
-
-		if err := pause(ctx, min(e.labBusyGap, remaining)); err != nil {
-			return err
-		}
-	}
+	return labops.WhileLabBusy(ctx, e.labBusyWait, e.labBusyGap, op)
 }
 
 // Connect does what create-lab, connect-tunnel, probe-egress-multi and reserve-egress do. A failure
