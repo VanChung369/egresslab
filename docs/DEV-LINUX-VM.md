@@ -1788,7 +1788,8 @@ until the descriptor closed, at which point Disconnect released the shared hold.
 
 The native macOS Tauri build displayed **Ready** in WKWebView. Listener actions were exercised
 through the native controller's Desktop IPC. macOS Accessibility permission for automated
-clicks and the native Windows walkthrough remain pending.
+clicks remains pending. See the [native Windows walkthrough](#native-windows-tauri-walkthrough-at-db9ae5b)
+for the interface-6 listener test.
 
 ### H4 Full-route recovery on macOS and Lima
 
@@ -2008,8 +2009,59 @@ steps of 20 ms or more while NTP remained synchronized. A full idle rerun passed
 attempts with the original binary hashes and kernel checks. Together with the first
 loaded run, the accepted Lima cohorts account for 20/50 required passes at `c5bd831`.
 
-Native Windows acceptance remains at 0/21. The matching hosted CI completed 12/12 jobs,
-including both Go race suites on Linux, macOS and Windows. [Hosted CI](https://github.com/VanChung369/egresslab/actions/runs/48012175218)
+The native Windows checklist had 0/21 recorded checks at `c5bd831`. The matching hosted CI
+completed 12/12 jobs, including both Go race suites on Linux, macOS and Windows.
+[Hosted CI](https://github.com/VanChung369/egresslab/actions/runs/48012175218)
+
+#### 2026-12-08 Windows and WSL2 live evidence at `db9ae5b`
+
+The Windows x64 controller and Linux amd64 helper came from the same clean checkout.
+The run used helper interface 6 in the `egresslab-kernel` test distro on WSL2
+`6.6.87.2-microsoft-standard-WSL2`, with a dedicated vault, Windows controller store
+and reservation authority. The controller was driven through Desktop IPC.
+
+- **Single-hop and Double-hop traffic.** Authenticated SOCKS5 and HTTP CONNECT each
+  returned the reserved Exit IPv4 through Desktop Check Connection and independent
+  HTTPS requests to `api4.ipify.org` and `ifconfig.co`. Each pair of listeners
+  shared one reservation. Both protocols refused an incorrect password.
+- **Double-hop SameIP recovery.** Separate Exit and Entry link faults ended an
+  active HTTPS download after 3.137 s and 3.555 s, respectively. Each recovery
+  created a new lab namespace and tunnel generation, retained the Exit IPv4,
+  listener IDs and ports, and restored successful Check Connection on both proxies.
+- **Double-hop underlay.** Both VPN orderings stopped at Entry verification with
+  `cloudflare_trace: HTTPS_NO_ANSWER` under the private `slirp4netns` underlay.
+  The original ordering passed on WSL's default underlay with a private mount
+  namespace for test lab names. The failed attempts left zero holds and labs.
+- **Kernel and cleanup.** All five opt-in real-kernel tests passed once under
+  `-race`, including both local WireGuard peer handshakes and retirement checks.
+  The live runs ended with zero holds, labs, named namespaces and test listeners.
+  The WSL 6.6 idle and loaded ten-attempt cohorts and WSL 5.15 remain pending.
+
+##### Native Windows Tauri walkthrough at `db9ae5b`
+
+The Windows x64 debug app ran in WebView2 with a separate WebView2 data directory,
+controller store and reservation authority. The walkthrough used the app's rendered
+controls. The test profile and endpoint definitions were seeded in the test store,
+and the Entry and Exit configs were staged with the lab CLI.
+
+- **Connect and serve.** The first Connect showed **Needs attention** after the
+  Entry Cloudflare probe returned `HTTPS_NO_ANSWER`. Disconnect cleared the failed
+  lab. The next Connect with the same stages on interface 6 showed **Ready**.
+  **Start endpoints** brought up both listeners. **Check connection** on SOCKS5
+  and HTTP CONNECT displayed the IPv4 recorded in the single shared reservation.
+  Independent Windows `curl` requests matched it through both listeners, and both
+  refused the wrong password.
+- **Stop and reopen.** Stopping HTTP CONNECT from the app left SOCKS5 serving the
+  same Exit IPv4. After restarting both listeners, closing the app shut down its
+  sidecar and closed both ports. Reopening showed the route **Ready** and both
+  endpoints **Stopped**. The reservation remained held through app shutdown.
+- **Disconnect.** The app completed Disconnect, both ports stayed closed, and
+  the reservation, lab and named namespace inventories were empty.
+
+This run covers the interface-6 native connect, listener and teardown workflow.
+The interface-5 refusal, native file picker and recovery fault scenarios in the
+app are still open for the full J1 checklist. The Windows Desktop IPC results
+above cover the live Entry and Exit fault trials separately.
 
 ### J2 Performance, capacity, churn and soak
 
