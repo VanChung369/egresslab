@@ -32,7 +32,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             controller::controller_request,
-            clipboard::expire_copied_secret,
+            clipboard::copy_secret,
             wireguard_import::prepare_wireguard_config,
             wireguard_import::stage_wireguard_config,
             wireguard_import::discard_wireguard_config
@@ -41,8 +41,8 @@ pub fn run() {
         .expect("Could not build EgressLab")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                app.state::<Arc<CopiedSecret>>().clear_at_exit();
                 app.state::<Arc<ControllerSupervisor>>().shutdown();
+                app.state::<Arc<CopiedSecret>>().clear_at_exit();
             }
         });
 }

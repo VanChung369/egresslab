@@ -40,6 +40,7 @@ type routeRebuildTestTransport struct {
 	mutations  []string
 	onDelete   func()
 	onLease    func()
+	leaseWait  func(context.Context) error // after onLease; an error is the read's answer
 	leaseErr   error
 	lease      control.LabLeaseInfo
 	duplicate  bool
@@ -58,10 +59,15 @@ func (f *routeRebuildTestTransport) ListLabs(context.Context) ([]control.LabInfo
 	return []control.LabInfo{f.lab}, nil
 }
 
-func (f *routeRebuildTestTransport) LeaseInfo(context.Context, string, string) (control.LabLeaseInfo, error) {
+func (f *routeRebuildTestTransport) LeaseInfo(ctx context.Context, _, _ string) (control.LabLeaseInfo, error) {
 	f.mutations = append(f.mutations, "lease")
 	if f.onLease != nil {
 		f.onLease()
+	}
+	if f.leaseWait != nil {
+		if err := f.leaseWait(ctx); err != nil {
+			return control.LabLeaseInfo{}, err
+		}
 	}
 	return f.lease, f.leaseErr
 }

@@ -116,7 +116,7 @@ An external review list, agy on the controller's `desktop` and `labops` packages
   - Its create and connect retry `LAB_BUSY` like Single-hop (`labops.WhileLabBusy`).
   - A stopped supervisor is cleared (`signalStop`, `unsupervised`). `endProfile` releases its recovery lock while the gate is held.
   - A start with recovery on takes the recovery lock before the binding wait.
-  - `RequireEndpointTraffic` has its own busy budget and returns the last `LAB_BUSY`.
+  - `RequireEndpointTraffic` has its own busy budget and returns the last `LAB_BUSY`; a read retried after `LAB_BUSY` ends with that budget, not 30 s later, and answers that `LAB_BUSY` only when the budget, not its own 30 s, cut it.
   - The rebuild gives each phase its own 300 s, and an attempt, its binding wait included, ends within 10 min (`RouteAttemptLimit`; the gate was held up to about 37.5 min).
   - A lookup error reads as its `ReservationError` code.
 - Controller, both topologies:
@@ -152,7 +152,7 @@ An external review list, agy on the controller's `desktop` and `labops` packages
   - The import preview refuses what the helper's parser refuses. The file is opened once, non-blocking, and checked through its handle. Buffers are `Zeroizing`, and a page load clears the pending config; a picker or clipboard read begun before the load keeps nothing.
   - The command palette is a native `dialog` with a combobox. Overlays trap and return focus, and the background is `inert`. Topology's Escape yields to an open layer, and modals describe their step.
   - Names are measured in runes.
-  - A copied secret is cleared from the clipboard after 30 s if unchanged, by the app process (a webview reload kept it before), and at exit; a refused copy says so. A shown password hides after 30 s.
+  - A secret is copied by the app process (`copy_secret`), which clears it after 30 s if unchanged, and at exit; a webview reload no longer drops the expiry. The write and its tracking share a lock, so the secret held is the one last written, and a refused write keeps the earlier one. A clipboard another program holds is tried again 5 times 1 s apart, then left for the exit, which stops the controller first and waits at most 1 s for the clipboard. The board written through lives until the expiry, as an X11 clipboard with no manager loses its text with its last owner. Under the vite dev server, with no app process, the webview writes a secret with no expiry. A refused copy says so. A shown password hides after 30 s.
   - The CSP adds `base-uri`, `form-action` and `frame-ancestors 'none'`, and a navigation guard keeps the window on the app.
   - `import_wireguard_config` and the OpenVPN parser and its keys are deleted.
   - Settings shows ⌘K on macOS, a draft profile's skipped checks no longer fail its Verification step, and `AreaChart` guards a narrow width.
@@ -172,7 +172,9 @@ An external review list, agy on the controller's `desktop` and `labops` packages
 - Only checks in a row that each succeed after 25 to 30 s keep the window shut. A check past 30 s fails, and the fault clears the lease, which then blocks nothing. One slow check costs at most about 30 s of `LAB_BUSY`, inside the controller's 45 s retry.
 - On the Lima guest the monitor's checks took 2.2 s at the median and 4.7 s at most (18 checks).
 
-**Codex review of the tree (2026-12-09).** Four findings were real and are fixed above with failing tests first: the shutdown wait on the record lock, the pending import after a reload, the clipboard expiry after a reload, and the ZIP flags. One was refuted: the Windows soak summary reads `$serveErr`, which is still `OutDir/endpoint-err.log`.
+**Codex reviews of the tree (2026-12-09).**
+- First pass: four findings were real and are fixed above, with tests: the shutdown wait on the record lock, the pending import after a reload, the clipboard expiry after a reload, and the ZIP flags. One was refuted: the Windows soak summary reads `$serveErr`, which is still `OutDir/endpoint-err.log`.
+- Second pass, read-only: four P2 findings were real and are fixed above: a route read retried past its busy budget, a secret written before its expiry was registered, an unreachable clipboard read as a changed one, and an exit clear that could block the controller's shutdown. The P3 is open below. No Codex pass reviewed these last fixes.
 
 **Still open:**
 
@@ -195,7 +197,8 @@ An external review list, agy on the controller's `desktop` and `labops` packages
   - The privilege self-check, `logDetached` (`helperipc/egress_monitor.go:32`, `helperauth/epoch.go:26`) and the reserved-range list are duplicated.
   - Marker v3 has a writer used only by tests.
   - The `ip -j` readers do not call `requireUniqueKeys` (checklist 2.2; nft, marker and loopback paths do).
-- Desktop app: the clipboard expiry (now native), the pending import's reload guard and the focus fixes passed unit tests only. They were not exercised in a live webview.
+- Desktop app: the native secret copy and its expiry, the pending import's reload guard and the focus fixes passed unit tests only. They were not exercised in a live webview.
+- The clipboard expiry compares, then clears, in two calls: a copy made between them is cleared too (Codex P3). A guard needs the platform's change counter (`NSPasteboard.changeCount`, `GetClipboardSequenceNumber`), which arboard does not expose.
 
 **Already recorded or refuted.**
 - Recorded:

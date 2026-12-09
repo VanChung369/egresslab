@@ -3,6 +3,7 @@
 package labops
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -115,6 +116,44 @@ func TestRequireEndpointTrafficBusyWait(t *testing.T) {
 				t.Fatalf("traffic check: %v, want %q", err, tt.wantCode)
 			}
 		})
+	}
+}
+
+func TestRequireEndpointTrafficRetriesWithinItsBusyWait(t *testing.T) {
+	s, f, profile, binding := newConfiguredRouteSession(t)
+	f.info.Interface = control.LabRouteTrafficInterface
+	if _, err := s.PrepareMonitoredRoute(profile.ID, binding.Namespace); err != nil {
+		t.Fatal(err)
+	}
+	store, err := control.NewStore(filepath.Join(s.DataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, _, err := s.OpenReservationAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := store.CreateEndpoint("Route", control.ProxyProtocolSOCKS5, profile.ID, 18080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ReadDesktopEndpointPlan(s.DataDir, endpoint.ID, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	f.leaseWait = func(ctx context.Context) error {
+		if reads++; reads == 1 {
+			return labruntime.Errorf(labruntime.CodeLabBusy, "occupied by a traffic window")
+		}
+		<-ctx.Done()
+		return labruntime.Errorf(labruntime.CodeRuntimeUnavailable, "helperctl killed: "+ctx.Err().Error())
+	}
+	s.LeaseBusyWait, s.LeaseBusyGap = 200*time.Millisecond, 5*time.Millisecond
+	started := time.Now()
+	err = s.RequireEndpointTraffic(t.Context(), plan, authority, false)
+	if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || time.Since(started) > 2*time.Second {
+		t.Fatalf("a retry outlived the busy wait: %v after %v", err, time.Since(started))
 	}
 }
 

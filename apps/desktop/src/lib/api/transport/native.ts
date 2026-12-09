@@ -36,5 +36,4 @@ export const stageNativeWireGuardConfig = (
   stageRole?: RouteStageRole
 ) => invokeNative<ApiResponse>('stage_wireguard_config', { profileId, runtimeId, stageRole });
 
-export const expireCopiedSecret = (secret: string) =>
-  invokeNative<void>('expire_copied_secret', { secret });
+export const copySecret = (secret: string) => invokeNative<void>('copy_secret', { secret });

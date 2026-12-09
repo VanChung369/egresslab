@@ -2148,10 +2148,10 @@ The fixes listed in `docs/NEXT_MILESTONES.md`, "Findings: review of `e70f03f..db
 **Tests:**
 - **macOS**, with a scratch HOME and data folder:
   - gofmt, and vet for linux, darwin and windows on both modules;
-  - `-race` on both modules: controller 1414 passed including subtests, 1 skipped; network-agent 2035 passed;
-  - desktop: 545 vitest tests in 29 files, svelte-check with 0 errors, the build, cargo fmt and clippy, 33 Rust unit tests and 4 window-permission tests;
+  - `-race` on both modules: controller 1415 passed including subtests, 1 skipped; network-agent 2035 passed;
+  - desktop: 546 vitest tests in 29 files, svelte-check with 0 errors, the build, cargo fmt and clippy, 38 Rust unit tests and 4 window-permission tests;
   - scripts: 15 verifier, 17 installer and 208 soak tests.
-- **Linux `-race` on the guest**, final tree: network-agent 2515 passed, 0 failed, 5 opt-in skips; controller 1422 passed.
+- **Linux `-race` on the guest**, final tree: network-agent 2515 passed, 0 failed, 5 opt-in skips; controller 1423 passed.
 - **Real-kernel cohorts** (`run-route-kernel-cohort.sh`, lima68-idle and lima68-loaded):
   - The first run failed `restricted_entry_worker` 10 of 10. The worker compared `readlink` of the inherited descriptor, which names a handle opened through `/run/netns` by its path, so it refused every Entry probe.
   - After the fstatfs and `NS_GET_NSTYPE` check, both cohorts passed 10 of 10: `restricted_entry_worker` p50 0.16 s idle and 0.25 s loaded, no namespace left.

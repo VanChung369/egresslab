@@ -1,6 +1,6 @@
 use crate::controller::{MAIN_WINDOW, WINDOW_NOT_AUTHORIZED};
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{mpsc, Arc, Mutex, PoisonError},
     thread,
     time::Duration,
 };
@@ -8,16 +8,29 @@ use tauri::{State, WebviewWindow};
 use zeroize::Zeroizing;
 
 const CLIPBOARD_UNAVAILABLE: &str = "CLIPBOARD_UNAVAILABLE";
+const CLIPBOARD_TASK_FAILED: &str = "Clipboard task failed";
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
+// Another program may hold the clipboard for a moment, as Windows lets it.
+const SECRET_CLEAR_ATTEMPTS: u32 = 5;
+const SECRET_CLEAR_GAP: Duration = Duration::from_secs(1);
+// The exit waits no longer for a clipboard owner that does not answer.
+const EXIT_CLEAR_WAIT: Duration = Duration::from_secs(1);
 
 trait TextBoard {
-    fn held_text(&mut self) -> Option<Zeroizing<String>>;
+    // Err when the clipboard could not be read, Ok(None) when it holds no text.
+    fn held_text(&mut self) -> Result<Option<Zeroizing<String>>, ()>;
     fn wipe(&mut self) -> bool;
 }
 
 impl TextBoard for arboard::Clipboard {
-    fn held_text(&mut self) -> Option<Zeroizing<String>> {
-        self.get_text().ok().map(Zeroizing::new)
+    fn held_text(&mut self) -> Result<Option<Zeroizing<String>>, ()> {
+        match self.get_text() {
+            Ok(text) => Ok(Some(Zeroizing::new(text))),
+            Err(arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure) => {
+                Ok(None)
+            }
+            Err(_) => Err(()),
+        }
     }
 
     fn wipe(&mut self) -> bool {
@@ -28,7 +41,7 @@ impl TextBoard for arboard::Clipboard {
 // Only while the clipboard still holds what the app copied: a later copy, the app's or another
 // program's, stays.
 fn clear_if_held(board: &mut impl TextBoard, copied: &str) -> Result<bool, &'static str> {
-    match board.held_text() {
+    match board.held_text().map_err(|()| CLIPBOARD_UNAVAILABLE)? {
         Some(held) if held.as_str() == copied => {
             if board.wipe() {
                 Ok(true)
@@ -38,6 +51,10 @@ fn clear_if_held(board: &mut impl TextBoard, copied: &str) -> Result<bool, &'sta
         }
         _ => Ok(false),
     }
+}
+
+fn system_board() -> Result<arboard::Clipboard, &'static str> {
+    arboard::Clipboard::new().map_err(|_| CLIPBOARD_UNAVAILABLE)
 }
 
 // The last secret copied through the app, until its expiry or the app's exit clears it.
@@ -51,37 +68,98 @@ struct CopiedText {
 }
 
 impl CopiedSecret {
-    fn hold(&self, secret: Zeroizing<String>) -> u64 {
+    // The write runs under the lock, so the secret held is the one last written; a refused write
+    // keeps the earlier one held.
+    fn copy(
+        &self,
+        secret: Zeroizing<String>,
+        write: impl FnOnce(&str) -> Result<(), &'static str>,
+    ) -> Result<u64, &'static str> {
         let mut copied = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        write(&secret)?;
         copied.copy += 1;
         copied.secret = Some(secret);
-        copied.copy
+        Ok(copied.copy)
     }
 
-    // With a copy's number: None once a later copy replaced it.
-    fn take(&self, copy: Option<u64>) -> Option<Zeroizing<String>> {
+    // None once a later copy replaced it or it was cleared.
+    fn held(&self, copy: u64) -> Option<Zeroizing<String>> {
+        let copied = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (copied.copy == copy)
+            .then(|| copied.secret.clone())
+            .flatten()
+    }
+
+    fn forget(&self, copy: u64) {
         let mut copied = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if copy.is_some_and(|copy| copy != copied.copy) {
-            return None;
+        if copied.copy == copy {
+            copied.secret = None;
         }
-        copied.secret.take()
     }
 
-    pub fn clear_at_exit(&self) {
-        clear_system_board(self.take(None));
+    fn take(&self) -> Option<Zeroizing<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .secret
+            .take()
+    }
+
+    // Kept when the clipboard cannot be reached on any attempt, for the exit to try again.
+    fn expire<B: TextBoard>(
+        &self,
+        copy: u64,
+        mut open: impl FnMut() -> Result<B, &'static str>,
+        attempts: u32,
+        gap: Duration,
+    ) {
+        for attempt in 1..=attempts {
+            let Some(secret) = self.held(copy) else {
+                return;
+            };
+            if open()
+                .and_then(|mut board| clear_if_held(&mut board, &secret))
+                .is_ok()
+            {
+                self.forget(copy);
+                return;
+            }
+            if attempt < attempts {
+                thread::sleep(gap);
+            }
+        }
+    }
+
+    // Called once the controller is stopped: a clipboard that does not answer, or a copy still being
+    // written, delays the exit by EXIT_CLEAR_WAIT at most.
+    pub fn clear_at_exit(self: &Arc<Self>) {
+        self.clear_within(system_board, EXIT_CLEAR_WAIT);
+    }
+
+    fn clear_within<B: TextBoard>(
+        self: &Arc<Self>,
+        open: impl FnOnce() -> Result<B, &'static str> + Send + 'static,
+        wait: Duration,
+    ) -> bool {
+        let copied = Arc::clone(self);
+        let (done, cleared) = mpsc::channel();
+        thread::spawn(move || {
+            if let Some(secret) = copied.take() {
+                if let Ok(mut board) = open() {
+                    let _ = clear_if_held(&mut board, &secret);
+                }
+            }
+            let _ = done.send(());
+        });
+        cleared.recv_timeout(wait).is_ok()
     }
 }
 
-fn clear_system_board(secret: Option<Zeroizing<String>>) {
-    if let (Some(secret), Ok(mut board)) = (secret, arboard::Clipboard::new()) {
-        let _ = clear_if_held(&mut board, &secret);
-    }
-}
-
-// Natively, as the webview may not read or write the clipboard without a user gesture, and a
-// reload of the webview ends its timers.
+// The write and its expiry are one step: a webview reload between them would leave the secret with no
+// expiry. The board written through lives until the expiry, as an X11 clipboard with no manager loses
+// its text with its last owner.
 #[tauri::command]
-pub fn expire_copied_secret(
+pub async fn copy_secret(
     window: WebviewWindow,
     copied: State<'_, Arc<CopiedSecret>>,
     secret: String,
@@ -91,12 +169,24 @@ pub fn expire_copied_secret(
         return Err(WINDOW_NOT_AUTHORIZED.into());
     }
     let copied = Arc::clone(copied.inner());
-    let copy = copied.hold(secret);
-    thread::spawn(move || {
-        thread::sleep(SECRET_CLIPBOARD_TTL);
-        clear_system_board(copied.take(Some(copy)));
-    });
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut owner = None;
+        let copy = copied.copy(secret, |text| {
+            let mut board = system_board()?;
+            board.set_text(text).map_err(|_| CLIPBOARD_UNAVAILABLE)?;
+            owner = Some(board);
+            Ok(())
+        })?;
+        thread::spawn(move || {
+            thread::sleep(SECRET_CLIPBOARD_TTL);
+            copied.expire(copy, system_board, SECRET_CLEAR_ATTEMPTS, SECRET_CLEAR_GAP);
+            drop(owner);
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|_| CLIPBOARD_TASK_FAILED.to_string())?
+    .map_err(str::to_string)
 }
 
 #[cfg(test)]
@@ -105,12 +195,16 @@ mod tests {
 
     struct FakeBoard {
         text: Option<String>,
+        readable: bool,
         wipes: bool,
     }
 
     impl TextBoard for FakeBoard {
-        fn held_text(&mut self) -> Option<Zeroizing<String>> {
-            self.text.clone().map(Zeroizing::new)
+        fn held_text(&mut self) -> Result<Option<Zeroizing<String>>, ()> {
+            if !self.readable {
+                return Err(());
+            }
+            Ok(self.text.clone().map(Zeroizing::new))
         }
 
         fn wipe(&mut self) -> bool {
@@ -124,6 +218,7 @@ mod tests {
     fn board(text: Option<&str>, wipes: bool) -> FakeBoard {
         FakeBoard {
             text: text.map(str::to_owned),
+            readable: true,
             wipes,
         }
     }
@@ -146,27 +241,141 @@ mod tests {
     }
 
     #[test]
-    fn only_the_latest_copy_expires_and_only_once() {
-        let copied = CopiedSecret::default();
-        let first = copied.hold(Zeroizing::new("first".into()));
-        let second = copied.hold(Zeroizing::new("second".into()));
-        assert!(copied.take(Some(first)).is_none());
+    fn an_unreadable_clipboard_is_not_a_changed_one() {
+        let mut busy = board(Some("s3cret"), true);
+        busy.readable = false;
         assert_eq!(
-            copied.take(Some(second)).as_deref().map(String::as_str),
-            Some("second")
+            clear_if_held(&mut busy, "s3cret"),
+            Err(CLIPBOARD_UNAVAILABLE)
         );
-        assert!(copied.take(Some(second)).is_none());
-        assert!(copied.take(None).is_none());
     }
 
     #[test]
-    fn the_exit_takes_a_secret_not_yet_expired() {
+    fn only_the_latest_copy_expires() {
         let copied = CopiedSecret::default();
-        let copy = copied.hold(Zeroizing::new("s3cret".into()));
-        assert_eq!(
-            copied.take(None).as_deref().map(String::as_str),
-            Some("s3cret")
+        let first = copied
+            .copy(Zeroizing::new("first".into()), |_| Ok(()))
+            .unwrap();
+        let second = copied
+            .copy(Zeroizing::new("second".into()), |_| Ok(()))
+            .unwrap();
+        let mut opened = 0;
+        copied.expire(
+            first,
+            || {
+                opened += 1;
+                Ok(board(Some("second"), true))
+            },
+            3,
+            Duration::ZERO,
         );
-        assert!(copied.take(Some(copy)).is_none());
+        assert_eq!(opened, 0);
+        assert_eq!(
+            copied.held(second).as_deref().map(String::as_str),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn a_refused_write_keeps_the_earlier_secret() {
+        let copied = CopiedSecret::default();
+        let first = copied
+            .copy(Zeroizing::new("first".into()), |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            copied.copy(Zeroizing::new("second".into()), |_| Err(
+                CLIPBOARD_UNAVAILABLE
+            )),
+            Err(CLIPBOARD_UNAVAILABLE)
+        );
+        assert_eq!(
+            copied.held(first).as_deref().map(String::as_str),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn an_expiry_that_cleared_forgets_the_secret() {
+        let copied = CopiedSecret::default();
+        let copy = copied
+            .copy(Zeroizing::new("s3cret".into()), |_| Ok(()))
+            .unwrap();
+        copied.expire(copy, || Ok(board(Some("s3cret"), true)), 3, Duration::ZERO);
+        assert!(copied.held(copy).is_none());
+        assert!(copied.take().is_none());
+    }
+
+    #[test]
+    fn an_unreachable_clipboard_is_tried_again_and_left_for_the_exit() {
+        let copied = CopiedSecret::default();
+        let copy = copied
+            .copy(Zeroizing::new("s3cret".into()), |_| Ok(()))
+            .unwrap();
+        let mut opened = 0;
+        copied.expire(
+            copy,
+            || -> Result<FakeBoard, &'static str> {
+                opened += 1;
+                Err(CLIPBOARD_UNAVAILABLE)
+            },
+            3,
+            Duration::ZERO,
+        );
+        assert_eq!(opened, 3);
+        assert_eq!(copied.take().as_deref().map(String::as_str), Some("s3cret"));
+
+        let copy = copied
+            .copy(Zeroizing::new("s3cret".into()), |_| Ok(()))
+            .unwrap();
+        let mut attempt = 0;
+        copied.expire(
+            copy,
+            || {
+                attempt += 1;
+                let mut held = board(Some("s3cret"), true);
+                held.readable = attempt > 1;
+                Ok(held)
+            },
+            3,
+            Duration::ZERO,
+        );
+        assert_eq!(attempt, 2);
+        assert!(copied.take().is_none());
+    }
+
+    #[test]
+    fn the_exit_clears_a_secret_not_yet_expired() {
+        let copied = Arc::new(CopiedSecret::default());
+        copied
+            .copy(Zeroizing::new("s3cret".into()), |_| Ok(()))
+            .unwrap();
+        assert!(copied.clear_within(|| Ok(board(Some("s3cret"), true)), Duration::from_secs(5)));
+        assert!(copied.take().is_none());
+    }
+
+    #[test]
+    fn the_exit_waits_no_longer_than_its_bound() {
+        let wait = Duration::from_millis(100);
+        let copied = Arc::new(CopiedSecret::default());
+        copied
+            .copy(Zeroizing::new("s3cret".into()), |_| Ok(()))
+            .unwrap();
+        let (_owner, silent) = mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        assert!(!copied.clear_within(
+            move || -> Result<FakeBoard, &'static str> {
+                let _ = silent.recv();
+                Err(CLIPBOARD_UNAVAILABLE)
+            },
+            wait
+        ));
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let writing = Arc::new(CopiedSecret::default());
+        let held = writing.0.lock().unwrap();
+        let started = std::time::Instant::now();
+        assert!(!writing.clear_within(|| Ok(board(None, true)), wait));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(held);
     }
 }

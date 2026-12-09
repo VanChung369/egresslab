@@ -38,11 +38,20 @@ func (s *Session) RequireEndpointTraffic(ctx context.Context, plan EndpointPlan,
 		return labruntime.Errorf(CodeRouteUnsupported, "disable automatic recovery before starting Double-hop endpoints")
 	}
 
-	var deadline time.Time
+	// The first read has ProxySetupTimeout; one retried after LAB_BUSY ends with the busy wait.
+	var (
+		deadline time.Time
+		busy     error
+	)
 	for {
-		readCtx, stop := context.WithTimeout(ctx, ProxySetupTimeout)
+		bound := ProxySetupTimeout
+		if busy != nil {
+			bound = min(bound, time.Until(deadline))
+		}
+		readCtx, stop := context.WithTimeout(ctx, bound)
 		read.Ctx = readCtx
 		status, err := read.RequireRouteTraffic(plan.ReservationID)
+		capped := bound < ProxySetupTimeout && readCtx.Err() != nil && ctx.Err() == nil
 		stop()
 
 		if err == nil {
@@ -51,9 +60,13 @@ func (s *Session) RequireEndpointTraffic(ctx context.Context, plan EndpointPlan,
 			}
 			return nil
 		}
+		if capped {
+			return busy
+		}
 		if labruntime.ErrorCode(err) != labruntime.CodeLabBusy {
 			return err
 		}
+		busy = err
 
 		if deadline.IsZero() {
 			deadline = time.Now().Add(s.leaseBusyWait())
