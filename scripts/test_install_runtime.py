@@ -1216,6 +1216,227 @@ class ProvisionTests(RuntimeFixture):
         )
         self.assertEqual(after["var/lib/egresslab/maintenance/maintenance.lock"][2], 0)
 
+    def recover(self, key=KEY, runtime_id=None):
+        return self.installer.provision_recovery_status(
+            AGENT, runtime_id or self.runtime_id, fingerprint(key)
+        )
+
+    def assert_recovery(self, next_action, key=KEY, **expected):
+        before = self.tree()
+        result = self.recover(key)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(result["next_action"], next_action)
+        self.assertEqual(
+            (result["activation_allowed"], result["host_authority_checked"]),
+            (False, False),
+        )
+        for name, value in expected.items():
+            self.assertEqual(result[name], value, name)
+        return result
+
+    def pin_stage(self, name=".multi-probe-pin.abcd_123", data=b"8.8.8.8\n"):
+        stage = self.installer.config / name
+        stage.mkdir(mode=0o700)
+        stage.chmod(0o700)
+        if data is not None:
+            self.vault_file(stage / "multi-probe-pin", data)
+        return stage
+
+    def test_recovery_follows_an_interrupted_provisioning(self):
+        self.install(1)
+        self.assert_recovery(
+            "prepare-provisioning", installation_state="activation_pending"
+        )
+        self.assertFalse((self.installer.maintenance / "maintenance.lock").exists())
+        self.useradd_fails.add(PROXY)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.prepare()
+        workers = self.assert_recovery("prepare-provisioning")["workers"]
+        self.assertEqual(
+            (workers[PROBE]["state"], workers[PROXY]["state"]), ("present", "missing")
+        )
+        self.useradd_fails.clear()
+        self.prepare()
+        self.assertEqual(self.useradds(), [PROBE, PROXY, PROXY])
+        self.assert_recovery("vault-init", vault="uninitialized", pairing="missing")
+        self.vault_key()
+        self.assert_recovery("pair", vault="key_present", pairing="missing")
+        self.pair()
+        self.assert_recovery(
+            "set-multi-probe-pin", pairing="matches", multi_probe_pin="missing"
+        )
+        self.set_pin()
+        self.assert_recovery("start_managed_helper", multi_probe_pin="present")
+
+    def test_recovery_asks_for_the_vault_directories(self):
+        self.install(1)
+        self.add_account(PROBE, 990, 990)
+        self.add_account(PROXY, 991, 991)
+        self.assert_recovery("prepare-provisioning", vault="uninitialized")
+        self.prepare()
+        self.assertEqual(self.commands, [])
+        self.assert_recovery("vault-init")
+
+    def test_recovery_keeps_an_existing_vault_key(self):
+        self.install(1)
+        self.prepare()
+        self.vault_key()
+        key = self.installer.config / "vault" / "wg-vault.key"
+        self.assert_recovery("pair", vault="key_present")
+        self.prepare()
+        self.assertEqual(key.read_bytes(), b"k" * 32)
+
+    def test_recovery_refuses_vault_data_without_its_key(self):
+        self.install(1)
+        self.prepare()
+        data = self.vault_dir(self.installer.state) / "wg-vault.json"
+        self.vault_file(data, b"existing vault")
+        before = self.tree()
+        with self.assertRaisesRegex(REFUSED, "Vault requires manual recovery"):
+            self.recover()
+        self.assertEqual(self.tree(), before)
+        with self.assertRaisesRegex(
+            REFUSED, "Existing runtime state requires review: wg-vault.json"
+        ):
+            self.prepare()
+        self.assertEqual(data.read_bytes(), b"existing vault")
+        self.vault_key()
+        with self.assertRaisesRegex(
+            REFUSED, "Existing runtime state requires review: wg-vault.json"
+        ):
+            self.recover()
+
+    def test_recovery_refuses_a_group_without_its_account(self):
+        self.install(1)
+        self.groups[500] = SimpleNamespace(gr_name=PROXY, gr_gid=500, gr_mem=[])
+        before = self.tree()
+        with self.assertRaisesRegex(
+            REFUSED, f"Existing group requires manual review: {PROXY}"
+        ):
+            self.recover()
+        self.assertEqual(self.tree(), before)
+        with self.assertRaisesRegex(
+            REFUSED, f"Existing group requires manual review: {PROXY}"
+        ):
+            self.prepare()
+        self.assertEqual(self.commands, [])
+        self.assertNotIn(PROBE, self.users)
+
+    def test_recovery_after_a_lost_pair_response(self):
+        self.ready_to_pair()
+        self.pair()
+        self.assert_recovery("set-multi-probe-pin", pairing="matches")
+        self.assertEqual(self.pair()["pairing_state"], "unchanged")
+
+    def test_recovery_refuses_another_controller_pairing(self):
+        self.ready_to_pair()
+        self.pair()
+        before = self.tree()
+        with self.assertRaisesRegex(
+            REFUSED, "Runtime is paired with another controller key"
+        ):
+            self.recover(OTHER_KEY)
+        self.activate()
+        with self.assertRaisesRegex(
+            REFUSED, "Runtime is paired with another controller key"
+        ):
+            self.recover(OTHER_KEY)
+        self.assertEqual(
+            {path for path in self.tree() if path not in before},
+            {"var/lib/egresslab/vault/helper-epochs.json"},
+        )
+
+    def test_recovery_ignores_an_uncommitted_pin(self):
+        self.ready_to_pair()
+        self.pair()
+        written = self.pin_stage()
+        empty = self.pin_stage(".multi-probe-pin.efgh_456", data=None)
+        self.assert_recovery("set-multi-probe-pin", multi_probe_pin="missing")
+        self.assertEqual(self.set_pin()["pin_state"], "configured")
+        self.assertFalse(written.exists() or empty.exists())
+        self.assertEqual(
+            (self.installer.config / "multi-probe-pin").read_bytes(),
+            PIN.encode() + b"\n",
+        )
+        self.assertFalse(
+            any(p.name.startswith(".") for p in self.installer.config.iterdir())
+        )
+
+    def test_set_pin_refuses_an_unexpected_stage(self):
+        self.install(1)
+        other = self.installer.config / ".multi-probe-pin.keep"
+
+        def extra(stage):
+            self.vault_file(stage / "other", b"x")
+
+        def file_stage(stage):
+            shutil.rmtree(stage)
+            stage.write_bytes(b"x")
+
+        for name, change in {
+            "extra entry": extra,
+            "open mode": lambda stage: stage.chmod(0o755),
+            "not a directory": file_stage,
+            "unsafe pin mode": lambda stage: (stage / "multi-probe-pin").chmod(0o644),
+        }.items():
+            with self.subTest(name):
+                stage = self.pin_stage()
+                change(stage)
+                with self.assertRaisesRegex(REFUSED, "Unsafe"):
+                    self.set_pin()
+                self.assertTrue(os.path.lexists(stage))
+                self.assertFalse((self.installer.config / "multi-probe-pin").exists())
+                self.assertEqual(self.pin_checks, [])
+                if stage.is_dir():
+                    shutil.rmtree(stage)
+                else:
+                    stage.unlink()
+        self.pin_stage(other.name)
+        self.assertEqual(self.set_pin()["pin_state"], "configured")
+        self.assertTrue(other.exists())
+
+    def test_recovery_on_a_used_runtime(self):
+        self.ready_to_pair()
+        self.pair()
+        self.activate()
+        result = self.assert_recovery(
+            "review_used_runtime", installation_state="activated", pairing="matches"
+        )
+        self.assertNotIn("workers", result)
+        self.installer.helper_process.return_value = True
+        self.assert_recovery("review_used_runtime", installation_state="active")
+        self.assertTrue(
+            (self.installer.state / "vault" / "helper-epochs.json").exists()
+        )
+
+    def test_recovery_on_an_interrupted_installation(self):
+        self.install(1)
+        self.interrupt_second_install()
+        result = self.assert_recovery(
+            "resume_or_rollback", installation_state="interrupted"
+        )
+        self.assertNotIn("pairing", result)
+
+    def test_recovery_refuses_a_bad_request_or_no_installation(self):
+        with self.assertRaisesRegex(
+            REFUSED, "requires a managed installation, not absent"
+        ):
+            self.recover()
+        self.install(1)
+        for runtime_id, expected, message in (
+            ("runtime_0123", fingerprint(KEY), "Invalid runtime ID"),
+            ("runtime_" + "f" * 32, fingerprint(KEY), "Runtime identity mismatch"),
+            (self.runtime_id, fingerprint(KEY).upper(), "Invalid expected fingerprint"),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(REFUSED, message):
+                self.installer.provision_recovery_status(AGENT, runtime_id, expected)
+        helper = self.installer.bin / "egresslab-helper"
+        MODULE["atomic_write"](helper, b"changed", 0o755)
+        with self.assertRaisesRegex(
+            REFUSED, "requires a managed installation, not modified"
+        ):
+            self.recover()
+
 
 if __name__ == "__main__":
     unittest.main()

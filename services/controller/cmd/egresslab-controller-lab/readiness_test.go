@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -24,6 +25,16 @@ func (h *harness) runtimeState() []byte {
 	return data
 }
 
+func (f *fakeRuntime) CheckProvisioningCapability(_ context.Context, c control.LabCapability) error {
+	f.record("AuthorizeCheck")
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.provisioningChecks = append(f.provisioningChecks, c)
+
+	return f.provisioningErr
+}
+
 func TestRuntimeReadinessArgs(t *testing.T) {
 	h := newHarness(t)
 	level := strconv.Itoa(control.LabRouteTrafficInterface)
@@ -36,6 +47,9 @@ func TestRuntimeReadinessArgs(t *testing.T) {
 		{"verify-runtime-readiness", runtimeA, "0" + level},
 		{"verify-runtime-readiness", runtimeA, "+" + level},
 		{"verify-runtime-readiness", runtimeA, level, "extra"},
+		{"verify-runtime-authorization", runtimeA},
+		{"verify-runtime-authorization", "runtime_0123", level},
+		{"verify-runtime-authorization", runtimeA, strconv.Itoa(control.LabRouteMonitorInterface)},
 		{"-approve", "trust-ready-runtime", runtimeA, "six"},
 	} {
 		if err := h.run(append([]string{"-wsl-distro", "Ubuntu-A"}, args...)...); err == nil ||
@@ -120,4 +134,51 @@ func TestTrustReadyRuntimeCommand(t *testing.T) {
 	}
 
 	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "create-lab", h.profile.ID)
+}
+
+func TestVerifyRuntimeAuthorizationCommand(t *testing.T) {
+	h := newHarness(t)
+	a := h.runtimes["Ubuntu-A"]
+	a.info.Interface = control.LabRouteTrafficInterface
+	level := strconv.Itoa(control.LabRouteTrafficInterface)
+
+	h.mustRun("-wsl-distro", "Ubuntu-A", "verify-runtime-authorization", runtimeA, level)
+
+	var got map[string]any
+	if err := json.Unmarshal(h.out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got["runtime_id"] != runtimeA || got["helper_id"] != epoch1 || got["capability_verified"] != true ||
+		got["ready_for_trust"] != true || got["provider"] != "wsl" || got["target"] != "Ubuntu-A" {
+		t.Fatalf("authorization: %s", h.out.String())
+	}
+
+	if _, ok := got["authenticated"]; ok {
+		t.Fatalf("authorization claims authentication: %s", h.out.String())
+	}
+
+	if len(a.provisioningChecks) != 1 {
+		t.Fatalf("%d provisioning checks", len(a.provisioningChecks))
+	}
+
+	check := a.provisioningChecks[0]
+	if check.Claims.Intent != (control.LabIntent{Operation: control.LabProvisioningCheckOp}) ||
+		strings.Contains(h.out.String(), check.Signature) || strings.Contains(h.out.String(), check.Claims.Nonce) {
+		t.Fatalf("check %+v, output %s", check.Claims, h.out.String())
+	}
+
+	if h.runtimeState() != nil {
+		t.Fatal("an authorization check wrote the trusted runtimes")
+	}
+
+	a.provisioningErr = labruntime.Errorf(labruntime.CodeAuthorizationDenied, "authorization denied")
+	h.requireCode(labruntime.CodeAuthorizationDenied, "-wsl-distro", "Ubuntu-A", "verify-runtime-authorization",
+		runtimeA, level)
+	h.requireCode(labruntime.CodeAuthorizationDenied, "-approve", "-wsl-distro", "Ubuntu-A", "trust-ready-runtime",
+		runtimeA, level)
+
+	if h.runtimeState() != nil || len(a.provisioningChecks) != 3 {
+		t.Fatal("a refused check trusted the runtime or was retried")
+	}
 }

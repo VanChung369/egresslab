@@ -126,6 +126,11 @@ func TestLabSignerGolden(t *testing.T) {
 				OriginalHelperID: "helper_ffffffffffffffffffffffffffffffff"},
 			"slPnw8KU8q473lrqph2afgIOt_DRvGLPrngEW9Ql6vAGfI9RNcMKW1zsM7aXczAYTmKB9Km31ezNriaQek7LCw",
 		},
+		// From TestProvisioningCheckSigningMessageGolden in the network agent.
+		"ProvisioningCheckV1": {
+			LabIntent{Operation: LabProvisioningCheckOp},
+			"_Vt3p-U8yZobilgeMd9d4bLGIvQkDLv2RETsv2mpC__0cPUSwlK77oW7_2J7ZcT-47LYNcd1k0mMBjW6c28DDw",
+		},
 		"OpenProxyStreamV1": {
 			LabIntent{Operation: LabOpenProxyStreamOp, ProfileID: "profile_0123456789abcdef",
 				Namespace: "egresslab-lab-0123456789abcdef", ProbeIPv4: "9.9.9.9",

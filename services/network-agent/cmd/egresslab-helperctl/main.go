@@ -132,6 +132,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 
 		result, err = helperipc.CreateSealedLab(ctx, socketPath, args[1], capability)
 
+	case "authorize-provisioning":
+		if len(args) != 1 {
+			return usageError()
+		}
+
+		capability, readErr := readCapability(stdin)
+		if readErr != nil {
+			return readErr
+		}
+
+		intent := helperauth.Intent{Operation: helperauth.OpProvisioningCheck}
+		result, err = helperipc.CheckCapability(ctx, socketPath, intent, capability)
+
 	case "connect-tunnel":
 		if len(args) != 4 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) ||
 			!helperauth.ValidStageID(args[3]) {
@@ -382,6 +395,7 @@ func readStageInput(r io.Reader) (stageInput, error) {
 func usageError() error {
 	return invalid("usage: egresslab-helperctl ping|helper-info|helper-interface|recover-scan|list-labs|multi-probe-policy\n" +
 		"       egresslab-helperctl create-lab PROFILE_ID < capability.json\n" +
+		"       egresslab-helperctl authorize-provisioning < capability.json\n" +
 		"       egresslab-helperctl stage-info PROFILE_ID\n" +
 		"       egresslab-helperctl route-stage-info PROFILE_ID entry|exit\n" +
 		"       egresslab-helperctl stage-config PROFILE_ID < {\"capability\":...,\"config\":\"<base64>\"}\n" +

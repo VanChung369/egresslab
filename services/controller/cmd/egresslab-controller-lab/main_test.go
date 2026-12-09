@@ -125,6 +125,9 @@ type fakeRuntime struct {
 	streamCalls     []control.LabCapability
 	onStream        func()                   // runs inside OpenProxyStream
 	stream          func() labruntime.Stream // nil: a stream fails to open
+
+	provisioningChecks []control.LabCapability
+	provisioningErr    error
 }
 
 func (f *fakeRuntime) HelperInfo(context.Context) (control.LabHelperInfo, error) {

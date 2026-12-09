@@ -168,7 +168,8 @@ a lab left behind (`egresslab-lab-recover -require-empty`). It creates a missing
 `egresslab-probe` or `egresslab-proxy` with `useradd --system --user-group
 --no-create-home --shell /usr/sbin/nologin`, checks every account in place and changes
 none (no `usermod`, `groupmod` or `userdel`): each worker needs its own group with no
-other member, and no other local account may share its UID or primary GID. A run that
+other member, and no other local account may share its UID or primary GID. A group already
+named for a missing worker is refused for review before any account is created. A run that
 fails after one `useradd` keeps that account and continues from it next time. It then
 makes `/etc/egresslab/vault` and `/var/lib/egresslab/vault` at 0700. The vault itself
 stays the helper's: `vault-init` writes only the key and its lock.
@@ -206,7 +207,37 @@ writes the file in a root-only staging directory under `/etc/egresslab` and runs
 `/etc/egresslab/multi-probe-pin` (root, 0600). The same address again is `unchanged`. A
 different address is refused, never replaced; to move the pin on a used runtime, follow
 the manual procedure with the helper stopped. `provision-status` reports
-`multi_probe_pin: missing` or `present`.
+`multi_probe_pin: missing` or `present`. A stage directory a killed run left
+(`.multi-probe-pin.` and 8 characters, root, 0700, holding at most the pin file) is
+removed under the maintenance lock on the next run. Anything else under such a name is
+refused for review.
+
+If provisioning stopped part way, ask the installer where to continue:
+
+```bash
+sudo python3 -I "$INSTALLER" provision-recovery-status --agent-user "$(id -un)" \
+  --runtime-id "$RUNTIME_ID" --fingerprint "$FINGERPRINT"
+```
+
+It reads only committed files (never a stage), takes no lock and writes nothing. Each
+command it names checks everything again. `next_action` is one of:
+- `resume_or_rollback`: an installation transaction is open; use J3.B's `resume` or
+  `rollback`.
+- `prepare-provisioning`: a worker or a vault directory is missing.
+- `vault-init`: the vault has no key yet.
+- `pair`: no controller key is paired.
+- `set-multi-probe-pin`: no pin is committed.
+- `start_managed_helper`: provisioning is complete.
+- `review_used_runtime`: the installation is `activated` or `active`. A helper has run,
+  so nothing is provisioned again, and the host authority must be checked first.
+
+It refuses, for manual review, a pairing with another fingerprint, a group without its
+worker, vault data without its key (or data, an import or an epoch ledger on a runtime
+never activated), and an installation that is `absent`, `unmanaged` or `modified`. It
+reports `pairing` (`missing` or `matches`), and on a fresh runtime also the workers, the
+vault and the pin. `host_authority_checked` is always `false`: the guest cannot see the
+controller's reservations. Nothing deletes a worker, a key, the vault, the epoch ledger
+or the reservation journal to start again.
 
 Then start the helper in the foreground for managed activation.
 
@@ -235,10 +266,11 @@ epoch entry and both locks free. The preflight refuses any lab left behind, so a
 `egresslab-lab-recover` before a managed restart. Without the two flags the helper
 starts as before: the preflight only logs, and `CreateLab` is refused later.
 
-On the host, check readiness, then trust:
+On the host, check readiness and the signed check, then trust:
 
 ```bash
 "$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" verify-runtime-readiness "$RUNTIME_ID" 6
+"$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" verify-runtime-authorization "$RUNTIME_ID" 6
 "$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" -approve trust-ready-runtime "$RUNTIME_ID" 6
 ```
 
@@ -251,12 +283,21 @@ reads `HelperInfo`, the controller key, the multi-source policy, the lab list an
 - No labs.
 - No helper restart between the two `HelperInfo` reads.
 
-`trust-ready-runtime` runs the same check and trusts exactly the identity that check
-returned, in the same runtime store `trust-runtime` uses. On WSL, both commands need
-`-wsl-distro`. `HelperInfo` is unsigned. Readiness shows only that the helper reports
-this key and runtime, not that it holds them, so the output has no `authenticated`
-field. Signed capability checks come in J3.C.10. `trust-runtime` and the desktop flow
-are unchanged.
+`verify-runtime-authorization` runs the readiness check, then signs a
+`ProvisioningCheckV1` capability with the same key (30 s, a fresh nonce, bound to the
+reported helper epoch). It sends it once through `egresslab-helperctl
+authorize-provisioning`, on stdin, then reads `HelperInfo` again. The capability binds
+nothing and the helper accepts it only through `AuthorizeCheck`: no lab, tunnel or
+stream. The result adds `capability_verified: true` and writes nothing. It shows that
+the helper accepted this controller's signature for its current epoch. The helper signs
+nothing back, so this is still not mutual authentication.
+
+`trust-ready-runtime` runs the authorization check, reads the lab list and `HelperInfo`
+again, and only then trusts exactly that identity, in the same runtime store
+`trust-runtime` uses. It refuses a helper or helperctl without the signed check (older
+than J3.C.10) and never falls back to readiness alone. On WSL, these commands need
+`-wsl-distro`. The output has no `authenticated` field. `trust-runtime` and the desktop
+flow are unchanged.
 
 State, signing keys, vault contents and reservation history stay in their existing
 locations across the binary transaction. Use the existing format readers when
@@ -411,6 +452,77 @@ above ran on 869fb58)
 **Cleanup**
 - The guest, the scratch clone, key and data were deleted. The real keychain list and data
   files on the Mac were unchanged.
+
+#### J3.C.09 and J3.C.10 validation (2026-12-09)
+
+**Setup**
+- A new Lima guest, `egresslab-j3c3`.
+- A local `v0.3.0-j3c.3` release, built from a scratch clone of the tree with one
+  throwaway commit (9c20386).
+- A new scratch controller key in a scratch keychain.
+- Logs are in `~/egresslab-j3c3-20261209/logs`.
+
+**Interrupted provisioning.** The interrupted states were made by hand, with the
+installer's own steps or plain account commands in the disposable guest. Each diagnostic
+left the tree hash of `/etc/egresslab` and `/var/lib/egresslab` unchanged.
+- A group `egresslab-proxy` without its account: the diagnostic and `prepare-provisioning`
+  were refused for review, and no account was created.
+- Only `egresslab-probe` present: `prepare-provisioning` was named, and the run created
+  only the proxy, keeping the probe's IDs.
+  - The first pass also had no vault directories and no key. Its diagnostic output was
+    lost to a bug in the test script, so the state was rebuilt by removing the proxy
+    account in the guest.
+- The vault key in place: `pair` was named, and a second `vault-init` was refused with the
+  key unchanged.
+- After `pair` (as if its response were lost): `set-multi-probe-pin` was named with
+  `pairing: matches`. `pair` again reported `unchanged`.
+- Another fingerprint was refused: "paired with another controller key".
+- A leftover pin stage (`.multi-probe-pin.abcd1234` holding a pin) beside a foreign one
+  holding another file:
+  - The diagnostic still named `set-multi-probe-pin`.
+  - `set-multi-probe-pin` was refused ("Unsafe provisioning stage") with both stages
+    kept.
+  - Once the foreign stage was removed by hand, it cleared the leftover and configured
+    the verified pin.
+- Fully provisioned: `start_managed_helper`. While running: `review_used_runtime` with
+  `active`. After SIGTERM: `review_used_runtime` with `activated`, `prepare-provisioning`
+  refused, and the epoch ledger kept.
+
+**Signed check**
+- Managed start: socket after about 100 ms.
+- `verify-runtime-readiness 6` passed. `verify-runtime-authorization` at 6 and 3 reported
+  `capability_verified: true` with no runtime store written.
+- Another runtime ID was refused before any check, and `trust-ready-runtime` without
+  `-approve` was refused.
+- `-approve trust-ready-runtime` wrote the runtime.
+- Unsigned forgeries sent by hand through `authorize-provisioning` were each refused
+  `AUTHORIZATION_DENIED`: a random signature, another helper epoch, a `CreateLab` intent,
+  and a check intent with a profile ID.
+  - All of them carried a random signature, so only the epoch and intent cases failed on
+    their own check.
+  - An expired forgery was refused too, but at the signature. The unit and Linux tests
+    prove expiry and replay.
+  - An unknown nested field was refused `INVALID_REQUEST` by helperctl.
+- The helper log has no capability text.
+
+**Restart**
+- After SIGTERM (exit 0) and a restart, the new helper epoch passed
+  `verify-runtime-authorization`.
+- `trust-ready-runtime` again left the runtime store byte for byte the same.
+
+**Linux tests**
+- The `helperipc`, `helperauth`, `egresslab-helperctl` and `egresslab-helper` test
+  binaries passed in the guest, including the two provisioning-check IPC tests.
+
+**Not run live**
+- The `vault-init` diagnostic step, vault data without its key, and an interrupted binary
+  transaction. These are unit-tested.
+- A helper older than J3.C.10 behind `trust-ready-runtime`. The fakes cover the refusal.
+- Fresh WSL.
+
+**Cleanup**
+- The guest, the scratch clone, keychain, key and data were deleted. The real keychain
+  list and data files on the Mac were unchanged.
 
 ## Windows and WSL2 quickstart
 

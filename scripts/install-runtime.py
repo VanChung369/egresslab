@@ -49,10 +49,23 @@ PIN_FILE = "multi-probe-pin"
 PIN_MODE = 0o600
 MAX_PIN = 64
 PIN_CHECK_TIMEOUT = 10
+INTERRUPTED = "interrupted"
+ACTIVE = "active"
 ACTIVATION_PENDING = "activation_pending"
 # A helper has registered an epoch on this runtime; it is not running now.
 ACTIVATED = "activated"
 STOPPED_STATES = frozenset((ACTIVATION_PENDING, ACTIVATED))
+USED_STATES = frozenset((ACTIVATED, ACTIVE))
+# Stage directories of set-multi-probe-pin, as tempfile.mkdtemp names them.
+PIN_STAGE = re.compile(rf"\.{re.escape(PIN_FILE)}\.[a-z0-9_]{{8}}")
+# provision-recovery-status names the next step; an anomaly is refused for review instead.
+NEXT_RESUME_OR_ROLLBACK = "resume_or_rollback"
+NEXT_PREPARE = "prepare-provisioning"
+NEXT_VAULT_INIT = "vault-init"
+NEXT_PAIR = "pair"
+NEXT_SET_PIN = "set-multi-probe-pin"
+NEXT_START_HELPER = "start_managed_helper"
+NEXT_REVIEW_USED = "review_used_runtime"
 
 
 def trusted(info, kind, owners, path):
@@ -695,6 +708,14 @@ class Installer:
                 account.pw_gid != user.pw_gid, f"Worker primary GID is shared: {name}"
             )
 
+    # A group left without its account is never adopted.
+    def require_no_worker_group(self, name):
+        try:
+            grp.getgrnam(name)
+        except KeyError:
+            return
+        raise REFUSED(f"Existing group requires manual review: {name}")
+
     # Never usermod, groupmod or userdel: an account in place is checked and kept, a bad one refused.
     def create_worker(self, name):
         require(name in WORKER_ACCOUNTS, "Unsupported worker account")
@@ -704,12 +725,7 @@ class Installer:
             (self.root / WORKER_SHELL.removeprefix("/")).is_file(),
             "Missing nologin shell",
         )
-        try:
-            grp.getgrnam(name)
-        except KeyError:
-            pass
-        else:
-            raise REFUSED(f"Existing group requires manual review: {name}")
+        self.require_no_worker_group(name)
         subprocess.run(
             [
                 useradd,
@@ -740,14 +756,17 @@ class Installer:
             hmac.compare_digest(self.runtime_id(), expected_runtime_id),
             "Runtime identity mismatch",
         )
+        self.require_unused_runtime()
+        self.scan(self.bin / "egresslab-lab-recover")
+        self.check_processes()
+
+    def require_unused_runtime(self):
         vault = self.state / "vault"
         for name in (VAULT_DATA_NAME, VAULT_IMPORT_NAME, EPOCH_LEDGER_NAME):
             require(
                 not os.path.lexists(vault / name),
                 f"Existing runtime state requires review: {name}",
             )
-        self.scan(self.bin / "egresslab-lab-recover")
-        self.check_processes()
 
     # The vault data is the helper's to create, read and write.
     def prepare_vault_directories(self):
@@ -766,9 +785,15 @@ class Installer:
             status["vault"] in {"uninitialized", "key_present"},
             "Vault requires manual recovery",
         )
-        for name, worker in status["workers"].items():
-            if worker["state"] == "missing":
-                self.create_worker(name)
+        missing = [
+            name
+            for name, worker in status["workers"].items()
+            if worker["state"] == "missing"
+        ]
+        for name in missing:
+            self.require_no_worker_group(name)
+        for name in missing:
+            self.create_worker(name)
         workers = self.provision_workers_status(agent_user)
         require(
             all(worker["state"] == "present" for worker in workers.values()),
@@ -819,6 +844,42 @@ class Installer:
             "activation_allowed": False,
         }
 
+    def paired_fingerprint(self):
+        try:
+            key = parse_public_key(
+                self.owned_file(
+                    self.config / PUBLIC_KEY_FILE, PUBLIC_KEY_MODE, MAX_PUBLIC_KEY
+                )
+            )
+        except FileNotFoundError:
+            return None
+        return public_key_fingerprint(key)
+
+    # Under the maintenance lock. A stage left by a killed run was never configuration; anything else
+    # under a stage name is refused for review.
+    def clear_pin_stages(self):
+        cleared = False
+        for name in sorted(os.listdir(self.config)):
+            if not PIN_STAGE.fullmatch(name):
+                continue
+            stage = self.config / name
+            info = stage.lstat()
+            entries = os.listdir(stage) if stat.S_ISDIR(info.st_mode) else None
+            require(
+                entries is not None
+                and info.st_uid == self.owner
+                and stat.S_IMODE(info.st_mode) == PRIVATE_DIRECTORY
+                and set(entries) <= {PIN_FILE},
+                f"Unsafe provisioning stage: {name}",
+            )
+            if entries:
+                self.owned_file(stage / PIN_FILE, PIN_MODE, MAX_PIN)
+                (stage / PIN_FILE).unlink()
+            stage.rmdir()
+            cleared = True
+        if cleared:
+            fsync_directory(self.config)
+
     def check_pin(self, path, address):
         result = subprocess.run(
             [str(self.bin / "egresslab-helper"), "check-multi-probe-pin", str(path)],
@@ -837,6 +898,7 @@ class Installer:
     def set_multi_probe_pin(self, expected_runtime_id, address):
         require(canonical_ipv4(address), "Invalid multi-probe pin address")
         self.require_fresh_provisioning(expected_runtime_id)
+        self.clear_pin_stages()
         path = self.config / PIN_FILE
         data = address.encode() + b"\n"
         try:
@@ -925,9 +987,77 @@ class Installer:
             "activation_allowed": False,
         }
 
+    # Reads only the committed files, takes no lock and writes nothing; every mutating command checks
+    # again. The guest cannot see the host authority, so a used runtime is only ever reviewed.
+    def provision_recovery_status(
+        self, agent_user, expected_runtime_id, expected_fingerprint
+    ):
+        require(RUNTIME_ID.fullmatch(expected_runtime_id), "Invalid runtime ID")
+        require(DIGEST.fullmatch(expected_fingerprint), "Invalid expected fingerprint")
+        require(
+            hmac.compare_digest(self.runtime_id(), expected_runtime_id),
+            "Runtime identity mismatch",
+        )
+        state = self.inspect()["state"]
+        result = {
+            "runtime_id": expected_runtime_id,
+            "installation_state": state,
+            "next_action": None,
+            "activation_allowed": False,
+            "host_authority_checked": False,
+        }
+        if state == INTERRUPTED:
+            result["next_action"] = NEXT_RESUME_OR_ROLLBACK
+            return result
+        require(
+            state == ACTIVATION_PENDING or state in USED_STATES,
+            f"Provisioning recovery requires a managed installation, not {state}",
+        )
+        paired = self.paired_fingerprint()
+        require(
+            paired is None or hmac.compare_digest(paired, expected_fingerprint),
+            "Runtime is paired with another controller key",
+        )
+        result["pairing"] = "missing" if paired is None else "matches"
+        if state in USED_STATES:
+            result["next_action"] = NEXT_REVIEW_USED
+            return result
+        status = self.provision_status(agent_user)
+        require(
+            status["vault"] in {"uninitialized", "key_present"},
+            "Vault requires manual recovery",
+        )
+        self.require_unused_runtime()
+        for name, worker in status["workers"].items():
+            if worker["state"] == "missing":
+                self.require_no_worker_group(name)
+        vault_directories = all(
+            os.path.lexists(directory / "vault")
+            for directory in (self.config, self.state)
+        )
+        if not vault_directories or any(
+            worker["state"] == "missing" for worker in status["workers"].values()
+        ):
+            next_action = NEXT_PREPARE
+        elif status["vault"] == "uninitialized":
+            next_action = NEXT_VAULT_INIT
+        elif paired is None:
+            next_action = NEXT_PAIR
+        elif status["multi_probe_pin"] == "missing":
+            next_action = NEXT_SET_PIN
+        else:
+            next_action = NEXT_START_HELPER
+        result.update(
+            workers=status["workers"],
+            vault=status["vault"],
+            multi_probe_pin=status["multi_probe_pin"],
+            next_action=next_action,
+        )
+        return result
+
     def inspect(self):
         if os.path.lexists(self.transaction):
-            return {"state": "interrupted"}
+            return {"state": INTERRUPTED}
         receipt = self.read_state(self.receipt, 0o644)
         if receipt is None:
             state = (
@@ -940,7 +1070,7 @@ class Installer:
         if self.installed_digests() != receipt["binaries"]:
             state = "modified"
         elif os.path.lexists(self.socket) or self.helper_process():
-            state = "active"
+            state = ACTIVE
         elif os.path.lexists(self.state / "vault" / EPOCH_LEDGER_NAME):
             state = ACTIVATED
         else:
@@ -956,6 +1086,12 @@ def main():
         "provision-status", help="report worker accounts and the vault; changes nothing"
     )
     provision.add_argument("--agent-user", required=True)
+    recovery_status = commands.add_parser(
+        "provision-recovery-status",
+        help="report the next provisioning step; changes nothing",
+    )
+    for option in ("--agent-user", "--runtime-id", "--fingerprint"):
+        recovery_status.add_argument(option, required=True)
     prepare = commands.add_parser(
         "prepare-provisioning",
         help="create missing worker accounts and the vault directories",
@@ -1013,6 +1149,12 @@ def main():
                     sort_keys=True,
                 )
             )
+            return 0
+        if args.command == "provision-recovery-status":
+            result = installer.provision_recovery_status(
+                args.agent_user, args.runtime_id, args.fingerprint
+            )
+            print(json.dumps(result, indent=2, sort_keys=True))
             return 0
         if args.command in {"prepare-provisioning", "pair", "set-multi-probe-pin"}:
             key_data = (

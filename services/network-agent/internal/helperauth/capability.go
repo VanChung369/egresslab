@@ -60,6 +60,9 @@ const (
 	// lab. Like CreateLab it signs "namespace":"".
 	OpStageWireGuardConfig = "StageWireGuardConfigV1"
 
+	// OpProvisioningCheck binds nothing: AuthorizeCheck accepts it, and no operation runs it.
+	OpProvisioningCheck = "ProvisioningCheckV1"
+
 	maxLiveNonces = 4096
 )
 
@@ -178,6 +181,14 @@ func (in Intent) HasRouteStageFields() bool {
 }
 
 func validateIntent(in Intent) error {
+	if in.Operation == OpProvisioningCheck {
+		if in != (Intent{Operation: OpProvisioningCheck}) {
+			return ErrInvalidCapability
+		}
+
+		return nil
+	}
+
 	if in.Operation != OpRecoverRetiredGeneration && in.OriginalHelperID != "" {
 		return ErrInvalidCapability
 	}

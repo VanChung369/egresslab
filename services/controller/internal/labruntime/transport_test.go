@@ -84,6 +84,8 @@ func TestFakeHelperctl(t *testing.T) {
 	switch args[0] {
 	case "ping":
 		respond("Ping", "")
+	case "authorize-provisioning":
+		fakeAuthorizeProvisioning(mode, args, respond, fail, lab)
 	case "helper-info":
 		switch mode {
 		case "no-legacy-info":

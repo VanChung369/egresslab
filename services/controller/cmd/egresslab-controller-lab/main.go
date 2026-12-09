@@ -205,6 +205,8 @@ func run(argv []string, d deps) error {
 		result, err = s.ops().VerifyRuntimeReadiness(args[1], readinessInterface(args[2]))
 	case "trust-ready-runtime":
 		result, err = s.ops().TrustReadyRuntime(args[1], readinessInterface(args[2]))
+	case "verify-runtime-authorization":
+		result, err = s.ops().VerifyRuntimeAuthorization(args[1], readinessInterface(args[2]))
 	case "untrust-runtime":
 		result, err = s.untrustRuntime(args[1])
 	case "create-lab":
@@ -332,7 +334,7 @@ func checkArgs(args []string) error {
 		if len(args) == 2 && control.ValidRuntimeID(args[1]) {
 			return nil
 		}
-	case "verify-runtime-readiness", "trust-ready-runtime":
+	case "verify-runtime-readiness", "trust-ready-runtime", "verify-runtime-authorization":
 		if len(args) == 3 && control.ValidRuntimeID(args[1]) && labops.ValidReadinessInterface(readinessInterface(args[2])) {
 			return nil
 		}
@@ -489,7 +491,8 @@ func usageError() error {
 		"  init-reservations | list-reservations\n" +
 		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
 		"  trust-runtime | untrust-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
-		"  verify-runtime-readiness RUNTIME_ID MIN_INTERFACE | trust-ready-runtime RUNTIME_ID MIN_INTERFACE\n" +
+		"  verify-runtime-readiness RUNTIME_ID MIN_INTERFACE | verify-runtime-authorization RUNTIME_ID MIN_INTERFACE\n" +
+		"  trust-ready-runtime RUNTIME_ID MIN_INTERFACE\n" +
 		"  create-lab PROFILE_ID | verify-lab PROFILE_ID NAMESPACE | delete-lab PROFILE_ID NAMESPACE\n" +
 		"  stage-info PROFILE_ID | connect-tunnel PROFILE_ID NAMESPACE STAGE_ID | disconnect PROFILE_ID NAMESPACE\n" +
 		"  route-stage-info PROFILE_ID entry|exit | route-stage-config PROFILE_ID entry|exit < config.conf\n" +

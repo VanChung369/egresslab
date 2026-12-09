@@ -34,6 +34,9 @@ type readinessTransport struct {
 	policyCalls int
 	labs        []control.LabInfo
 	labsErr     error
+	checks      []control.LabCapability
+	checkErr    error
+	onCheck     func()
 }
 
 func (f *readinessTransport) HelperInfo(context.Context) (control.LabHelperInfo, error) {
@@ -57,6 +60,15 @@ func (f *readinessTransport) ListLabs(context.Context) ([]control.LabInfo, error
 	return f.labs, f.labsErr
 }
 
+func (f *readinessTransport) CheckProvisioningCapability(_ context.Context, capability control.LabCapability) error {
+	f.checks = append(f.checks, capability)
+	if f.onCheck != nil {
+		f.onCheck()
+	}
+
+	return f.checkErr
+}
+
 type readinessProvider struct {
 	labruntime.RuntimeProvider
 
@@ -74,9 +86,21 @@ type storeOnlyKeys struct {
 
 	public    ed25519.PublicKey
 	publicErr error
+	private   ed25519.PrivateKey
+	signErr   error
+	signs     int
 }
 
-func (k storeOnlyKeys) PublicKey() (ed25519.PublicKey, error) { return k.public, k.publicErr }
+func (k *storeOnlyKeys) PublicKey() (ed25519.PublicKey, error) { return k.public, k.publicErr }
+
+func (k *storeOnlyKeys) Sign(message []byte) ([]byte, error) {
+	k.signs++
+	if k.signErr != nil {
+		return nil, k.signErr
+	}
+
+	return ed25519.Sign(k.private, message), nil
+}
 
 type readinessFixture struct {
 	session   *Session
@@ -90,7 +114,7 @@ type readinessFixture struct {
 func newReadinessFixture(t *testing.T) *readinessFixture {
 	t.Helper()
 
-	public, _, err := ed25519.GenerateKey(rand.Reader)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +123,7 @@ func newReadinessFixture(t *testing.T) *readinessFixture {
 	info := control.LabHelperInfo{AuthorizationConfigured: true, HelperID: readyHelper, PublicKeySHA256: fingerprint,
 		RuntimeID: readyRuntime, Interface: control.LabRouteTrafficInterface}
 
-	f := &readinessFixture{info: info, keys: &storeOnlyKeys{public: public}}
+	f := &readinessFixture{info: info, keys: &storeOnlyKeys{public: public, private: private}}
 	f.transport = &readinessTransport{
 		infos: []control.LabHelperInfo{info},
 		policy: control.LabMultiProbePolicy{Policy: control.LabMultiProbeV2Op, IdentIPv4: readyPin,
@@ -298,7 +322,7 @@ func TestTrustReadyRuntime(t *testing.T) {
 
 	want := control.TrustedRuntime{ID: readyRuntime, Provider: "lima", Target: "egresslab",
 		PublicKeySHA256: f.info.PublicKeySHA256, TrustedAt: now}
-	if trusted != want || f.transport.infoCalls != 2 {
+	if trusted != want || f.transport.infoCalls != 4 || len(f.transport.checks) != 1 {
 		t.Fatalf("trusted %+v after %d helper info reads", trusted, f.transport.infoCalls)
 	}
 
