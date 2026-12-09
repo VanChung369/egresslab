@@ -19,7 +19,7 @@ Verified network isolation and proxy routing engine. EgressLab manages isolated 
 Network Engine MVP, Alpha. Use it for evaluation and testing.
 
 - The network engine has been exercised on macOS with Lima and Windows with WSL2.
-- The desktop interface manages configuration definitions. Privileged network activation requires explicitly approved CLI operations.
+- The desktop interface manages configuration definitions. The release archives carry no desktop app, so privileged network activation requires explicitly approved CLI operations. Double-hop desktop activation also needs a test helper started with the opt-in experimental route flags.
 
 ## Architecture
 

@@ -1920,7 +1920,7 @@ blocks release. Keep the existing kernel budgets and firewall verification.
 
 #### Native Windows desktop
 
-From `apps/desktop`, run `yarn check`, `yarn test`, `yarn build` and
+From `apps/desktop`, run `yarn run check`, `yarn test`, `yarn build` and
 `yarn tauri build` on Windows. Use an isolated test store, authority and WebView2 data
 directory, and authorized WireGuard configs. Record these 21 checks on the native app.
 
@@ -1929,7 +1929,7 @@ directory, and authorized WireGuard configs. Record these 21 checks on the nativ
 | Native application | Tauri and WebView2 startup, correct controller build, working Desktop IPC, and sidecar exit with the app. |
 | Connect and serve | Entry and Exit import, Monitored with Start refused at interface 5, Ready at interface 6, SOCKS5 and HTTP CONNECT Check Connection matching the reserved IP, and a shared hold across multiple endpoints. |
 | Recovery | Old clients close after Entry and Exit faults, SameIP preserves Exit IP, listener IDs and ports stay fixed, the attempt budget updates, and Stop on the last endpoint cancels recovery. |
-| Cleanup | Uncertain retirement keeps the hold, confirmed retirement allows release, restart avoids mutation replay, Disconnect completes, and all test listeners and namespaces retire. |
+| Cleanup | Uncertain retirement keeps the hold, confirmed retirement allows release, restart avoids mutation replay, Disconnect completes, and all test listeners and namespaces retire. Release follows tunnel generation retirement, so test it with a descriptor held on the hop namespace, which holds the Exit socket. |
 
 UI fixtures, cross-compiles and earlier Windows walkthroughs provide supporting evidence.
 This native checklist requires the matching Windows app and runtime.
@@ -2052,6 +2052,99 @@ This run covers the interface-6 native connect, listener and teardown workflow.
 The interface-5 refusal, native file picker and recovery fault scenarios in the
 app are still open for the full J1 checklist. The Windows Desktop IPC results
 above cover the live Entry and Exit fault trials separately.
+
+#### 2026-12-09 native Windows J1 and WSL 6.6 cohorts at `8fd8b93`
+
+The Windows x64 release app ran with its bundled sidecar (`vcs.revision` `8fd8b93`,
+unmodified) and a separate WebView2 data directory, controller store and reservation
+authority. A WebView2 DevTools port drove it. Rendered controls were clicked, the native
+file picker was filled through Win32 messages, and some checks invoked Desktop IPC
+(`controller_request`) directly. Helper interfaces 5 and 6 from the same revision ran in
+the `egresslab-kernel` test distro on WSL2 `6.6.87.2`. The profile used two authorized
+VPNs and SameIP recovery with three attempts.
+
+On Windows, `yarn run check` reported 0 errors, `yarn test` passed 355 tests, and
+`yarn build` and `yarn tauri build --no-bundle` succeeded. `cargo test` passed 26 tests.
+The controller passed 1365 Go tests with 1 skip, and network-agent passed 2016 with 3
+skips. The skips need symlinks or Unix behaviour.
+
+| Area | Result | Evidence |
+| --- | ---: | --- |
+| Native application | 4/4 | WebView2 started. `go version -m` matched the bundled controller to the revision. IPC worked with nothing listening on 8787, 5173 or 1430. Closing the window ended the app and sidecar in 0.28 s, closed both ports and kept the hold. |
+| Connect and serve | 7/7 | Entry and Exit were imported through the native picker. Interface 5 showed **Monitored**: Start was disabled, and IPC returned `OPERATION_DISABLED` without binding a port. Interface 6 showed **Ready**. Check Connection and independent `curl` matched the reserved Exit IPv4 on SOCKS5 and HTTP CONNECT. Both refused a wrong password, and both endpoints shared one hold. |
+| Recovery | 5/5 | Faults were injected with `ip -n <lab or hop> link set wg0 down`. An Exit fault with no client open, then an Entry and an Exit fault during HTTPS downloads, recorded attempts 1–3 of 3. The downloads closed 0.24–2.17 s after `recover_profile` was created (Windows clock). Each recovery built a new lab and generation and kept the Exit IPv4, listener IDs and ports. With one endpoint serving, Stop interrupted recovery at `release` within 0.03 s. |
+| Cleanup | 5/5 | With a descriptor held on the hop namespace, recovery and Disconnect stopped `uncertain` (`EGRESS_REVOCATION_UNCONFIRMED`) and kept the hold. After the descriptor closed, Disconnect released it. After an app restart, no operation was created or left running. The route read **Ready** with the same reservation and generation, and both endpoints read **Stopped**. Final inventories held no hold, lab, namespace, WireGuard link or nft table. |
+
+P0 checks on the same build:
+- Rotation through Desktop IPC while both endpoints served returned 409 `ENDPOINT_ACTIVE`,
+  and the Credentials panel disabled Rotate.
+- Both protocols refused the probe pin and `1.1.1.1` as IP literals (SOCKS5 reply 2,
+  HTTP 403). The controller's [`ValidLabProxyDestination`](../services/controller/internal/control/proxy_stream.go#L15)
+  refuses such a destination before it signs a stream intent.
+  A hostname that resolved only to the pin from Windows failed Check Connection with
+  `CONNECTION_CHECK_FAILED` (SOCKS5 reply 1, HTTP 502). A control hostname resolved and
+  connected through the same route. The in-route DNS answer was not captured, so the
+  refusal of a pin answer by the [resolver](../services/controller/internal/labops/proxy.go#L334)
+  is not shown directly.
+
+Observations:
+- A descriptor on the lab namespace, while the lab kept its name, did not withhold release.
+  The generation retired, the hold was released, and `DeleteLab` left the lab faulted
+  (`may live on`) until the descriptor closed. A lab that has lost its name must be proven
+  dead before cleanup, so a held lab descriptor would then withhold release.
+  [Revocation](../services/network-agent/internal/helperipc/revoked_lease.go#L331),
+  [route cleanup](../services/network-agent/internal/agent/managed_route_cleanup.go#L99)
+- When both endpoints were stopped during recovery, the first Stop waited for recovery to
+  end. The second returned 409; its code was not recorded. Recovery then failed on a
+  wall-clock step.
+- Endpoint start and stop operations are not persisted, so the operation list was shorter
+  after the restart.
+- Of 8 Connects, two stopped at `WALL_CLOCK_STEPPED` and one at
+  `cloudflare_trace: HTTPS_NO_ANSWER`. One recovery also stopped at `WALL_CLOCK_STEPPED`.
+  Each failed closed without a hold.
+
+In the same distro, preflight passed. With and without `-race`, network-agent passed 2495
+tests with 5 opt-in skips and the controller passed 1369, with no race reports.
+
+| Kernel cohort | Passing attempts | Cohort result |
+| --- | ---: | --- |
+| WSL `6.6.87.2`, idle | 8/10 | Failed |
+| WSL `6.6.87.2`, one worker pinned to CPU 0 | 10/10 | Passed |
+| WSL 5.15 compatibility | — | Not available on this host |
+
+Both cohorts used one race-instrumented `agent.test` and probe built from a clean `8fd8b93`
+checkout with Go 1.26.11 on 12 CPUs. The hashes matched, and every attempt had empty
+namespace inventories before and after. The mixed-traffic subtest took at most 27.81 s idle
+and 29.13 s under load.
+
+Idle attempts 001 and 008 failed `route recovery with a fresh lab` on
+`wall clock stepped during the attempt`. An ftrace of `clock_adjtime` showed three
+writers on the shared kernel clock (WSL 2.6.3.0):
+- A `chronyd` that no distro or the system distro shows, so it runs in the WSL VM itself.
+  About every 8.5 s it set the `adjtimex` tick between 9082 and 10189 (default 10000),
+  and the clock ran about 6% slow against `CLOCK_MONOTONIC_RAW`.
+- `systemd-timesyncd` in each running distro (`egresslab-kernel` and Ubuntu-22.04). About
+  every 34 s it stepped the clock about +2.1 s back to NTP.
+- Syncing Windows to NTP, from 1.14 s off to 3 ms, did not stop the steps.
+
+Keep the failed cohort. Stop `systemd-timesyncd` in every running distro and check that
+the steps stop. Then rerun idle and record the tick and the step rate.
+
+Across two revisions, 30 of the 50 required cohort passes are now recorded: 20 on Lima at
+`c5bd831` and 10 on WSL under load at `8fd8b93`. `internal/agent` and the probe are
+unchanged between them, but J1 does not yet say whether cohorts carry over to a later
+candidate.
+
+Deviations from the procedure:
+- The app was built without installer bundles and run with a DevTools port.
+- The runtime was installed by hand.
+- The app runs used WSL's default underlay with a private mount namespace, not
+  `slirp4netns`. The kernel cohorts used private network and mount namespaces as specified.
+- The distro's default user was set to the helper's client UID for the controller's WSL
+  launcher, and restored afterwards.
+
+Not run: the full `yarn tauri build` with installer bundles, Windows `-race` (no C
+toolchain), WSL 5.15, recovery budget exhaustion and the Single-hop Desktop fault cases.
 
 ### J2 Performance, capacity, churn and soak
 
@@ -3705,11 +3798,10 @@ Ubuntu 22.04 (the WSL2 distribution) has no `whois` by default; use `dig +short 
 
 ## Windows checks
 
-Pending (Step 37): run `yarn tauri:dev` (embedded frontend, no dev port) on Windows with a scratch `EGRESSLAB_DATA_DIR`, and check:
-- the sidecar starts without a console window and answers;
-- a second controller is refused through `LockFileEx`, and with a controller already holding the directory the window shows "Another EgressLab controller is using this data directory";
-- nothing listens on 8787, 5173 or 1430;
-- no controller is left after a normal exit and after the app process is killed.
+Done:
+- A second controller using the same data directory is refused, and nothing listens on 8787 ([IPC and listener lifecycle](VERIFICATION.md#ipc-and-listener-lifecycle)).
+- On 2026-12-09 a release build had nothing listening on 8787, 5173 or 1430 and left no controller after a normal exit ([J1 run](#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)).
+- On 2026-12-09 the release build's sidecar showed no visible window (only a headless `conhost`) and answered IPC. After the app process was force-killed, the sidecar exited within 0.27 s and no controller was left. Not repeated under `yarn tauri:dev`.
 
 Pending (more and longer streams): with a route up through WSL2, open more than eight streams at once through `serve-endpoint` (each with its own `wsl.exe`) and keep one open for more than 30 minutes.
 

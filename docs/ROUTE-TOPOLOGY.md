@@ -661,8 +661,8 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 | D3 | Local mixed single-hop and double-hop traffic windows and queued cleanup measured on Lima. Production workload and end-to-end timings remain open. |
 | D4 | WSL 5.15 and the remaining kernel acceptance cases under load. Lima 6.8 exercised local peers, socket placement, retirement and route rebuild. |
 | E | Review the interface and vault migration, then verify the installed helper and tool pair on a disposable runtime. |
-| G3 / J1 | At `c5bd831`, Lima passed 10/10 idle after correcting the disposable guest's clock setup and 10/10 under controlled CPU load. WSL 6.6 idle and loaded and WSL 5.15 compatibility remain open. [J1 kernel matrix](DEV-LINUX-VM.md#2026-12-08-j1-results-at-c5bd831) |
-| H / J1 | Windows native Desktop Double-hop Connect, endpoint serving, full-route recovery and Disconnect. [Native checklist](DEV-LINUX-VM.md#native-windows-desktop) |
+| G3 / J1 | At `c5bd831`, Lima passed 10/10 idle after correcting the disposable guest's clock setup and 10/10 under controlled CPU load. At `8fd8b93`, WSL 6.6 passed 10/10 under load and failed idle at 8/10 on wall-clock steps. The WSL 6.6 idle rerun and WSL 5.15 compatibility remain open. [WSL results](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93), [J1 kernel matrix](DEV-LINUX-VM.md#2026-12-08-j1-results-at-c5bd831) |
+| H / J1 | Single-hop Desktop fault and recovery cases on the acceptance revision, and the full `yarn tauri build` with installer bundles. The native Windows Double-hop checklist passed 21/21 at `8fd8b93`. [Native results](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93) |
 | J | Public mixed-topology load, production workload measurements and soak. One Double-hop route has [public Lima evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence). |
 | K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 

@@ -15,6 +15,7 @@ REFUSED = MODULE["REFUSED"]
 BINARIES = MODULE["BINARIES"]
 
 
+@unittest.skipUnless(hasattr(os, "geteuid"), "the installer runs on Linux and checks the effective uid")
 class InstallTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
