@@ -698,6 +698,52 @@ An explicitly approved `serve-endpoint` resolves a stored endpoint to its routin
   - A stream lives at most 24 hours.
 - The HTTP API cannot activate privileged networking: endpoint definitions stay separate from live network authorization, and its start still answers 409.
 
+### Upgrade and rollback compatibility (J3.D)
+
+Formats change lazily: a file moves to a newer format only when it stores data that needs it, never because the release changed. There is no migration engine. Each persisted format carries its own version:
+
+| Version | Covers | Current |
+| --- | --- | --- |
+| Release | the package | given to `build-release.sh` (`vX.Y.Z`); `0.3.0-dev` unstamped |
+| Maintenance interface | the helper taking part in an installer transaction | `1` |
+| Helper interface | the operations a controller may call | `3` to `6` by provisioning |
+| Controller state | profiles and endpoints (`state.json`) | `1`, or `2` with a route or preferred runtime |
+| Vault | encrypted stages (`wg-vault.json`) | `1`, or `2` with an entry or exit stage |
+| Runtime state | trusted runtimes and bindings (`runtimes.json`) | `1` |
+| Reservation journal | durable address holds | header `egresslab-reservations/v1` or `v2` |
+
+No version stands for another: a helper at interface 6 promises nothing about a later vault format.
+
+- `egresslab-controller-lab inspect-state-compatibility` reports the stored and effective state versions. It changes nothing.
+  - The stored version is what an older controller must read. The effective version is what a save would write now.
+  - A version 2 file left with nothing of version 2 reports effective `1`. Only a save rewrites it as version 1, and the lower effective version never allows a downgrade by itself.
+- `egresslab-helper vault-check` opens the vault as the helper does and writes no key, data or stage. A pending import is refused. While a helper with `-enable-vault` runs, it reports the vault in use.
+  - The vault reader does not refuse repeated JSON keys: the last `entries` wins, for the helper and the check alike. The file is root-only.
+- Both readers refuse unknown fields, so an older reader refuses data it cannot represent. The refusal leaves the file unchanged. The version number alone does not settle it:
+
+| Stored | Before routes (controller 4eea57c, helper de4f144) | Routes, no preferred runtime (controller 6d128ed) | Current |
+| --- | --- | --- | --- |
+| State v1 | reads | reads | reads |
+| State v2 with a route | refuses (`route`) | reads | reads |
+| State v2 with a preferred runtime | refuses | refuses (`preferred_runtime_id`) | reads |
+| Vault v1 | reads | — | reads |
+| Vault v2 | refuses as malformed (`role`) | — | reads |
+| Unknown version, corrupt data | refuses | refuses | refuses |
+
+A rollback past these revisions therefore needs the version 2 data removed first, through the newer release. Once no profile keeps a route or a preferred runtime, the next save writes the state as version 1. Once no entry or exit stage remains (revoking a profile removes all its stages), the vault is saved as version 1. Both were then read by the older revisions.
+
+The upgrade flow:
+1. Stop the endpoints and confirm retirement.
+2. Take the host maintenance ownership.
+3. Verify the candidate package.
+4. Check that the candidate reads the persisted data.
+5. Stage and publish the binaries.
+6. Verify the installed binary set.
+7. Commit the installation receipt.
+8. Verify the runtime authorization after the restart.
+
+Step 4 does not exist yet (J3.D.04–05). A failure there must stop before the commit and leave the data and the transaction recovery contract as they are. The installer must not run `vault-check` while it holds the maintenance and vault locks, nor skip the installation digest guard.
+
 ### Windows / macOS / Linux
 
 - The Go control plane runs natively on Windows and macOS.

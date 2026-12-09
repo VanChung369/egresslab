@@ -57,6 +57,44 @@ fn system_board() -> Result<arboard::Clipboard, &'static str> {
     arboard::Clipboard::new().map_err(|_| CLIPBOARD_UNAVAILABLE)
 }
 
+// Windows would otherwise keep the secret in its clipboard history and sync it to the cloud clipboard.
+#[cfg(windows)]
+fn write_secret(board: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    use arboard::SetExtWindows;
+    board
+        .set()
+        .exclude_from_history()
+        .exclude_from_cloud()
+        .text(text)
+}
+
+#[cfg(not(windows))]
+fn write_secret(board: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    board.set_text(text)
+}
+
+// The exclusion markers go on after the text, so a write can fail with the secret already on the
+// clipboard; it is taken back off then, as nothing would expire it, with the expiry's retries.
+fn write_or_retract<B: TextBoard>(
+    board: &mut B,
+    text: &str,
+    write: impl FnOnce(&mut B, &str) -> bool,
+    gap: Duration,
+) -> Result<(), &'static str> {
+    if write(board, text) {
+        return Ok(());
+    }
+    for attempt in 1..=SECRET_CLEAR_ATTEMPTS {
+        if clear_if_held(board, text).is_ok() {
+            break;
+        }
+        if attempt < SECRET_CLEAR_ATTEMPTS {
+            thread::sleep(gap);
+        }
+    }
+    Err(CLIPBOARD_UNAVAILABLE)
+}
+
 // The last secret copied through the app, until its expiry or the app's exit clears it.
 #[derive(Default)]
 pub struct CopiedSecret(Mutex<CopiedText>);
@@ -173,7 +211,12 @@ pub async fn copy_secret(
         let mut owner = None;
         let copy = copied.copy(secret, |text| {
             let mut board = system_board()?;
-            board.set_text(text).map_err(|_| CLIPBOARD_UNAVAILABLE)?;
+            write_or_retract(
+                &mut board,
+                text,
+                |b, t| write_secret(b, t).is_ok(),
+                SECRET_CLEAR_GAP,
+            )?;
             owner = Some(board);
             Ok(())
         })?;
@@ -196,12 +239,18 @@ mod tests {
     struct FakeBoard {
         text: Option<String>,
         readable: bool,
+        // Reads refused before the clipboard answers, as while another program holds it.
+        busy_reads: u32,
         wipes: bool,
     }
 
     impl TextBoard for FakeBoard {
         fn held_text(&mut self) -> Result<Option<Zeroizing<String>>, ()> {
             if !self.readable {
+                return Err(());
+            }
+            if self.busy_reads > 0 {
+                self.busy_reads -= 1;
                 return Err(());
             }
             Ok(self.text.clone().map(Zeroizing::new))
@@ -219,6 +268,7 @@ mod tests {
         FakeBoard {
             text: text.map(str::to_owned),
             readable: true,
+            busy_reads: 0,
             wipes,
         }
     }
@@ -238,6 +288,46 @@ mod tests {
             clear_if_held(&mut board(Some("s3cret"), false), "s3cret"),
             Err(CLIPBOARD_UNAVAILABLE)
         );
+    }
+
+    #[test]
+    fn a_failed_write_takes_the_secret_back() {
+        let fails_late = |b: &mut FakeBoard, t: &str| {
+            b.text = Some(t.to_owned());
+            false
+        };
+        let gap = Duration::ZERO;
+
+        let mut written = board(None, true);
+        written.busy_reads = SECRET_CLEAR_ATTEMPTS - 1;
+        assert_eq!(
+            write_or_retract(&mut written, "s3cret", fails_late, gap),
+            Err(CLIPBOARD_UNAVAILABLE)
+        );
+        assert_eq!(written.text, None);
+
+        let mut held = board(None, true);
+        held.busy_reads = SECRET_CLEAR_ATTEMPTS;
+        assert_eq!(
+            write_or_retract(&mut held, "s3cret", fails_late, gap),
+            Err(CLIPBOARD_UNAVAILABLE)
+        );
+        assert_eq!(held.text.as_deref(), Some("s3cret"));
+
+        let mut theirs = board(Some("their own copy"), true);
+        assert_eq!(
+            write_or_retract(&mut theirs, "s3cret", |_, _| false, gap),
+            Err(CLIPBOARD_UNAVAILABLE)
+        );
+        assert_eq!(theirs.text.as_deref(), Some("their own copy"));
+
+        let mut ok = board(None, true);
+        let writes = |b: &mut FakeBoard, t: &str| {
+            b.text = Some(t.to_owned());
+            true
+        };
+        assert_eq!(write_or_retract(&mut ok, "s3cret", writes, gap), Ok(()));
+        assert_eq!(ok.text.as_deref(), Some("s3cret"));
     }
 
     #[test]

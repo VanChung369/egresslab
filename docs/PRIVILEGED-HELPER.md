@@ -666,6 +666,13 @@ The helper holds one encrypted WireGuard config per profile, inside the Linux ru
   and only then encrypts and saves it; it prints only stage metadata and removes the plaintext on
   success (kept on failure). An incompatible config is refused before anything is saved, so the
   current stage stays. Staging again gives a new stage ID and replaces the old stage.
+- `egresslab-helper vault-check` (J3.D.02), also offline and as root, opens the vault as the helper
+  does and decrypts every stage. It writes no key, data or stage. Like the other vault commands, it
+  takes the maintenance lock (shared) and `vault.lock`, creating either if missing; a helper without
+  `-enable-vault` does not hold `vault.lock`. It refuses a pending import and prints
+  `{"compatible":true,"vault_opened":true,"network_ready":false}`. A wrong key, tampered or
+  malformed data and an unknown version fail as `managed vault compatibility check failed`. A
+  vault with no stage has nothing to decrypt, so any 32-byte key passes.
 - A helper with `-enable-vault` (requires `-enable-lab-lifecycle` and a public key) holds the vault
   lock for its lifetime, so offline commands refuse with "vault is in use". The kernel releases the
   lock when the helper exits, crash included; never delete `vault.lock` to get around it.

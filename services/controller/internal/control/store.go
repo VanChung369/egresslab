@@ -106,29 +106,9 @@ func loadState(path string) ([]RoutingProfile, []ProxyEndpoint, error) {
 		return nil, nil, err
 	}
 
-	var state snapshot
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&state); err != nil {
-		return nil, nil, fmt.Errorf("read state: %w", err)
-	}
-
-	var extra json.RawMessage
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, nil, fmt.Errorf("read state: %w: trailing data after the state object", ErrInvalidState)
-	}
-
-	if err := RejectRepeatedKeys(data); err != nil {
-		return nil, nil, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
-	}
-
-	if state.Version != 1 && state.Version != routedStateVersion {
-		return nil, nil, fmt.Errorf("unsupported state version %d", state.Version)
-	}
-
-	if err := validateSnapshot(state); err != nil {
-		return nil, nil, fmt.Errorf("read state %s: %w", path, err)
+	state, err := decodeState(path, data)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	if state.Profiles != nil {
@@ -140,6 +120,36 @@ func loadState(path string) ([]RoutingProfile, []ProxyEndpoint, error) {
 	}
 
 	return profiles, proxies, nil
+}
+
+// decodeState is the one reader of a state file's contents: every check a load makes is here.
+func decodeState(path string, data []byte) (snapshot, error) {
+	var state snapshot
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&state); err != nil {
+		return snapshot{}, fmt.Errorf("read state: %w", err)
+	}
+
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return snapshot{}, fmt.Errorf("read state: %w: trailing data after the state object", ErrInvalidState)
+	}
+
+	if err := RejectRepeatedKeys(data); err != nil {
+		return snapshot{}, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
+	}
+
+	if state.Version != 1 && state.Version != routedStateVersion {
+		return snapshot{}, fmt.Errorf("unsupported state version %d", state.Version)
+	}
+
+	if err := validateSnapshot(state); err != nil {
+		return snapshot{}, fmt.Errorf("read state %s: %w", path, err)
+	}
+
+	return state, nil
 }
 
 // mutate applies change to the state as the file holds it when the write starts, so an edit saved

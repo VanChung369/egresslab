@@ -318,6 +318,8 @@ func TestVaultAdminUsage(t *testing.T) {
 		{"vault-stage", "profile_x"},
 		{"vault-export", vaultTestProfile},
 		{"vault-init", "extra"},
+		{"vault-check", "extra"},
+		{"vault-check", vaultTestProfile},
 	} {
 		if err := l.admin(args, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "usage") {
 			t.Errorf("%q: %v", args, err)

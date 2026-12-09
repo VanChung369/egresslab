@@ -37,7 +37,7 @@ func main() {
 			fmt.Println(1)
 			return
 
-		case "vault-init", "vault-stage", "vault-revoke":
+		case "vault-init", "vault-check", "vault-stage", "vault-revoke":
 			if os.Geteuid() != 0 {
 				log.Fatal("vault administration requires root")
 			}
@@ -84,12 +84,13 @@ func main() {
 		"enable controlled double-hop evidence and monitoring")
 	experimentalRouteTraffic := flag.Bool("experimental-route-traffic", false,
 		"enable controlled double-hop proxy traffic for validation")
-	expectedRuntimeID := flag.String("expected-runtime-id", "", "expected runtime identity for managed activation")
-	expectedFingerprint := flag.String("expected-public-key-sha256", "",
+	var expectedRuntimeID, expectedFingerprint activationFlag
+	flag.Var(&expectedRuntimeID, expectedRuntimeIDFlag, "expected runtime identity for managed activation")
+	flag.Var(&expectedFingerprint, expectedFingerprintFlag,
 		"expected controller public key fingerprint for managed activation")
 	flag.Parse()
 
-	activation := activationExpectation{RuntimeID: *expectedRuntimeID, Fingerprint: *expectedFingerprint}
+	activation := activationExpectation{RuntimeID: string(expectedRuntimeID), Fingerprint: string(expectedFingerprint)}
 	if err := activation.validate(); err != nil {
 		log.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func main() {
 			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-trace-proxy-dial]\n" +
 			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel] [-experimental-route-validation [-experimental-route-traffic]]]]]]]\n" +
 			"       [-expected-runtime-id RUNTIME_ID -expected-public-key-sha256 SHA256 (managed activation: full setup)]\n" +
-			"       sudo egresslab-helper vault-init | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
+			"       sudo egresslab-helper vault-init | vault-check | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
 			"       sudo egresslab-helper check-multi-probe-pin PATH")
 	}
 

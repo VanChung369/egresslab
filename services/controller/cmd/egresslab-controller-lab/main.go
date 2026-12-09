@@ -154,6 +154,16 @@ func run(argv []string, d deps) error {
 			return usageError()
 		}
 		return s.endpointCredentials(args[1], args[0] == "rotate-endpoint-credentials")
+
+	case "inspect-state-compatibility":
+		if len(args) != 1 {
+			return usageError()
+		}
+		report, err := control.InspectStateCompatibility(filepath.Join(dataDir, "state.json"))
+		if err != nil {
+			return err
+		}
+		return s.print(report)
 	}
 
 	if err := checkArgs(args); err != nil {
@@ -488,7 +498,7 @@ func loadProfile(dataDir, id string) (control.RoutingProfile, error) {
 func usageError() error {
 	return errors.New("usage: egresslab-controller-lab [-runtime auto|wsl|lima|native] [-wsl-distro NAME] [-lima-instance NAME] [-approve] COMMAND\n" +
 		"  init-key | public-key | runtimes | runtime-status | helper-info | list-labs | multi-probe-policy\n" +
-		"  init-reservations | list-reservations\n" +
+		"  init-reservations | list-reservations | inspect-state-compatibility\n" +
 		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
 		"  trust-runtime | untrust-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
 		"  verify-runtime-readiness RUNTIME_ID MIN_INTERFACE | verify-runtime-authorization RUNTIME_ID MIN_INTERFACE\n" +

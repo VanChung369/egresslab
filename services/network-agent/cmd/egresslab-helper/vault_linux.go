@@ -242,8 +242,12 @@ func (l vaultLayout) admin(args []string, stdout io.Writer) error {
 		return err
 	}
 
+	if len(args) == 1 && args[0] == "vault-check" {
+		return l.check(stdout)
+	}
+
 	if len(args) != 2 || !helperauth.ValidProfileID(args[1]) || (args[0] != "vault-stage" && args[0] != "vault-revoke") {
-		return errors.New("usage: egresslab-helper vault-init | vault-stage PROFILE_ID | vault-revoke PROFILE_ID")
+		return errors.New("usage: egresslab-helper vault-init | vault-check | vault-stage PROFILE_ID | vault-revoke PROFILE_ID")
 	}
 
 	vault, err := l.open()

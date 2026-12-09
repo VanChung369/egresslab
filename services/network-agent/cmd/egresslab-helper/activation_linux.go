@@ -16,11 +16,31 @@ import (
 // A bound on the context only: a backend step that ignores cancellation can still overrun it.
 const activationPreflightTimeout = 30 * time.Second
 
+const (
+	expectedRuntimeIDFlag   = "expected-runtime-id"
+	expectedFingerprintFlag = "expected-public-key-sha256"
+)
+
 var activationFingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type activationExpectation struct {
 	RuntimeID   string
 	Fingerprint string
+}
+
+// activationFlag refuses an empty value, as from an unset variable, which would start the helper
+// without its activation checks; a later value given for the same flag does not hide it.
+type activationFlag string
+
+func (f *activationFlag) String() string { return string(*f) }
+
+func (f *activationFlag) Set(value string) error {
+	if value == "" {
+		return errors.New("must not be empty")
+	}
+	*f = activationFlag(value)
+
+	return nil
 }
 
 func (e activationExpectation) enabled() bool {

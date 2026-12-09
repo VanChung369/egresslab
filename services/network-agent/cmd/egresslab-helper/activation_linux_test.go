@@ -7,6 +7,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"flag"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +92,32 @@ func TestActivationExpectation(t *testing.T) {
 
 	if (activationExpectation{}).enabled() || !(activationExpectation{Fingerprint: fingerprint}).enabled() {
 		t.Fatal("enabled")
+	}
+}
+
+func TestEmptyActivationFlagsAreRefused(t *testing.T) {
+	runtime := "-" + expectedRuntimeIDFlag + "=" + activationRuntime
+	fingerprint := "-" + expectedFingerprintFlag + "=" + strings.Repeat("a", 64)
+
+	for _, tt := range []struct {
+		args    []string
+		refused bool
+	}{
+		{nil, false},
+		{[]string{runtime, fingerprint}, false},
+		{[]string{"-" + expectedRuntimeIDFlag + "=", fingerprint}, true},
+		{[]string{runtime, "-" + expectedFingerprintFlag, ""}, true},
+		{[]string{"-" + expectedRuntimeIDFlag + "=", runtime, fingerprint}, true},
+		{[]string{runtime, "--" + expectedFingerprintFlag + "="}, true},
+	} {
+		var id, key activationFlag
+		set := flag.NewFlagSet("helper", flag.ContinueOnError)
+		set.SetOutput(io.Discard)
+		set.Var(&id, expectedRuntimeIDFlag, "")
+		set.Var(&key, expectedFingerprintFlag, "")
+		if err := set.Parse(tt.args); (err != nil) != tt.refused {
+			t.Fatalf("%q: %v", tt.args, err)
+		}
 	}
 }
 

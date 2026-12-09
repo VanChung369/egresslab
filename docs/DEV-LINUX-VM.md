@@ -117,6 +117,12 @@ of the Lima command. The installer checks the snapshot runtime against the guest
 machine identity. The host command and its direct stdin handoff provide the fresh
 journal check. The snapshot is a local maintenance input.
 
+The installer does not yet check that the new release reads the persisted data
+(J3.D.04–05). After the install, and before the helper starts, `vault-check` confirms
+the new helper opens the vault. On the host, `inspect-state-compatibility` reports the
+stored state version an older controller would have to read for a rollback (see
+"Upgrade and rollback compatibility" in `docs/ARCHITECTURE.md`).
+
 The guest installer takes `/var/lib/egresslab/maintenance/maintenance.lock`, checks
 the helper process, socket and vault lock, and runs the approved candidate scanner
 with `-require-empty`. It saves every candidate and previous binary before writing
@@ -251,8 +257,9 @@ sudo /usr/local/bin/egresslab-helper -uid "$(id -u)" -gid "$(id -g)" \
   -expected-runtime-id "$RUNTIME_ID" -expected-public-key-sha256 "$FINGERPRINT"
 ```
 
-With `-expected-runtime-id` and `-expected-public-key-sha256` (both or neither), the
-helper refuses to start unless every one of these holds:
+Give `-expected-runtime-id` and `-expected-public-key-sha256` both or neither. The helper
+refuses to start if either is given empty, as from an unset variable. With both, it
+refuses to start unless every one of these holds:
 - The installation receipt exists, there is no unfinished transaction, and every
   installed digest matches.
 - Lifecycle, vault, tunnel, the multi-source probe and the proxy are all enabled.
@@ -523,6 +530,48 @@ left the tree hash of `/etc/egresslab` and `/var/lib/egresslab` unchanged.
 **Cleanup**
 - The guest, the scratch clone, keychain, key and data were deleted. The real keychain
   list and data files on the Mac were unchanged.
+
+#### J3.D.01 to J3.D.03 validation (2026-12-09)
+
+**Setup**
+- Windows 11, and the WSL distro `egresslab-kernel` for the Linux-only helper code. The
+  tree was 2c7397b plus the uncommitted J3.D changes, copied into a scratch clone.
+- Cross-version runs used the store and vault packages of older revisions, taken with
+  `git archive` into scratch directories, each with a throwaway test file. No release
+  binary, helper process, runtime or real vault was involved.
+- The test files, scripts and logs are in `C:\EgressLabAcceptance\j3d-20261209`.
+
+**Cross-version**
+- Older writers, current reader: state from 4eea57c (version 1) and from 6d128ed
+  (version 2, one Double-hop profile) loaded with every profile and endpoint ID, the
+  endpoint settings and the route. The inspection reported stored and effective 1, and 2.
+  A vault from de4f144 opened with its stage ID.
+- Current writer, older readers: the results are the matrix in "Upgrade and rollback
+  compatibility" in `docs/ARCHITECTURE.md`, its last row with a version 99 file and a
+  file that is not JSON. A version 2 state whose Double-hop profile was deleted is saved
+  as version 1 and read by all three; a vault whose route profile was revoked is saved
+  as version 1 and read by de4f144.
+- Every refused file stayed byte for byte unchanged.
+
+**Suites**
+- Windows, the CI steps: for both Go modules `gofmt`, `go vet` on the six CI targets and
+  `go test`; the `acceptancelinger` build; svelte-check, vitest, Prettier,
+  `cargo fmt --check`, `clippy --locked --all-targets -D warnings` and `cargo test --locked`.
+  `-race` does not run here, as no C compiler is installed for cgo.
+- `egresslab-kernel`: the network-agent and the controller with `go vet`, and their
+  tests with and without `-race`; the 91 Python tests under `scripts`. After the review
+  fixes, the network-agent tests again, and the helper package with `-race`.
+- Not run here: the desktop clipboard exclusion against a live Windows clipboard history.
+
+**Not done**
+- Release binaries of two revisions on a disposable guest: an old helper writing a real
+  vault, the new one reading it, and a rollback.
+- The controller signing key, the reservation journal, and runtime trust and bindings
+  across a real upgrade.
+- A live `vault-check` as root on an installed runtime.
+
+**Cleanup**
+- The scratch clones in the `egresslab-kernel` home were deleted.
 
 ## Windows and WSL2 quickstart
 
@@ -828,6 +877,7 @@ egresslab-controller-lab multi-probe-target <profile ID> <namespace> # needs -en
 egresslab-controller-lab -approve probe-egress-multi <profile ID> <namespace> # needs -enable-multi-probe
 egresslab-controller-lab -approve init-reservations # once per OS user and host
 egresslab-controller-lab list-reservations
+egresslab-controller-lab inspect-state-compatibility # local, read-only: stored and effective state versions
 egresslab-controller-lab -approve reserve-egress <profile ID> <namespace> # holds the address durably
 egresslab-controller-lab -approve release-egress <reservation ID> # revokes the generation, then releases
 egresslab-controller-lab -approve recover-egress <reservation ID> # only after a helper crash and a guest reboot
@@ -864,6 +914,8 @@ sudo /usr/local/bin/egresslab-helper vault-stage <profile ID>   # prints the sta
 ```
 
 Then add `-enable-vault` to the helper (with `-enable-lab-lifecycle` and the public key) and read the stage with `egresslab-helperctl stage-info <profile ID>`. `vault-stage`, `vault-revoke` and `vault-init` are refused while the helper runs. The original `vpn.conf` is not touched.
+
+`sudo /usr/local/bin/egresslab-helper vault-check`, with the helper stopped, opens and decrypts the vault and writes nothing (J3.D.02).
 
 ### Managed tunnel (Step 27B.2)
 
