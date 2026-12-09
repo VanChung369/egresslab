@@ -162,21 +162,17 @@ func TestVaultCheckRefusals(t *testing.T) {
 		"corrupt data": {func(t *testing.T, l vaultLayout) {
 			writeMode(t, l.dataPath(), "{not json", 0o600)
 		}, "compatibility check failed"},
-		"tampered ciphertext": {func(t *testing.T, l vaultLayout) {
+		"tampered ciphertext": {tamperCiphertext, "compatibility check failed"},
+		"repeated entries": {func(t *testing.T, l vaultLayout) {
 			data, err := os.ReadFile(l.dataPath())
 			if err != nil {
 				t.Fatal(err)
 			}
-			at := bytes.Index(data, []byte(`"ciphertext": "`)) + len(`"ciphertext": "`)
-			if at < len(`"ciphertext": "`) {
-				t.Fatal("no ciphertext")
+			repeated := strings.Replace(string(data), `"entries": [`, `"entries": [], "entries": [`, 1)
+			if repeated == string(data) {
+				t.Fatal("no entries")
 			}
-			if data[at] == 'A' {
-				data[at] = 'B'
-			} else {
-				data[at] = 'A'
-			}
-			writeMode(t, l.dataPath(), string(data), 0o600)
+			writeMode(t, l.dataPath(), repeated, 0o600)
 		}, "compatibility check failed"},
 		"unknown version": {func(t *testing.T, l vaultLayout) {
 			data, err := os.ReadFile(l.dataPath())
@@ -222,4 +218,21 @@ func TestVaultCheckWhileTheVaultIsInUse(t *testing.T) {
 	if _, err := checkVault(t, l); err == nil || !strings.Contains(err.Error(), "vault is in use") {
 		t.Fatalf("check while open: %v", err)
 	}
+}
+
+func tamperCiphertext(t *testing.T, l vaultLayout) {
+	data, err := os.ReadFile(l.dataPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := bytes.Index(data, []byte(`"ciphertext": "`)) + len(`"ciphertext": "`)
+	if at < len(`"ciphertext": "`) {
+		t.Fatal("no ciphertext")
+	}
+	if data[at] == 'A' {
+		data[at] = 'B'
+	} else {
+		data[at] = 'A'
+	}
+	writeMode(t, l.dataPath(), string(data), 0o600)
 }

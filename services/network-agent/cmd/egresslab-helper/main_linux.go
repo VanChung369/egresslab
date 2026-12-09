@@ -46,6 +46,17 @@ func main() {
 			}
 			return
 
+		// Installer-only. It runs under the installer's maintenance and vault locks, which the
+		// installation guard would refuse.
+		case "staged-vault-check":
+			if os.Geteuid() != 0 {
+				log.Fatal("the staged vault check requires root")
+			}
+			if err := managedStagedCheck.run(os.Args[2:], os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+
 		case "check-multi-probe-pin":
 			pin, err := checkMultiProbePinCommand(os.Args[2:])
 			if err != nil {

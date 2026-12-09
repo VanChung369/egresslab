@@ -117,11 +117,22 @@ of the Lima command. The installer checks the snapshot runtime against the guest
 machine identity. The host command and its direct stdin handoff provide the fresh
 journal check. The snapshot is a local maintenance input.
 
-The installer does not yet check that the new release reads the persisted data
-(J3.D.04–05). After the install, and before the helper starts, `vault-check` confirms
-the new helper opens the vault. On the host, `inspect-state-compatibility` reports the
-stored state version an older controller would have to read for a rollback (see
-"Upgrade and rollback compatibility" in `docs/ARCHITECTURE.md`).
+Before writing `transaction.json`, and again before a resumed transaction replaces any
+binary, the installer runs the candidate helper's `staged-vault-check` under its locks.
+The candidate must open the existing vault. A refusal before the transaction keeps the
+old release; one at resume leaves the transaction interrupted, for a rollback. With no
+vault key and no vault data the check is skipped, unless the epoch ledger shows a used
+runtime; vault data without its key is refused. A rollback skips the check. If staging cleanup fails after the commit,
+the result has `cleanup_pending: true` and the next install retries the cleanup.
+
+On the host, check the candidate controller CLI against the existing data first:
+1. Its `inspect-state-compatibility` and `runtimes` must succeed.
+2. Its `public-key` must match the old CLI's.
+3. Run the install through its `with-runtime-maintenance`.
+
+Never run `init-key` or `init-reservations` to work around a compatibility failure. The
+state versions a rollback needs are in "Upgrade and rollback compatibility" in
+`docs/ARCHITECTURE.md`.
 
 The guest installer takes `/var/lib/egresslab/maintenance/maintenance.lock`, checks
 the helper process, socket and vault lock, and runs the approved candidate scanner
@@ -572,6 +583,57 @@ left the tree hash of `/etc/egresslab` and `/var/lib/egresslab` unchanged.
 
 **Cleanup**
 - The scratch clones in the `egresslab-kernel` home were deleted.
+
+#### J3.D.04 and J3.D.05 validation (2026-12-09)
+
+**Setup**
+- Tests: `egresslab-kernel`, from a scratch clone of d09c2a9 plus the uncommitted J3.D.04–05
+  changes, the repeated-key fix included.
+- Live, offline only: a disposable distro, `egresslab-j3d45`, registered in place from a copy of
+  `egresslab-kernel`'s disk, with a new machine ID and the earlier install removed. Release
+  builds: d09c2a9 as v0.9.1 and v0.9.2, the J3.D.04–05 tree as v0.9.3, linux/amd64. No helper
+  ran, Ubuntu-22.04 was not touched, and the shared root network namespace had no table or
+  `egwg` link before or after. WireGuard configs were generated; the reservation snapshot was
+  synthetic with no holds.
+- The Go tests use real lock files and kernel `flock`, with descriptors on the locking open
+  file description; one runs the check in a child process given the locks as extra files.
+- The installer tests run a fake candidate that refuses unless, for each descriptor, a fresh
+  open of its lock file cannot lock it and the descriptor can.
+- Logs and scripts are in `C:\EgressLabAcceptance\j3d-20261209`.
+
+**Results**
+- The candidate read vaults at versions 1 and 2 and an empty one. Each refusal in
+  "Upgrade and rollback compatibility" kept the old release, the vault key and data
+  byte for byte, and left no stage. A timeout changed nothing.
+- The check's exit left both locks held exclusively, with their flags. An unlocked or shared
+  descriptor was refused without the check taking the lock. The child had no socket open
+  when the check returned (open descriptors only, not a trace).
+- A refusal at resume kept the transaction interrupted; the rollback after it, with the
+  candidate helper overwritten, restored the old release. An upgrade ran the check once.
+- 18 mutations of the gate, its placement, the descriptor passing, the lock checks and the
+  cleanup handling each made a test fail.
+- Live: v0.9.1's helper initialized the vault and staged a legacy stage. d09c2a9's own vault code
+  added Entry and Exit stages (a throwaway test, as no helper ran), giving a version 2 vault.
+  - The upgrade to v0.9.2, whose helper lacks the command, was refused; v0.9.1 stayed.
+  - The upgrade to v0.9.3 passed. The vault key and data were byte for byte unchanged after
+    both, with no stage left, and v0.9.3's `vault-check` read the vault.
+  - The installed helper refused `staged-vault-check`; a downgrade to v0.9.2 was refused.
+
+**Suites**
+- `egresslab-kernel`: network-agent `go vet` and tests with and without `-race`; controller
+  `go vet` and tests; the 95 Python tests under `scripts`.
+- Windows: network-agent `gofmt`, `go vet` on the six CI targets and `go test`.
+
+**Not done**
+- Entry and Exit stages written by a running helper (`StageRouteConfig`).
+- The controller key and bindings across the upgrade, and the signed authorization after the
+  restart: both need a running helper.
+- The host-side procedure with a candidate controller CLI.
+- A resume and a rollback on the guest (tests only).
+
+**Cleanup**
+- The scratch clone in the `egresslab-kernel` home was deleted. `egresslab-j3d45` was
+  unregistered and its disk deleted.
 
 ## Windows and WSL2 quickstart
 

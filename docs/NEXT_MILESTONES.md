@@ -33,12 +33,19 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - Open: fresh WSL provisioning and activation, and the desktop using the authorization gate. `authenticated` and `activation_allowed` stay `false` until then. A failing secure storage on the controller (J3.C.05) was exercised only with fakes. A helper older than J3.C.10 behind `trust-ready-runtime` was tested only with fakes. A `.egresslab-*` temporary file that a killed `pair` leaves in `/etc/egresslab` is never read; its cleanup is a J3.D acceptance item.
 
 - **J3.D, upgrade, migration and rollback (started 2026-12-09).** Steps J3.D.01 to J3.D.07: state compatibility, vault compatibility, the compatibility matrix, upgrade safety, downgrade and rollback safety, runtime uninstall, full migration regression. Formats change lazily; no migration engine. Design: "Upgrade and rollback compatibility" in `docs/ARCHITECTURE.md`.
-  - J3.D.01 to J3.D.03, done in the tree (uncommitted).
+  - J3.D.01 to J3.D.03, committed (d09c2a9).
     - The controller's state decoding moved to `decodeState`, unchanged, and `inspect-state-compatibility` reports the stored and effective versions through it. It is local and writes nothing.
     - The helper's `vault-check` opens and decrypts the vault offline and writes no key, data or stage. It refuses a pending import and reports a running helper with `-enable-vault` as the vault in use.
     - Cross-version, with the store and vault code of older revisions (not release binaries): state from 4eea57c and 6d128ed and a vault from de4f144 read by the current code with every ID kept. Version 2 data is refused by the older readers, each file unchanged. [J3.D.01–03 validation](DEV-LINUX-VM.md#j3d01-to-j3d03-validation-2026-12-09)
   - Acceptance: 18 of 24 checklist items covered by tests in the tree, and 3 (older controller, older helper, older readers refusing version 2) by the one-off runs above. Open: the controller signing key, the reservation journal, and runtime trust and bindings across a real upgrade.
-  - Open: release binaries of two revisions on a disposable guest; the installer's compatibility gate before the commit (J3.D.04–05); the `.egresslab-*` file left by a killed `pair`; J3.D.04 to J3.D.07.
+  - J3.D.04 and J3.D.05, done in the tree (uncommitted).
+    - The installer runs the candidate helper's `staged-vault-check` under its own locks before `transaction.json` and again before a resumed transaction replaces binaries; never on rollback. A refusal before the transaction keeps the old release; one at resume leaves it interrupted for a rollback. The vault is unchanged either way.
+    - The commit is the transaction's removal; a staging cleanup failure after it is reported as `cleanup_pending`, never rolled back.
+    - Acceptance: 25 of 26 offline checklist items by tests, Go with real descriptors and kernel locks, Python with a fake candidate that checks the inherited locks. "No socket" is checked only as open descriptors at the end. The reservation journal is host-side; the installer only reads its snapshot.
+    - Live, offline only, on a disposable distro: release builds of d09c2a9 and of this tree. A version 2 vault with legacy, Entry and Exit stages survived the upgrade byte for byte; a candidate without the command and a downgrade were refused. Entry and Exit were written by d09c2a9's vault code, not a running helper. [J3.D.04–05 validation](DEV-LINUX-VM.md#j3d04-and-j3d05-validation-2026-12-09)
+  - The vault reader now refuses repeated JSON keys (review of J3.D.02), as the helper does for `ip` and `nft` JSON.
+  - With no previous receipt (first install or an unmanaged release), a rollback still runs the candidate's preflight scanner; it was so before J3.D.
+  - Open: on a guest with a running helper, Entry and Exit staged through `StageRouteConfig`, the controller key and bindings across the upgrade, and the signed authorization after the restart; the host-side procedure with a candidate CLI; the `.egresslab-*` file left by a killed `pair`; J3.D.06 and J3.D.07.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
@@ -341,7 +348,6 @@ Each needs a decision before any change. Details are in `docs/DEV-LINUX-VM.md` u
 
 **Lifecycle, faults and recovery:**
 
-- **The vault reader accepts repeated JSON keys** (review of J3.D.02, 2026-12-09). A second `"entries"` replaces the first, and an element it leaves out takes the first's fields (Go 1.26), so stages in the first may never be decrypted, by the helper or by `vault-check`. A merged ciphertext still decrypts only under its own profile, stage and role. The file is root-only and written only by the helper. Options: refuse repeated keys there too (the helper's check covers `ip` and `nft` JSON only), or leave it.
 - **A failed connect blocks the other profiles.** The rollback cannot finish when the nft apply failed or the link was never created, so the tunnel stays faulted for good. Another profile's `create-lab` then gets `RECOVERY_REQUIRED`, and its `connect-tunnel` into a sealed lab gets `STATE_UNCERTAIN` and faults that lab too: `adaptConnectError` does not count `ErrRecoveryRequired` as touching nothing. The `PRIVILEGED-HELPER.md` text on this predates Step 40.3B.
 - **Leftovers after a helper crash.** A stale socket refuses the start. `lab-recover -delete` keeps a namespace that still holds WireGuard and never removes underlay tables, so the preflight refuses every new lab. `PRIVILEGED-HELPER.md` has no step for an orphan `wg0` beyond a kernel restart.
 - **A lost controller key.** No rotation (recorded). The key-replacement steps in `PRIVILEGED-HELPER.md` do not warn that the authority and every hold become unusable.

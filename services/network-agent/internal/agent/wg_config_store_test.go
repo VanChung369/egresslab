@@ -287,6 +287,25 @@ func TestSealedStoreRejectsWrongKeyAndTampering(t *testing.T) {
 			}
 		})
 	}
+
+	for name, change := range map[string][2]string{
+		"repeated entries":   {`"entries": [`, `"entries": [], "entries": [`},
+		"case-folded member": {`"stage_id": `, `"STAGE_ID": "x", "stage_id": `},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := strings.Replace(string(original), change[0], change[1], 1)
+			if data == string(original) {
+				t.Fatal("nothing replaced")
+			}
+			if err := os.WriteFile(paths.data, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := OpenPersistentWireGuardConfigVault(openStore(t, paths)); !errors.Is(err, ErrSealedStoreCorrupt) {
+				t.Fatalf("repeated member accepted: %v", err)
+			}
+		})
+	}
 }
 
 func TestSealedStoreKeyRules(t *testing.T) {

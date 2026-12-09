@@ -13,7 +13,7 @@ const maxJSONDepth = 64
 
 var errJSONMembers = errors.New("repeated, non-ASCII or too deeply nested JSON member")
 
-// requireUniqueKeys refuses kernel JSON that decoding into a map or struct would silently collapse: an
+// requireUniqueKeys refuses JSON that decoding into a map or struct would silently collapse: an
 // object repeating a member name, compared ASCII case-insensitively as encoding/json matches struct
 // fields, or naming one outside ASCII.
 func requireUniqueKeys(data []byte) error {

@@ -49,6 +49,8 @@ PIN_FILE = "multi-probe-pin"
 PIN_MODE = 0o600
 MAX_PIN = 64
 PIN_CHECK_TIMEOUT = 10
+VAULT_CHECK_TIMEOUT = 30
+STAGED_VAULT_REPORT = b'{"compatible":true,"vault_opened":true,"network_ready":false}\n'
 INTERRUPTED = "interrupted"
 ACTIVE = "active"
 ACTIVATION_PENDING = "activation_pending"
@@ -271,9 +273,28 @@ class Installer:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise REFUSED(f"Runtime is busy: {path.name}") from exc
-            yield
+            yield fd
         finally:
             os.close(fd)
+
+    # The descriptors are held for the whole operation and lent to the candidate's vault check.
+    @contextmanager
+    def maintenance_locks(self):
+        with ExitStack() as locked:
+            maintenance_fd = locked.enter_context(
+                self.lock(self.maintenance / "maintenance.lock")
+            )
+            self.check_processes()
+            vault_fd = None
+            vault = self.state / "vault"
+            if os.path.lexists(vault):
+                self.directory(vault)
+                vault_fd = locked.enter_context(self.lock(vault / "vault.lock"))
+                require(
+                    not os.path.lexists(vault / VAULT_IMPORT_NAME),
+                    "Finish or discard the pending vault import first",
+                )
+            yield maintenance_fd, vault_fd
 
     def validate_receipt(self, fields):
         require(
@@ -484,7 +505,39 @@ class Installer:
         )
         return binaries
 
-    def finish(self, transaction, snapshot, rollback):
+    # The candidate proves it reads the vault before any binary is replaced. It runs under the
+    # installer's locks, inherited; an older helper reading it would prove nothing about the new one.
+    def check_candidate_vault(self, helper, lock_fds):
+        status = self.provision_vault_status()
+        require(
+            status not in {"recovery_required", "pending_import"},
+            "Existing vault requires manual recovery",
+        )
+        if status == "uninitialized":
+            require(
+                not os.path.lexists(self.state / "vault" / EPOCH_LEDGER_NAME),
+                "Used runtime has no vault key",
+            )
+            return
+        maintenance_fd, vault_fd = lock_fds
+        require(
+            maintenance_fd is not None and vault_fd is not None,
+            "Candidate vault check requires both locks",
+        )
+        result = subprocess.run(
+            [str(helper), "staged-vault-check", str(maintenance_fd), str(vault_fd)],
+            pass_fds=(maintenance_fd, vault_fd),
+            timeout=VAULT_CHECK_TIMEOUT,
+            env={"PATH": SYSTEM_PATH},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        )
+        require(
+            result.returncode == 0 and result.stdout == STAGED_VAULT_REPORT,
+            "Candidate helper cannot read the existing vault",
+        )
+
+    def finish(self, transaction, snapshot, rollback, *, lock_fds, vault_checked=False):
         self.validate_transaction(transaction)
         stage = self.staging / transaction["stage"]
         candidate = transaction["new"]
@@ -519,6 +572,10 @@ class Installer:
         ):
             self.check_reservations(snapshot)
         self.scan(scan_directory / "egresslab-lab-recover", helper)
+        # install() checked under these same locks; a resume never trusts the interrupted run.
+        # A rollback skips the check, so a candidate that cannot read the vault cannot block it.
+        if not rollback and not vault_checked:
+            self.check_candidate_vault(helper, lock_fds)
         self.check_processes()
         # Upgrade puts the maintenance-aware helper in place before its companions.
         # Rollback restores the helper last, including when the previous helper was legacy.
@@ -548,10 +605,19 @@ class Installer:
             )
         self.transaction.unlink()
         fsync_directory(self.maintenance)
-        self.clean_staging()
-        return self.inspect()
+        # Committed: a cleanup failure is reported, never undone. The next install retries it.
+        result = self.inspect()
+        try:
+            self.clean_staging()
+        except (OSError, REFUSED) as exc:
+            result["cleanup_pending"] = True
+            print(
+                f"WARNING: installation committed; staging cleanup pending: {exc}",
+                file=sys.stderr,
+            )
+        return result
 
-    def install(self, candidate, binaries, snapshot):
+    def install(self, candidate, binaries, snapshot, *, lock_fds):
         require(
             self.read_state(self.transaction, 0o600) is None,
             "An installation is interrupted; finish or roll back",
@@ -596,6 +662,10 @@ class Installer:
                 stage / "preflight" / "egresslab-lab-recover",
                 stage / "candidate" / "egresslab-helper",
             )
+            self.read_staged(stage / "candidate", candidate["binaries"])
+            self.check_candidate_vault(
+                stage / "candidate" / "egresslab-helper", lock_fds
+            )
             self.check_processes()
             transaction = {
                 "state": "installing",
@@ -609,7 +679,9 @@ class Installer:
             if not os.path.lexists(self.transaction):
                 shutil.rmtree(stage)
             raise
-        return self.finish(transaction, snapshot, rollback=False)
+        return self.finish(
+            transaction, snapshot, rollback=False, lock_fds=lock_fds, vault_checked=True
+        )
 
     def provision_file_exists(self, path, mode, size=None):
         try:
@@ -1193,27 +1265,20 @@ def main():
             }
         snapshot = read_snapshot(sys.stdin.buffer) if args.reservations == "-" else None
         installer.directory(installer.maintenance, create=True)
-        with ExitStack() as locked:
-            locked.enter_context(
-                installer.lock(installer.maintenance / "maintenance.lock")
-            )
-            installer.check_processes()
-            vault = installer.state / "vault"
-            if os.path.lexists(vault):
-                installer.directory(vault)
-                locked.enter_context(installer.lock(vault / "vault.lock"))
-                require(
-                    not os.path.lexists(vault / "import.conf"),
-                    "Finish or discard the pending vault import first",
-                )
+        with installer.maintenance_locks() as lock_fds:
             installer.prepare()
             if args.command == "install":
-                result = installer.install(candidate, binaries, snapshot)
+                result = installer.install(
+                    candidate, binaries, snapshot, lock_fds=lock_fds
+                )
             else:
                 pending = installer.read_state(installer.transaction, 0o600)
                 require(pending is not None, "No interrupted installation to reconcile")
                 result = installer.finish(
-                    pending, snapshot, rollback=args.command == "rollback"
+                    pending,
+                    snapshot,
+                    rollback=args.command == "rollback",
+                    lock_fds=lock_fds,
                 )
     except (*release["ARCHIVE_ERRORS"], subprocess.SubprocessError, ValueError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)

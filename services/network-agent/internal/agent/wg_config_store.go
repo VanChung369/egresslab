@@ -148,6 +148,11 @@ func (s *SealedWireGuardStore) load() (map[wireGuardStageKey]wireGuardStage, err
 		return nil, fmt.Errorf("read sealed store: %w", err)
 	}
 
+	// A repeated "entries" would replace the first and merge into its elements.
+	if err := requireUniqueKeys(data); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSealedStoreCorrupt, err)
+	}
+
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 

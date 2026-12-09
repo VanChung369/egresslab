@@ -31,7 +31,7 @@ A desktop workstation for configuring and observing network routing resources. T
 Two checks, one per trust boundary, kept apart on purpose. Change one only with the other in view.
 
 - Controller (`control/strict_json.go`): the state file and profile and endpoint request bodies. Keys compared as `encoding/json` matches field names (ASCII case and Unicode simple folding), at any depth.
-- Helper (`agent/json_unique_keys.go`): JSON from `ip` and `nft`. ASCII case-insensitive; refuses non-ASCII keys, nesting deeper than 64 and trailing data.
+- Helper (`agent/json_unique_keys.go`): JSON from `ip` and `nft`, and the vault file. ASCII case-insensitive; refuses non-ASCII keys, nesting deeper than 64 and trailing data.
 
 ### Data model (v0.1)
 
@@ -718,7 +718,7 @@ No version stands for another: a helper at interface 6 promises nothing about a 
   - The stored version is what an older controller must read. The effective version is what a save would write now.
   - A version 2 file left with nothing of version 2 reports effective `1`. Only a save rewrites it as version 1, and the lower effective version never allows a downgrade by itself.
 - `egresslab-helper vault-check` opens the vault as the helper does and writes no key, data or stage. A pending import is refused. While a helper with `-enable-vault` runs, it reports the vault in use.
-  - The vault reader does not refuse repeated JSON keys: the last `entries` wins, for the helper and the check alike. The file is root-only.
+  - The vault reader refuses repeated JSON keys (see "Repeated JSON keys"), for the helper and the check alike.
 - Both readers refuse unknown fields, so an older reader refuses data it cannot represent. The refusal leaves the file unchanged. The version number alone does not settle it:
 
 | Stored | Before routes (controller 4eea57c, helper de4f144) | Routes, no preferred runtime (controller 6d128ed) | Current |
@@ -742,7 +742,20 @@ The upgrade flow:
 7. Commit the installation receipt.
 8. Verify the runtime authorization after the restart.
 
-Step 4 does not exist yet (J3.D.04–05). A failure there must stop before the commit and leave the data and the transaction recovery contract as they are. The installer must not run `vault-check` while it holds the maintenance and vault locks, nor skip the installation digest guard.
+Step 4 is the candidate helper's `staged-vault-check`, run by the installer under its maintenance and vault locks (J3.D.04). It runs once before `transaction.json` is written, and again when a transaction is resumed, before any binary is replaced. A refusal before the transaction keeps the old release; one at resume leaves the transaction interrupted, for a rollback. The vault is unchanged either way.
+
+| Vault | Installer |
+| --- | --- |
+| No key, no vault data | goes on without the check; refuses if the epoch ledger exists (a used runtime with no key) |
+| Data without its key, or a pending import | refuses |
+| Key present | goes on only if the candidate opens the vault |
+| Wrong key on a vault with stages, corrupt data, unknown version | refuses (the candidate cannot open it) |
+| Key present, candidate without the command | refuses |
+
+- The installed helper's `vault-check` is never used instead: it proves nothing about the candidate.
+- A rollback skips the check, so a candidate that cannot read the vault cannot block it. With no previous receipt it still runs the candidate's preflight scanner, as before J3.D.
+- The commit is the removal of `transaction.json`. A staging cleanup failure after it is reported as `cleanup_pending: true`, never rolled back; the next install retries it.
+- Rollback (J3.D.05) exists only for an interrupted transaction. `install` refuses a lower release version, and the same version with other binaries. The reservation journal, the vault key and the runtime identity are never rolled back.
 
 ### Windows / macOS / Linux
 

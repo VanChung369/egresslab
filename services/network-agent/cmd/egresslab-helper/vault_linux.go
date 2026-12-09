@@ -138,12 +138,22 @@ func (l vaultLayout) open() (*managedVault, error) {
 		return nil, err
 	}
 
-	success := false
-	defer func() {
-		if !success {
-			_ = lock.Close()
+	vault, err := l.openContents()
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+
+	return &managedVault{WireGuardConfigVault: vault, lock: lock}, nil
+}
+
+// openContents reads the vault without taking its lock: the caller already holds it.
+func (l vaultLayout) openContents() (*agent.WireGuardConfigVault, error) {
+	for _, dir := range []string{l.keyDir, l.dataDir} {
+		if err := l.checkDir(dir); err != nil {
+			return nil, err
 		}
-	}()
+	}
 
 	exists, err := l.fileExists(l.keyPath())
 	if err != nil {
@@ -162,14 +172,7 @@ func (l vaultLayout) open() (*managedVault, error) {
 		return nil, err
 	}
 
-	vault, err := agent.OpenPersistentWireGuardConfigVault(store)
-	if err != nil {
-		return nil, err
-	}
-
-	success = true
-
-	return &managedVault{WireGuardConfigVault: vault, lock: lock}, nil
+	return agent.OpenPersistentWireGuardConfigVault(store)
 }
 
 func (v *managedVault) Close() {

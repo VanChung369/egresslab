@@ -673,6 +673,15 @@ The helper holds one encrypted WireGuard config per profile, inside the Linux ru
   `{"compatible":true,"vault_opened":true,"network_ready":false}`. A wrong key, tampered or
   malformed data and an unknown version fail as `managed vault compatibility check failed`. A
   vault with no stage has nothing to decrypt, so any 32-byte key passes.
+- `egresslab-helper staged-vault-check MAINTENANCE_FD VAULT_FD` (J3.D.04) is for the installer only.
+  A candidate helper runs it from `/var/lib/egresslab/maintenance/staging/txn-*/candidate/` to show it
+  opens the existing vault before any binary is replaced. It runs under the installer's own locks,
+  passed as descriptors, so it skips the installation guard. Each descriptor must be the lock file at
+  its fixed path, root-owned `0600`, and hold its exclusive lock: a fresh open must not even share
+  the lock, and the descriptor must be able to lock it. The check never unlocks: the descriptor shares
+  the installer's lock, which survives its exit. It refuses a pending import, a missing or wrong key,
+  corrupt data and an unknown version, writes nothing, and prints the same report as `vault-check`.
+  As there, a vault with no stage passes with any 32-byte key.
 - A helper with `-enable-vault` (requires `-enable-lab-lifecycle` and a public key) holds the vault
   lock for its lifetime, so offline commands refuse with "vault is in use". The kernel releases the
   lock when the helper exits, crash included; never delete `vault.lock` to get around it.

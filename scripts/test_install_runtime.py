@@ -20,6 +20,43 @@ Installer = MODULE["Installer"]
 REFUSED = MODULE["REFUSED"]
 BINARIES = MODULE["BINARIES"]
 
+# A candidate helper's staged-vault-check: it requires the two descriptors to be the installer's
+# locks, held exclusively by them (another open cannot even share the lock, the descriptor can
+# lock it), and treats a vault data file reading "unreadable" as one it cannot read.
+FAKE_HELPER = """#!/usr/bin/python3 -I
+# egresslab-helper {n}
+import fcntl, json, os, sys
+args = sys.argv[1:]
+if len(args) != 3 or args[0] != "{command}":
+    sys.exit(2)
+paths = []
+for fd, name in zip(map(int, args[1:]), ("maintenance.lock", "vault.lock")):
+    path = os.readlink(f"/proc/self/fd/{{fd}}")
+    if os.path.basename(path) != name:
+        sys.exit(3)
+    other = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        sys.exit(4)
+    except BlockingIOError:
+        pass
+    finally:
+        os.close(other)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    paths.append(path)
+try:
+    with open(os.path.join(os.path.dirname(paths[1]), "wg-vault.json"), "rb") as data:
+        if data.read() == b"unreadable":
+            sys.exit(5)
+except FileNotFoundError:
+    pass
+print({output})
+"""
+REPORT = (
+    "json.dumps(dict(compatible=True, vault_opened=True, network_ready=False),"
+    ' separators=(",", ":"))'
+)
+
 
 class RuntimeFixture(unittest.TestCase):
     def setUp(self):
@@ -46,8 +83,10 @@ class RuntimeFixture(unittest.TestCase):
             "reservations": [],
         }
 
-    def package(self, n):
+    def package(self, n, command="staged-vault-check", output=REPORT):
         binaries = {name: f"{name}-{n}".encode() for name in BINARIES}
+        helper = FAKE_HELPER.format(n=n, command=command, output=output)
+        binaries["egresslab-helper"] = helper.encode()
         metadata = {
             "version": f"v1.0.{n}",
             "commit": str(n) * 40,
@@ -59,8 +98,34 @@ class RuntimeFixture(unittest.TestCase):
         }
         return metadata, binaries
 
-    def install(self, n, snapshot=None):
-        return self.installer.install(*self.package(n), snapshot)
+    def install(self, n, snapshot=None, **package):
+        with self.installer.maintenance_locks() as lock_fds:
+            return self.installer.install(
+                *self.package(n, **package), snapshot, lock_fds=lock_fds
+            )
+
+    def finish(self, transaction, rollback):
+        with self.installer.maintenance_locks() as lock_fds:
+            return self.installer.finish(
+                transaction, json.dumps(self.snapshot), rollback, lock_fds=lock_fds
+            )
+
+    def valid_vault(self, data=b"sealed stages"):
+        for base in (self.installer.config, self.installer.state):
+            (base / "vault").mkdir(mode=0o700, exist_ok=True)
+            (base / "vault").chmod(0o700)
+        files = {
+            self.installer.config / "vault/wg-vault.key": b"k" * 32,
+            self.installer.state / "vault/wg-vault.json": data,
+        }
+        for path, content in files.items():
+            path.write_bytes(content)
+            path.chmod(0o600)
+        return files
+
+    def assert_files(self, files):
+        for path, content in files.items():
+            self.assertEqual(path.read_bytes(), content)
 
     def assert_installed(self, n):
         metadata, binaries = self.package(n)
@@ -100,12 +165,80 @@ class InstallTests(RuntimeFixture):
     def test_fresh_install_and_upgrade_preserve_vault(self):
         self.install(1)
         self.assert_installed(1)
-        vault = self.installer.state / "vault"
-        vault.mkdir()
-        (vault / "wg-vault.json").write_bytes(b"preexisting vault")
-        self.install(2, json.dumps(self.snapshot))
+        files = self.valid_vault()
+        run = MODULE["subprocess"].run
+        with mock.patch.object(MODULE["subprocess"], "run", wraps=run) as checked:
+            self.install(2, json.dumps(self.snapshot))
         self.assert_installed(2)
+        self.assert_files(files)
+        calls = [c for c in checked.call_args_list if "staged-vault-check" in c.args[0]]
+        self.assertEqual(len(calls), 1)
+        (argv,), options = calls[0]
+        command, check, maintenance, vault = argv
+        self.assertEqual(
+            (Path(command).parent.name, check), ("candidate", "staged-vault-check")
+        )
+        self.assertEqual(options["pass_fds"], (int(maintenance), int(vault)))
+
+    def test_vault_data_without_its_key_refuses_upgrade(self):
+        self.install(1)
+        vault = self.installer.state / "vault"
+        vault.mkdir(mode=0o700)
+        (vault / "wg-vault.json").write_bytes(b"preexisting vault")
+        (vault / "wg-vault.json").chmod(0o600)
+        with self.assertRaisesRegex(REFUSED, "requires manual recovery"):
+            self.install(2, json.dumps(self.snapshot))
+        self.assert_installed(1)
         self.assertEqual((vault / "wg-vault.json").read_bytes(), b"preexisting vault")
+        self.assertEqual(list(self.installer.staging.iterdir()), [])
+
+    def test_candidate_vault_refusal_keeps_old_release(self):
+        self.install(1)
+        refusals = {
+            "unreadable vault": ({}, b"unreadable", REFUSED),
+            "no staged check": ({"command": "vault-check"}, b"sealed", REFUSED),
+            "another report": ({"output": "'{}'"}, b"sealed", REFUSED),
+            "timeout": ({}, b"sealed", subprocess.TimeoutExpired),
+        }
+        for name, (package, data, error) in refusals.items():
+            with self.subTest(name=name):
+                files = self.valid_vault(data)
+                timeout = 0.000001 if name == "timeout" else 30
+                with mock.patch.dict(
+                    Installer.install.__globals__, {"VAULT_CHECK_TIMEOUT": timeout}
+                ), self.assertRaises(error):
+                    self.install(2, json.dumps(self.snapshot), **package)
+                self.assert_installed(1)
+                self.assert_files(files)
+                self.assertEqual(list(self.installer.staging.iterdir()), [])
+
+    def test_uninitialized_vault_needs_no_candidate_check(self):
+        self.install(1)
+        self.install(2, json.dumps(self.snapshot), command="vault-check")
+        installed = self.package(2, command="vault-check")[0]
+        self.assertEqual(self.installer.inspect()["installation"], installed)
+        ledger = self.installer.state / "vault"
+        ledger.mkdir(mode=0o700)
+        (ledger / "helper-epochs.json").write_bytes(b"{}")
+        (ledger / "helper-epochs.json").chmod(0o600)
+        with self.assertRaisesRegex(REFUSED, "Used runtime has no vault key"):
+            self.install(3, json.dumps(self.snapshot))
+        self.assertEqual(self.installer.inspect()["installation"], installed)
+        self.assertEqual(list(self.installer.staging.iterdir()), [])
+
+    def test_resume_checks_the_candidate_again_and_rollback_does_not(self):
+        self.install(1)
+        self.valid_vault()
+        transaction = self.interrupt_second_install()
+        files = self.valid_vault(b"unreadable")
+        with self.assertRaisesRegex(REFUSED, "cannot read the existing vault"):
+            self.finish(transaction, rollback=False)
+        self.assertEqual(self.installer.inspect(), {"state": "interrupted"})
+        stage = self.installer.staging / transaction["stage"]
+        (stage / "candidate" / "egresslab-helper").write_bytes(b"broken")
+        self.finish(transaction, rollback=True)
+        self.assert_installed(1)
+        self.assert_files(files)
 
     def test_upgrade_refuses_missing_wrong_or_active_snapshot(self):
         self.install(1)
@@ -127,7 +260,7 @@ class InstallTests(RuntimeFixture):
     def test_partial_publication_recovers_by_resume(self):
         self.install(1)
         transaction = self.interrupt_second_install()
-        self.installer.finish(transaction, json.dumps(self.snapshot), rollback=False)
+        self.finish(transaction, rollback=False)
         self.assert_installed(2)
 
     def test_partial_publication_recovers_by_rollback(self):
@@ -140,7 +273,7 @@ class InstallTests(RuntimeFixture):
             / "egresslab-helper"
         )
         broken.write_bytes(b"broken candidate")
-        self.installer.finish(transaction, json.dumps(self.snapshot), rollback=True)
+        self.finish(transaction, rollback=True)
         scanner, helper = self.installer.scan.call_args.args
         self.assertEqual(scanner.parent.name, "previous")
         self.assertIsNone(helper)
@@ -164,9 +297,7 @@ class InstallTests(RuntimeFixture):
         )
         candidate.write_bytes(b"old binary")
         with self.assertRaisesRegex(REFUSED, "fingerprint mismatch"):
-            self.installer.finish(
-                transaction, json.dumps(self.snapshot), rollback=False
-            )
+            self.finish(transaction, rollback=False)
         self.assertEqual(self.installer.inspect(), {"state": "interrupted"})
 
     def test_downgrade_refused(self):
@@ -207,13 +338,16 @@ class InstallTests(RuntimeFixture):
         self.assert_installed(2)
         self.assertEqual(list(self.installer.staging.iterdir()), [])
 
-    def test_crash_after_dropping_transaction_leaves_no_stage_after_next_run(self):
+    def test_cleanup_failure_after_commit_is_reported_and_retried(self):
         self.install(1)
         with mock.patch.object(
             self.installer, "clean_staging", side_effect=[None, OSError("crash")]
         ):
-            with self.assertRaisesRegex(OSError, "crash"):
-                self.install(2, json.dumps(self.snapshot))
+            result = self.install(2, json.dumps(self.snapshot))
+        self.assertTrue(result.pop("cleanup_pending"))
+        self.assertEqual(
+            result, {"state": "activation_pending", "installation": self.package(2)[0]}
+        )
         self.assertFalse(self.installer.transaction.exists())
         self.assertEqual(len(list(self.installer.staging.iterdir())), 1)
         self.install(2, json.dumps(self.snapshot))
@@ -990,11 +1124,7 @@ class ProvisionTests(RuntimeFixture):
                 for path in before.keys() | after.keys()
                 if before.get(path) != after.get(path)
             },
-            {
-                "etc/egresslab",
-                "var/lib/egresslab/maintenance",
-                "var/lib/egresslab/maintenance/maintenance.lock",
-            },
+            {"etc/egresslab"},
         )
 
     def test_set_pin_refuses_an_unsafe_existing_file(self):
@@ -1213,8 +1343,6 @@ class ProvisionTests(RuntimeFixture):
                 "var/lib/egresslab",
                 "var/lib/egresslab/vault",
                 "var/lib/egresslab/vault/vault.lock",
-                "var/lib/egresslab/maintenance",
-                "var/lib/egresslab/maintenance/maintenance.lock",
             },
         )
         self.assertEqual(after["var/lib/egresslab/maintenance/maintenance.lock"][2], 0)
@@ -1247,6 +1375,7 @@ class ProvisionTests(RuntimeFixture):
 
     def test_recovery_follows_an_interrupted_provisioning(self):
         self.install(1)
+        (self.installer.maintenance / "maintenance.lock").unlink()
         self.assert_recovery(
             "prepare-provisioning", installation_state="activation_pending"
         )
