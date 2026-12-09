@@ -1091,6 +1091,8 @@ func TestShutdownGivesUpAtItsBudget(t *testing.T) {
 		return "", nil
 	}}, gate, time.Now, nil, nil, nil)
 	m.Wait()
+	// The released operation still writes its record: the temporary directories go only after it.
+	t.Cleanup(m.Wait)
 
 	if _, err := m.Submit(OperationRequest{Kind: OpConnect, ProfileID: testProfile, RuntimeID: testRuntime}); err != nil {
 		t.Fatal(err)
