@@ -134,7 +134,7 @@ func LoadWireGuardConfig(path string) (*ImportedWireGuardConfig, error) {
 		return nil, errors.New("WireGuard config must be a regular file, not a symlink")
 	}
 
-	file, err := os.Open(path)
+	file, err := openForRead(path)
 	if err != nil {
 		return nil, fmt.Errorf("open WireGuard file: %w", err)
 	}

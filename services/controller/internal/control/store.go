@@ -119,7 +119,7 @@ func loadState(path string) ([]RoutingProfile, []ProxyEndpoint, error) {
 		return nil, nil, fmt.Errorf("read state: %w: trailing data after the state object", ErrInvalidState)
 	}
 
-	if err := rejectRepeatedKeys(data); err != nil {
+	if err := RejectRepeatedKeys(data); err != nil {
 		return nil, nil, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
 	}
 

@@ -40,9 +40,16 @@ type routeRebuildTestTransport struct {
 	mutations  []string
 	onDelete   func()
 	onLease    func()
+	leaseWait  func(context.Context) error // after onLease; an error is the read's answer
 	leaseErr   error
 	lease      control.LabLeaseInfo
 	duplicate  bool
+	slow       time.Duration // each mutating call and the probe take this long
+}
+
+func (f *routeRebuildTestTransport) call(name string) {
+	f.mutations = append(f.mutations, name)
+	time.Sleep(f.slow)
 }
 
 func (f *routeRebuildTestTransport) ListLabs(context.Context) ([]control.LabInfo, error) {
@@ -52,10 +59,15 @@ func (f *routeRebuildTestTransport) ListLabs(context.Context) ([]control.LabInfo
 	return []control.LabInfo{f.lab}, nil
 }
 
-func (f *routeRebuildTestTransport) LeaseInfo(context.Context, string, string) (control.LabLeaseInfo, error) {
+func (f *routeRebuildTestTransport) LeaseInfo(ctx context.Context, _, _ string) (control.LabLeaseInfo, error) {
 	f.mutations = append(f.mutations, "lease")
 	if f.onLease != nil {
 		f.onLease()
+	}
+	if f.leaseWait != nil {
+		if err := f.leaseWait(ctx); err != nil {
+			return control.LabLeaseInfo{}, err
+		}
 	}
 	return f.lease, f.leaseErr
 }
@@ -86,7 +98,7 @@ func (f *routeRebuildTestTransport) VerifyLab(_ context.Context, profileID, name
 func (f *routeRebuildTestTransport) RevokeEgressLease(_ context.Context, profileID, namespace string,
 	capability control.LabCapability,
 ) (control.LabRevokedLeaseInfo, error) {
-	f.mutations = append(f.mutations, "revoke")
+	f.call("revoke")
 	claims := capability.Claims
 	if profileID != f.lab.ProfileID || namespace != rebuildOldLab || f.lab.State != control.LabFaulted ||
 		claims.HelperID != f.info.HelperID || claims.Intent.TunnelGeneration != rebuildOldGen {
@@ -103,7 +115,7 @@ func (f *routeRebuildTestTransport) RevokeEgressLease(_ context.Context, profile
 }
 
 func (f *routeRebuildTestTransport) DeleteLab(_ context.Context, profileID, namespace string) (control.LabInfo, error) {
-	f.mutations = append(f.mutations, "delete")
+	f.call("delete")
 	if f.onDelete != nil {
 		f.onDelete()
 	}
@@ -115,7 +127,7 @@ func (f *routeRebuildTestTransport) DeleteLab(_ context.Context, profileID, name
 }
 
 func (f *routeRebuildTestTransport) CreateLab(_ context.Context, profileID string, capability control.LabCapability) (control.LabInfo, error) {
-	f.mutations = append(f.mutations, "create")
+	f.call("create")
 	if f.lab.State != control.LabDeleted || capability.Claims.HelperID != f.info.HelperID ||
 		capability.Claims.Intent != (control.LabIntent{Operation: "CreateLab", ProfileID: profileID}) {
 		return control.LabInfo{}, errors.New("unexpected CreateLab")
@@ -133,7 +145,7 @@ func (f *routeRebuildTestTransport) CreateLab(_ context.Context, profileID strin
 func (f *routeRebuildTestTransport) ConnectRoute(_ context.Context, profileID, namespace, entryID, exitID string,
 	capability control.LabCapability,
 ) (control.LabInfo, error) {
-	f.mutations = append(f.mutations, "connect")
+	f.call("connect")
 	expected := control.LabIntent{Operation: control.LabConnectRouteOp, ProfileID: profileID, Namespace: namespace,
 		EntryStageID: stageID, ExitStageID: rebuildExitStage}
 	if f.lab.Namespace != namespace || f.lab.State != control.LabSealed || entryID != stageID || exitID != rebuildExitStage ||
@@ -171,7 +183,7 @@ func (f *routeRebuildTestTransport) target() control.LabMultiProbeTarget {
 func (f *routeRebuildTestTransport) ProbeEgressRoute(_ context.Context, profileID, namespace string,
 	capability control.LabCapability,
 ) (control.LabRouteProbeInfo, error) {
-	f.mutations = append(f.mutations, "probe")
+	f.call("probe")
 	expected, err := control.NewLabRouteProbeIntent(profileID, namespace, "9.9.9.9", f.generation)
 	if err != nil || capability.Claims.Intent != expected || capability.Claims.HelperID != f.info.HelperID {
 		return control.LabRouteProbeInfo{}, errors.New("unexpected route probe capability")
@@ -422,5 +434,38 @@ func TestRouteRebuildControlledAttempt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRouteRebuildPhasesHaveTheirOwnBounds(t *testing.T) {
+	s, f, plan, _ := newRouteRebuildSession(t)
+	f.slow = 150 * time.Millisecond
+	timings := DefaultRecoveryTimings()
+	timings.BindingWait, timings.OpTimeout = time.Second, 600*time.Millisecond
+	result, err := s.rebuildFaultedDoubleHopOnce(t.Context(), timings, plan)
+	if err != nil || result.hold.Owner.TunnelGeneration != rebuildNewGen {
+		t.Fatalf("a rebuild whose phases each fit lost to their sum: %+v %v, steps %v", result, err, f.mutations)
+	}
+}
+
+func TestRouteRebuildAttemptEndsAtItsLimit(t *testing.T) {
+	s, f, plan, _ := newRouteRebuildSession(t)
+	f.slow = 150 * time.Millisecond
+	timings := DefaultRecoveryTimings()
+	timings.BindingWait, timings.OpTimeout, timings.RouteAttemptLimit = time.Second, 600*time.Millisecond, 400*time.Millisecond
+	started := time.Now()
+	if _, err := s.rebuildFaultedDoubleHopOnce(t.Context(), timings, plan); err == nil || time.Since(started) > 2*time.Second {
+		t.Fatalf("a rebuild past its attempt limit after %v: %v, steps %v", time.Since(started), err, f.mutations)
+	}
+}
+
+func TestRouteRebuildMissingHold(t *testing.T) {
+	s, f, plan, _ := newRouteRebuildSession(t)
+	plan.reservationID = "reservation_ffffffffffffffffffffffffffffffff"
+	timings := DefaultRecoveryTimings()
+	timings.BindingWait = time.Second
+	_, err := s.rebuildFaultedDoubleHopOnce(t.Context(), timings, plan)
+	if labruntime.ErrorCode(err) != CodeReservationNotFound || len(f.mutations) != 0 {
+		t.Fatalf("missing hold: %v, steps %v", err, f.mutations)
 	}
 }

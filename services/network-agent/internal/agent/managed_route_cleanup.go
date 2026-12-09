@@ -231,20 +231,28 @@ func (b *ManagedTunnelBackend) removeRootTableLocked(ctx context.Context, table 
 		return fmt.Errorf("%w: table %s is not the route's: %w", ErrManagedTunnelUncertain, table.name, err)
 	}
 
-	deleteErr := b.removeUnderlayTable(ctx, table.name)
+	return b.deleteRootTableLocked(ctx, table.name)
+}
 
-	if present, err = b.rootTablePresentLocked(ctx, table.name); err != nil {
+// deleteRootTableLocked deletes a present table and lets the table inventory, not the delete's report,
+// say whether it is gone. The caller holds manager.mu exclusively, or its read lock with the guard of
+// the table's namespace.
+func (b *ManagedTunnelBackend) deleteRootTableLocked(ctx context.Context, table string) error {
+	deleteErr := b.removeUnderlayTable(ctx, table)
+
+	present, err := b.rootTablePresentLocked(ctx, table)
+	if err != nil {
 		return errors.Join(err, deleteErr)
 	}
 
 	if present {
-		return errors.Join(fmt.Errorf("%w: table %s still present", ErrManagedTunnelUncertain, table.name), deleteErr)
+		return errors.Join(fmt.Errorf("%w: table %s still present", ErrManagedTunnelUncertain, table), deleteErr)
 	}
 
 	return nil
 }
 
-// The caller holds manager.mu exclusively.
+// The caller holds manager.mu exclusively, or its read lock with the guard of the table's namespace.
 func (b *ManagedTunnelBackend) rootTablePresentLocked(ctx context.Context, table string) (bool, error) {
 	recovery := b.sealed.recovery
 	if recovery == nil || recovery.env.listTables == nil {

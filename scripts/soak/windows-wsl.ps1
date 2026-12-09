@@ -3,7 +3,7 @@
 # named "stop" in OutDir ends it early, with the same teardown.
 #
 # It never prints or records an egress address, a key or the SOCKS password. The SOCKS credentials sit
-# in OutDir and in a curl config under TEMP while the run lasts, and are deleted at teardown.
+# in a directory under OutDir that only this user can open while the run lasts, and are deleted at teardown.
 param(
     [Parameter(Mandatory)][string]$ControllerDir,   # egresslab-controller-lab.exe and egresslab-controller.exe
     [Parameter(Mandatory)][string]$ProfileId,
@@ -22,14 +22,50 @@ param(
 # Not Stop: in Windows PowerShell 5.1, 2>&1 on a native command turns its stderr into terminating errors.
 $ErrorActionPreference = 'Continue'
 
+# The controller's ID formats: anything else read from its JSON is refused before it reaches a command.
+$profilePattern = '\Aprofile_[0-9a-f]{16}\z'
+$labPattern = '\Aegresslab-lab-[0-9a-f]{16}\z'
+$stagePattern = '\Awgstage_[0-9a-f]{32}\z'
+$endpointPattern = '\Aproxy_[0-9a-f]{16}\z'
+$reservationPattern = '\Areservation_[0-9a-f]{32}\z'
+$numberPattern = '\A[0-9]+\z'
+$distroPattern = '\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z'
+function Test-Id($value, [string]$pattern) { "$value" -cmatch $pattern }
+if (-not (Test-Id $ProfileId $profilePattern)) { throw 'ProfileId is not a profile ID' }
+if (-not (Test-Id $Distro $distroPattern)) { throw 'Distro is not a WSL distribution name' }
+
 $controlToken = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
 $controlHeaders = @{ Authorization = "Bearer $controlToken" }
+$apiUrl = 'http://127.0.0.1:8787/api/v1'
+$apiReadyTries = 30
+$apiReadyTimeoutSec = 2
+$apiReadyIntervalMs = 300
+$stopWaitMs = 5000
+$helperStopWaitMs = 30000
 function Start-ControlApi {
     $previous = $env:EGRESSLAB_CONTROL_TOKEN
     try {
         $env:EGRESSLAB_CONTROL_TOKEN = $controlToken
-        return (Start-Process $api -WindowStyle Hidden -PassThru)
+        $p = Start-Process $api -WindowStyle Hidden -PassThru
+        [void]$p.Handle
     } finally { $env:EGRESSLAB_CONTROL_TOKEN = $previous }
+    # Ready once it answers, as macos-lima.sh waits; one that exits or never answers is stopped.
+    for ($i = 0; $i -lt $apiReadyTries -and -not $p.HasExited; $i++) {
+        try { Invoke-RestMethod -Headers $controlHeaders -Uri "$apiUrl/health" -TimeoutSec $apiReadyTimeoutSec | Out-Null; return $p }
+        catch { Start-Sleep -Milliseconds $apiReadyIntervalMs }
+    }
+    Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
+    throw 'controller API did not start'
+}
+
+function New-PrivateDirectory([string]$path) {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    $created = New-Item -ItemType Directory -Path $path -ErrorAction Stop
+    Set-Acl -LiteralPath $created.FullName -AclObject $acl -ErrorAction Stop
+    return $created.FullName
 }
 
 $lab = Join-Path $ControllerDir 'egresslab-controller-lab.exe'
@@ -48,10 +84,12 @@ Add-Type -Namespace Soak -Name Power -MemberDefinition @'
 '@
 [void][Soak.Power]::SetThreadExecutionState(0x80000001)
 
-function ConvertTo-WslPath([string]$path) { (wsl.exe -d $Distro -- wslpath -a ($path -replace '\\', '/')).Trim() }
+# -e, not --: no shell sees the path.
+function ConvertTo-WslPath([string]$path) { (wsl.exe -d $Distro -e wslpath -a ($path -replace '\\', '/')).Trim() }
 $rootScript = ConvertTo-WslPath (Join-Path $PSScriptRoot 'wsl-root.sh')
+# -e here too: with --, the default shell would expand $(...) in an argument before wsl-root.sh checks it.
 function Invoke-Root([string[]]$RootArgs) {
-    $out = wsl.exe -d $Distro -u root -- bash $rootScript @RootArgs 2>&1
+    $out = wsl.exe -d $Distro -u root -e bash $rootScript @RootArgs 2>&1
     return @{ code = $LASTEXITCODE; out = ($out | Out-String).Trim() }
 }
 
@@ -71,7 +109,7 @@ $helperLog = "/root/egresslab-soak-$stamp.log"
 $journal = Join-Path $env:APPDATA 'EgressLab\egress-reservations.journal'
 $summary = [ordered]@{ started = (Get-Date).ToString('o'); hours = $Hours; fault_after_minutes = $FaultAfterMinutes;
     recover_attempts = $RecoverAttempts; journal_bytes_start = (Get-Item $journal).Length }
-$helper = $null; $serve = $null; $download = $null; $clock = $null; $endpointId = $null; $apiProc = $null; $curlrc = $null
+$helper = $null; $serve = $null; $download = $null; $clock = $null; $endpointId = $null; $apiProc = $null; $credentialDir = $null
 $exitReason = 'completed'
 
 # Before the try: a run refused the runtime's lock or its precheck touches nothing, since the teardown
@@ -86,8 +124,9 @@ if ($check.code -ne 0) {
 }
 
 try {
-    $uid = (wsl.exe -d $Distro -- id -u).Trim(); $gid = (wsl.exe -d $Distro -- id -g).Trim()
-    $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -- bash `"$rootScript`" start-helper $runId $helperLog $uid $gid" -WindowStyle Hidden -PassThru
+    $uid = (wsl.exe -d $Distro -e id -u).Trim(); $gid = (wsl.exe -d $Distro -e id -g).Trim()
+    if (-not ((Test-Id $uid $numberPattern) -and (Test-Id $gid $numberPattern))) { throw 'unexpected WSL user ID' }
+    $helper = Start-Process wsl.exe -ArgumentList "-d $Distro -u root -e bash `"$rootScript`" start-helper $runId $helperLog $uid $gid" -WindowStyle Hidden -PassThru
     if ((Invoke-Root @('wait-helper')).code -ne 0) { throw 'helper did not start' }
     $logStart = [int](Invoke-Root @('loglines', $helperLog)).out
     Write-Event 'helper started'
@@ -95,8 +134,10 @@ try {
     $created = Invoke-Lab @('-approve', 'create-lab', $ProfileId)
     if (-not $created.ok) { throw "create-lab: $($created.code)" }
     $ns = $created.json.namespace
+    if (-not (Test-Id $ns $labPattern)) { throw 'create-lab: unexpected namespace' }
     $stage = Invoke-Lab @('stage-info', $ProfileId)
     if (-not $stage.ok) { throw "stage-info: $($stage.code)" }
+    if (-not (Test-Id $stage.json.stage_id $stagePattern)) { throw 'stage-info: unexpected stage ID' }
     $tunnel = Invoke-Lab @('-approve', 'connect-tunnel', $ProfileId, $ns, $stage.json.stage_id)
     if (-not $tunnel.ok) { throw "connect-tunnel: $($tunnel.code)" }
 
@@ -115,24 +156,26 @@ try {
 
     # The endpoint through the HTTP controller, which then stops: serve-endpoint reads state.json.
     $apiProc = Start-ControlApi
-    Start-Sleep -Seconds 2
-    $endpoint = Invoke-RestMethod -Headers $controlHeaders -Method Post -Uri http://127.0.0.1:8787/api/v1/endpoints -ContentType 'application/json' `
+    $endpoint = Invoke-RestMethod -Headers $controlHeaders -Method Post -Uri "$apiUrl/endpoints" -ContentType 'application/json' `
         -Body (@{ name = "Soak $stamp"; protocol = 'socks5'; profile_id = $ProfileId; port = $Port } | ConvertTo-Json) -ErrorAction Stop
+    if (-not (Test-Id $endpoint.id $endpointPattern)) { throw 'unexpected endpoint ID' }
     $endpointId = $endpoint.id
     Stop-Process -Id $apiProc.Id
+    $apiProc = $null
 
-    $serveOut = Join-Path $OutDir 'endpoint-out.json'; $serveErr = Join-Path $OutDir 'endpoint-err.log'
+    $credentialDir = New-PrivateDirectory (Join-Path $OutDir "credentials-$stamp")
+    $serveOut = Join-Path $credentialDir 'endpoint-out.json'; $serveErr = Join-Path $OutDir 'endpoint-err.log'
     $serve = Start-Process $lab -ArgumentList "-approve -recover -recover-ip same -recover-attempts $RecoverAttempts serve-endpoint $endpointId" `
         -RedirectStandardOutput $serveOut -RedirectStandardError $serveErr -WindowStyle Hidden -PassThru
     [void]$serve.Handle
     for ($i = 0; $i -lt 100 -and -not ((Test-Path $serveOut) -and (Get-Content $serveOut -Raw) -match 'password'); $i++) { Start-Sleep -Milliseconds 200 }
     $listener = Get-Content $serveOut -Raw -ErrorAction Stop | ConvertFrom-Json
     if (-not $listener.password) { throw 'serve-endpoint did not start' }
-    $curlrc = Join-Path $env:TEMP "egresslab-soak-$stamp.curlrc"
-    "proxy = `"socks5h://$($listener.username):$($listener.password)@$($listener.listen)`"" | Set-Content -LiteralPath $curlrc -Encoding ascii
+    $curlrc = Join-Path $credentialDir 'curlrc'
+    "proxy = `"socks5h://$($listener.username):$($listener.password)@$($listener.listen)`"`nnoproxy = `"`"" | Set-Content -LiteralPath $curlrc -Encoding ascii
     Write-Event 'endpoint serving with automatic recovery'
 
-    $clock = Start-Process wsl.exe -ArgumentList "-d $Distro -- bash `"$rootScript`" clocksteps $([int]($Hours * 3600))" `
+    $clock = Start-Process wsl.exe -ArgumentList "-d $Distro -e bash `"$rootScript`" clocksteps $([int]($Hours * 3600))" `
         -RedirectStandardOutput (Join-Path $OutDir 'clocksteps.log') -WindowStyle Hidden -PassThru
 
     $requests = Join-Path $OutDir 'requests.csv'; 'time,host,result,http,seconds,curl_exit' | Set-Content $requests
@@ -159,14 +202,14 @@ try {
             }
             $downloadOut = Join-Path $OutDir 'download-current.out'
             $downloadStarted = $now
-            $download = Start-Process $curl -ArgumentList @('-4', '-s', '-o', 'NUL', '--limit-rate', $DownloadRate, '--max-time', '86400',
+            $download = Start-Process $curl -ArgumentList @('-q', '-4', '-s', '-o', 'NUL', '--limit-rate', $DownloadRate, '--max-time', '86400',
                 '-K', "`"$curlrc`"", '-w', '"%{http_code} %{size_download} %{time_total}"', $DownloadUrl) -RedirectStandardOutput $downloadOut -WindowStyle Hidden -PassThru
             [void]$download.Handle   # keeps the handle, without which ExitCode reads empty
         }
 
         if ($now -ge $nextRequest) {
             $target = $Hosts[$hostIndex % $Hosts.Count]; $hostIndex++
-            $lines = & $curl -4 -s --max-time 60 -K $curlrc -w '\n%{http_code} %{time_total}' "https://$target" 2>$null
+            $lines = & $curl -q -4 -s --max-time 60 -K $curlrc -w '\n%{http_code} %{time_total}' "https://$target" 2>$null
             $exit = $LASTEXITCODE
             $meta = ("$($lines | Select-Object -Last 1)").Trim() -split ' '
             $body = ("$($lines | Select-Object -First 1)").Trim()
@@ -179,8 +222,10 @@ try {
         if (-not $faulted -and $now -ge $start.AddMinutes($FaultAfterMinutes)) {
             $labs = Invoke-Lab @('list-labs')
             $current = @($labs.json.labs | Where-Object { $_.profile_id -eq $ProfileId })[0]
-            $down = Invoke-Root @('linkdown', $current.namespace)
-            Write-Event "fault injected: wg0 down (exit $($down.code))"
+            if (Test-Id $current.namespace $labPattern) {
+                $down = Invoke-Root @('linkdown', $current.namespace)
+                Write-Event "fault injected: wg0 down (exit $($down.code))"
+            } else { Write-Event 'fault not injected: no lab namespace listed' }
             $faulted = $true
         }
 
@@ -204,26 +249,32 @@ try {
     Write-Event $exitReason
 } finally {
     Write-Event "teardown ($exitReason)"
-    foreach ($p in @($download, $serve, $clock, $apiProc)) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue } }
+    foreach ($p in @($download, $serve, $clock, $apiProc)) {
+        if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit($stopWaitMs) | Out-Null }
+    }
+    $apiProc = $null
 
     $holds = Invoke-Lab @('list-reservations') -Local
     foreach ($hold in @($holds.json.reservations | Where-Object { $_.owner.profile_id -eq $ProfileId })) {
+        if (-not (Test-Id $hold.id $reservationPattern)) { Write-Event 'release skipped: unexpected reservation ID'; continue }
         $released = Invoke-Lab @('-approve', 'release-egress', $hold.id)
         Write-Event "release: $($released.code), generation retired: $($released.json.revoked_lease.generation_retired)"
     }
 
     $labs = Invoke-Lab @('list-labs')
     foreach ($item in @($labs.json.labs | Where-Object { $_.profile_id -eq $ProfileId })) {
+        if (-not (Test-Id $item.namespace $labPattern)) { Write-Event 'delete-lab skipped: unexpected namespace'; continue }
         $deleted = Invoke-Lab @('-approve', 'delete-lab', $ProfileId, $item.namespace)
         Write-Event "delete-lab: $($deleted.code)"
     }
 
     if ($endpointId) {
-        $apiProc = Start-ControlApi
-        Start-Sleep -Seconds 2
-        try { Invoke-RestMethod -Headers $controlHeaders -Method Delete -Uri "http://127.0.0.1:8787/api/v1/endpoints/$endpointId" -ErrorAction Stop | Out-Null; Write-Event 'endpoint deleted' }
-        catch { Write-Event "endpoint delete failed: $($_.Exception.Message)" }
-        Stop-Process -Id $apiProc.Id -ErrorAction SilentlyContinue
+        try {
+            $apiProc = Start-ControlApi
+            Invoke-RestMethod -Headers $controlHeaders -Method Delete -Uri "$apiUrl/endpoints/$endpointId" -ErrorAction Stop | Out-Null
+            Write-Event 'endpoint deleted'
+        } catch { Write-Event "endpoint delete failed: $($_.Exception.Message)" }
+        if ($null -ne $apiProc) { Stop-Process -Id $apiProc.Id -ErrorAction SilentlyContinue }
     }
 
     if ($null -ne $helper) {
@@ -232,7 +283,7 @@ try {
         $left = if ($after.ok -and $null -ne $after.json) { @($after.json.reservations | Where-Object { $_.owner.profile_id -eq $ProfileId }).Count } else { $null }
         if ($left -eq 0) {
             Write-Event "helper stop: $((Invoke-Root @('stop-helper', $runId)).code)"
-            $helper.WaitForExit(30000) | Out-Null
+            $helper.WaitForExit($helperStopWaitMs) | Out-Null
         } else {
             Write-Event "helper left running: $(if ($null -eq $left) { 'unknown' } else { $left }) holds remain; once checked, run wsl-root.sh stop-helper $runId, then unlock $runId"
         }
@@ -250,8 +301,7 @@ try {
     }
     $summary | ConvertTo-Json | Set-Content (Join-Path $OutDir 'summary.json') -Encoding utf8
 
-    Remove-Item (Join-Path $OutDir 'endpoint-out.json') -ErrorAction SilentlyContinue
-    if ($curlrc) { Remove-Item -LiteralPath $curlrc -ErrorAction SilentlyContinue }
+    if ($credentialDir) { Remove-Item -LiteralPath $credentialDir -Recurse -Force -ErrorAction SilentlyContinue }
     Write-Event 'done'
     [void][Soak.Power]::SetThreadExecutionState(0x80000000)
 }

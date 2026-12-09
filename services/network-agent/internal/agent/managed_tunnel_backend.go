@@ -64,7 +64,7 @@ func NewManagedTunnelBackend(sealed *SealedLabBackend, vault *WireGuardConfigVau
 
 	vpn := newVPNEgressLab(sealed.manager, sealed.firewall, runWG, nil, randomTunnelLinkName, rootNFT)
 	backend := &ManagedTunnelBackend{sealed: sealed, vault: vault, vpn: vpn, lookupEndpoint: newEndpointLookup()}
-	sealed.routeHeld = backend.routeHeld
+	sealed.labHeld = backend.labHeld
 
 	return backend, nil
 }

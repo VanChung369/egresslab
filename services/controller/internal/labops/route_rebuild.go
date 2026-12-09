@@ -147,6 +147,11 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 	if ctx == nil || !plan.valid() {
 		return result, &RecoveryStop{errors.New("route recovery is not approved")}
 	}
+	if timings.RouteAttemptLimit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timings.RouteAttemptLimit)
+		defer cancel()
+	}
 
 	profileID := plan.owner.ProfileID
 	unlock, err := s.LockBinding(ctx, profileID, timings.BindingWait)
@@ -155,13 +160,20 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 	}
 	defer unlock()
 
-	op, cancel := s.operation(ctx, timings)
-	defer cancel()
-	op.ExpectHelper = plan.owner.HelperEpoch
-	op.expectRouteRuntime = plan.owner.RuntimeID
-	op.expectRouteKey = plan.publicKeySHA256
+	pinned := *s
+	pinned.ExpectHelper = plan.owner.HelperEpoch
+	pinned.expectRouteRuntime = plan.owner.RuntimeID
+	pinned.expectRouteKey = plan.publicKeySHA256
 	if hooks.afterPrepared != nil {
-		op.expectRouteInterface = control.LabRouteTrafficInterface
+		pinned.expectRouteInterface = control.LabRouteTrafficInterface
+	}
+	// Each phase has OpTimeout of its own, as a Single-hop release, drop and attempt do.
+	op, cancel := pinned.operation(ctx, timings)
+	defer func() { cancel() }()
+	phase := func() error {
+		cancel()
+		op, cancel = pinned.operation(ctx, timings)
+		return ctx.Err()
 	}
 
 	authority, keys, err := op.OpenReservationAuthority()
@@ -173,7 +185,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 	}
 	previous, err := authority.Lookup(plan.reservationID)
 	if err != nil {
-		return result, err
+		return result, ReservationError(err)
 	}
 	profile, err := LoadProfile(op.DataDir, profileID)
 	if err != nil {
@@ -210,7 +222,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 			return result, &RecoveryStop{err}
 		}
 	}
-	if err := op.Ctx.Err(); err != nil {
+	if err := phase(); err != nil {
 		return result, err
 	}
 
@@ -223,7 +235,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 		return result, &RecoveryStop{control.ErrRouteRebuildRetirementUnconfirmed}
 	}
 	result.previousReleased = true
-	if err := op.Ctx.Err(); err != nil {
+	if err := phase(); err != nil {
 		return result, &RecoveryStop{err}
 	}
 
@@ -236,7 +248,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 			return result, &RecoveryStop{control.ErrReservationProfileHeld}
 		}
 	}
-	if err := op.Ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return result, &RecoveryStop{err}
 	}
 	if hooks.checkpoint != nil {
@@ -251,7 +263,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 	if deleted.ProfileID != profileID || deleted.Namespace != previous.Owner.Namespace || deleted.State != control.LabDeleted {
 		return result, &RecoveryStop{control.ErrRouteRebuildIdentity}
 	}
-	if err := op.Ctx.Err(); err != nil {
+	if err := phase(); err != nil {
 		return result, &RecoveryStop{err}
 	}
 
@@ -264,7 +276,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 		lab.Namespace == previous.Owner.Namespace || lab.State != control.LabSealed || lab.Topology != "" {
 		return result, &RecoveryStop{control.ErrRouteRebuildIdentity}
 	}
-	if err := op.Ctx.Err(); err != nil {
+	if err := phase(); err != nil {
 		return result, &RecoveryStop{err}
 	}
 	connected, err := op.connectTunnel(profileID, lab.Namespace, plan.entryStageID, plan.exitStageID)
@@ -276,6 +288,9 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 		return result, &RecoveryStop{control.ErrRouteRebuildIdentity}
 	}
 	result.lab = connected
+	if err := phase(); err != nil {
+		return result, &RecoveryStop{err}
+	}
 
 	state, err := control.LoadRuntimeState(op.DataDir)
 	if err != nil {
@@ -318,7 +333,7 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 		return result, &RecoveryStop{ReservationError(err)}
 	}
 	if hooks.afterPrepared != nil {
-		if err := op.Ctx.Err(); err != nil {
+		if err := phase(); err != nil {
 			return result, &RecoveryStop{err}
 		}
 		reserved := ReserveResult{AuthorityID: authority.Info().ID, Reservation: result.hold, PreparedLease: prepared, State: "prepared"}

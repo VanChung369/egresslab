@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -139,6 +140,15 @@ func inspectRunningEntryWorker(ctx context.Context, m *NetNSLabManager, route *m
 	if err != nil || !os.SameFile(hop, actual) {
 		return fmt.Errorf("entry worker namespace mismatch: %v", err)
 	}
+	descriptors, err := os.ReadDir(filepath.Join(proc, "fd"))
+	if err != nil {
+		return err
+	}
+	for _, descriptor := range descriptors {
+		if info, err := os.Stat(filepath.Join(proc, "fd", descriptor.Name())); err == nil && os.SameFile(hop, info) {
+			return fmt.Errorf("entry worker keeps its hop namespace open as descriptor %s", descriptor.Name())
+		}
+	}
 	status, err := os.ReadFile(filepath.Join(proc, "status"))
 	if err != nil {
 		return err
@@ -164,6 +174,22 @@ func inspectRunningEntryWorker(ctx context.Context, m *NetNSLabManager, route *m
 		}
 	}
 	return nil
+}
+
+func TestEntryProbeCommandArgs(t *testing.T) {
+	source, err := managedProbeHTTPSourceFor(managedCloudflareSourceID, netip.MustParseAddr(managedProbeIP))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	args := entryProbeCommandArgs("/usr/bin/setpriv", 61050, 61051, source)
+	worker := slices.Index(args, managedProbeBinary)
+
+	if args[0] != "--net=/proc/self/fd/"+strconv.Itoa(EntryProbeNamespaceFD) || args[2] != "/usr/bin/setpriv" || worker < 0 ||
+		!slices.Equal(args[worker+1:], []string{EntryProbeNamespaceFlag, strconv.Itoa(EntryProbeNamespaceFD), "--source",
+			source.id, source.destination.String()}) {
+		t.Fatalf("entry worker does not name its inherited namespace: %q", args)
+	}
 }
 
 func entryWorkerNamespaceFDs(namespace os.FileInfo) (int, error) {

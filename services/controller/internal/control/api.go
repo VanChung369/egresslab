@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,8 +18,13 @@ import (
 	"time"
 )
 
-// Version is set by scripts/build-release.sh to the release version.
-var Version = "0.3.0-dev"
+// DevelopmentVersion is the version of a build nothing stamped: go run, go build and go test.
+const DevelopmentVersion = "0.3.0-dev"
+
+// Version is set by scripts/build-release.sh and the desktop sidecar build to the release version.
+var Version = DevelopmentVersion
+
+var viteDevOrigins = []string{"http://127.0.0.1:5173", "http://localhost:5173"}
 
 type API struct {
 	Store   *Store
@@ -71,8 +77,16 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
+const jsonMediaType = "application/json"
+
+// JSONContentType: a request body is read only as the media type application/json, with any parameters.
+func JSONContentType(r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == jsonMediaType
+}
+
 func requestJSON(r *http.Request, into any) error {
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	if !JSONContentType(r) {
 		return fmt.Errorf("Content-Type must be application/json")
 	}
 
@@ -94,7 +108,7 @@ func requestJSON(r *http.Request, into any) error {
 		return fmt.Errorf("request body must contain exactly one JSON object")
 	}
 
-	return rejectRepeatedKeys(data)
+	return RejectRepeatedKeys(data)
 }
 
 func errorFor(w http.ResponseWriter, err error) {
@@ -323,13 +337,17 @@ func (a *API) handler(token string) http.Handler {
 }
 
 func protectBrowserAccess(next http.Handler) http.Handler {
-	// Browser origins allowed to use the loopback HTTP development server.
+	// Browser origins allowed to use the loopback HTTP development server; the Vite dev server's only
+	// in a build nothing stamped.
 	allowed := map[string]bool{
-		"http://127.0.0.1:5173":   true,
-		"http://localhost:5173":   true,
 		"tauri://localhost":       true,
 		"http://tauri.localhost":  true,
 		"https://tauri.localhost": true,
+	}
+	if Version == DevelopmentVersion {
+		for _, origin := range viteDevOrigins {
+			allowed[origin] = true
+		}
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

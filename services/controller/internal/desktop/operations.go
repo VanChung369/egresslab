@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
@@ -276,7 +277,8 @@ type Manager struct {
 	routed   Snapshot // the last snapshot that read the bindings: routes are compared with it
 	changed  bool     // a tracked operation ended after snapshot was read
 
-	wg sync.WaitGroup
+	wg     sync.WaitGroup
+	closed atomic.Bool // shutting down: nothing more is admitted; read under mu, set without it
 }
 
 func NewManager(dataDir string, engine Engine, gate *sync.Mutex, now func() time.Time, done func()) *Manager {
@@ -332,6 +334,10 @@ func (m *Manager) Submit(r OperationRequest) (Operation, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.closed.Load() {
+		return Operation{}, context.Canceled
+	}
 
 	if m.store == nil {
 		return Operation{}, errStoreFailed
@@ -406,6 +412,33 @@ func (m *Manager) Snapshot() Snapshot {
 
 // Wait is for tests.
 func (m *Manager) Wait() { m.wg.Wait() }
+
+// await admits nothing more and waits, within ctx, for the operation and the reconcile running.
+func (m *Manager) await(ctx context.Context) error {
+	m.closed.Store(true)
+
+	done := make(chan struct{})
+	go func() {
+		// An admission still holding mu, through its record's sync, has added itself once mu is free.
+		m.mu.Lock()
+		m.mu.Unlock()
+		m.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return labruntime.Errorf(labruntime.CodeStateUncertain, "the running operation did not end in time")
+	}
+}
 
 // save keeps the record in memory even when the write fails: a lost write must not turn a
 // committed step into a failure. A restart then reads the operation as interrupted.
@@ -685,12 +718,14 @@ func (t *trackedOperation) step(name string, mutating bool) error {
 	return nil
 }
 
+// recordAttempt records the attempt at the step about to change the runtime: a Double-hop release, a
+// Single-hop attempt.
 func (t *trackedOperation) recordAttempt(used, limit int) error {
 	if t == nil {
 		return nil
 	}
 	t.op.Attempt, t.op.AttemptLimit = used, limit
-	if err := t.step("release", true); err != nil {
+	if err := t.step(t.op.Step, true); err != nil {
 		return err
 	}
 	t.m.events.operation(t.op.Operation)

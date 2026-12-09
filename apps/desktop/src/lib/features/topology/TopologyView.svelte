@@ -13,6 +13,7 @@
   import Icon from '$lib/components/icons/Icon.svelte';
   import Chip from '$lib/components/inputs/Chip.svelte';
   import SegmentedControl from '$lib/components/inputs/SegmentedControl.svelte';
+  import { layerOpen } from '$lib/components/overlays/layers';
   import Badge from '$lib/components/status/Badge.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
   import { apiConfig } from '$lib/api/config';
@@ -162,7 +163,7 @@
   );
 
   function onkeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.defaultPrevented && !layerOpen()) {
       if (selectedId) selectedId = null;
       else if (fullscreen) fullscreen = false;
     }

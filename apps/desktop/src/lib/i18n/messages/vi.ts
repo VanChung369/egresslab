@@ -12,6 +12,7 @@ export const vi: Record<MessageKey, string> = {
   'common.close': 'Đóng',
   'common.copy': 'Sao chép',
   'common.copied': 'Đã sao chép',
+  'common.copyFailed': 'Không sao chép được: clipboard từ chối',
   'common.copyWhat': 'Sao chép: {what}',
   'common.dismiss': 'Đóng thông báo',
   'common.notifications': 'Thông báo',
@@ -31,6 +32,7 @@ export const vi: Record<MessageKey, string> = {
   'app.commands': 'Tìm kiếm',
   'app.new': 'Tạo mới',
   'app.commandShortcut': 'Ctrl K',
+  'app.commandShortcutMac': 'Cmd K',
   'app.commandSearch': 'Tìm trang, profile, endpoint hoặc thao tác',
   'app.noCommands': 'Không có kết quả phù hợp.',
   'settings.title': 'Cài đặt',
@@ -106,7 +108,7 @@ export const vi: Record<MessageKey, string> = {
   'errors.HELPER_INCOMPATIBLE':
     'Helper của runtime cũ hơn mức ứng dụng cần. Hãy cập nhật runtime trước.',
   'errors.CONFIG_INVALID':
-    'Helper từ chối cấu hình. Cấu hình cần đúng một peer, một địa chỉ IPv4, AllowedIPs có 0.0.0.0/0 và một endpoint, không có script hay tuỳ chọn không được hỗ trợ.',
+    'Cấu hình không được chấp nhận. Cấu hình cần một [Interface] rồi đúng một [Peer], một địa chỉ IPv4, AllowedIPs có 0.0.0.0/0 và một endpoint, không có byte-order mark, không có script hay tuỳ chọn không được hỗ trợ.',
   'errors.CONFIG_EMPTY': 'File rỗng.',
   'errors.CONFIG_TOO_LARGE': 'File lớn hơn 16 KiB.',
   'errors.CONFIG_UNREADABLE': 'Không đọc được file.',
@@ -294,6 +296,7 @@ export const vi: Record<MessageKey, string> = {
   'profiles.name': 'Tên',
   'profiles.nameHint': 'Từ 2 đến 64 ký tự, không trùng.',
   'profiles.nameTaken': 'Đã có profile khác dùng tên này.',
+  'profiles.nameTooLong': 'Tối đa {max} ký tự.',
   'profiles.wireguardOn': 'WireGuard · {runtime}',
   'profiles.unbound': 'chưa gắn runtime',
   'profiles.egress': 'Egress',
@@ -1026,6 +1029,7 @@ export const vi: Record<MessageKey, string> = {
   'app.allRoutesVerified': 'Tất cả route đã xác minh',
   'app.controllerLabel': 'Controller',
   'app.degradedIncidents': 'Suy giảm · {count} sự cố',
+  'app.healthUnknown': 'Chưa rõ trạng thái',
   'app.escKey': 'Esc',
   'app.enterKey': 'Enter',
   'app.noRuntimeConnected': 'Chưa kết nối runtime',
@@ -1166,27 +1170,5 @@ export const vi: Record<MessageKey, string> = {
   'tunnels.import.readyBody': 'Tunnel và profile định tuyến cô lập đã sẵn sàng.',
   'tunnels.import.createProxyOnTunnel': 'Tạo proxy trên tunnel này',
 
-  'tunnels.ovpn.title': 'Nhập cấu hình OpenVPN',
-  'tunnels.ovpn.subtitle':
-    'Kiểm tra các chỉ thị .ovpn cục bộ trước khi nạp vào runtime hỗ trợ OpenVPN.',
-  'tunnels.ovpn.step.pick': 'Chọn tệp',
-  'tunnels.ovpn.step.review': 'Kiểm tra',
-  'tunnels.ovpn.chooseFile': 'Chọn tệp .ovpn',
-  'tunnels.ovpn.chooseHint': 'Nhấn để chọn hoặc kéo thả tệp cấu hình OpenVPN .ovpn.',
-  'tunnels.ovpn.chooseAnother': 'Chọn tệp khác',
-  'tunnels.ovpn.makeProfileHint':
-    'openvpn chạy trong namespace cô lập với đường uplink được khóa chặt.',
-  'tunnels.ovpn.check.remoteOk': '{value}',
-  'tunnels.ovpn.check.remoteMissing': 'Thiếu chỉ thị máy chủ remote',
-  'tunnels.ovpn.check.value': '{value}',
-  'tunnels.ovpn.check.cipherMissing': 'Không chỉ định cipher',
-  'tunnels.ovpn.check.caOk': 'Đã thấy chứng chỉ CA nhúng',
-  'tunnels.ovpn.check.caMissing': 'Không thấy khối <ca> nhúng',
-  'tunnels.ovpn.check.tlsOk': 'Đã thấy khóa tls-crypt / tls-auth nhúng',
-  'tunnels.ovpn.check.redirectIgnored': 'Bỏ qua — định tuyến được quản lý theo namespace',
-  'tunnels.ovpn.check.scriptIgnored': 'Bỏ qua — EgressLab không chạy script trong cấu hình',
-  'tunnels.ovpn.check.dnsManaged': 'Trở thành trình phân giải DNS bên trong namespace',
-  'tunnels.ovpn.check.authRequired': 'Yêu cầu tên người dùng và mật khẩu',
-  'tunnels.ovpn.tag.ignored': 'Bỏ qua',
-  'tunnels.ovpn.tag.managed': 'Quản lý'
+  'tunnels.ovpn.title': 'Nhập cấu hình OpenVPN'
 };

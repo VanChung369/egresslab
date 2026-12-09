@@ -12,7 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, State, Url, WebviewWindow};
 use tauri_plugin_shell::ShellExt;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -36,6 +36,13 @@ const EXIT_CONTROLLER_RUNNING: i32 = 3;
 const EXIT_STATUS_WAIT: Duration = Duration::from_millis(500);
 const EXIT_STATUS_POLL: Duration = Duration::from_millis(20);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+
+// The origin the app is served from: tauri://localhost, on Windows http(s)://tauri.localhost.
+const APP_SCHEME: &str = "tauri";
+const APP_HOST: &str = "localhost";
+const WINDOWS_APP_SCHEMES: &[&str] = &["http", "https"];
+const WINDOWS_APP_HOST: &str = "tauri.localhost";
+pub(crate) const NAVIGATION_GUARD: &str = "navigation-guard";
 
 pub(crate) const WINDOW_NOT_AUTHORIZED: &str = "Window is not authorized";
 const REQUEST_EXPIRED: &str = "Controller busy; the request expired before it was sent";
@@ -623,6 +630,16 @@ impl ControllerSupervisor {
     }
 }
 
+// The webview stays on the app's origin, or the dev server's in a development build.
+pub(crate) fn allows_navigation(url: &Url, dev_url: Option<&Url>) -> bool {
+    let bundled = if cfg!(windows) {
+        WINDOWS_APP_SCHEMES.contains(&url.scheme()) && url.host_str() == Some(WINDOWS_APP_HOST)
+    } else {
+        url.scheme() == APP_SCHEME && url.host_str() == Some(APP_HOST)
+    };
+    (bundled && url.port().is_none()) || dev_url.is_some_and(|dev| dev.origin() == url.origin())
+}
+
 #[tauri::command]
 pub async fn controller_request(
     app: AppHandle,
@@ -1174,6 +1191,48 @@ mod tests {
         };
 
         assert!(!status.success());
+    }
+
+    #[test]
+    fn navigation_stays_on_the_app_origin() {
+        let url = |value: &str| Url::parse(value).unwrap();
+        let app = if cfg!(windows) {
+            [
+                "http://tauri.localhost/",
+                "https://tauri.localhost/endpoints?x=1",
+            ]
+        } else {
+            ["tauri://localhost/", "tauri://localhost/endpoints?x=1"]
+        };
+        for allowed in app {
+            assert!(allows_navigation(&url(allowed), None), "{allowed}");
+        }
+        let dev = url("http://127.0.0.1:5173");
+        assert!(allows_navigation(
+            &url("http://127.0.0.1:5173/topology"),
+            Some(&dev)
+        ));
+        for refused in [
+            "https://example.com/",
+            "http://127.0.0.1:5173/",
+            "tauri://localhost.example.com/",
+            "tauri://localhost:8080/",
+            "http://tauri.localhost.example.com/",
+            "http://tauri.localhost:8080/",
+            "https://localhost/",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "about:blank",
+        ] {
+            assert!(!allows_navigation(&url(refused), None), "{refused}");
+        }
+        for refused in [
+            "http://127.0.0.1:5174/",
+            "https://127.0.0.1:5173/",
+            "http://localhost:5173/",
+        ] {
+            assert!(!allows_navigation(&url(refused), Some(&dev)), "{refused}");
+        }
     }
 
     #[test]

@@ -160,7 +160,7 @@ type LabLifecycle struct {
 	retirementMu         sync.RWMutex
 	candidateRetirements map[string]*candidateRetirementRecord // by candidate reservation nonce
 
-	logf func(format string, args ...any) // nil: log.Printf
+	logf func(format string, args ...any) // nil: logDetached
 
 	clockStable func(from, to time.Time) bool // nil: evidenceClockStable; tests stand in for a step
 

@@ -3,6 +3,7 @@
 package labops
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -67,6 +68,92 @@ func TestDesktopDoubleHopEndpointPlan(t *testing.T) {
 		if err := s.RequireEndpointTraffic(t.Context(), plan, authority, false); labruntime.ErrorCode(err) != labruntime.CodeOwnershipMismatch || calls != 3 {
 			t.Fatalf("ownership mismatch preflight: %v, %d reads", err, calls)
 		}
+	}
+}
+
+func TestRequireEndpointTrafficBusyWait(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		busy     bool
+		slow     time.Duration
+		wantCode string
+	}{
+		{name: "busy past its wait", busy: true, wantCode: labruntime.CodeLabBusy},
+		{name: "a passing read ends after the wait", slow: 150 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, f, profile, binding := newConfiguredRouteSession(t)
+			f.info.Interface = control.LabRouteTrafficInterface
+			report, err := s.PrepareMonitoredRoute(profile.ID, binding.Namespace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := control.NewStore(filepath.Join(s.DataDir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			authority, _, err := s.OpenReservationAuthority()
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint, err := store.CreateEndpoint("Route", control.ProxyProtocolSOCKS5, profile.ID, 18080)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := ReadDesktopEndpointPlan(s.DataDir, endpoint.ID, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.lease = control.LabLeaseInfo{ProfileID: profile.ID, Namespace: binding.Namespace, Topology: control.TopologyDoubleHop,
+				AuthorityID: authority.Info().ID, ReservationID: report.Reservation.ID, Prepared: true, Healthy: true}
+			s.LeaseBusyWait, s.LeaseBusyGap = 100*time.Millisecond, 5*time.Millisecond
+			if tt.busy {
+				f.leaseErr = labruntime.Errorf(labruntime.CodeLabBusy, "occupied by a traffic window")
+			}
+			f.onLease = func() { time.Sleep(tt.slow) }
+			err = s.RequireEndpointTraffic(t.Context(), plan, authority, false)
+			if tt.wantCode == "" && err != nil || tt.wantCode != "" && labruntime.ErrorCode(err) != tt.wantCode {
+				t.Fatalf("traffic check: %v, want %q", err, tt.wantCode)
+			}
+		})
+	}
+}
+
+func TestRequireEndpointTrafficRetriesWithinItsBusyWait(t *testing.T) {
+	s, f, profile, binding := newConfiguredRouteSession(t)
+	f.info.Interface = control.LabRouteTrafficInterface
+	if _, err := s.PrepareMonitoredRoute(profile.ID, binding.Namespace); err != nil {
+		t.Fatal(err)
+	}
+	store, err := control.NewStore(filepath.Join(s.DataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, _, err := s.OpenReservationAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := store.CreateEndpoint("Route", control.ProxyProtocolSOCKS5, profile.ID, 18080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ReadDesktopEndpointPlan(s.DataDir, endpoint.ID, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	f.leaseWait = func(ctx context.Context) error {
+		if reads++; reads == 1 {
+			return labruntime.Errorf(labruntime.CodeLabBusy, "occupied by a traffic window")
+		}
+		<-ctx.Done()
+		return labruntime.Errorf(labruntime.CodeRuntimeUnavailable, "helperctl killed: "+ctx.Err().Error())
+	}
+	s.LeaseBusyWait, s.LeaseBusyGap = 200*time.Millisecond, 5*time.Millisecond
+	started := time.Now()
+	err = s.RequireEndpointTraffic(t.Context(), plan, authority, false)
+	if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || time.Since(started) > 2*time.Second {
+		t.Fatalf("a retry outlived the busy wait: %v after %v", err, time.Since(started))
 	}
 }
 

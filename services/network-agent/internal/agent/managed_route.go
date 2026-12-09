@@ -8,6 +8,7 @@ import (
 var (
 	errRouteRolledBack      = errors.New("managed route failed and was rolled back")
 	errRouteCleanupDeferred = errors.New("the route's cleanup needs the topology lock: CleanupStage removes it")
+	errRouteTunnel          = errors.New("the lab's tunnel belongs to a route: probe it through the route")
 )
 
 // managedRoute is a lab's two-hop route (docs/ROUTE-TOPOLOGY.md): the entry tunnel in the hop namespace,
@@ -52,10 +53,17 @@ func (b *ManagedTunnelBackend) trackedRoute(lab string) *managedRoute {
 	return b.routes[lab]
 }
 
-// routeHeld keeps the sealed backend from deleting a lab whose route is still tracked: its hop namespace
-// or VM-namespace tables may remain. The caller holds manager.mu exclusively.
-func (b *ManagedTunnelBackend) routeHeld(lab string) bool {
-	return b.trackedRoute(lab) != nil
+// labHeld keeps the sealed backend from deleting a lab whose route or tunnel is still tracked: its hop
+// namespace or VM-namespace tables may remain. The caller holds manager.mu exclusively.
+func (b *ManagedTunnelBackend) labHeld(lab string) string {
+	switch {
+	case b.trackedRoute(lab) != nil:
+		return "a route"
+	case b.trackedTunnel(lab) != nil:
+		return "a tunnel"
+	default:
+		return ""
+	}
 }
 
 // verifyRouteLocked reads back both hops and the exit server's path through the entry. The caller must

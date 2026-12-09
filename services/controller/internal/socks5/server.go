@@ -22,7 +22,9 @@ import (
 // itself is bounded by the transport.
 var handshakeTimeout = time.Minute
 
-const authenticationTimeout = 5 * time.Second
+// authenticationTimeout bounds everything before the request is read: a silent client must not keep
+// its proxy slot for handshakeTimeout.
+var authenticationTimeout = 5 * time.Second
 
 // uploadIdleAfterFin bounds a client that keeps its side open after the destination finished.
 var uploadIdleAfterFin = 30 * time.Second
@@ -91,7 +93,6 @@ func serveSOCKS5(ctx context.Context, client *net.TCPConn, username, password st
 	if err := authenticate(client, username, password, noAuthentication); err != nil {
 		return err
 	}
-	_ = client.SetDeadline(started.Add(handshakeTimeout))
 
 	var header [4]byte
 	if _, err := io.ReadFull(client, header[:]); err != nil {
@@ -152,6 +153,7 @@ func serveSOCKS5(ctx context.Context, client *net.TCPConn, username, password st
 	}
 
 	port := binary.BigEndian.Uint16(portBytes[:])
+	_ = client.SetDeadline(started.Add(handshakeTimeout))
 
 	if nameless {
 		_ = reply(client, replyGeneralFailure, netip.AddrPort{})

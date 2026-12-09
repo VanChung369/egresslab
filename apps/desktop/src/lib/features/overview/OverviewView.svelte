@@ -33,6 +33,7 @@
   import { openAddWireGuard, openCreateProxy } from '$lib/state/modals.svelte';
   import { dashboard, topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
+  import { shownIncidents } from '$lib/state/top-bar';
   import { mutationsLocked, submit, waitForOperation } from '$lib/state/operations.svelte';
   import { endpointsState, shownState } from '$lib/state/proxy-endpoints.svelte';
   import {
@@ -92,11 +93,7 @@
 
   onMount(() => {
     const traffic = startLiveTelemetry(telemetryIntervals.overview);
-    const stops = [
-      startPolling(dashboard.refresh, apiConfig.snapshotPollMs),
-      startPolling(topology.refresh, apiConfig.snapshotPollMs),
-      () => traffic.stop()
-    ];
+    const stops = [startPolling(topology.refresh, apiConfig.snapshotPollMs), () => traffic.stop()];
     return () => stops.forEach((stop) => stop());
   });
 
@@ -136,12 +133,7 @@
     return { value: parts.value, unit: t('observe.perSecond', { value: parts.unit }) };
   });
 
-  const routeJudged = (incident: Incident) =>
-    incident.code.startsWith('route.') ||
-    (incident.code === 'endpoint.degraded' && !incident.error_code);
-  const incidents = $derived(
-    view?.incidents.filter((incident) => fresh || !routeJudged(incident)) ?? []
-  );
+  const incidents = $derived(shownIncidents(view));
   const errors = $derived(
     incidents.filter((incident) => incident.level === incidentLevel.error).length
   );

@@ -412,7 +412,7 @@ func (l *LabLifecycle) executeMultiProbe(
 	// A source gave no answer, or the clock stepped, and the backend verified the tunnel unchanged: the
 	// lab is restored and can be probed again with a new capability.
 	if unanswered && ctx.Err() == nil && l.unansweredProbeIntactLocked(ctx, lab, expected.TunnelGeneration) {
-		if restoreErr := l.safety.commitAuthorization(func() error {
+		restoreErr := l.safety.commitAuthorization(func() error {
 			if ctx.Err() != nil {
 				return errLabUnavailable
 			}
@@ -420,41 +420,49 @@ func (l *LabLifecycle) executeMultiProbe(
 			l.labs.set(lab.ProfileID, lab)
 
 			return nil
-		}); restoreErr != nil {
-			return MultiProbeInfo{}, restoreErr
+		})
+		if restoreErr == nil {
+			return MultiProbeInfo{}, fmt.Errorf("%w: %v", errEvidenceUnavailable, err)
 		}
 
-		return MultiProbeInfo{}, fmt.Errorf("%w: %v", errEvidenceUnavailable, err)
-	}
-
-	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), tunnelCleanupTimeout)
-		defer cancel()
-
-		// CleanupStage returns nil when the backend has already removed its tunnel.
-		if cleanupErr := l.clearTunnelLocked(cleanupCtx, faulted); cleanupErr != nil {
-			return MultiProbeInfo{}, errors.Join(errLabUncertain, err, cleanupErr)
+		if safetyErr := l.safety.authorizationError(); safetyErr != nil {
+			return MultiProbeInfo{}, safetyErr
 		}
 
-		// Only DeleteLab clears a faulted lab. The cause is not wrapped, so it cannot change the code.
-		return MultiProbeInfo{}, fmt.Errorf("%w: multi-source probe failed: %v", errLabFaulted, err)
+		err = errors.Join(err, restoreErr)
 	}
 
 	// Every source was verified and the backend resealed the firewall.
-	if err := l.safety.commitAuthorization(func() error {
-		if ctx.Err() != nil {
-			return errLabUnavailable
+	if err == nil {
+		err = l.safety.commitAuthorization(func() error {
+			if ctx.Err() != nil {
+				return errLabUnavailable
+			}
+
+			l.labs.set(lab.ProfileID, lab)
+			state.verifiedEvidence = verified
+
+			return nil
+		})
+		if err == nil {
+			return info, nil
 		}
 
-		l.labs.set(lab.ProfileID, lab)
-		state.verifiedEvidence = verified
-
-		return nil
-	}); err != nil {
-		return MultiProbeInfo{}, err
+		if safetyErr := l.safety.authorizationError(); safetyErr != nil {
+			return MultiProbeInfo{}, safetyErr
+		}
 	}
 
-	return info, nil
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), tunnelCleanupTimeout)
+	defer cancel()
+
+	// CleanupStage returns nil when the backend has already removed its tunnel.
+	if cleanupErr := l.clearTunnelLocked(cleanupCtx, faulted); cleanupErr != nil {
+		return MultiProbeInfo{}, errors.Join(errLabUncertain, err, cleanupErr)
+	}
+
+	// Only DeleteLab clears a faulted lab. The cause is not wrapped, so it cannot change the code.
+	return MultiProbeInfo{}, fmt.Errorf("%w: multi-source probe failed: %v", errLabFaulted, err)
 }
 
 // ProbeEgressMulti asks the helper for one signed multi-source attempt. The capability names the

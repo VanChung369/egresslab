@@ -163,6 +163,15 @@ func MintCreateLab(signer LabSigner, profile RoutingProfile, info LabHelperInfo,
 	return mintLabCapability(signer, LabIntent{Operation: "CreateLab", ProfileID: profile.ID}, info, now)
 }
 
+// LabProvisioningCheckOp binds nothing: the helper accepts it through AuthorizeCheck only.
+const LabProvisioningCheckOp = "ProvisioningCheckV1"
+
+// MintProvisioningCheck signs a capability that proves the helper takes this controller's signature
+// and runs no operation.
+func MintProvisioningCheck(signer LabSigner, info LabHelperInfo, now time.Time) (LabCapability, error) {
+	return mintLabCapability(signer, LabIntent{Operation: LabProvisioningCheckOp}, info, now)
+}
+
 func mintLabCapability(signer LabSigner, intent LabIntent, info LabHelperInfo, now time.Time) (LabCapability, error) {
 	if !info.AuthorizationConfigured || !info.Valid() {
 		return LabCapability{}, errors.New("helper authorization is unavailable")

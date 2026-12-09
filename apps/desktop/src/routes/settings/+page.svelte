@@ -20,6 +20,7 @@
     setUiScale,
     uiScales
   } from '$lib/state/preferences.svelte';
+  import { commandShortcutKey } from '$lib/state/platform';
   import { runtimeState } from '$lib/state/runtime.svelte';
   import { setTheme, theme, themes } from '$lib/theme/index.svelte';
 
@@ -48,7 +49,7 @@
   const scaleOptions = $derived(uiScales.map((value) => ({ value, label: `${value}%` })));
 
   const shortcuts = $derived([
-    { key: 'Ctrl K', desc: t('settings.keys.cmd') },
+    { key: t(commandShortcutKey()), desc: t('settings.keys.cmd') },
     { key: 'Esc', desc: t('settings.keys.esc') },
     { key: 'Alt 1 … 8', desc: t('settings.keys.nav') },
     { key: 'Alt N', desc: t('settings.keys.newEndpoint') },

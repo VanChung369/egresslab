@@ -427,7 +427,16 @@ func withNamespaceHandle(name string, fn func(*os.File) error) error {
 }
 
 func validateNamespaceHandle(file *os.File) error {
-	fd := int(file.Fd())
+	if err := CheckNetNamespaceFD(int(file.Fd())); err != nil {
+		return fmt.Errorf("%s: %w", file.Name(), err)
+	}
+
+	return nil
+}
+
+// CheckNetNamespaceFD reads the descriptor's file system and namespace type, as readlink names a
+// handle opened through a bind mount by its path.
+func CheckNetNamespaceFD(fd int) error {
 	var fs syscall.Statfs_t
 	if err := syscall.Fstatfs(fd, &fs); err != nil {
 		return err
@@ -435,7 +444,7 @@ func validateNamespaceHandle(file *os.File) error {
 
 	kind, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), nsGetNSType, 0)
 	if uint64(fs.Type) != nsfsMagic || errno != 0 || kind != cloneNewNet {
-		return fmt.Errorf("%s is not a network namespace", file.Name())
+		return errors.New("not a network namespace")
 	}
 
 	return nil

@@ -23,10 +23,28 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 
-STAGES = ("admit", "window_wait", "authorize", "verify", "spawn", "exec", "init", "connect", "handoff", "exit", "dial",
-          "ack", "total")
-BUCKETS = ((100, "<100 ms"), (900, "100-900 ms"), (1900, "900-1900 ms (one SYN again)"),
-           (2900, "1900-2900 ms (two SYNs again)"), (float("inf"), ">=2900 ms (the worker's 3 s limit)"))
+STAGES = (
+    "admit",
+    "window_wait",
+    "authorize",
+    "verify",
+    "spawn",
+    "exec",
+    "init",
+    "connect",
+    "handoff",
+    "exit",
+    "dial",
+    "ack",
+    "total",
+)
+BUCKETS = (
+    (100, "<100 ms"),
+    (900, "100-900 ms"),
+    (1900, "900-1900 ms (one SYN again)"),
+    (2900, "1900-2900 ms (two SYNs again)"),
+    (float("inf"), ">=2900 ms (the worker's 3 s limit)"),
+)
 INFLIGHT = ((8, "1-8"), (16, "9-16"), (32, "17-32"), (float("inf"), ">32"))
 LINE = re.compile(r"proxy dial trace: (.*)$")
 
@@ -67,9 +85,14 @@ def stats(values):
     if not values:
         return None
 
-    return {"n": len(values), "p50": round(statistics.median(values), 1), "p90": round(percentile(values, 0.9), 1),
-            "p95": round(percentile(values, 0.95), 1), "p99": round(percentile(values, 0.99), 1),
-            "max": round(max(values), 1)}
+    return {
+        "n": len(values),
+        "p50": round(statistics.median(values), 1),
+        "p90": round(percentile(values, 0.9), 1),
+        "p95": round(percentile(values, 0.95), 1),
+        "p99": round(percentile(values, 0.99), 1),
+        "max": round(max(values), 1),
+    }
 
 
 def bucket(ms):
@@ -92,7 +115,15 @@ def summarize(lines, destination_port=None):
         by_result[t["result"]].append(t)
 
     def stage_stats(group):
-        return {stage: s for stage in STAGES if (s := stats([v for t in group if (v := number(t.get(stage))) is not None]))}
+        return {
+            stage: s
+            for stage in STAGES
+            if (
+                s := stats(
+                    [v for t in group if (v := number(t.get(stage))) is not None]
+                )
+            )
+        }
 
     connect_hist = defaultdict(Counter)
     for t in traces:
@@ -120,13 +151,23 @@ def summarize(lines, destination_port=None):
         "reached": dict(Counter(t.get("reached", "-") for t in traces)),
         "connect_result": dict(Counter(t.get("connect_result", "-") for t in traces)),
         "worker_lines": dict(Counter(t.get("worker_lines", "-") for t in traces)),
-        "profiles": {p: dict(Counter(t["result"] for t in traces if t.get("profile") == p))
-                     for p in sorted({t.get("profile", "-") for t in traces})},
-        "stages_by_result": {result: stage_stats(group) for result, group in sorted(by_result.items())},
-        "connect_ms_by_connect_result": {r: dict(c) for r, c in sorted(connect_hist.items())},
-        "connect_ms_by_inflight": {label: stats(inflight[label]) for _, label in INFLIGHT if label in inflight},
-        "connect_ms_by_profile": {p: {**stats(v), "buckets": dict(Counter(bucket(ms) for ms in v))}
-                                  for p, v in sorted(by_profile.items())},
+        "profiles": {
+            p: dict(Counter(t["result"] for t in traces if t.get("profile") == p))
+            for p in sorted({t.get("profile", "-") for t in traces})
+        },
+        "stages_by_result": {
+            result: stage_stats(group) for result, group in sorted(by_result.items())
+        },
+        "connect_ms_by_connect_result": {
+            r: dict(c) for r, c in sorted(connect_hist.items())
+        },
+        "connect_ms_by_inflight": {
+            label: stats(inflight[label]) for _, label in INFLIGHT if label in inflight
+        },
+        "connect_ms_by_profile": {
+            p: {**stats(v), "buckets": dict(Counter(bucket(ms) for ms in v))}
+            for p, v in sorted(by_profile.items())
+        },
     }
 
 
@@ -138,7 +179,7 @@ def read_lines(path, span):
         return lines
 
     first, last = span
-    return lines[first - 1:last]
+    return lines[first - 1 : last]
 
 
 def line_span(value):
@@ -156,60 +197,104 @@ def line_span(value):
 
 
 def print_summary(s):
-    scope = f" for destination port {s['destination_port']}, of {s['all_lines']} in all" if s["destination_port"] else ""
-    print(f"{s['lines']} trace lines{scope}, seq {s['seq_first']}..{s['seq_last']}, {s['seq_missing']} missing")
+    scope = (
+        f" for destination port {s['destination_port']}, of {s['all_lines']} in all"
+        if s["destination_port"]
+        else ""
+    )
+    print(
+        f"{s['lines']} trace lines{scope}, seq {s['seq_first']}..{s['seq_last']}, {s['seq_missing']} missing"
+    )
 
     for key in ("results", "reached", "connect_result", "worker_lines"):
-        print(f"  {key}: " + ", ".join(f"{k} {v}" for k, v in sorted(s[key].items(), key=lambda kv: -kv[1])))
+        print(
+            f"  {key}: "
+            + ", ".join(
+                f"{k} {v}" for k, v in sorted(s[key].items(), key=lambda kv: -kv[1])
+            )
+        )
 
     for result, stages in s["stages_by_result"].items():
         print(f"\n{result}: stage ms    n      p50      p90      p95      p99      max")
         for stage, v in stages.items():
-            print(f"  {stage:<12} {v['n']:>6} {v['p50']:>8} {v['p90']:>8} {v['p95']:>8} {v['p99']:>8} {v['max']:>8}")
+            print(
+                f"  {stage:<12} {v['n']:>6} {v['p50']:>8} {v['p90']:>8} {v['p95']:>8} {v['p99']:>8} {v['max']:>8}"
+            )
 
     print("\nconnect ms by the worker's connect result:")
     for result, hist in s["connect_ms_by_connect_result"].items():
-        print(f"  {result}: " + ", ".join(f"{label} {hist[label]}" for _, label in BUCKETS if label in hist))
+        print(
+            f"  {result}: "
+            + ", ".join(
+                f"{label} {hist[label]}" for _, label in BUCKETS if label in hist
+            )
+        )
 
     if s["connect_ms_by_inflight"]:
-        print("\nconnect ms by traced dials in progress at the start (every port, workers, not SYNs):")
+        print(
+            "\nconnect ms by traced dials in progress at the start (every port, workers, not SYNs):"
+        )
         for k, v in s["connect_ms_by_inflight"].items():
-            print(f"  {k:<6} n {v['n']}, p50 {v['p50']}, p90 {v['p90']}, max {v['max']}")
+            print(
+                f"  {k:<6} n {v['n']}, p50 {v['p50']}, p90 {v['p90']}, max {v['max']}"
+            )
 
     if s["connect_ms_by_profile"]:
         print("\nconnect ms by profile:")
         for profile, v in s["connect_ms_by_profile"].items():
-            print(f"  {profile} n {v['n']}, p50 {v['p50']}, p90 {v['p90']}, max {v['max']}: "
-                  + ", ".join(f"{label} {v['buckets'][label]}" for _, label in BUCKETS if label in v["buckets"]))
+            print(
+                f"  {profile} n {v['n']}, p50 {v['p50']}, p90 {v['p90']}, max {v['max']}: "
+                + ", ".join(
+                    f"{label} {v['buckets'][label]}"
+                    for _, label in BUCKETS
+                    if label in v["buckets"]
+                )
+            )
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="dial-trace-summary.py", description="Summarize proxy dial trace lines.")
-    parser.add_argument("--lines", type=line_span, help="FROM:TO, 1-based and inclusive")
-    parser.add_argument("--destination-port", help="only the requests for this port, 1-65535")
+    parser = argparse.ArgumentParser(
+        prog="dial-trace-summary.py", description="Summarize proxy dial trace lines."
+    )
+    parser.add_argument(
+        "--lines", type=line_span, help="FROM:TO, 1-based and inclusive"
+    )
+    parser.add_argument(
+        "--destination-port", help="only the requests for this port, 1-65535"
+    )
     parser.add_argument("--json", help="also write the summary here")
     parser.add_argument("log")
 
     try:
         args = parser.parse_args(argv[1:])
         port = args.destination_port
-        if port is not None and not (re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535):
+        if port is not None and not (
+            re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535
+        ):
             parser.error("Invalid destination port")
     except SystemExit as e:
         return e.code
 
     try:
-        summary = summarize(read_lines(args.log, args.lines), None if port is None else int(port))
+        summary = summarize(
+            read_lines(args.log, args.lines), None if port is None else int(port)
+        )
     except (OSError, ValueError) as e:
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
 
     if not summary["all_lines"]:
-        print("FAIL: no proxy dial trace lines (was the helper started with -trace-proxy-dial?)", file=sys.stderr)
+        print(
+            "FAIL: no proxy dial trace lines (was the helper started with -trace-proxy-dial?)",
+            file=sys.stderr,
+        )
         return 1
 
     if not summary["lines"]:
-        print(f"FAIL: no proxy dial trace line for destination port {port}", file=sys.stderr)
+        print(
+            f"FAIL: no proxy dial trace line for destination port {port}",
+            file=sys.stderr,
+        )
         return 1
 
     print_summary(summary)

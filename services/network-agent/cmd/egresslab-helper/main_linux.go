@@ -41,7 +41,7 @@ func main() {
 			if os.Geteuid() != 0 {
 				log.Fatal("vault administration requires root")
 			}
-			if err := withRuntimeInstallation(func() error { return runVaultAdmin(os.Args[1:]) }); err != nil {
+			if err := withRuntimeInstallation(false, func() error { return runVaultAdmin(os.Args[1:]) }); err != nil {
 				log.Fatal(err)
 			}
 			return
@@ -84,7 +84,15 @@ func main() {
 		"enable controlled double-hop evidence and monitoring")
 	experimentalRouteTraffic := flag.Bool("experimental-route-traffic", false,
 		"enable controlled double-hop proxy traffic for validation")
+	expectedRuntimeID := flag.String("expected-runtime-id", "", "expected runtime identity for managed activation")
+	expectedFingerprint := flag.String("expected-public-key-sha256", "",
+		"expected controller public key fingerprint for managed activation")
 	flag.Parse()
+
+	activation := activationExpectation{RuntimeID: *expectedRuntimeID, Fingerprint: *expectedFingerprint}
+	if err := activation.validate(); err != nil {
+		log.Fatal(err)
+	}
 
 	if os.Geteuid() != 0 || *uid <= 0 || *gid <= 0 || flag.NArg() != 0 {
 		log.Fatal("usage: sudo egresslab-helper -uid <non-root UID> -gid <non-root GID> " +
@@ -92,6 +100,7 @@ func main() {
 			"       [(-enable-probe | -enable-multi-probe) -probe-uid <UID> -probe-gid <GID>\n" +
 			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-trace-proxy-dial]\n" +
 			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel] [-experimental-route-validation [-experimental-route-traffic]]]]]]]\n" +
+			"       [-expected-runtime-id RUNTIME_ID -expected-public-key-sha256 SHA256 (managed activation: full setup)]\n" +
 			"       sudo egresslab-helper vault-init | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
 			"       sudo egresslab-helper check-multi-probe-pin PATH")
 	}
@@ -109,10 +118,10 @@ func main() {
 		log.Fatal(err)
 	}
 
-	if err := withRuntimeInstallation(func() error {
+	if err := withRuntimeInstallation(activation.enabled(), func() error {
 		return run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
 			*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID, *traceProxyDial},
-			tunnelSlots, *experimentalRouteValidation, *experimentalRouteTraffic)
+			tunnelSlots, *experimentalRouteValidation, *experimentalRouteTraffic, activation)
 	}); err != nil {
 		log.Fatal(err)
 	}
@@ -229,6 +238,7 @@ func run(
 	proxy proxyFlags,
 	tunnelSlots int,
 	routeValidation, routeTraffic bool,
+	activation activationExpectation,
 ) error {
 	if routeTraffic && (!routeValidation || !proxy.enable) {
 		return errors.New("route traffic requires -experimental-route-validation and -enable-proxy")
@@ -289,8 +299,16 @@ func run(
 		return fmt.Errorf("authorization configuration: %w", err)
 	}
 
+	runtimeID, runtimeErr := runtimeIDFrom(machineIDPath)
+
+	if err := checkActivation(activation, verifier, activationSetup{lifecycle: enableLifecycle, vault: enableVault,
+		tunnel: enableTunnel, multiProbe: enableMultiProbe, proxy: proxy.enable}, runtimeID, runtimeErr); err != nil {
+		return err
+	}
+
 	var labs *helperipc.LabLifecycle
 	var backend labBackend
+	var managedPreflight preflighter
 
 	if enableLifecycle {
 		if verifier == nil {
@@ -356,6 +374,7 @@ func run(
 			}
 
 			managedLabs := managedLabBackend{labBackend: backend, managed: tunnels}
+			managedPreflight = managedLabs
 			adapter := tunnelBackend{tunnels}
 
 			switch {
@@ -384,9 +403,12 @@ func run(
 		}
 	}
 
-	runtimeID, err := runtimeIDFrom(machineIDPath)
-	if err != nil {
-		log.Printf("no runtime ID (%v); the controller will not trust this runtime", err)
+	if runtimeErr != nil {
+		log.Printf("no runtime ID (%v); the controller will not trust this runtime", runtimeErr)
+	}
+
+	if err := activationPreflight(activation, managedPreflight, activationPreflightTimeout); err != nil {
+		return err
 	}
 
 	if enableTunnel && runtimeID == "" {
@@ -449,8 +471,10 @@ func run(
 			log.Printf("Multi-source policy: %s; ident.me pin: %s", helperauth.OpPermitMultiProbeV2, identPin)
 		}
 
-		if err := backend.Preflight(ctx); err != nil {
-			log.Printf("CreateLab is refused until this is resolved: %v", err)
+		if !activation.enabled() {
+			if err := backend.Preflight(ctx); err != nil {
+				log.Printf("CreateLab is refused until this is resolved: %v", err)
+			}
 		}
 	}
 

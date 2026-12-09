@@ -267,6 +267,27 @@ func TestTunnelImportsOutliveOperationHistory(t *testing.T) {
 	}
 }
 
+func TestStateFilesRefuseRepeatedKeys(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, operationsFile), []byte(`{"version":1,"operations":[],"Operations":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openOperationStore(dir, time.Now()); err == nil {
+		t.Error("the operation store read a repeated key")
+	}
+
+	path := filepath.Join(dir, "record.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Version int `json:"version"`
+	}
+	if _, err := readJSONFile(path, &record); err == nil {
+		t.Errorf("a state file with a repeated key read as %+v", record)
+	}
+}
+
 func TestSubmitRecordsTheIntentFirst(t *testing.T) {
 	dir := t.TempDir()
 	blocked, release := blocker()

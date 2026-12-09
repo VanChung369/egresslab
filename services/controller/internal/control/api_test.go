@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,6 +83,70 @@ func TestLoopbackHTTPControlRequiresBearer(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != tc.status || w.Header().Get("Access-Control-Allow-Origin") == "" {
 			t.Fatalf("%s got %d, want %d", tc.method, w.Code, tc.status)
+		}
+	}
+}
+
+func TestControlTokenMeetsTheAgentTokenRule(t *testing.T) {
+	valid := strings.Repeat("0123456789abcdef", 4)
+	for token, ok := range map[string]bool{
+		"":                     false,
+		"test-token":           false,
+		valid[:62]:             false,
+		valid + "00":           false,
+		valid[:63] + "g":       false,
+		valid:                  true,
+		strings.ToUpper(valid): true,
+	} {
+		if err := CheckControlToken(token); (err == nil) != ok {
+			t.Errorf("token %q: %v", token, err)
+		}
+	}
+}
+
+func TestJSONContentTypeIsAMediaType(t *testing.T) {
+	for contentType, ok := range map[string]bool{
+		"application/json":                true,
+		"application/json; charset=utf-8": true,
+		"Application/JSON":                true,
+		"application/jsonx":               false,
+		"application/json-seq":            false,
+		"application/json; charset":       false,
+		"text/plain":                      false,
+		"":                                false,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/profiles", strings.NewReader(`{"name":"Media"}`))
+		r.Header.Set("Content-Type", contentType)
+		var input struct {
+			Name string `json:"name"`
+		}
+		if err := requestJSON(r, &input); (err == nil) != ok {
+			t.Errorf("Content-Type %q: %v", contentType, err)
+		}
+	}
+}
+
+func TestDevelopmentOriginOnlyInDevelopmentBuilds(t *testing.T) {
+	saved := Version
+	t.Cleanup(func() { Version = saved })
+
+	for _, tc := range []struct {
+		version, origin string
+		status          int
+	}{
+		{DevelopmentVersion, "http://127.0.0.1:5173", http.StatusNoContent},
+		{DevelopmentVersion, "http://localhost:5173", http.StatusNoContent},
+		{"0.3.0", "http://127.0.0.1:5173", http.StatusForbidden},
+		{"0.3.0", "http://localhost:5173", http.StatusForbidden},
+		{"0.3.0", "tauri://localhost", http.StatusNoContent},
+	} {
+		Version = tc.version
+		r := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1/api/v1/profiles", nil)
+		r.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		desktopTestAPI(t).HTTPHandler("test-token").ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("version %s, origin %s: %d, want %d", tc.version, tc.origin, w.Code, tc.status)
 		}
 	}
 }

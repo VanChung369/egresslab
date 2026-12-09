@@ -42,8 +42,8 @@ var (
 	recoveryUnreadable      = 3
 	recoveryReleases        = 6
 	recoveryReleaseGap      = time.Second
-	recoveryOpTimeout       = 300 * time.Second
-	recoveryBusyWait        = 45 * time.Second
+	recoveryOpTimeout       = labops.OpBound
+	recoveryBusyWait        = labops.DefaultLeaseBusyWait
 	recoveryBusyGap         = 250 * time.Millisecond
 	recoveryReadBusyLimit   = 150 * time.Second
 	errRecoverySnapshotBusy = labops.ErrRecoverySnapshotBusy

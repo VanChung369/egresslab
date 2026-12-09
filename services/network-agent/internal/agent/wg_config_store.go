@@ -79,6 +79,11 @@ func GenerateVaultKeyFile(path string) error {
 		return fmt.Errorf("write vault key file: %w", err)
 	}
 
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		os.Remove(path)
+		return fmt.Errorf("sync vault key directory: %w", err)
+	}
+
 	return nil
 }
 

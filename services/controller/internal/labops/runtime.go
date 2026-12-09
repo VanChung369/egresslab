@@ -31,8 +31,14 @@ func (s *Session) RuntimeStatus() (RuntimeStatusReport, error) {
 	return report, nil
 }
 
+const wslProvider = "wsl"
+
+func (s *Session) defaultWSL() bool {
+	return s.Provider.Kind() == wslProvider && s.Provider.Target() == ""
+}
+
 func (s *Session) TrustRuntime() (control.TrustedRuntime, error) {
-	if s.Provider.Kind() == "wsl" && s.Provider.Target() == "" {
+	if s.defaultWSL() {
 		return control.TrustedRuntime{}, labruntime.Errorf(labruntime.CodeInvalidRequest,
 			"trust-runtime needs -wsl-distro: the default WSL distribution can change")
 	}
@@ -64,14 +70,16 @@ func (s *Session) TrustRuntime() (control.TrustedRuntime, error) {
 			"the helper reports no runtime ID (it needs /etc/machine-id)")
 	}
 
-	rt := control.TrustedRuntime{
+	return s.storeTrustedRuntime(control.TrustedRuntime{
 		ID:              info.RuntimeID,
 		Provider:        s.Provider.Kind(),
 		Target:          s.Provider.Target(),
 		PublicKeySHA256: fingerprint,
 		TrustedAt:       s.Now().UTC(),
-	}
+	})
+}
 
+func (s *Session) storeTrustedRuntime(rt control.TrustedRuntime) (control.TrustedRuntime, error) {
 	state, err := control.UpdateRuntimeState(s.DataDir, func(state *control.RuntimeState) error {
 		if err := state.Trust(rt); err != nil {
 			return labruntime.Errorf(labruntime.CodeRuntimeUntrusted, err.Error())

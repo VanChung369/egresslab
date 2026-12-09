@@ -3,7 +3,9 @@
 // Command egresslab-probe makes one HTTPS request and prints the body: the legacy Cloudflare trace
 // with no arguments, or with "--source SOURCE_ID IPV4" one built-in source pinned to the address its
 // parent chose. The helper runs it in a lab namespace through setpriv with no groups, no capabilities
-// and no_new_privs, which it checks itself first. It takes no URL, host, port, proxy or TLS setting.
+// and no_new_privs, which it checks itself first. An entry probe, run in a hop namespace through nsenter,
+// starts with "--namespace-fd 3": the worker closes that inherited descriptor before anything else. It
+// takes no URL, host, port, proxy or TLS setting.
 package main
 
 import (
@@ -12,7 +14,8 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"strings"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
@@ -28,39 +31,31 @@ func requireProbePrivileges(status string) error {
 		return errors.New("probe must have no supplementary groups")
 	}
 
-	return checkProbeStatus(status)
+	if agent.CheckDroppedWorkerStatus(status) != nil {
+		return errors.New("unexpected probe privileges")
+	}
+
+	return nil
 }
 
-func checkProbeStatus(status string) error {
-	required := map[string]string{
-		"CapInh":     "0000000000000000",
-		"CapPrm":     "0000000000000000",
-		"CapEff":     "0000000000000000",
-		"CapBnd":     "0000000000000000",
-		"CapAmb":     "0000000000000000",
-		"NoNewPrivs": "1",
+// inheritedNamespace splits off the hop namespace descriptor an entry probe names, which can only be
+// agent.EntryProbeNamespaceFD and is followed by a source request; -1 when none is named.
+func inheritedNamespace(args []string) (int, []string, error) {
+	if len(args) == 0 || args[0] != agent.EntryProbeNamespaceFlag {
+		return -1, args, nil
 	}
 
-	for _, line := range strings.Split(status, "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-
-		expected, exists := required[key]
-		if !exists {
-			continue
-		}
-
-		if strings.TrimSpace(value) != expected {
-			return errors.New("unexpected probe privileges")
-		}
-
-		delete(required, key)
+	if len(args) < 3 || args[1] != strconv.Itoa(agent.EntryProbeNamespaceFD) {
+		return -1, nil, errors.New("invalid probe arguments")
 	}
 
-	if len(required) != 0 {
-		return errors.New("incomplete probe privilege information")
+	return agent.EntryProbeNamespaceFD, args[2:], nil
+}
+
+// closeInheritedNamespace closes fd only once it is a network namespace.
+func closeInheritedNamespace(fd int) error {
+	if agent.CheckNetNamespaceFD(fd) != nil || syscall.Close(fd) != nil {
+		return errors.New("inherited namespace not closed")
 	}
 
 	return nil
@@ -101,7 +96,18 @@ func probeFailure(err error) error {
 }
 
 func run() error {
-	request, err := parseWorkerProbeRequest(os.Args[1:])
+	fd, args, err := inheritedNamespace(os.Args[1:])
+	if err != nil {
+		return err
+	}
+
+	if fd >= 0 {
+		if err := closeInheritedNamespace(fd); err != nil {
+			return err
+		}
+	}
+
+	request, err := parseWorkerProbeRequest(args)
 	if err != nil {
 		return err
 	}

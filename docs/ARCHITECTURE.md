@@ -38,7 +38,7 @@ Two checks, one per trust boundary, kept apart on purpose. Change one only with 
 - `RoutingProfile`: `id`, `name`, `status=unconfigured`, `unique_ip_required=true`, `kill_switch_required=true`, and an optional `route` (`docs/ROUTE-TOPOLOGY.md`).
   - `route`: `topology` (`single_hop` or `double_hop`), `transport` (`direct`), `provider_multi_hop` (single hop only: the provider's chain, exit verified only). Set when the profile is created (`POST /api/v1/profiles` with `name` and `route`); no route means single hop, direct, and that default is never stored spelled out.
   - The state is version 1 until a profile has a route, then version 2, so a controller from before routes refuses it rather than drop the route. A present `route` must be a whole object (no `null`, `{}` or empty field); no key may repeat anywhere in the state or in a profile or endpoint request body (`POST /api/v1/...`), compared case-insensitively as Go matches field names. Startup also refuses a route in version 1, a spelled-out default and any unknown value.
-  - The helper builds single hops only. Create-lab, stage, connect, probe, reserve and an endpoint start refuse any other route with `ROUTE_TOPOLOGY_UNSUPPORTED` before a helper call (the desktop already at admission). The lab, stage, connect and probe signers refuse it too.
+  - The helper builds single hops and direct Double-hop routes (`docs/ROUTE-TOPOLOGY.md`; helper interfaces 3 to 6 behind the route flags). Any other route (a provider multi-hop with a Double-hop, another transport) is refused with `ROUTE_TOPOLOGY_UNSUPPORTED` before a helper call (the desktop already at admission), and the lab, stage, connect and probe signers refuse it too.
   - An unsupported route edited into the state under a running endpoint is not served again: each new stream's guard discards the signed capability, and a recovery stops (a new hold it already made stays, with its lab, for release). Teardown (disconnect, delete-lab, release, revocation, unbind) never checks the route.
 - `ProxyEndpoint`: `id`, `name`, `protocol`, `listen_host=127.0.0.1`, `port`, `profile_id`, `status=draft`.
 - JSON state in the OS config directory, or `EGRESSLAB_DATA_DIR`. Writes are serialized and atomic (temporary file, then rename on the same filesystem). Each write reloads the file first, so an edit saved before the write starts is kept (one saved during it can be lost) and an invalid file refuses the write. Once the file is replaced the store keeps the change; a failed directory sync after it is reported, not rolled back.
@@ -63,7 +63,7 @@ Rules:
 
 - **Paging.** Profiles and endpoints with no query list everything. `?limit=N&offset=M` (each exactly once, `limit` 1 to 500, `offset` 0 or more, nothing else) returns one page, plus `next_offset` when more follow. Any other query, malformed included, is `400 BAD_PAGE`.
 - **Startup.** The controller re-validates every invariant of the persisted state and refuses to start on any failure: ID formats, unique names, ports and IDs, endpoint-to-profile references, statuses, the loopback listener, enabled policy flags.
-- **Scope.** Loopback only, not a remote management API. CORS allows only local development and Tauri origins; this is not process authentication.
+- **Scope.** Loopback only, not a remote management API. CORS allows the Tauri origins, and the Vite development origins only in an unstamped build (`0.3.0-dev`); this is not process authentication. `EGRESSLAB_CONTROL_TOKEN` must be 64 hex characters (32 random bytes).
 
 ### Desktop supervisor and private IPC (Step 37)
 
@@ -72,7 +72,7 @@ The desktop app starts and owns its controller; nothing listens on 127.0.0.1:878
 - **Sidecar.**
   - The Go controller is a Tauri sidecar (`bundle.externalBin`), built by `yarn build:sidecar` as `src-tauri/binaries/egresslab-controller-<target triple>` (`TAURI_ENV_TARGET_TRIPLE`, else the Rust host).
   - `universal-apple-darwin` gets arm64 and x86_64 sidecars joined with `lipo`.
-  - The macOS bundle requires macOS 15.0 (the Go 1.25 sidecar alone needs 12.0).
+  - The macOS bundle requires macOS 15.0 (the Go 1.26 sidecar alone needs 12.0).
   - The supervisor starts only that binary, with `-desktop`, on the main window's first request.
 - **Pipe protocol** (version 2). One JSON object per line: `{version, id, method, path, body}` on stdin, `{version, id, status, body}` on stdout; logs on stderr.
   - At most 32 KiB a request. Replies come back as they finish, each with its request's `id`. Up to 8 requests at once: GETs side by side; changes (every other method, and the credentials read, which writes the endpoint's nonce on first use) one at a time, in no set order.
@@ -223,8 +223,8 @@ The desktop controller runs the lab CLI's code to trust and untrust runtimes and
 `runtime.go`. `InspectRuntime` checks the helper's identity and reachability only; every mutation still checks the controller key and its own authorization.
 
 - **Interface level.**
-  - `HelperInfo` reports `interface` (`helperipc.HelperInterface`; 1 adds `LeaseInfo`, 2 adds `StageWireGuardConfigV1`; missing counts as 0).
-  - The app needs 1 (`control.LabHelperInterface`); only the import needs 2.
+  - `HelperInfo` reports `interface` (`helperipc.HelperInterface`; 1 adds `LeaseInfo`, 2 adds `StageWireGuardConfigV1`, 3 the role-bound stages and `ConnectRouteV1`, 4 to 6 the route probe, monitor and traffic behind the helper's route flags; missing counts as 0).
+  - The app needs 1 (`control.LabHelperInterface`); the import needs 2; a Double-hop profile needs 3 to stage, 5 to connect and 6 to serve an endpoint.
   - Below that a trusted helper reads `incompatible`: a reconcile stops at `HelperInfo`, its routes read `unknown` with `HELPER_INCOMPATIBLE`, and a connect refuses before creating anything.
 - **Compatibility.** Older controllers decode `helperctl` output strictly, so `helperctl helper-info` keeps the old shape and `helper-interface` adds `interface`.
   - The controller asks `helper-interface` and reads `helper-info` only when `helperctl` answers with its usage (`INVALID_REQUEST`); helpers built between `b05085b` and the split report their level there. Other errors are returned.
@@ -363,16 +363,17 @@ The desktop app serves stored endpoints itself, through the code `serve-endpoint
 A profile's WireGuard config is replaced from the Routing profiles page, without `vault-stage` in the runtime: a native file picker in the Rust shell and a signed helper operation.
 
 - **Data path.**
-  - The Rust shell reads the picked file and sends `POST /operations` (`import_wireguard`, config base64-encoded).
+  - The Rust shell takes the config from the picked file or the clipboard (`prepare_wireguard_config`), keeps it in a pending slot per stage role, and returns only an allowlisted preview; `stage_wireguard_config` sends `POST /operations` (`import_wireguard`, config base64-encoded); `discard_wireguard_config` drops it.
   - The controller keeps it in memory for that operation only; `helperctl stage-config` passes it on stdin to the helper, which stores it encrypted in its vault.
   - "No credentials or VPN private keys in control-plane state" holds:
-    - the webview never sees the file: `import_wireguard_config` returns only the operation, or nothing if the picker is cancelled;
+    - the webview never sees the config, only the preview;
     - the operation record, history file, logs, errors and `helperctl`'s argv never carry it;
-    - cleared after use: the file's bytes in Rust, the controller's IPC line (its buffer is allocated at full size, so it never regrows and leaves copies), the request body, the decoded config, the `helperctl` payload and the helper's decoded request;
-    - not cleared, left in memory until reused (`docs/NEXT_MILESTONES.md`): the base64 request the Rust supervisor writes; copies made by Go's JSON decoders, `io.ReadAll`, `os/exec` and the helper's frame reader; for a line over about 16 KiB, what `bufio.Scanner` read before moving the line to the front of its buffer;
-    - nothing is cached for a retry: an interrupted import is gone, and the user picks the file again.
+    - cleared after use: the read buffer and pending slot in Rust (`Zeroizing`), the controller's IPC line (its buffer is allocated at full size, so it never regrows and leaves copies), the request body, the decoded config, the `helperctl` payload and the helper's decoded request;
+    - not cleared, left in memory until reused (`docs/NEXT_MILESTONES.md`): copies made by Go's JSON decoders, `io.ReadAll`, `os/exec` and the helper's frame reader; for a line over about 16 KiB, what `bufio.Scanner` read before moving the line to the front of its buffer;
+    - a pending config stays in Rust for a retry until it is staged, discarded, replaced, the app quits or the webview starts loading a page (a reload clears it, and a picker or clipboard read begun before the reload keeps nothing).
 - **Rust** (`src-tauri/src/wireguard_import.rs`, `tauri-plugin-dialog`): checks the window and both IDs, then, off the main thread, picks one `.conf`.
-  - It refuses anything but a regular file before opening it, so a FIFO cannot hang it (`CONFIG_UNREADABLE`), an empty file (`CONFIG_EMPTY`) and one over 16 KiB (`CONFIG_TOO_LARGE`).
+  - It opens the file once, non-blocking, and checks that handle: anything but a regular file is refused (`CONFIG_UNREADABLE`, so a FIFO cannot hang it), an empty file (`CONFIG_EMPTY`) and one over 16 KiB (`CONFIG_TOO_LARGE`).
+  - The preview refuses what the helper's parser refuses (`CONFIG_INVALID`): a byte-order mark, a section other than one `[Interface]` then one `[Peer]`, an unknown, misplaced or repeated option (only `Address` and `DNS` repeat), an entry without a key or value, and non-UTF-8 text outside a comment. Values are left to the helper.
   - The request goes through the supervisor under its 15 s.
   - The webview gets no dialog or file permission.
 - **Size limits.** The helper takes at most 16 KiB (`MaxStagedConfigBytes`, `control.MaxWireGuardConfigBytes`); base64 makes 21.8 KiB; the operation handler reads at most 24 KiB; the IPC frame stays under 32 KiB. Tests send the largest import through the real sidecar.
@@ -421,14 +422,14 @@ Profile delete, credential rotation, per-profile recovery, restart reporting, pr
     1. The helper confirms a faulted lab (the route is read every 5 s).
     2. Suspend the set; close its routes to new clients.
     3. Check the budget (`RECOVERY_EXHAUSTED`).
-    4. Drain: end every client of the faulted routes (the helper already closed their streams), waiting up to 10 s.
+    4. Drain: end every client of the faulted routes (the helper already closed their streams), waiting up to 10 s; a client still counted after that stops the recovery before the release (both topologies).
     5. Release the old hold; its generation retires.
     6. Attempts: each takes the binding lock, checks every served endpoint is still stored and unchanged, creates the lab, connects, probes (same IP if required), reserves and confirms the lease. Every served endpoint is then verified on the new hold.
     7. Publish only once all are verified. If one fails, nothing is published, the recovery stops and every listener of the profile ends with the code.
   - **Stops.** An unconfirmed release or unknown ownership stops the recovery (`RECOVERY_STOPPED`, or the release's code); a hold is never deleted by force. A route that can no longer be read ends the profile's listeners with `ROUTE_LOST`.
   - **Locking.** The release and each attempt hold the operation gate; the backoff (30 s, doubling to 5 min) and the drain do not. A user's operation is still admitted and waits on the gate. Connect is refused while the profile is served.
   - **Record.**
-    - A tracked `recover_profile` operation with steps `release`, `attempt`, `publish_routes`; a restart reads it as interrupted.
+    - A tracked `recover_profile` operation with steps `release`, `attempt`, `publish_routes`; each attempt records its number before it runs (a `recover_profile.running` event); a restart reads it as interrupted.
     - The release and each attempt run only once their step is written; an unwritable step ends the recovery before any change (`OPERATION_STORE_UNAVAILABLE`, `failed`) and ends the profile's endpoints with that code.
     - A lost write of `publish_routes` or the outcome is only logged.
   - **Stopping.**

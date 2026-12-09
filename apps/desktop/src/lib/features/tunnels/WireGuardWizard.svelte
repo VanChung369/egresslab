@@ -42,7 +42,7 @@
   } from '$lib/state/profiles.svelte';
   import { observation, runtimeLabel, runtimeState } from '$lib/state/runtime.svelte';
   import { isActive, operationKind, operationStatus } from '$lib/types/operations';
-  import { nameLengthRange } from '$lib/types/profile';
+  import { nameFits, nameLengthRange, nameTooLong, trimName } from '$lib/types/profile';
   import { observedStatus } from '$lib/types/runtime-status';
   import { routeState } from '$lib/types/routes';
 
@@ -96,10 +96,10 @@
   const nameTaken = $derived(
     profiles.profiles.some(
       (profile) =>
-        profile.id !== profileId && profile.name.toLowerCase() === name.trim().toLowerCase()
+        profile.id !== profileId && profile.name.toLowerCase() === trimName(name).toLowerCase()
     )
   );
-  const minName = $derived([...name.trim()].length >= nameLengthRange.min);
+  const nameValid = $derived(nameFits(name));
   const phases: Phase[] = ['paste', 'validate', 'connect'];
   const hsteps = $derived(
     phases.map((item) => ({
@@ -290,8 +290,8 @@
     const id = runtimeId;
     chosenRuntime = id;
     if (!profileId) {
-      const profile = await addProfile(name.trim(), undefined, id);
-      profileId = profile?.id ?? profiles.profiles.find((item) => item.name === name.trim())?.id;
+      const profile = await addProfile(trimName(name), undefined, id);
+      profileId = profile?.id ?? profiles.profiles.find((item) => item.name === trimName(name))?.id;
     }
     if (!profileId) return false;
     const operation = await stagePreparedConfig(profileId, id);
@@ -368,13 +368,17 @@
         <Field
           label={t('tunnels.import.name')}
           for="tunnel-name"
-          error={nameTaken ? t('profiles.nameTaken') : undefined}
+          error={nameTaken
+            ? t('profiles.nameTaken')
+            : nameTooLong(name)
+              ? t('profiles.nameTooLong', { max: nameLengthRange.max })
+              : undefined}
         >
           <TextInput
             id="tunnel-name"
             bind:value={name}
+            invalid={nameTaken || nameTooLong(name)}
             disabled={busy || Boolean(profileId)}
-            maxlength={nameLengthRange.max}
             placeholder={t('tunnels.import.namePlaceholder')}
             autocomplete="off"
           />
@@ -492,7 +496,7 @@
     {/if}
   {:else}
     <div class="connect-head">
-      <strong>{name.trim()}</strong>
+      <strong>{trimName(name)}</strong>
       <span class="text-caption">
         {connectOp
           ? `${t(`operations.status.${connectOp.status}`)} · ${stepText(connectOp.step)}`
@@ -555,7 +559,7 @@
       <Button disabled={busy} onclick={onclose}>{t('common.cancel')}</Button>
       <Button
         variant="primary"
-        disabled={busy || !summary || !runtimeId || !minName || nameTaken}
+        disabled={busy || !summary || !runtimeId || !nameValid || nameTaken}
         onclick={() => (phase = 'validate')}
       >
         {t('tunnels.import.validate')}

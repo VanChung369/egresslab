@@ -229,7 +229,6 @@ func proxyDialCommand(
 	// No proxy, TLS, HOME or loader variables are inherited.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LANG=C", "LC_ALL=C"}
-	cmd.WaitDelay = time.Second
 
 	if traced {
 		cmd.Env = append(cmd.Env, dialtrace.WorkerEnv)

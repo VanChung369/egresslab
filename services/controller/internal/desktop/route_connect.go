@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
@@ -12,7 +13,8 @@ type monitoredRouteConnector interface {
 }
 
 type monitoredRouteOps interface {
-	ConnectMonitoredRoute(profileID, runtimeID string, step func(string, bool) error) (control.RouteValidationReport, error)
+	ConnectMonitoredRoute(profileID, runtimeID string, timings labops.MonitoredConnectTimings,
+		step func(string, bool) error) (control.RouteValidationReport, error)
 }
 
 func (e *labEngine) ConnectMonitoredRoute(ctx context.Context, profileID, runtimeID string, step Step) error {
@@ -38,7 +40,7 @@ func (e *labEngine) ConnectMonitoredRoute(ctx context.Context, profileID, runtim
 	if !ok {
 		return labruntime.Errorf(labruntime.CodeOperationDisabled, "monitored route connect is unavailable")
 	}
-	report, err := route.ConnectMonitoredRoute(profileID, runtimeID, step)
+	report, err := route.ConnectMonitoredRoute(profileID, runtimeID, e.monitoredTimings, step)
 	if err != nil {
 		return err
 	}

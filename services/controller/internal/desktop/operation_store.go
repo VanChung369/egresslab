@@ -77,6 +77,10 @@ func openOperationStore(dataDir string, now time.Time) (*operationStore, int, er
 		return nil, 0, fmt.Errorf("read %s: trailing data", operationsFile)
 	}
 
+	if err := control.RejectRepeatedKeys(data); err != nil {
+		return nil, 0, fmt.Errorf("read %s: %w", operationsFile, err)
+	}
+
 	if file.Version != 1 {
 		return nil, 0, fmt.Errorf("read %s: unsupported version %d", operationsFile, file.Version)
 	}

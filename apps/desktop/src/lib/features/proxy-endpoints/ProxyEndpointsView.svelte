@@ -44,6 +44,7 @@
   import { formatDateTime, locale, t } from '$lib/i18n/index.svelte';
   import { openCreateProxy } from '$lib/state/modals.svelte';
   import { startPolling } from '$lib/state/polling';
+  import { hideLater } from '$lib/state/secrets';
   import {
     activeOperation,
     checkedAddress,
@@ -153,6 +154,10 @@
   let credentialsError = $state<ApiError | null>(null);
   let passwordShown = $state(false);
   let rotating = $state<EndpointStatus | null>(null);
+
+  $effect(() => {
+    if (passwordShown) return hideLater(() => (passwordShown = false));
+  });
 
   const nextPort = $derived(Number(editedPort));
   const editedPortTaken = $derived(
@@ -1170,14 +1175,14 @@
       <dt>{t('endpoints.username')}</dt>
       <dd>
         <span class="text-code">{credentials.username}</span>
-        <CopyButton value={credentials.username} label={t('endpoints.username')} />
+        <CopyButton value={credentials.username} label={t('endpoints.username')} secret />
       </dd>
       <dt>{t('endpoints.password')}</dt>
       <dd>
         <span class="text-code">
           {passwordShown ? credentials.password : t('endpoints.passwordHidden')}
         </span>
-        <CopyButton value={credentials.password} label={t('endpoints.password')} />
+        <CopyButton value={credentials.password} label={t('endpoints.password')} secret />
         <Button
           size="xs"
           variant="ghost"
@@ -1208,6 +1213,7 @@
               encodeURIComponent(credentials.password)
             )}
             label={t('endpoints.proxyUrl')}
+            secret
           />
         </dd>
       {/if}

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,6 +36,20 @@ func TestReadCapability(t *testing.T) {
 	} {
 		if _, err := readCapability(strings.NewReader(input)); err == nil {
 			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestCommandTimeout(t *testing.T) {
+	for _, command := range []string{"probe-egress", "probe-egress-multi", "probe-egress-route"} {
+		if got := commandTimeout(command); got != probeCallTimeout {
+			t.Errorf("%s: %v, want the probe limit %v", command, got, probeCallTimeout)
+		}
+	}
+
+	for _, command := range []string{"ping", "create-lab", "connect-route", "disconnect", "route-probe-target"} {
+		if got := commandTimeout(command); got != callTimeout {
+			t.Errorf("%s: %v, want %v", command, got, callTimeout)
 		}
 	}
 }
@@ -238,6 +254,93 @@ func TestCandidateCommandReachesHelper(t *testing.T) {
 		strings.NewReader(capability), &out)
 	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
 		t.Fatalf("candidate command did not reach the helper socket: %v", err)
+	}
+}
+
+func TestAuthorizeProvisioningCommand(t *testing.T) {
+	previous := socketPath
+	socketPath = filepath.Join(t.TempDir(), "missing.sock")
+	t.Cleanup(func() { socketPath = previous })
+
+	capability := `{"claims":{"version":1,"intent":{"operation":"ProvisioningCheckV1","profile_id":"","namespace":""},` +
+		`"helper_id":"helper_0123456789abcdef0123456789abcdef","nonce":"00112233445566778899aabbccddeeff",` +
+		`"issued_at":1795500000,"not_after":1795500030},"signature":"c2VjcmV0LXNpZ25hdHVyZQ"}`
+
+	var out bytes.Buffer
+	if err := run([]string{"authorize-provisioning", "extra"}, strings.NewReader(capability), &out); err == nil ||
+		!strings.Contains(err.Error(), "usage") || out.Len() != 0 {
+		t.Fatalf("extra argument: %v", err)
+	}
+
+	if err := run([]string{"authorize-provisioning"}, strings.NewReader(capability+capability), &out); err == nil ||
+		err.Error() != "trailing capability data" || out.Len() != 0 {
+		t.Fatalf("bad capability: %v", err)
+	}
+
+	err := run([]string{"authorize-provisioning"}, strings.NewReader(capability), &out)
+	if helperipc.ErrorCode(err) != helperipc.CodeRuntimeUnavailable || out.Len() != 0 {
+		t.Fatalf("authorize-provisioning did not reach the helper socket: %v", err)
+	}
+
+	var failure bytes.Buffer
+	writeFailure(&failure, err)
+	for _, secret := range []string{"c2VjcmV0LXNpZ25hdHVyZQ", "00112233445566778899aabbccddeeff"} {
+		if strings.Contains(err.Error(), secret) || strings.Contains(failure.String(), secret) {
+			t.Fatalf("failure output carries the capability: %s", failure.String())
+		}
+	}
+}
+
+// The intent is helperctl's own, never the capability's: a capability for anything else fails at the
+// helper.
+func TestAuthorizeProvisioningSendsItsOwnIntent(t *testing.T) {
+	dir, err := os.MkdirTemp("", "hctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+
+	listener, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+
+	requests := make(chan helperipc.Request, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		var req helperipc.Request
+		if helperipc.ReadFrame(conn, &req) != nil {
+			return
+		}
+		requests <- req
+		_ = helperipc.WriteFrame(conn, helperipc.Response{Version: helperipc.Version, Operation: req.Operation, OK: true})
+	}()
+
+	previous := socketPath
+	socketPath = filepath.Join(dir, "s")
+	t.Cleanup(func() { socketPath = previous })
+
+	var out bytes.Buffer
+	if err := run([]string{"authorize-provisioning"}, strings.NewReader(validCapability), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	req := <-requests
+	if req.Operation != helperipc.OpAuthorizeCheck || req.Intent == nil ||
+		*req.Intent != (helperauth.Intent{Operation: helperauth.OpProvisioningCheck}) ||
+		req.Capability == nil || req.Capability.Claims.Intent.Operation != helperauth.OpCreateLab || len(req.Config) != 0 {
+		t.Fatalf("request: %+v", req)
+	}
+
+	var resp helperipc.Response
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || !resp.OK || resp.Operation != helperipc.OpAuthorizeCheck {
+		t.Fatalf("output: %s", out.String())
 	}
 }
 

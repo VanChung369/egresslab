@@ -115,7 +115,6 @@ func (b *ManagedTunnelBackend) probeRouteEntryLocked(
 }
 
 // probeRouteEgress verifies combined evidence without authorizing a reservation, lease or traffic.
-// The entry runner is provisioned only in tests until helper integration is reviewed.
 func (b *ManagedTunnelBackend) probeRouteEgress(ctx context.Context, lab, generation string) (routeEgressObservation, error) {
 	if !labNamePattern.MatchString(lab) {
 		return routeEgressObservation{}, ErrManagedTunnelUncertain
@@ -184,9 +183,9 @@ func (b *ManagedTunnelBackend) probeRouteEgress(ctx context.Context, lab, genera
 	})
 	if err != nil {
 		if clock.err != nil && !errors.Is(err, clock.err) {
-			return routeEgressObservation{}, fault(errors.Join(err, clock.err))
+			err = errors.Join(err, clock.err)
 		}
-		return routeEgressObservation{}, err
+		return routeEgressObservation{}, fault(err)
 	}
 	return combined, nil
 }

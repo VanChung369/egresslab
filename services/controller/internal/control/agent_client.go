@@ -14,8 +14,10 @@ import (
 const (
 	defaultAgentURL = "http://127.0.0.1:8788"
 	agentTimeout    = 2 * time.Second
-	agentTokenBytes = 32
 	maxHealthBytes  = 4096
+
+	// The agent and HTTP control tokens are each this many random bytes, in hex.
+	secretTokenBytes = 32
 )
 
 type AgentStatus struct {
@@ -42,9 +44,22 @@ func NewAgentClient(token string) (*AgentClient, error) {
 	return newAgentClient(defaultAgentURL, token)
 }
 
-func newAgentClient(baseURL, token string) (*AgentClient, error) {
+// validSecretToken is the rule of the agent token and the HTTP control token alike.
+func validSecretToken(token string) bool {
 	decoded, err := hex.DecodeString(token)
-	if err != nil || len(decoded) != agentTokenBytes {
+	return err == nil && len(decoded) == secretTokenBytes
+}
+
+// CheckControlToken: the loopback HTTP control API starts only with a token as strong as the agent's.
+func CheckControlToken(token string) error {
+	if !validSecretToken(token) {
+		return errors.New("set EGRESSLAB_CONTROL_TOKEN to 64 hex characters to use the loopback HTTP control API")
+	}
+	return nil
+}
+
+func newAgentClient(baseURL, token string) (*AgentClient, error) {
+	if !validSecretToken(token) {
 		return nil, errors.New("invalid EGRESSLAB_AGENT_TOKEN: expected 64 hex characters")
 	}
 

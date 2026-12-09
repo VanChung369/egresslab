@@ -32,8 +32,9 @@ const (
 	DefaultBindingWait = 2 * time.Second
 
 	// DefaultLongBindingWait: delete-lab and an automatic recovery wait through another holder's
-	// helper call (up to 130 s): cleanup is not refused for it, and a recovery does not spend an attempt.
-	DefaultLongBindingWait = 150 * time.Second
+	// helper call, a probe the longest: cleanup is not refused for it, and a recovery does not spend an
+	// attempt.
+	DefaultLongBindingWait = HelperProbeBound
 )
 
 type Session struct {
@@ -115,7 +116,7 @@ func (s *Session) CurrentRuntime(state *control.RuntimeState) (control.TrustedRu
 	rt, ok := state.RuntimeFor(s.Provider.Kind(), s.Provider.Target())
 	if !ok {
 		hint := "run trust-runtime first"
-		if s.Provider.Kind() == "wsl" && s.Provider.Target() == "" {
+		if s.defaultWSL() {
 			hint = "name the distribution with -wsl-distro"
 		}
 
@@ -161,6 +162,42 @@ func (s *Session) LockBinding(ctx context.Context, profileID string, wait time.D
 	}
 
 	return func() { _ = file.Close() }, nil
+}
+
+// bounded is a copy of s, pinned as s is, whose calls end with ctx or after timeout.
+func (s *Session) bounded(ctx context.Context, timeout time.Duration) (*Session, context.CancelFunc) {
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	op := *s
+	op.Ctx = opCtx
+
+	return &op, cancel
+}
+
+func (s *Session) within(timeout time.Duration, run func(*Session) error) error {
+	op, cancel := s.bounded(s.Ctx, timeout)
+	defer cancel()
+
+	return run(op)
+}
+
+// WhileLabBusy repeats a create, connect or delete while the helper refuses it with LAB_BUSY, which
+// changes nothing. Another profile's due monitor check clears within wait; every tunnel slot taken
+// does not, and its refusal is the answer once wait ends.
+func WhileLabBusy(ctx context.Context, wait, gap time.Duration, run func() error) error {
+	deadline := time.Now().Add(wait)
+
+	for {
+		err := run()
+
+		remaining := time.Until(deadline)
+		if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || remaining <= 0 {
+			return err
+		}
+
+		if err := sleep(ctx, min(gap, remaining)); err != nil {
+			return err
+		}
+	}
 }
 
 func LoadProfile(dataDir, id string) (control.RoutingProfile, error) {

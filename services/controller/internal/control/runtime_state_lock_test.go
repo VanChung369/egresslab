@@ -137,6 +137,40 @@ func TestLockProfileRecovery(t *testing.T) {
 }
 
 // The profile's recovery owner runs create-lab itself, so the recovery lock does not block this one.
+func TestLockProfileBindingWaitEndsWithItsContext(t *testing.T) {
+	saved := profileLockPoll
+	profileLockPoll = time.Minute
+	t.Cleanup(func() { profileLockPoll = saved })
+
+	dir := t.TempDir()
+	profile := "profile_00000000000000aa"
+	held, err := LockProfileBinding(t.Context(), dir, profile, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		file, err := LockProfileBinding(ctx, dir, profile, time.Minute)
+		if file != nil {
+			_ = file.Close()
+		}
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrProfileBindingBusy) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("a canceled waiter: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a canceled waiter slept through its cancel")
+	}
+}
+
 func TestLockProfileBinding(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()

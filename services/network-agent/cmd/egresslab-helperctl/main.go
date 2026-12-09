@@ -22,6 +22,11 @@ import (
 const (
 	maxCapabilityBytes = 8192
 	maxStageInputBytes = 32 * 1024
+
+	callTimeout = 135 * time.Second
+
+	// A probe's worst case (failed probe plus independent cleanups) is longer than other operations.
+	probeCallTimeout = 200 * time.Second
 )
 
 // stageInput is stage-config's stdin: the config travels base64-encoded beside its capability.
@@ -66,6 +71,15 @@ func main() {
 	}
 }
 
+func commandTimeout(command string) time.Duration {
+	switch command {
+	case "probe-egress", "probe-egress-multi", "probe-egress-route":
+		return probeCallTimeout
+	default:
+		return callTimeout
+	}
+}
+
 func invalid(message string) error {
 	return &helperipc.Error{Code: helperipc.CodeInvalidRequest, Message: message}
 }
@@ -92,13 +106,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		return usageError()
 	}
 
-	// A probe's worst case (failed probe plus independent cleanups) is longer than other operations.
-	timeout := 135 * time.Second
-	if args[0] == "probe-egress" || args[0] == "probe-egress-multi" {
-		timeout = 200 * time.Second
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(args[0]))
 	defer cancel()
 
 	var result helperipc.Response
@@ -123,6 +131,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 
 		result, err = helperipc.CreateSealedLab(ctx, socketPath, args[1], capability)
+
+	case "authorize-provisioning":
+		if len(args) != 1 {
+			return usageError()
+		}
+
+		capability, readErr := readCapability(stdin)
+		if readErr != nil {
+			return readErr
+		}
+
+		intent := helperauth.Intent{Operation: helperauth.OpProvisioningCheck}
+		result, err = helperipc.CheckCapability(ctx, socketPath, intent, capability)
 
 	case "connect-tunnel":
 		if len(args) != 4 || !helperauth.ValidProfileID(args[1]) || !helperauth.ValidLabNamespace(args[2]) ||
@@ -374,6 +395,7 @@ func readStageInput(r io.Reader) (stageInput, error) {
 func usageError() error {
 	return invalid("usage: egresslab-helperctl ping|helper-info|helper-interface|recover-scan|list-labs|multi-probe-policy\n" +
 		"       egresslab-helperctl create-lab PROFILE_ID < capability.json\n" +
+		"       egresslab-helperctl authorize-provisioning < capability.json\n" +
 		"       egresslab-helperctl stage-info PROFILE_ID\n" +
 		"       egresslab-helperctl route-stage-info PROFILE_ID entry|exit\n" +
 		"       egresslab-helperctl stage-config PROFILE_ID < {\"capability\":...,\"config\":\"<base64>\"}\n" +

@@ -29,7 +29,7 @@ today".
   `MultiProbeTarget`, egress candidates, prepared leases, revocation, reboot-bound recovery, the
   egress monitor and epoch witnesses.
 - `OpenProxyStreamV1` proxy streams behind a kernel-timed traffic gate, with an optional dial trace.
-- `egresslab-helperctl` for every operation except `AuthorizeCheck`. It reads capabilities (and
+- `egresslab-helperctl` for every operation; `AuthorizeCheck` only as `authorize-provisioning`. It reads capabilities (and
   `stage-config`'s config) from stdin only, never argv, and refuses to run as root.
 - Controller side (see "Controller and runtimes"): an Ed25519 signer for every signed operation,
   checked against the golden vectors the helper also pins (the `PermitMultiProbeV1` signer stays for
@@ -111,8 +111,11 @@ today".
 | `-enable-vault` (needs the lifecycle) | `StageInfo`, `StageWireGuardConfigV1` |
 | `-enable-tunnel` (needs the vault and a runtime ID) | `ConnectTunnel`, `Disconnect` |
 | `-enable-probe` (needs the tunnel, `-probe-uid`, `-probe-gid`) | `PermitProbe` |
-| `-enable-multi-probe` (same needs, plus the pin file) | `MultiProbePolicy`, `MultiProbeTarget`, `PermitMultiProbeV2`, `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`, `RecoverRetiredGenerationV1` |
+| `-enable-multi-probe` (same needs, plus the pin file) | `MultiProbePolicy`, `MultiProbeTarget`, `PermitMultiProbeV2`, `ReserveEgressCandidateV1`, `PrepareEgressLeaseV1`, `RevokeEgressLeaseV1`, `RecoverRetiredGenerationV1`; with the vault and the tunnel, the role-bound `RouteStageInfoV1`, `StageRouteWireGuardConfigV1` and `ConnectRouteV1` (interface 3) |
 | `-enable-proxy` | `OpenProxyStreamV1` |
+| `-experimental-route-validation` (needs two or more tunnel slots and the authorized lifecycle, vault, tunnel, multi-probe and proxy, without the single probe) | `RouteProbeTarget`, `PermitRouteProbeV1`, `ReserveRouteEgressCandidateV1` (interface 4); Double-hop lease preparation and the route monitor (interface 5) |
+| `-experimental-route-traffic` (needs the route validation and the proxy) | `OpenProxyStreamV1` for a prepared Double-hop lease (interface 6) |
+| `-expected-runtime-id` with `-expected-public-key-sha256` (needs the key, lifecycle, vault, tunnel, multi-probe and proxy) | No new operation. The start is refused without the installation receipt, on another runtime ID or key fingerprint, or when the managed tunnel's preflight (kernel, leftovers, a root-namespace WireGuard link) fails within 30 s, all before the socket exists |
 
   Covered by `TestPeerRejection`, `TestPeerIdentityAndReadOnlyOperations`,
   `TestMutationWithValidCapabilityIsRefused`, `TestLabLifecycleIPCRefusals`, `TestListLabsRefusals`,
@@ -174,9 +177,11 @@ The helper exposes a fixed set of operations, never a command line. Signed inten
 | `RecoverRetiredGenerationV1` | the preparation's fields + `original_helper_id` | reboot-bound recovery |
 | `OpenProxyStreamV1` | the preparation's fields + `destination_ipv4`, `destination_port` | one proxy stream |
 | `StageWireGuardConfigV1` | `profile_id`, `namespace: ""`, `config_sha256` | the config travels beside it |
+| `ProvisioningCheckV1` | nothing (`profile_id: ""`, `namespace: ""`, every other field empty) | only through `AuthorizeCheck`; no operation runs it |
 
 `AuthorizeCheck` is a dry-run: it verifies a capability and consumes its nonce, without running
-anything.
+anything. `egresslab-helperctl authorize-provisioning` sends it with the fixed `ProvisioningCheckV1`
+intent, whatever the capability names.
 
 Unsigned: `Ping`, `HelperInfo`, `RecoverScan`, `ListLabs`, `VerifyLab`,
 `Disconnect`, `DeleteLab`, `StageInfo{profile_id}`, `MultiProbePolicy`, `MultiProbeTarget{profile_id,
@@ -188,7 +193,9 @@ namespace}`, `LeaseInfo{profile_id, namespace}`. `RecoverClean` is typed but not
   `STATE_UNCERTAIN`.
 - `HelperInfo` returns the helper ID, the key fingerprint, the runtime ID and `interface`, the level
   of operations a controller may call (`HelperInterface`; 1 adds `LeaseInfo`, 2 adds
-  `StageWireGuardConfigV1`). A helper older than the field reports none; the desktop app reads a
+  `StageWireGuardConfigV1`, 3 the role-bound stages and `ConnectRouteV1`; the route flags raise it to
+  4 for the combined route probe and candidate, 5 for Double-hop lease preparation and monitoring,
+  6 for Double-hop proxy traffic). A helper older than the field reports none; the desktop app reads a
   helper below the level it needs as `incompatible` and connects nothing through it.
   `egresslab-helperctl helper-info` prints the reply without `interface` (controllers built before
   the level decode strictly and fail on an unknown key); `helper-interface` prints it with the
@@ -589,6 +596,18 @@ The lab CLI keeps `runtimes.json` next to `state.json`:
   (`RUNTIME_UNTRUSTED`); signing commands (`create-lab`, `connect-tunnel`, `stage-info`) also refuse a
   helper reporting another key. Trusting again after a key replacement pins the new key and keeps the
   bindings.
+- **`verify-runtime-authorization RUNTIME_ID MIN_INTERFACE`** runs the readiness check below. It then
+  sends one controller-signed `ProvisioningCheckV1` capability through `egresslab-helperctl
+  authorize-provisioning` (stdin, no retry) and reads `HelperInfo` again. The intent binds nothing, and
+  the helper accepts it only through `AuthorizeCheck`, never as an operation. The command writes nothing
+  and adds `capability_verified`. It is not mutual authentication: the helper signs nothing back.
+- **`verify-runtime-readiness RUNTIME_ID MIN_INTERFACE`** (3 or 6) writes nothing. It requires an
+  authorized helper reporting that runtime ID, this controller's fingerprint and at least that interface,
+  a matching `PermitMultiProbeV2` or `PermitRouteProbeV1` policy, no labs, and the same `HelperInfo` on a
+  second read. **`trust-ready-runtime`** (`-approve`) runs the authorization check, reads the labs and
+  `HelperInfo` again, and pins the identity it returned, as `trust-runtime` does. It refuses a helper
+  without the signed check and never falls back to readiness. None of them reports the helper as
+  authenticated.
 - **A profile is bound to one runtime for good**, from its first `create-lab`. The binding is saved
   before the kernel changes, so an uncertain result can only be a lab on that runtime.
 - **The lab record** (namespace, epoch) is valid only while that helper process runs. A record from an

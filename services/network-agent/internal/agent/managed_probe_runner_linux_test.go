@@ -55,7 +55,6 @@ func TestManagedProbeFailureReason(t *testing.T) {
 		"probe must not run as root\n":              "WORKER_PRIVILEGE_CHECK_FAILED",
 		"probe must have no supplementary groups\n": "WORKER_PRIVILEGE_CHECK_FAILED",
 		"unexpected probe privileges\n":             "WORKER_PRIVILEGE_CHECK_FAILED",
-		"incomplete probe privilege information\n":  "WORKER_PRIVILEGE_CHECK_FAILED",
 		"cannot inspect probe privileges\n":         "WORKER_STATUS_UNAVAILABLE",
 		"invalid probe arguments\n":                 "WORKER_INVALID_REQUEST",
 		"unknown probe source\n":                    "WORKER_INVALID_REQUEST",

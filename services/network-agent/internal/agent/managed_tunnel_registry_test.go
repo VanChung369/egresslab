@@ -31,6 +31,7 @@ type registryFixture struct {
 	kernels map[string]*managedTestKernel
 
 	kernelMu sync.Mutex // the root link inventory reads every kernel model
+	tablesMu sync.Mutex // nft commits and lists the root tables atomically
 	onIP     func(args []string)
 
 	names      []string
@@ -40,6 +41,7 @@ type registryFixture struct {
 	tables      map[string]string // underlay table in the root namespace -> its nft script
 	ambiguous   map[string]bool   // tables whose creation commits but reports failure
 	stuck       map[string]bool   // tables whose deletion fails
+	lateDelete  map[string]bool   // tables whose deletion commits but reports failure
 	listings    map[string][]byte // tables changed behind the backend's back -> what nft lists
 	extraTables []string          // tables no tunnel of the fixture created
 	present     map[string]bool   // lab namespaces still named in /run/netns
@@ -67,12 +69,13 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	ipv6 := &fakeNamespaceIPv6{}
 
 	f := &registryFixture{
-		kernels:   make(map[string]*managedTestKernel),
-		tables:    make(map[string]string),
-		ambiguous: make(map[string]bool),
-		stuck:     make(map[string]bool),
-		listings:  make(map[string][]byte),
-		present:   make(map[string]bool),
+		kernels:    make(map[string]*managedTestKernel),
+		tables:     make(map[string]string),
+		ambiguous:  make(map[string]bool),
+		stuck:      make(map[string]bool),
+		lateDelete: make(map[string]bool),
+		listings:   make(map[string][]byte),
+		present:    make(map[string]bool),
 	}
 
 	firewallData := encodeRuleset(t, sealedRulesetFixture(t))
@@ -121,6 +124,9 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 
 		table := fields[3]
 
+		f.tablesMu.Lock()
+		defer f.tablesMu.Unlock()
+
 		k := f.tableKernel(table)
 		if k == nil {
 			return errors.New("table of no fixture lab")
@@ -166,15 +172,26 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 				return errors.New("nft delete failed")
 			}
 
+			if _, exists := f.tables[table]; !exists {
+				return errors.New("no such table")
+			}
+
 			k.tableRemovals++
 			delete(f.tables, table)
+
+			if f.lateDelete[table] {
+				return errors.New("nft timed out after the commit")
+			}
 		}
 
 		return nil
 	}
 
 	vpn.rootNFT.list = func(_ context.Context, table string) ([]byte, error) {
+		f.tablesMu.Lock()
 		script, exists := f.tables[table]
+		f.tablesMu.Unlock()
+
 		if !exists {
 			return nil, errors.New("no such table")
 		}
@@ -229,6 +246,9 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 		},
 		alive: func(pid int, start string) bool { return pid == 4242 && start == "s1" },
 		listTables: func(context.Context) ([]string, error) {
+			f.tablesMu.Lock()
+			defer f.tablesMu.Unlock()
+
 			tables := slices.Clone(f.extraTables)
 			for table := range f.tables {
 				tables = append(tables, table)
@@ -241,6 +261,7 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	}}
 
 	f.b = &ManagedTunnelBackend{sealed: sealed, vpn: vpn}
+	sealed.labHeld = f.b.labHeld
 
 	return f
 }
@@ -590,6 +611,92 @@ func TestManagedTunnelRegistryUniqueMarks(t *testing.T) {
 		f.requireHealthy(t, registryNSA)
 		f.requireHealthy(t, registryNSB)
 	})
+}
+
+// The table inventory, not the delete command's report, decides whether an underlay table is gone, as on
+// the route path: a delete that commits and then fails, or a table already gone at a retry, is removed.
+func TestManagedTunnelUnderlayRemovalReadsTheInventory(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("committed, then failed", func(t *testing.T) {
+		f := newRegistryFixture(t)
+
+		if err := f.connect(t, registryNSA, registryLinkA); err != nil {
+			t.Fatal(err)
+		}
+
+		f.lateDelete[f.b.tunnels[registryNSA].table] = true
+
+		if err := f.b.Disconnect(ctx, registryNSA); err != nil || f.b.tunnels[registryNSA] != nil {
+			t.Fatalf("a removed table left the tunnel tracked: %v", err)
+		}
+
+		if err := f.b.Preflight(ctx); err != nil {
+			t.Fatalf("preflight after the removal: %v", err)
+		}
+
+		if err := f.connect(t, registryNSA, registryLinkA); err != nil {
+			t.Fatal(err)
+		}
+
+		f.requireHealthy(t, registryNSA)
+	})
+
+	t.Run("gone before the retry", func(t *testing.T) {
+		f := newRegistryFixture(t)
+
+		if err := f.connect(t, registryNSA, registryLinkA); err != nil {
+			t.Fatal(err)
+		}
+
+		tableA := f.b.tunnels[registryNSA].table
+		f.stuck[tableA] = true
+
+		if err := f.b.Disconnect(ctx, registryNSA); err == nil {
+			t.Fatal("failed table removal accepted")
+		}
+
+		delete(f.stuck, tableA)
+		delete(f.tables, tableA)
+
+		if err := f.b.Disconnect(ctx, registryNSA); err != nil || f.b.tunnels[registryNSA] != nil ||
+			f.kernels[registryNSA].tableRemovals != 0 {
+			t.Fatalf("retry over a table already gone: %v", err)
+		}
+
+		if err := f.b.Preflight(ctx); err != nil {
+			t.Fatalf("preflight after the retry: %v", err)
+		}
+	})
+}
+
+// A lab whose tunnel is still tracked, here with its link gone and its underlay table left, is not
+// deleted: the table would lose its owner.
+func TestSealedDeleteRefusesATrackedTunnel(t *testing.T) {
+	ctx := context.Background()
+	f := newRegistryFixture(t)
+
+	if err := f.connect(t, registryNSA, registryLinkA); err != nil {
+		t.Fatal(err)
+	}
+
+	f.stuck[f.b.tunnels[registryNSA].table] = true
+
+	if err := f.b.Disconnect(ctx, registryNSA); err == nil || !f.b.tunnels[registryNSA].linkRemoved {
+		t.Fatalf("fixture did not leave the tunnel tracked without its link: %v", err)
+	}
+
+	var commands []string
+	f.onIP = func(args []string) { commands = append(commands, strings.Join(args, " ")) }
+
+	if err := f.b.sealed.Delete(ctx, registryNSA); err == nil || !strings.Contains(err.Error(), "still has a tunnel") ||
+		len(commands) != 0 {
+		t.Fatalf("lab deleted under its tracked tunnel: %v, commands %q", err, commands)
+	}
+
+	if f.b.tunnels[registryNSA] == nil {
+		t.Fatal("tracked tunnel forgotten")
+	}
 }
 
 func TestManagedTunnelRegistryRechecksOtherTables(t *testing.T) {

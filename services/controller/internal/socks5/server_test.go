@@ -681,3 +681,51 @@ func TestReplyAfterASlowDial(t *testing.T) {
 		}
 	}
 }
+
+func TestSilentClientAfterAuthentication(t *testing.T) {
+	saved := authenticationTimeout
+	authenticationTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { authenticationTimeout = saved })
+
+	greet := func(t *testing.T, c *net.TCPConn, noAuthentication bool) {
+		t.Helper()
+		if noAuthentication {
+			if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, c, []byte{5, 0})
+			return
+		}
+		login(t, c, testUser, testPass)
+		expect(t, c, []byte{1, 0})
+	}
+
+	for _, noAuthentication := range []bool{true, false} {
+		h := &harness{echo: echoServer(t), noAuthentication: noAuthentication}
+		c := serve(t, h)
+		started := time.Now()
+		greet(t, c, noAuthentication)
+
+		select {
+		case err := <-h.done:
+			if err == nil || time.Since(started) > 2*time.Second {
+				t.Fatalf("no authentication %v: a silent client ended after %v with %v", noAuthentication, time.Since(started), err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no authentication %v: a silent client held its slot", noAuthentication)
+		}
+
+		// Once the request is read, the dial and the reply have handshakeTimeout.
+		h = &harness{echo: echoServer(t), noAuthentication: noAuthentication, delay: 2 * authenticationTimeout}
+		c = serve(t, h)
+		greet(t, c, noAuthentication)
+
+		if _, err := c.Write(connectRequest(netip.MustParseAddrPort("93.184.216.34:443"))); err != nil {
+			t.Fatal(err)
+		}
+
+		expect(t, c, []byte{5, 0})
+		_ = c.Close()
+		<-h.done
+	}
+}

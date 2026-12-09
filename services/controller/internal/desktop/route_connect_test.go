@@ -16,7 +16,8 @@ import (
 
 type fakeMonitoredOps struct {
 	*fakeOps
-	report control.RouteValidationReport
+	report  control.RouteValidationReport
+	timings *labops.MonitoredConnectTimings
 }
 
 type monitoredCheckpointEngine struct{ *fakeEngine }
@@ -31,7 +32,11 @@ func (e monitoredCheckpointEngine) ConnectMonitoredRoute(_ context.Context, _, _
 	return step("route_monitored", false)
 }
 
-func (f fakeMonitoredOps) ConnectMonitoredRoute(profileID, runtimeID string, step func(string, bool) error) (control.RouteValidationReport, error) {
+func (f fakeMonitoredOps) ConnectMonitoredRoute(profileID, runtimeID string, timings labops.MonitoredConnectTimings,
+	step func(string, bool) error) (control.RouteValidationReport, error) {
+	if f.timings != nil {
+		*f.timings = timings
+	}
 	if err := f.call("ConnectMonitoredRoute " + profileID + " " + runtimeID); err != nil {
 		return control.RouteValidationReport{}, err
 	}
@@ -66,7 +71,8 @@ func TestConnectMonitoredRouteOperation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ops := fakeMonitoredOps{fakeOps: f.ops, report: control.RouteValidationReport{
+	var timings labops.MonitoredConnectTimings
+	ops := fakeMonitoredOps{fakeOps: f.ops, timings: &timings, report: control.RouteValidationReport{
 		Reservation: f.hold(testNamespace),
 		Prepared: control.LabPreparedLeaseInfo{LabCandidateInfo: control.LabCandidateInfo{
 			LabMultiProbeTarget: control.LabMultiProbeTarget{
@@ -110,6 +116,10 @@ func TestConnectMonitoredRouteOperation(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("monitored connect calls: %v", f.ops.calls)
+	}
+	if want := labops.DefaultMonitoredConnectTimings(); timings != want || timings.Step >= labops.OpBound ||
+		timings.Probe <= timings.Step || timings.Limit <= 0 || timings.Attempts < 2 {
+		t.Fatalf("monitored connect bounds %+v, want %+v", timings, want)
 	}
 }
 

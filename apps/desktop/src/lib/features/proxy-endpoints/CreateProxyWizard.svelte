@@ -40,13 +40,17 @@
     policyFor,
     refreshPolicies
   } from '$lib/state/recovery-policies.svelte';
+  import { hideLater } from '$lib/state/secrets';
   import { operationKind } from '$lib/types/operations';
   import {
+    nameFits,
     nameLengthRange,
+    nameTooLong,
     routeKind,
     routeSupported,
     routeTopologies,
     supportsAutomaticRecovery,
+    trimName,
     type RouteDefinition
   } from '$lib/types/profile';
   import {
@@ -100,6 +104,10 @@
   let username = $state('');
   let password = $state('');
   let showPassword = $state(false);
+
+  $effect(() => {
+    if (showPassword) return hideLater(() => (showPassword = false));
+  });
   const encoder = new TextEncoder();
 
   function validCredential(value: string): boolean {
@@ -175,7 +183,7 @@
     profiles.profiles.find((profile) => profile.id === draft.profileId)
   );
   const nameTaken = $derived(
-    items.some((e) => e.name.toLowerCase() === draft.name.trim().toLowerCase())
+    items.some((e) => e.name.toLowerCase() === trimName(draft.name).toLowerCase())
   );
   const portInvalid = $derived(
     draft.port.trim() !== '' &&
@@ -185,7 +193,7 @@
     draft.port !== '' && !portInvalid && items.some((e) => e.port === port)
   );
   const basicsValid = $derived(
-    draft.name.trim().length >= nameLengthRange.min &&
+    nameFits(draft.name) &&
       !nameTaken &&
       !portTaken &&
       !portInvalid &&
@@ -207,13 +215,11 @@
   );
   const newProfileTaken = $derived(
     profiles.profiles.some(
-      (profile) => profile.name.toLowerCase() === newProfileName.trim().toLowerCase()
+      (profile) => profile.name.toLowerCase() === trimName(newProfileName).toLowerCase()
     )
   );
   const routeValid = $derived(
-    routeMode === 'existing'
-      ? Boolean(draftProfile)
-      : newProfileName.trim().length >= nameLengthRange.min && !newProfileTaken
+    routeMode === 'existing' ? Boolean(draftProfile) : nameFits(newProfileName) && !newProfileTaken
   );
   const draftValid = $derived(basicsValid && routeValid);
   const route = $derived(
@@ -290,7 +296,7 @@
         : 0
   );
   const verificationFailed = $derived(
-    checkedRoute && !verifying && verificationChecks.some((item) => item.status !== 'pass')
+    checkedRoute && !verifying && verificationChecks.some((item) => item.status === 'fail')
   );
 
   const stepIndex = $derived(step === 'done' ? wizardSteps.length : wizardSteps.indexOf(step));
@@ -350,14 +356,14 @@
     createError = null;
     try {
       if (routeMode === 'new') {
-        const name = newProfileName.trim();
+        const name = trimName(newProfileName);
         const created = await addProfile(name, { topology: newTopology, transport: 'direct' });
         const id = created?.id ?? profiles.profiles.find((profile) => profile.name === name)?.id;
         if (!id) return;
         draft.profileId = id;
         routeMode = 'existing';
       }
-      const trimmedName = draft.name.trim();
+      const trimmedName = trimName(draft.name);
       const authentication: EndpointAuthentication =
         draft.auth === 'none'
           ? { mode: 'none' }
@@ -434,13 +440,16 @@
         label={t('endpoints.name')}
         for="endpoint-name"
         hint={t('profiles.nameHint')}
-        error={nameTaken ? t('endpoints.nameTaken') : undefined}
+        error={nameTaken
+          ? t('endpoints.nameTaken')
+          : nameTooLong(draft.name)
+            ? t('profiles.nameTooLong', { max: nameLengthRange.max })
+            : undefined}
       >
         <TextInput
           id="endpoint-name"
           bind:value={draft.name}
-          invalid={nameTaken}
-          maxlength={nameLengthRange.max}
+          invalid={nameTaken || nameTooLong(draft.name)}
           placeholder={t('endpoints.wizard.namePlaceholder')}
           autocomplete="off"
         />
@@ -644,13 +653,16 @@
           label={t('profiles.name')}
           for="new-profile-name"
           hint={t('profiles.nameHint')}
-          error={newProfileTaken ? t('profiles.nameTaken') : undefined}
+          error={newProfileTaken
+            ? t('profiles.nameTaken')
+            : nameTooLong(newProfileName)
+              ? t('profiles.nameTooLong', { max: nameLengthRange.max })
+              : undefined}
         >
           <TextInput
             id="new-profile-name"
             bind:value={newProfileName}
-            invalid={newProfileTaken}
-            maxlength={nameLengthRange.max}
+            invalid={newProfileTaken || nameTooLong(newProfileName)}
             autocomplete="off"
           />
         </Field>
@@ -780,7 +792,7 @@
 
       <KeyValueList
         items={[
-          { label: t('endpoints.name'), value: draft.name.trim() },
+          { label: t('endpoints.name'), value: trimName(draft.name) },
           {
             label: t('endpoints.listen'),
             value: `${proxyUrlSchemes[draft.protocol]}://127.0.0.1:${draft.port}`,
@@ -792,7 +804,7 @@
             label: t('endpoints.profile'),
             value:
               routeMode === 'new'
-                ? newProfileName.trim()
+                ? trimName(newProfileName)
                 : (draftProfile?.name ?? t('common.empty'))
           },
           {

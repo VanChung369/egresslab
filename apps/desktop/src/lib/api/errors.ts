@@ -21,7 +21,8 @@ export const configFileCodes: ReadonlySet<string> = new Set([
   'CONFIG_TOO_LARGE',
   'CONFIG_UNREADABLE',
   'CONFIG_CLIPBOARD_UNAVAILABLE',
-  'CONFIG_NOT_LOADED'
+  'CONFIG_NOT_LOADED',
+  'CONFIG_INVALID'
 ]);
 
 const unreachableCodes: ReadonlySet<string> = new Set([

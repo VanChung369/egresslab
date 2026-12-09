@@ -294,8 +294,8 @@ func decodeResponse(data []byte, expected string) (helperResponse, error) {
 	}
 
 	switch expected {
-	case "HelperInfo", "Ping", "StageInfo", control.LabStageConfigOp, control.LabRouteStageInfo, control.LabRouteStageOp,
-		"PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
+	case "HelperInfo", "Ping", labAuthorizeCheckOp, "StageInfo", control.LabStageConfigOp, control.LabRouteStageInfo,
+		control.LabRouteStageOp, "PermitProbe", control.LabMultiProbePolicyOp, control.LabMultiProbeOp,
 		control.LabMultiProbeV2Op, control.LabMultiProbeTargetOp, control.LabReserveEgressCandidateOp,
 		control.LabRouteProbeOp, control.LabRouteProbeTargetOp, control.LabReserveRouteEgressCandidateOp, "LeaseInfo",
 		control.LabPrepareEgressLeaseOp, control.LabRevokeEgressLeaseOp, control.LabRecoverRetiredGenerationOp:

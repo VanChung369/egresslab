@@ -75,7 +75,7 @@ func (s *Session) CaptureRouteRecoveryApproval(ctx context.Context, plan Endpoin
 	if entry.StageID == exit.StageID {
 		return empty, control.ErrValidation
 	}
-	if err := op.RequireEndpointTraffic(opCtx, plan, authority, false); err != nil {
+	if err := op.RequireEndpointTraffic(ctx, plan, authority, false); err != nil {
 		return empty, err
 	}
 	return RouteRecoveryApproval{authorityID: authority.Info().ID, profileID: plan.ProfileID, runtimeID: plan.RuntimeID,

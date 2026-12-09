@@ -67,7 +67,9 @@ macOS: `shasum -a 256 -c SHA256SUMS`. Linux: `sha256sum -c SHA256SUMS`.
 **2. Controller** (host): extract `egresslab-controller-<os>-<arch>` anywhere and run `egresslab-controller-lab` and `egresslab-controller` from there.
 
 **3. Runtime** (Linux guest, WSL2 or Lima). Copy `install-runtime.py` and
-`verify-release.py` from the approved source revision to a trusted guest directory.
+`verify-release.py` from the approved source revision to a trusted guest directory:
+the installer runs the verifier beside it only when that file and its directory are
+owned by root or the invoking user and not group- or world-writable (under `sudo`, root only).
 The installer takes the Linux archive matching `uname -m` and verifies its approved
 digest immediately before staging. On a new guest, with a unique machine ID and no
 previous runtime files or vault, install the candidate as root.
@@ -125,7 +127,12 @@ unfinished transaction, a mixed installed binary set or a stale running executab
 The committed receipt at `/etc/egresslab/installation.json` contains only the
 version, revision, architecture and executable digests.
 
-Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. If it reports
+Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. It reports
+`absent`, `unmanaged` (binaries without a receipt), `interrupted` (an open transaction),
+`modified` (an installed binary no longer matches the receipt), `active` (the helper
+runs or its socket exists), `activated` (stopped, and a helper has registered an epoch
+here) or `activation_pending` (stopped, never activated). Provisioning runs only at
+`activation_pending`; `provision-status` also reads an `activated` runtime. If it reports
 `interrupted`, use the same host maintenance command and substitute `resume` or
 `rollback` for `install`, omitting the archive, version and digest arguments and
 keeping `--reservations -` for an existing runtime. Resume verifies the staged archive
@@ -134,10 +141,164 @@ restores the previous receipt and restores the previous helper last. A fresh
 installation can resume or roll back directly on the new guest. Keep the transaction
 and its staging directory until it has been reconciled.
 
-Installation ends at `activation_pending`. Provision worker accounts and the vault
-only for a new runtime, pair using the controller's public key, then start the helper
-using the intended flags. Verify its runtime ID, helper epoch, authorization and
-public-key fingerprint before trusting it. Read the interface from `helper-info`.
+The helper and `egresslab-probe` ship and install together: the Entry probe passes the hop
+namespace as `--namespace-fd 3`, which an older worker refuses. `scripts/soak/wsl-root.sh install`
+is a development shortcut for a guest without a receipt; it refuses a runtime this installer
+manages (a receipt or an open transaction) and takes the same maintenance lock.
+
+Installation ends at `activation_pending`. Before provisioning, run
+`sudo python3 -I "$INSTALLER" provision-status --agent-user "$(id -un)"`. It reads, and
+changes nothing: the installation must be `activation_pending` or `activated`, each worker account is
+`missing` or `present` with its IDs (refused if shared, root, a login shell or with
+supplementary groups), and the vault is `uninitialized`, `key_present`, `recovery_required`
+or `pending_import`. It always reports `activation_allowed: false` for now.
+
+Provision worker accounts and the vault only for a new runtime, with the installer:
+
+```bash
+RUNTIME_ID=runtime_...   # from provision-status, checked against the intended guest
+sudo python3 -I "$INSTALLER" prepare-provisioning --agent-user "$(id -un)" --runtime-id "$RUNTIME_ID" --approve
+sudo /usr/local/bin/egresslab-helper vault-init   # only while the vault is uninitialized
+```
+
+`prepare-provisioning` refuses a running helper, another runtime ID, an installation not
+`activation_pending`, vault data, a pending import or `helper-epochs.json` (signs of a
+runtime already used; a runtime once trusted also needs its host authority checked), and
+a lab left behind (`egresslab-lab-recover -require-empty`). It creates a missing
+`egresslab-probe` or `egresslab-proxy` with `useradd --system --user-group
+--no-create-home --shell /usr/sbin/nologin`, checks every account in place and changes
+none (no `usermod`, `groupmod` or `userdel`): each worker needs its own group with no
+other member, and no other local account may share its UID or primary GID. A group already
+named for a missing worker is refused for review before any account is created. A run that
+fails after one `useradd` keeps that account and continues from it next time. It then
+makes `/etc/egresslab/vault` and `/var/lib/egresslab/vault` at 0700. The vault itself
+stays the helper's: `vault-init` writes only the key and its lock.
+
+On the host, read the controller key and pair. `public-key` fails while no key exists;
+run `init-key` once only for a new controller, never because `public-key` failed for
+another reason.
+
+```bash
+PUBLIC_KEY="$("$CONTROLLER_CLI" public-key)"
+FINGERPRINT="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(bytes.fromhex(sys.argv[1])).hexdigest())' "$PUBLIC_KEY")"
+printf '%s\n' "$PUBLIC_KEY" | limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" pair \
+  --agent-user "$AGENT_USER" --runtime-id "$RUNTIME_ID" --fingerprint "$FINGERPRINT" --approve
+```
+
+`pair` needs both workers and the vault key. It writes `/etc/egresslab/helper-auth.pub`
+(root, 0600) as the lowercase hex key and reports `configured`; the same key again is
+`unchanged` and leaves the file as it is, and another key is refused, never rotated.
+Both commands hold `maintenance.lock`, and `vault.lock` once the vault directory exists.
+Neither authenticates the helper: `authenticated` and `activation_allowed` stay `false`
+until the helper is started and verified.
+
+Then install the ident.me pin. Choose and verify the address as in
+[Multi-source helper](#multi-source-helper-step-29c4b) (resolve `4.ident.me`, check it
+with pinned HTTPS), then let the installer write it:
+
+```bash
+sudo python3 -I "$INSTALLER" set-multi-probe-pin --runtime-id "$RUNTIME_ID" --address "$PIN" --approve
+```
+
+It accepts only a canonical IPv4 address and refuses anything but a fresh runtime. It
+writes the file in a root-only staging directory under `/etc/egresslab` and runs
+`egresslab-helper check-multi-probe-pin` on it, so the helper's own rules decide (no
+`1.1.1.1`, no private address). Only then does it move the file to
+`/etc/egresslab/multi-probe-pin` (root, 0600). The same address again is `unchanged`. A
+different address is refused, never replaced; to move the pin on a used runtime, follow
+the manual procedure with the helper stopped. `provision-status` reports
+`multi_probe_pin: missing` or `present`. A stage directory a killed run left
+(`.multi-probe-pin.` and 8 characters, root, 0700, holding at most the pin file) is
+removed under the maintenance lock on the next run. Anything else under such a name is
+refused for review.
+
+If provisioning stopped part way, ask the installer where to continue:
+
+```bash
+sudo python3 -I "$INSTALLER" provision-recovery-status --agent-user "$(id -un)" \
+  --runtime-id "$RUNTIME_ID" --fingerprint "$FINGERPRINT"
+```
+
+It reads only committed files (never a stage), takes no lock and writes nothing. Each
+command it names checks everything again. `next_action` is one of:
+- `resume_or_rollback`: an installation transaction is open; use J3.B's `resume` or
+  `rollback`.
+- `prepare-provisioning`: a worker or a vault directory is missing.
+- `vault-init`: the vault has no key yet.
+- `pair`: no controller key is paired.
+- `set-multi-probe-pin`: no pin is committed.
+- `start_managed_helper`: provisioning is complete.
+- `review_used_runtime`: the installation is `activated` or `active`. A helper has run,
+  so nothing is provisioned again, and the host authority must be checked first.
+
+It refuses, for manual review, a pairing with another fingerprint, a group without its
+worker, vault data without its key (or data, an import or an epoch ledger on a runtime
+never activated), and an installation that is `absent`, `unmanaged` or `modified`. It
+reports `pairing` (`missing` or `matches`), and on a fresh runtime also the workers, the
+vault and the pin. `host_authority_checked` is always `false`: the guest cannot see the
+controller's reservations. Nothing deletes a worker, a key, the vault, the epoch ledger
+or the reservation journal to start again.
+
+Then start the helper in the foreground for managed activation.
+
+```bash
+sudo /usr/local/bin/egresslab-helper -uid "$(id -u)" -gid "$(id -g)" \
+  -auth-public-key-file /etc/egresslab/helper-auth.pub \
+  -enable-lab-lifecycle -enable-vault -enable-tunnel \
+  -enable-multi-probe -probe-uid "$(id -u egresslab-probe)" -probe-gid "$(id -g egresslab-probe)" \
+  -enable-proxy -proxy-uid "$(id -u egresslab-proxy)" -proxy-gid "$(id -g egresslab-proxy)" \
+  -experimental-tunnel-slots 2 -experimental-route-validation -experimental-route-traffic \
+  -expected-runtime-id "$RUNTIME_ID" -expected-public-key-sha256 "$FINGERPRINT"
+```
+
+With `-expected-runtime-id` and `-expected-public-key-sha256` (both or neither), the
+helper refuses to start unless every one of these holds:
+- The installation receipt exists, there is no unfinished transaction, and every
+  installed digest matches.
+- Lifecycle, vault, tunnel, the multi-source probe and the proxy are all enabled.
+- The key file holds a controller key with that fingerprint.
+- `/etc/machine-id` gives that runtime ID.
+
+These checks run before the vault, the epoch witness and the socket. The managed
+tunnel's preflight then has 30 s to pass: the kernel checks, no lab left behind, and no
+EgressLab WireGuard link in the root namespace. A refused start leaves no socket, no
+epoch entry and both locks free. The preflight refuses any lab left behind, so after a crash run
+`egresslab-lab-recover` before a managed restart. Without the two flags the helper
+starts as before: the preflight only logs, and `CreateLab` is refused later.
+
+On the host, check readiness and the signed check, then trust:
+
+```bash
+"$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" verify-runtime-readiness "$RUNTIME_ID" 6
+"$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" verify-runtime-authorization "$RUNTIME_ID" 6
+"$CONTROLLER_CLI" -runtime lima -lima-instance "$INSTANCE" -approve trust-ready-runtime "$RUNTIME_ID" 6
+```
+
+`MIN_INTERFACE` is 3 (route) or 6 (Double-hop traffic). `verify-runtime-readiness`
+reads `HelperInfo`, the controller key, the multi-source policy, the lab list and
+`HelperInfo` again, and writes nothing. It requires all of the following:
+- An authorized, valid identity with this runtime ID and this controller's fingerprint.
+- At least the given interface.
+- A `PermitMultiProbeV2` or `PermitRouteProbeV1` policy for the same helper epoch.
+- No labs.
+- No helper restart between the two `HelperInfo` reads.
+
+`verify-runtime-authorization` runs the readiness check, then signs a
+`ProvisioningCheckV1` capability with the same key (30 s, a fresh nonce, bound to the
+reported helper epoch). It sends it once through `egresslab-helperctl
+authorize-provisioning`, on stdin, then reads `HelperInfo` again. The capability binds
+nothing and the helper accepts it only through `AuthorizeCheck`: no lab, tunnel or
+stream. The result adds `capability_verified: true` and writes nothing. It shows that
+the helper accepted this controller's signature for its current epoch. The helper signs
+nothing back, so this is still not mutual authentication.
+
+`trust-ready-runtime` runs the authorization check, reads the lab list and `HelperInfo`
+again, and only then trusts exactly that identity, in the same runtime store
+`trust-runtime` uses. It refuses a helper or helperctl without the signed check (older
+than J3.C.10) and never falls back to readiness alone. On WSL, these commands need
+`-wsl-distro`. The output has no `authenticated` field. `trust-runtime` and the desktop
+flow are unchanged.
+
 State, signing keys, vault contents and reservation history stay in their existing
 locations across the binary transaction. Use the existing format readers when
 checking a migration. A binary rollback only reconciles a pending installation.
@@ -164,6 +325,204 @@ original hashes. The test ended with no helper socket or named lab namespace.
 
 Hosted provenance, fresh WSL deployment, desktop first-run provisioning and full
 migration and uninstall acceptance remain open.
+
+#### J3.C.01 to J3.C.06 validation (2026-12-09)
+
+A new Lima guest, `egresslab-j3c` (Ubuntu 24.04, arm64), the `v0.3.0-fix.1209` runtime
+archive, and the installer from the working tree in a root-owned `/opt/egresslab-installer`.
+The controller CLI was built from the tree and ran under a scratch HOME with a throwaway
+keychain. The helper was never started. Logs are in `~/egresslab-j3c-20261209/logs`.
+
+- `install` from `absent` ended at `activation_pending`.
+- `provision-status` reported both workers `missing` and the vault `uninitialized`. The two
+  trees and the hashes of `/etc/passwd`, `/etc/group`, `/etc/shadow` and `/etc/gshadow` were
+  the same before and after.
+- `prepare-provisioning` refused a missing `--approve`, another runtime ID and an unknown
+  agent user, each changing nothing. It then created `egresslab-probe` (999:988) and
+  `egresslab-proxy` (997:987), each in its own group only, with `/usr/sbin/nologin`, and both
+  vault directories at 0700. A second run left the account files as they were; it added only
+  the empty `vault.lock`.
+- `vault-init` wrote only the 32-byte key (0600) and `vault.lock`; a second run refused.
+- Controller: `public-key` before `init-key` failed with "signing key not initialized" and
+  left the keychain file alone; a second `init-key` refused and kept the key.
+- `pair`, run from macOS through `limactl shell`, refused a wrong fingerprint, a truncated key,
+  a missing `--approve` and another runtime ID, changing nothing. It then wrote
+  `helper-auth.pub` (root, 0600, one link, 65 bytes, the same SHA-256 as the `public-key`
+  output) and reported `configured`. A second run reported `unchanged` with the same inode
+  and mtime, and another key was refused with the file untouched.
+- The runtime ended at `activation_pending`, with no helper socket or process. The real
+  keychain list and the real data directory on the Mac were unchanged.
+
+#### J3.C.07 and J3.C.08 validation (2026-12-09)
+
+**Setup**
+- The same guest and scratch controller key as above.
+- A local release, `v0.3.0-j3c.1209`, built with `build-release.sh` from a scratch clone of
+  the tree with one throwaway commit (869fb58). Its runtime and its macOS controller CLI
+  come from that one build.
+- The upgrade went through the controller's `with-runtime-maintenance` with a scratch
+  reservation authority under the scratch HOME. The child `limactl` needs
+  `LIMA_HOME=~/.lima` when HOME is replaced. The runtime stayed `activation_pending`.
+- The ident.me pin was installed by hand; `set-multi-probe-pin` came later.
+- Logs are in `~/egresslab-j3c-20261209/logs/j3c78`.
+
+**Refused starts.** Each case below ended with exit 1. Each left no socket, no
+`helper-epochs.json` and both locks free, and the installation read `activation_pending`
+again afterwards.
+- An invalid runtime ID, a missing fingerprint and an uppercase fingerprint were refused at
+  flag parsing.
+- A wrong fingerprint, a wrong runtime ID, no key file, no proxy, and no tunnel or probe were
+  refused before the vault.
+- The receipt moved aside was refused (the installation read `unmanaged` meanwhile).
+- An empty `transaction.json` was refused as interrupted.
+- `maintenance.lock` held by `flock` was refused as unavailable.
+- `vault.lock` held by `flock` was refused as "vault is in use".
+
+**Legacy start.** A read-only start with only `-uid -gid` still listened, reported
+`authorization_configured: false` and stopped cleanly.
+
+**Managed start.**
+- The socket appeared 0.10 s after launch. That bounds the strict preflight from above,
+  well under its 30 s limit on Lima; the preflight was not timed alone.
+- `helper-info` reported interface 6, and the policy was `PermitMultiProbeV2`.
+- `verify-runtime-readiness` passed at levels 6 and 3. Another runtime ID was refused with
+  `RUNTIME_UNTRUSTED`, level 5 with usage, and `trust-ready-runtime` without `-approve` was
+  refused. The scratch `runtimes.json` did not exist through all of these.
+- `-approve trust-ready-runtime` then wrote the runtime with the reported identity. A second
+  run returned the same record.
+
+**Shutdown and restart.**
+- SIGTERM stopped the helper in about 50 ms with exit 0, removed the socket and freed both
+  locks.
+- A restart with the same flags kept the runtime ID and fingerprint, took a new helper epoch
+  (the ledger now holds both), passed readiness, and left `runtimes.json` unchanged. A
+  second SIGTERM stopped it cleanly.
+
+**After the run.**
+- The guest gained only `/etc/egresslab/multi-probe-pin` and `helper-epochs.json`.
+- The real keychain list and data files on the Mac were unchanged.
+- Not run live: a kernel preflight failure, a modified digest, a secure-storage failure and
+  fresh WSL. Unit tests cover `activationPreflight`, the receipt and digest checks, and the
+  controller's key errors. A live preflight refusal came later, on the gap-fix build (a root
+  tunnel link, below).
+- The network-agent suites ran on this guest as the normal user without `-race`, and again
+  with and without `-race` on the `egresslab` guest; root-only tests skipped.
+- Afterwards the guest, the scratch clone, keychain, authority and data were deleted. Only
+  the logs were kept.
+
+#### J3.C gap fixes validation (2026-12-09)
+
+The fixes add `set-multi-probe-pin`, the `activated` installation state, and the managed
+tunnel's preflight at a managed start.
+
+**Setup**
+- A new Lima guest, `egresslab-j3c2`.
+- A local `v0.3.0-j3c.2` release, built from a scratch clone of the tree with one
+  throwaway commit (6d09e13).
+- A new scratch controller key.
+- Logs are in `~/egresslab-j3c2-20261209/logs`.
+
+**Provisioning**
+- The fresh install, `prepare-provisioning`, `vault-init` and `pair` passed.
+  `provision-status` reported `multi_probe_pin: missing`.
+
+**`set-multi-probe-pin`**
+- It refused, leaving no file or staging directory:
+  - a missing `--approve`;
+  - another runtime ID;
+  - `09.9.9.9`;
+  - `1.1.1.1` and `10.0.0.1`, which the helper's check refused.
+- It then wrote the verified address (root, 0600, one link). A second run reported
+  `unchanged`, and another address was refused with the tree unchanged.
+- `provision-status` then reported `present`.
+
+**Managed starts** (this build ran only these; the refusal set, legacy start and restart
+above ran on 869fb58)
+- With a dummy `egwg0000abcd` link in the root namespace, a managed start was refused at
+  the preflight ("unexpected root tunnel link"). It left no socket or epoch, and both
+  locks were free.
+- After the link was removed, the managed start passed: the socket came up in about
+  100 ms. Readiness at level 6 and `trust-ready-runtime` passed.
+
+**After SIGTERM**
+- The helper exited 0. `inspect` and `provision-status` read `activated`.
+- `prepare-provisioning`, `pair` and `set-multi-probe-pin` were refused with "not
+  activated".
+
+**Cleanup**
+- The guest, the scratch clone, key and data were deleted. The real keychain list and data
+  files on the Mac were unchanged.
+
+#### J3.C.09 and J3.C.10 validation (2026-12-09)
+
+**Setup**
+- A new Lima guest, `egresslab-j3c3`.
+- A local `v0.3.0-j3c.3` release, built from a scratch clone of the tree with one
+  throwaway commit (9c20386).
+- A new scratch controller key in a scratch keychain.
+- Logs are in `~/egresslab-j3c3-20261209/logs`.
+
+**Interrupted provisioning.** The interrupted states were made by hand, with the
+installer's own steps or plain account commands in the disposable guest. Each diagnostic
+left the tree hash of `/etc/egresslab` and `/var/lib/egresslab` unchanged.
+- A group `egresslab-proxy` without its account: the diagnostic and `prepare-provisioning`
+  were refused for review, and no account was created.
+- Only `egresslab-probe` present: `prepare-provisioning` was named, and the run created
+  only the proxy, keeping the probe's IDs.
+  - The first pass also had no vault directories and no key. Its diagnostic output was
+    lost to a bug in the test script, so the state was rebuilt by removing the proxy
+    account in the guest.
+- The vault key in place: `pair` was named, and a second `vault-init` was refused with the
+  key unchanged.
+- After `pair` (as if its response were lost): `set-multi-probe-pin` was named with
+  `pairing: matches`. `pair` again reported `unchanged`.
+- Another fingerprint was refused: "paired with another controller key".
+- A leftover pin stage (`.multi-probe-pin.abcd1234` holding a pin) beside a foreign one
+  holding another file:
+  - The diagnostic still named `set-multi-probe-pin`.
+  - `set-multi-probe-pin` was refused ("Unsafe provisioning stage") with both stages
+    kept.
+  - Once the foreign stage was removed by hand, it cleared the leftover and configured
+    the verified pin.
+- Fully provisioned: `start_managed_helper`. While running: `review_used_runtime` with
+  `active`. After SIGTERM: `review_used_runtime` with `activated`, `prepare-provisioning`
+  refused, and the epoch ledger kept.
+
+**Signed check**
+- Managed start: socket after about 100 ms.
+- `verify-runtime-readiness 6` passed. `verify-runtime-authorization` at 6 and 3 reported
+  `capability_verified: true` with no runtime store written.
+- Another runtime ID was refused before any check, and `trust-ready-runtime` without
+  `-approve` was refused.
+- `-approve trust-ready-runtime` wrote the runtime.
+- Unsigned forgeries sent by hand through `authorize-provisioning` were each refused
+  `AUTHORIZATION_DENIED`: a random signature, another helper epoch, a `CreateLab` intent,
+  and a check intent with a profile ID.
+  - All of them carried a random signature, so only the epoch and intent cases failed on
+    their own check.
+  - An expired forgery was refused too, but at the signature. The unit and Linux tests
+    prove expiry and replay.
+  - An unknown nested field was refused `INVALID_REQUEST` by helperctl.
+- The helper log has no capability text.
+
+**Restart**
+- After SIGTERM (exit 0) and a restart, the new helper epoch passed
+  `verify-runtime-authorization`.
+- `trust-ready-runtime` again left the runtime store byte for byte the same.
+
+**Linux tests**
+- The `helperipc`, `helperauth`, `egresslab-helperctl` and `egresslab-helper` test
+  binaries passed in the guest, including the two provisioning-check IPC tests.
+
+**Not run live**
+- The `vault-init` diagnostic step, vault data without its key, and an interrupted binary
+  transaction. These are unit-tested.
+- A helper older than J3.C.10 behind `trust-ready-runtime`. The fakes cover the refusal.
+- Fresh WSL.
+
+**Cleanup**
+- The guest, the scratch clone, keychain, key and data were deleted. The real keychain
+  list and data files on the Mac were unchanged.
 
 ## Windows and WSL2 quickstart
 
@@ -192,7 +551,7 @@ Use a Windows controller and Linux runtime built from the same release or revisi
    $PublicKey | wsl -d $Distro -- sudo install -D -o root -g root -m 0600 /dev/stdin /etc/egresslab/helper-auth.pub
    ```
 
-3. **Provision the Linux runtime.** In the WSL shell, create the two dedicated worker users and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
+3. **Provision the Linux runtime.** On a runtime `install-runtime.py` manages, use `prepare-provisioning`, `vault-init` and `pair` as described under [Installing a release](#installing-a-release) instead of the manual commands here and the manual `helper-auth.pub` copy in step 2. Otherwise, in the WSL shell, create the two dedicated worker users and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
 
    ```bash
    for user in egresslab-probe egresslab-proxy; do
@@ -2125,10 +2484,16 @@ writers on the shared kernel clock (WSL 2.6.3.0):
   and the clock ran about 6% slow against `CLOCK_MONOTONIC_RAW`.
 - `systemd-timesyncd` in each running distro (`egresslab-kernel` and Ubuntu-22.04). About
   every 34 s it stepped the clock about +2.1 s back to NTP.
-- Syncing Windows to NTP, from 1.14 s off to 3 ms, did not stop the steps.
+- The cycle continued for six minutes after Windows was synced to NTP (1.14 s off to
+  3 ms). It ended when `systemd-timesyncd` was stopped in both distros: the clock
+  settled on the Hyper-V PTP clock and NTP, and the tick returned to 10000.
+- With `timesyncd` running again from 21:22, no step followed up to 21:32. The WSL
+  clock was ≤27 ms off NTP at 21:28. An earlier remedy held for only about ten minutes, and Windows `w32time` stops
+  after a sync (manual trigger start), so this is not yet a fix.
 
-Keep the failed cohort. Stop `systemd-timesyncd` in every running distro and check that
-the steps stop. Then rerun idle and record the tick and the step rate.
+Keep the failed cohort. Right before an idle rerun, check the Windows offset and that the
+journal shows no `Clock change detected`. If steps return, stop `systemd-timesyncd` in
+every running distro until the clock settles. Record the tick and the step rate.
 
 Across two revisions, 30 of the 50 required cohort passes are now recorded: 20 on Lima at
 `c5bd831` and 10 on WSL under load at `8fd8b93`. `internal/agent` and the probe are
@@ -2275,6 +2640,146 @@ verification source returned `HTTPS_NO_ANSWER`. Disconnect retired both test lab
 | Resource stability | Short two-profile smoke passed. Long-run acceptance is open. |
 | 24-hour Single-hop soak | Started with frozen scripts and binaries. Awaiting the full duration. |
 | 24-hour Double-hop soak | Blocked at live route verification. |
+
+### Fix run of 2026-12-09 (macOS and a disposable Lima guest)
+
+The fixes listed in `docs/NEXT_MILESTONES.md`, "Findings: review of `e70f03f..db9ae5b`", uncommitted. The live run used a guest made for it, `egresslab-fix` (Ubuntu 24.04 arm64, kernel 6.8.0-147, Go 1.26.11, clock setup applied); `egresslab` and `egresslab-b` stayed stopped.
+
+**Tests:**
+- **macOS**, with a scratch HOME and data folder:
+  - gofmt, and vet for linux, darwin and windows on both modules;
+  - `-race` on both modules: controller 1415 passed including subtests, 1 skipped; network-agent 2035 passed;
+  - desktop: 546 vitest tests in 29 files, svelte-check with 0 errors, the build, cargo fmt and clippy, 38 Rust unit tests and 4 window-permission tests;
+  - scripts: 15 verifier, 17 installer and 208 soak tests.
+- **Linux `-race` on the guest**, final tree: network-agent 2515 passed, 0 failed, 5 opt-in skips; controller 1423 passed.
+- **Real-kernel cohorts** (`run-route-kernel-cohort.sh`, lima68-idle and lima68-loaded):
+  - The first run failed `restricted_entry_worker` 10 of 10. The worker compared `readlink` of the inherited descriptor, which names a handle opened through `/run/netns` by its path, so it refused every Entry probe.
+  - After the fstatfs and `NS_GET_NSTYPE` check, both cohorts passed 10 of 10: `restricted_entry_worker` p50 0.16 s idle and 0.25 s loaded, no namespace left.
+- **Release:** `build-release.sh v0.3.0-fix.1209` ran in a scratch clone (`f856b24`, `db9ae5b` plus the tree). It predates the last fix (repeated IPC keys checked before decoding) and the tests added after the live run; the live run used this build.
+  - Checksums matched.
+  - `verify-release.py` accepted the 7 host and guest pairs and refused a wrong commit.
+
+**Setup:**
+- The runtime was installed with `install-runtime.py` from a root-owned directory. `inspect` read `activation_pending`, then `active` once the helper ran.
+- The controller ran under a scratch HOME with a throwaway Keychain, a new authority and a scratch data folder. The real Keychain, authority and journal were not touched; the journal is still 182,753 bytes.
+- The helper ran with route validation and traffic and two slots, at interface 6. `trust_runtime` over IPC read `online`; the stopped instances were listed `running: false` and not started.
+- The driver was the sidecar over desktop IPC. IPs were logged only as salted hashes, and the credentials stayed in memory.
+
+**IPC:**
+- A repeated key in a body answered 400 for that request and the session went on: `BAD_JSON` on the control routes, `INVALID_REQUEST` on `/operations` and the recovery PUT.
+- A repeated envelope key ended the session, as did a body followed by trailing data.
+- `limit=501` answered `BAD_PAGE`; `limit=0` is outside the IPC allowlist (403).
+
+**Single-hop, CA-28:**
+- Import took 0.5 s and connect 7.6 to 8.1 s. The route was `ready` with one owner, and `/routes` carried no nonce or key.
+- SOCKS5 and HTTP CONNECT exited at the held address, and `check_connection` matched on both endpoints.
+- Refusals:
+  - bad or missing credentials: SOCKS `0x01`, HTTP 407;
+  - `4.ident.me` by name: reply 1; the pin and `1.1.1.1`: reply 2; IPv6: reply 8; UDP ASSOCIATE and BIND: reply 7;
+  - an IPv4 address, sent as a name or as an address, connected.
+- While served: rotation, endpoint delete and patch, and the recovery PUT answered `ENDPOINT_ACTIVE`; `delete_profile` answered `PROFILE_HAS_ENDPOINTS`.
+- Listeners bound `127.0.0.1` only, and nothing listened on 8787.
+- **Streams:** with two tunnel slots a profile gets 24 streams (8 reserved, 16 shared).
+  - The 25th SOCKS stream and an HTTP CONNECT on the same profile (502) were refused while the 24 stayed open.
+  - One freed slot admitted a new stream.
+  - During a monitor check, new streams got `LAB_BUSY` for about 5 s.
+- **Fault with recovery off** (`ip -n <lab> link set wg0 down`):
+  - `degraded` and `attention` after about 19 s;
+  - new streams refused (`AUTHORIZATION_DENIED`), the hold kept, nothing recovered within 60 s;
+  - stop and disconnect left 0 holds, labs and namespaces.
+- **Fault with recovery on** (same IP, 3 attempts):
+  - the held stream closed first;
+  - the route was replaced at +17 s at the same address in a new namespace, and the old hold was released;
+  - events: `route_faulted`, `recover_profile` running twice, succeeded, `route_replaced`.
+- **Sidecar SIGKILL while serving:** the new sidecar showed both endpoints `faulted`/`LISTENER_LOST` and opened no listener. Route and hold were intact, and a manual start served again.
+
+**Double-hop, Entry CA-28 and Exit JP-34** (both of the second account's tunnels):
+- Refused as expected:
+  - `connect_profile`: `ROUTE_TOPOLOGY_UNSUPPORTED`;
+  - an import without a role: refused;
+  - a connect before staging: `STAGE_NOT_FOUND`.
+- `connect_monitored_route` failed twice with `LAB_FAULTED`: first the Entry's `cloudflare_trace` (`HTTPS_NO_ANSWER`), then the Exit's. The third attempt passed in 9.1 s (`route_monitored`). This is the installed helper and probe pair's Entry probe over `--namespace-fd`.
+- Traffic exited at the Exit's address.
+- Recovery on:
+  - an Exit fault was replaced at +19 s;
+  - an Entry fault (the hop namespace's `wg0`) at +17 s;
+  - a third fault at +13 s, all at the same address;
+  - a fourth fault, after 3 of 3 attempts, ended both endpoints (`faulted`, listener closed) and kept the hold for Disconnect.
+- Disconnect left 0 holds, labs, namespaces, WireGuard links and nft tables; `ip rule` was back to its 3 rules.
+
+**Crash and reboot:**
+- SIGKILL of the helper holding a Single-hop hold:
+  - the socket and the hold stayed;
+  - `egresslab-lab-recover` reported the orphan namespace and underlay table and changed nothing;
+  - the endpoints read `ROUTE_LOST` and the route `unknown`/`RUNTIME_UNAVAILABLE`.
+- A new epoch in the same boot (after removing the stale socket):
+  - `CreateLab` was refused until recovery;
+  - the app's disconnect and `release-egress` answered `INVALID_EGRESS_RELEASE`;
+  - `recover-egress` answered `EGRESS_REVOCATION_UNCONFIRMED`;
+  - a connect answered `EGRESS_RESERVATION_HELD`.
+- After `limactl stop` and `start` (a new boot ID):
+  - `recover-egress` released the hold, and a second one answered `EGRESS_RESERVATION_NOT_FOUND`;
+  - a disconnect and a full lifecycle (connect 8.1 s, serve, disconnect) ended clean.
+
+**Secrets:**
+- What was checked: the two WireGuard private keys, the configs' base64 and the four endpoint passwords.
+- Where: the data folder, the authority folder, the sidecar and driver logs, the guest's journal for the day, and `/etc/egresslab`, `/var/lib/egresslab`, `/run/egresslab` and `/tmp`.
+- Result: none of them appeared. A positive control found the key in its own file.
+
+**After the user's decisions and the Codex fixes:** a controller built from the tree (`0.3.0-fix.1209b`, darwin-arm64) with the guest's helper unchanged.
+- Ten Double-hop connects (Entry CA-28, Exit JP-34), each followed by Disconnect: 10 of 10 succeeded.
+  - The first took 27.7 s: the helper logged two faulted probes (15:35:47 and 15:35:58), and the third attempt passed. The others took 8.6 to 9.6 s.
+  - Each connect held one address, and each Disconnect left none; at the end the guest had no lab namespace or nft table.
+- The new release build was not made; the archives above predate these changes.
+
+**Not run:**
+- a 24 h soak;
+- Windows and WSL;
+- an upgrade with a held journal;
+- a live webview (clipboard and focus);
+- 32 streams across two profiles;
+- nft or conntrack reads inside a lab (no process runs in a live lab namespace).
+
+### Review, tests and a real run of `e70f03f..db9ae5b` (2026-12-09, macOS and Lima)
+
+Findings are in `docs/NEXT_MILESTONES.md`, "Findings: review of `e70f03f..db9ae5b`". Nothing was changed in the tree at that point; the fixes followed the same day ("Fix run of 2026-12-09" above).
+
+- **macOS 15.3.2, the CI steps:**
+  - gofmt and `go vet` on all six targets, for both modules;
+  - `go test -race -count=1 ./...` for both modules;
+  - the acceptance-hook build and the controlled origin with `-race`;
+  - Python 3.14: 205 soak tests and 6 + 8 release tests, with `-I -B`;
+  - desktop: Prettier, `svelte-check` with the i18n check (1063 keys), 355 Vitest cases, `vite build`, the sidecar;
+  - Rust: `cargo fmt`, clippy `-D warnings`, 26 tests.
+  - All passed. On macOS the Linux-only tests do not run.
+- **Lima `egresslab` (6.8.0-151, 2 vCPUs, Go 1.26.11):** `go test -race -count=1 -json ./...`.
+  - Controller: 1369 tests passed (169 s).
+  - Network agent: 2495 passed (104 s).
+  - The five opt-in real-kernel tests skipped: `TestManagedRouteRealKernel`, `TestUDPCookiePortReuseRealKernel`, `TestManagedTunnelRegistryRealKernel`, `TestNetNSRollbackAfterAttachRealKernel`, `TestNetNSRetirementRealKernel`.
+  - The kernel cohorts were not run: `egresslab` is not a disposable guest.
+- **Real run, 10:20 to 10:25.**
+  - **Setup:**
+    - a `db9ae5b` controller (`457feb63`) as a desktop IPC version 2 sidecar, driven by a script on the real data folder, with the app not running;
+    - runtime `egresslab` with helper `f2906eee`, interface 2 (unchanged since 2026-12-04);
+    - profile C (`profile_8ac0406712275d35`, CA-28) and endpoint `proxy_ba8e8a7cdcaf0f93`;
+    - recovery on (same IP, 3 attempts) for each run, then back off;
+    - the fault was `ip -n <lab> link set wg0 down`.
+  - The `db9ae5b` lab CLI read the journal (177,728 bytes, no hold) before the runs.
+  - **Plain pass:**
+    - Connect took 15.1 s and Start 1.0 s; Check Connection succeeded.
+    - The route faulted about 16 s after the link went down.
+    - The recovery released the hold and prepared a new one with the same address on attempt 1 of 3. It took 8.7 s and ended 24.7 s after the fault.
+    - The endpoint read `degraded` right after publication and `ready` 15 s later.
+    - Check Connection matched the earlier address.
+    - Stop and Disconnect left no hold and no lab.
+  - **Stop 2 s into the attempt:**
+    - The stop took 2.5 s and the recovery read `interrupted` at `attempt` ("helperctl probe-egress-multi failed: signal: killed").
+    - The attempt's lab was left with no hold, and the route read `attention` for 30 s.
+    - Disconnect deleted the lab, and nothing was left.
+    - This matches the kept decision and the 2026-12-04 run.
+  - `egresslab-lab-recover` found nothing after either run.
+  - The journal grew to 182,753 bytes (three holds, three releases); `state.json` was not written.
+- **Not covered:** helper interfaces 3 to 6 and anything Double-hop. That needs `egresslab` reinstalled from this tree and both configs staged by role.
 
 ### Windows desktop two-hop walkthrough (2026-12-06)
 

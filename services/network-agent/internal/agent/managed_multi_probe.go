@@ -91,8 +91,9 @@ func (b *ManagedTunnelBackend) MultiProbePolicyPin() (netip.Addr, error) {
 
 // ProbeConfiguredMulti holds the namespace's window guard and manager.mu's read lock throughout, so
 // no topology change and no traffic window of this namespace comes between two observations. The
-// caller must already have authorized the operation. Once the attempt starts, any failure discards
-// every observation and faults and removes the tunnel, except ErrManagedProbeSourceUnavailable.
+// caller must already have authorized the operation. A route's lab is refused, here and in the other
+// wrappers. Once the attempt starts, any failure discards every observation and faults and removes the
+// tunnel, except ErrManagedProbeSourceUnavailable.
 func (b *ManagedTunnelBackend) ProbeConfiguredMulti(
 	ctx context.Context,
 	namespace string,
@@ -136,6 +137,10 @@ func (b *ManagedTunnelBackend) probeConfiguredMulti(
 		return ManagedMultiProbeObservation{}, err
 	}
 	defer release()
+
+	if t := b.trackedTunnel(namespace); t != nil && t.route != nil {
+		return ManagedMultiProbeObservation{}, errRouteTunnel
+	}
 
 	return b.probeConfiguredMultiLocked(ctx, namespace, expectedGeneration, overlay, nil, nil)
 }

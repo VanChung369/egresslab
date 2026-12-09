@@ -411,13 +411,14 @@ func TestRecoveryReplacesTheRouteThroughTheRuntime(t *testing.T) {
 	}
 
 	events := f.recoveryEvents()
-	want := append(append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpSucceeded)...), EventRouteReplaced)
+	want := append(append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpRunning, OpSucceeded)...), EventRouteReplaced)
 
-	if !slices.Equal(codes(events), want) || events[0].ReservationID != f.holdID || events[3].ReservationID != replaced {
+	if !slices.Equal(codes(events), want) || events[0].ReservationID != f.holdID || events[4].ReservationID != replaced {
 		t.Fatalf("events %+v", events)
 	}
 
-	if ops := f.recoveries(); len(ops) != 1 || ops[0].Status != OpSucceeded || ops[0].Step != "publish_routes" {
+	if ops := f.recoveries(); len(ops) != 1 || ops[0].Status != OpSucceeded || ops[0].Step != "publish_routes" ||
+		ops[0].Attempt != 1 || ops[0].AttemptLimit != 3 {
 		t.Fatalf("recoveries %+v", ops)
 	}
 }
@@ -433,10 +434,10 @@ func TestRecoveryExhaustedLeavesNoHoldAndNoLab(t *testing.T) {
 	f.requireEnded(t, EndpointFaulted, CodeRecoveryExhausted)
 
 	events := f.recoveryEvents()
-	want := append(append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpFailed)...), EventRecoveryEnded)
+	want := append(append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpRunning, OpFailed)...), EventRecoveryEnded)
 
-	if !slices.Equal(codes(events), want) || events[2].ErrorCode != CodeRecoveryExhausted ||
-		events[3].ErrorCode != CodeRecoveryExhausted {
+	if !slices.Equal(codes(events), want) || events[3].ErrorCode != CodeRecoveryExhausted ||
+		events[4].ErrorCode != CodeRecoveryExhausted {
 		t.Fatalf("events %+v", events)
 	}
 
@@ -495,15 +496,57 @@ func TestRecoveryWithNoAttemptLeftReleasesNothing(t *testing.T) {
 	}
 
 	events := f.recoveryEvents()
-	want := append(append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpSucceeded)...), EventRouteReplaced,
+	want := append(append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpRunning, OpSucceeded)...), EventRouteReplaced,
 		EventRouteFaulted, EventRecoveryNoMore)
 
-	if !slices.Equal(codes(events), want) || events[5].ErrorCode != CodeRecoveryExhausted {
+	if !slices.Equal(codes(events), want) || events[6].ErrorCode != CodeRecoveryExhausted {
 		t.Fatalf("events %+v", events)
 	}
 
 	if ops := f.recoveries(); len(ops) != 1 || ops[0].Status != OpSucceeded {
 		t.Fatalf("recoveries %+v", ops)
+	}
+}
+
+// joinRoute counts a client on the endpoint's served route; its context ends at the drain.
+func (f *recoveringFixture) joinRoute(t *testing.T, endpointID string) (context.Context, func()) {
+	t.Helper()
+
+	f.engine.endpoints.mu.Lock()
+	p := f.engine.endpoints.profiles[f.profileID]
+	f.engine.endpoints.mu.Unlock()
+
+	live := f.engine.endpoints.lives(p)[endpointID]
+	if live == nil {
+		t.Fatal("the endpoint is not served")
+	}
+
+	client, leave, ok := live.Route.Clients.Join(context.Background())
+	if !ok {
+		t.Fatal("a ready route refused a client")
+	}
+
+	return client, leave
+}
+
+func TestRecoveryRefusesWhileFaultedClientsRemain(t *testing.T) {
+	f := newRecoveringFixture(t, labops.RecoveryPolicy{Enabled: true, SameIP: true, MaxAttempts: 1})
+	f.engine.drainWait = 50 * time.Millisecond
+	f.startBoth(t)
+
+	_, leave := f.joinRoute(t, f.endpointID)
+	t.Cleanup(leave)
+
+	f.rt.fault()
+	f.awaitEvent(t, EventRecoveryEnded)
+	f.requireEnded(t, EndpointFaulted, CodeRecoveryStopped)
+
+	if got := f.recorded(); len(got) != 0 {
+		t.Fatalf("a recovery with a client left changed the lab: %v", got)
+	}
+
+	if holds := f.holds(t); len(holds) != 1 || holds[0].ID != f.holdID {
+		t.Fatalf("the faulted hold was not kept: %+v", holds)
 	}
 }
 
@@ -618,7 +661,7 @@ func TestStopProfileEndsARecoveryMidAttempt(t *testing.T) {
 			}
 
 			if events := f.recoveryEvents(); !slices.Equal(codes(events),
-				append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpInterrupted)...)) {
+				append([]string{EventRouteFaulted}, recoveryCodes(OpRunning, OpRunning, OpInterrupted)...)) {
 				t.Fatalf("events %+v", events)
 			}
 

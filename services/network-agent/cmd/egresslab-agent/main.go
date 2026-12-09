@@ -9,6 +9,14 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
 )
 
+const (
+	listenAddress     = "127.0.0.1:8788"
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 10 * time.Second
+	writeTimeout      = 10 * time.Second
+	idleTimeout       = 60 * time.Second
+)
+
 func main() {
 	// The HTTP API is read-only; refuse to serve it with root or networking capabilities.
 	if err := agent.RequireUnprivilegedAgent(); err != nil {
@@ -21,13 +29,18 @@ func main() {
 		log.Fatal("network agent configuration: ", err)
 	}
 
-	server := &http.Server{
-		Addr:              "127.0.0.1:8788",
+	log.Println("EgressLab Network Agent listening on " + listenAddress)
+
+	log.Fatal(newServer(handler).ListenAndServe())
+}
+
+func newServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              listenAddress,
 		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
 	}
-
-	log.Println("EgressLab Network Agent listening on 127.0.0.1:8788")
-
-	log.Fatal(server.ListenAndServe())
 }

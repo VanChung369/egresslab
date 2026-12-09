@@ -24,6 +24,10 @@ type RecoveryTimings struct {
 	BusyWait      time.Duration // an explicit LAB_BUSY from another profile's operation is retried this long
 	BusyGap       time.Duration
 	BindingWait   time.Duration // for the profile's binding lock, through another holder's helper call
+
+	// RouteAttemptLimit ends a Double-hop rebuild attempt, its binding wait included: the operation gate
+	// is held no longer.
+	RouteAttemptLimit time.Duration
 }
 
 func DefaultRecoveryTimings() RecoveryTimings {
@@ -32,9 +36,9 @@ func DefaultRecoveryTimings() RecoveryTimings {
 		Backoff: 30 * time.Second, MaxBackoff: 5 * time.Minute,
 		Probes: 4, ProbeGap: 5 * time.Second,
 		Releases: 6, ReleaseGap: time.Second,
-		OpTimeout: 300 * time.Second,
-		BusyWait:  45 * time.Second, BusyGap: 250 * time.Millisecond,
-		BindingWait: DefaultLongBindingWait,
+		OpTimeout: OpBound,
+		BusyWait:  DefaultLeaseBusyWait, BusyGap: 250 * time.Millisecond,
+		BindingWait: DefaultLongBindingWait, RouteAttemptLimit: RouteAttemptLimit,
 	}
 }
 
@@ -252,11 +256,7 @@ func (s *Session) WatchRoute(ctx context.Context, t RecoveryTimings, plan Endpoi
 }
 
 func (s *Session) operation(ctx context.Context, t RecoveryTimings) (*Session, context.CancelFunc) {
-	opCtx, cancel := context.WithTimeout(ctx, t.OpTimeout)
-	op := *s
-	op.Ctx = opCtx
-
-	return &op, cancel
+	return s.bounded(ctx, t.OpTimeout)
 }
 
 // Recovery rebuilds every endpoint of the profile served on the faulted hold on the new one.
@@ -276,7 +276,7 @@ type Recovery struct {
 	Exclusive func(ctx context.Context, phase string, run func() error) error
 	// Checkpoint records later phases within an exclusive Double-hop attempt.
 	Checkpoint func(name string, mutating bool) error
-	// RecordAttempt persists the Double-hop budget use before the first runtime mutation.
+	// RecordAttempt persists the budget use before an attempt's first runtime mutation.
 	RecordAttempt func(used, limit int) error
 
 	// Preflight checks, under the binding lock and before a lab is made, that the served endpoints
@@ -348,15 +348,22 @@ func (r *Recovery) Run(ctx context.Context, faulted *EndpointLive) error {
 	backoff := r.Timings.Backoff
 
 	for {
-		if r.Budget.Exhausted(time.Now()) {
+		now := time.Now()
+		if r.Budget.Exhausted(now) {
 			return ErrRecoveryExceeded
 		}
 
-		r.Budget.Spend(time.Now())
+		r.Budget.Spend(now)
 
 		var failed error
 
 		if err := r.exclusive(ctx, "attempt", func() error {
+			if r.RecordAttempt != nil {
+				if err := r.RecordAttempt(r.Budget.Used(now), r.Budget.Limit()); err != nil {
+					return err
+				}
+			}
+
 			namespace, err := s.recoveryAttempt(ctx, r, faulted)
 			if err == nil || RecoveryTerminal(err) || ctx.Err() != nil {
 				return err

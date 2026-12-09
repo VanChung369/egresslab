@@ -1,6 +1,23 @@
 // The controller's rule for a profile's or an endpoint's name, after trimming.
 export const nameLengthRange = { min: 2, max: 64 } as const;
 
+// JavaScript's white space and U+0085: all Go's strings.TrimSpace takes, so the controller counts
+// what is sent as it is counted here.
+const surroundingSpace = /^[\s\u0085]+|[\s\u0085]+$/g;
+
+export const trimName = (name: string) => name.replace(surroundingSpace, '');
+
+// Counted in code points, as the controller counts runes. An input's maxlength counts UTF-16 units
+// instead, so the name inputs leave the limit to these.
+const nameLength = (name: string) => [...trimName(name)].length;
+
+export function nameFits(name: string): boolean {
+  const length = nameLength(name);
+  return length >= nameLengthRange.min && length <= nameLengthRange.max;
+}
+
+export const nameTooLong = (name: string) => nameLength(name) > nameLengthRange.max;
+
 export const routeTopologies = ['single_hop', 'double_hop'] as const;
 export const routeTransports = ['direct'] as const;
 export const routeStageRoles = ['entry', 'exit'] as const;

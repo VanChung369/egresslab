@@ -6,20 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
+	"slices"
+	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
 )
-
-const droppedStatus = `Name:	egresslab-probe
-CapInh:	0000000000000000
-CapPrm:	0000000000000000
-CapEff:	0000000000000000
-CapBnd:	0000000000000000
-CapAmb:	0000000000000000
-NoNewPrivs:	1
-`
 
 func TestRequireProbePrivileges(t *testing.T) {
 	// The test process itself is never fully dropped: it keeps a bounding set or runs as root.
@@ -30,21 +23,6 @@ func TestRequireProbePrivileges(t *testing.T) {
 
 	if err := requireProbePrivileges(string(status)); err == nil {
 		t.Fatal("an undropped process passed the privilege check")
-	}
-
-	if err := checkProbeStatus(droppedStatus); err != nil {
-		t.Fatalf("fully dropped status refused: %v", err)
-	}
-
-	for name, status := range map[string]string{
-		"bounding set":    strings.Replace(droppedStatus, "CapBnd:\t0000000000000000", "CapBnd:\t000001ffffffffff", 1),
-		"effective cap":   strings.Replace(droppedStatus, "CapEff:\t0000000000000000", "CapEff:\t0000000000001000", 1),
-		"new privileges":  strings.Replace(droppedStatus, "NoNewPrivs:\t1", "NoNewPrivs:\t0", 1),
-		"missing ambient": strings.Replace(droppedStatus, "CapAmb:\t0000000000000000\n", "", 1),
-	} {
-		if err := checkProbeStatus(status); err == nil {
-			t.Errorf("%s accepted", name)
-		}
 	}
 }
 
@@ -85,6 +63,50 @@ func TestParseWorkerProbeRequest(t *testing.T) {
 	}
 }
 
+func TestInheritedNamespace(t *testing.T) {
+	fd := strconv.Itoa(agent.EntryProbeNamespaceFD)
+	source := []string{"--source", "ident_me", "9.9.9.9"}
+
+	for _, args := range [][]string{nil, source} {
+		if got, rest, err := inheritedNamespace(args); err != nil || got != -1 || !slices.Equal(rest, args) {
+			t.Fatalf("%q: %d %q %v", args, got, rest, err)
+		}
+	}
+
+	got, rest, err := inheritedNamespace(append([]string{agent.EntryProbeNamespaceFlag, fd}, source...))
+	if err != nil || got != agent.EntryProbeNamespaceFD || !slices.Equal(rest, source) {
+		t.Fatalf("entry probe: %d %q %v", got, rest, err)
+	}
+
+	for _, args := range [][]string{
+		{agent.EntryProbeNamespaceFlag},
+		{agent.EntryProbeNamespaceFlag, fd},
+		append([]string{agent.EntryProbeNamespaceFlag, "4"}, source...),
+		append([]string{agent.EntryProbeNamespaceFlag, "0" + fd}, source...),
+		append([]string{agent.EntryProbeNamespaceFlag, " " + fd}, source...),
+		append([]string{agent.EntryProbeNamespaceFlag, "-1"}, source...),
+	} {
+		if _, _, err := inheritedNamespace(args); err == nil {
+			t.Fatalf("invalid namespace descriptor accepted: %q", args)
+		}
+	}
+
+	for _, args := range [][]string{
+		append([]string{agent.EntryProbeNamespaceFlag, fd, agent.EntryProbeNamespaceFlag, fd}, source...),
+		append([]string{agent.EntryProbeNamespaceFlag + "=" + fd}, source...),
+		append(slices.Clone(source), agent.EntryProbeNamespaceFlag, fd),
+	} {
+		_, rest, err := inheritedNamespace(args)
+		if err == nil {
+			_, err = parseWorkerProbeRequest(rest)
+		}
+
+		if err == nil {
+			t.Fatalf("misplaced namespace descriptor accepted: %q", args)
+		}
+	}
+}
+
 func TestProbeFailure(t *testing.T) {
 	if err := probeFailure(fmt.Errorf("%w: timeout", agent.ErrManagedProbeNoAnswer)); err.Error() != "HTTPS probe got no answer" {
 		t.Fatalf("no answer: %v", err)
@@ -92,5 +114,42 @@ func TestProbeFailure(t *testing.T) {
 
 	if err := probeFailure(errors.New("probe returned HTTP 503")); err.Error() != "HTTPS probe failed" {
 		t.Fatalf("refused answer: %v", err)
+	}
+}
+
+func TestCloseInheritedNamespace(t *testing.T) {
+	file, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	if closeInheritedNamespace(int(file.Fd())) == nil {
+		t.Fatal("a regular file was taken for a namespace")
+	}
+
+	if _, err := file.Stat(); err != nil {
+		t.Fatalf("refused descriptor was closed: %v", err)
+	}
+
+	namespace, err := os.Open("/proc/self/ns/net")
+	if err != nil {
+		t.Skipf("network namespace handle unavailable: %v", err)
+	}
+
+	fd, err := syscall.Dup(int(namespace.Fd()))
+	_ = namespace.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := closeInheritedNamespace(fd); err != nil {
+		syscall.Close(fd)
+		t.Fatal(err)
+	}
+
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(fd, &stat); !errors.Is(err, syscall.EBADF) {
+		t.Fatalf("namespace descriptor still open: %v", err)
 	}
 }

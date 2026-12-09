@@ -36,8 +36,8 @@ type installedRuntime struct {
 	Binaries map[string]string `json:"binaries"`
 }
 
-func withRuntimeInstallation(run func() error) error {
-	lock, err := lockRuntimeInstallation("/", "/proc/self/exe", 0)
+func withRuntimeInstallation(receiptRequired bool, run func() error) error {
+	lock, err := lockRuntimeInstallation("/", "/proc/self/exe", 0, receiptRequired)
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func withRuntimeInstallation(run func() error) error {
 	return run()
 }
 
-func lockRuntimeInstallation(root, executable string, owner uint32) (*os.File, error) {
+func lockRuntimeInstallation(root, executable string, owner uint32, receiptRequired bool) (*os.File, error) {
 	dir := root
 	for _, component := range []string{"var", "lib", "egresslab", "maintenance"} {
 		if err := checkDirChain(dir, root, owner); err != nil {
@@ -72,14 +72,14 @@ func lockRuntimeInstallation(root, executable string, owner uint32) (*os.File, e
 		_ = lock.Close()
 		return nil, fmt.Errorf("runtime maintenance lock unavailable: %w", err)
 	}
-	if err := verifyRuntimeInstallation(root, executable, owner); err != nil {
+	if err := verifyRuntimeInstallation(root, executable, owner, receiptRequired); err != nil {
 		_ = lock.Close()
 		return nil, fmt.Errorf("runtime installation: %w", err)
 	}
 	return lock, nil
 }
 
-func verifyRuntimeInstallation(root, executable string, owner uint32) error {
+func verifyRuntimeInstallation(root, executable string, owner uint32, receiptRequired bool) error {
 	if _, err := os.Lstat(filepath.Join(root, maintenanceDirectory, "transaction.json")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
@@ -89,6 +89,9 @@ func verifyRuntimeInstallation(root, executable string, owner uint32) error {
 
 	path := filepath.Join(root, installationFile)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		if receiptRequired {
+			return errors.New("managed activation requires an installation receipt")
+		}
 		// Manual installations made before the transaction manager have no receipt.
 		return nil
 	} else if err != nil {

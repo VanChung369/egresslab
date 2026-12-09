@@ -46,7 +46,7 @@ func (k *routeKernel) backend(t *testing.T) *ManagedTunnelBackend {
 	}}
 
 	b := &ManagedTunnelBackend{sealed: sealed, vpn: vpn}
-	sealed.routeHeld = b.routeHeld
+	sealed.labHeld = b.labHeld
 
 	return b
 }

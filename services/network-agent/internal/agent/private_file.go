@@ -21,7 +21,7 @@ func readPrivateFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s must be a regular file, not a symlink", path)
 	}
 
-	file, err := os.Open(path)
+	file, err := openForRead(path)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +51,12 @@ func readPrivateFile(path string, maxBytes int64) ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+// openForRead never blocks on a FIFO or device swapped in after the caller's Lstat; the caller checks
+// that the open file is the regular file its Lstat saw.
+func openForRead(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
 func writePrivateFile(path string, data []byte) error {

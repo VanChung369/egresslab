@@ -99,7 +99,7 @@ Exclusivity refers to durable holds within one authority. A provider-side egress
 
 Automatic command approval rejected the scripted live desktop session, including a second attempt with graceful closure, with the reason `blocked by policy`. It produced no evidence for desktop activation, live `check_connection`, live desktop rotation, or forced controller restart.
 
-On 2026-12-09 at `8fd8b93`, the native Windows app provided Double-hop evidence for desktop activation, live `check_connection` and the refusal of rotation while serving ([J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)). A forced controller restart still has no evidence.
+On 2026-12-09 at `8fd8b93`, the native Windows app provided Double-hop evidence for desktop activation, live `check_connection` and the refusal of rotation while serving ([J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)). A forced controller restart has evidence only from the Lima fix run, with no stream active at the kill ([fix run](DEV-LINUX-VM.md#fix-run-of-2026-12-09-macos-and-a-disposable-lima-guest)).
 
 ## Independent review and documentation issues
 

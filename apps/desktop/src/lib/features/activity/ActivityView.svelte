@@ -4,7 +4,6 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
   import Button from '$lib/components/buttons/Button.svelte';
   import Card from '$lib/components/data/Card.svelte';
   import Tabs from '$lib/components/data/Tabs.svelte';
@@ -19,7 +18,6 @@
   import Select from '$lib/components/inputs/Select.svelte';
   import Badge from '$lib/components/status/Badge.svelte';
   import StatusDot from '$lib/components/status/StatusDot.svelte';
-  import { apiConfig } from '$lib/api/config';
   import PageHeader from '$lib/features/PageHeader.svelte';
   import {
     eventComponent,
@@ -33,9 +31,8 @@
   } from '$lib/features/observability';
   import { t } from '$lib/i18n/index.svelte';
   import { currentTime } from '$lib/state/clock.svelte';
-  import { eventSequence, eventsState, refreshEvents } from '$lib/state/events.svelte';
+  import { eventSequence, eventsState } from '$lib/state/events.svelte';
   import { diagnostics } from '$lib/state/observability.svelte';
-  import { startPolling } from '$lib/state/polling';
   import type { ControllerEvent, EventLevel } from '$lib/types/events';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import EventDetails from './EventDetails.svelte';
@@ -75,8 +72,6 @@
   // Event IDs restart with the controller: what was expanded belongs to its boot.
   let open = $state<{ boot: string | null; ids: string[] }>({ boot: null, ids: [] });
   const openIds = $derived(open.boot === events.bootId ? open.ids : []);
-
-  onMount(() => startPolling(refreshEvents, apiConfig.eventsPollMs));
 
   $effect(() => {
     if (tab === 'diagnostics') void diagnostics.refresh();

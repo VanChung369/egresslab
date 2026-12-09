@@ -608,14 +608,15 @@ func (f *recoveringFixture) replacedHold(t *testing.T) string {
 	return holds[0].ID
 }
 
-// A client that has its DNS answer when the lab faults, and reaches its CONNECT only once the route is
-// replaced, stays on the route it found: nothing of it is signed for the recovery's hold.
+// A client that has its DNS answer when the lab faults, and reaches its CONNECT only once the drain
+// ended it, stays on the route it found: nothing of it is signed for the recovery's hold.
 func TestHostnameClientBetweenDNSAndConnectAcrossARecovery(t *testing.T) {
 	n := newInternet(t)
 	f := newRecoveringFixture(t, labops.RecoveryPolicy{Enabled: true, SameIP: true, MaxAttempts: 3})
 	n.answer("held.example.com", "93.184.216.50")
 	n.answer("after.example.com", "93.184.216.51")
 	n.serve(t, f.listenFixture)
+	f.engine.drainWait = 10 * time.Second
 	f.startBoth(t)
 
 	type result struct {
@@ -642,12 +643,17 @@ func TestHostnameClientBetweenDNSAndConnectAcrossARecovery(t *testing.T) {
 		t.Fatalf("queries %v", got)
 	}
 
+	// The recovery waits for the held client: it is let go once the drain has ended the route's clients.
+	drained, leave := f.joinRoute(t, f.endpointID)
+
 	f.rt.fault()
+	awaitClosed(t, "the drain", drained.Done())
+	leave()
+	n.release()
+
 	f.awaitEvent(t, EventRouteReplaced)
 
 	replaced := f.replacedHold(t)
-
-	n.release()
 
 	var got result
 	select {
@@ -679,8 +685,9 @@ func TestHostnameClientBetweenDNSAndConnectAcrossARecovery(t *testing.T) {
 		echoByName(t, loopbackAddr(c.port), f.credentials(t, c.id), "after.example.com", []byte("after the recovery"))
 	}
 
-	after := netip.MustParseAddrPort("93.184.216.51:443")
-	want := []string{signedStream(dohDestination, f.holdID),
+	// The held client's CONNECT is signed for the faulted hold, still held while the drain waits for it.
+	held, after := netip.MustParseAddrPort("93.184.216.50:443"), netip.MustParseAddrPort("93.184.216.51:443")
+	want := []string{signedStream(dohDestination, f.holdID), signedStream(held, f.holdID),
 		signedStream(dohDestination, replaced), signedStream(after, replaced),
 		signedStream(dohDestination, replaced), signedStream(after, replaced)}
 

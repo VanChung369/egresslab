@@ -199,34 +199,37 @@ func (l *LabLifecycle) executeProbe(ctx context.Context, req Request, v *helpera
 		err = ctx.Err()
 	}
 
-	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), tunnelCleanupTimeout)
-		defer cancel()
-
-		// CleanupStage returns nil when the backend has already removed its tunnel.
-		if cleanupErr := l.clearTunnelLocked(cleanupCtx, faulted); cleanupErr != nil {
-			return ProbeInfo{}, errors.Join(errLabUncertain, err, cleanupErr)
-		}
-
-		// A clean rollback does not restore a faulted lab: only DeleteLab clears it. The cause is
-		// not wrapped, so it cannot change the code.
-		return ProbeInfo{}, fmt.Errorf("%w: probe failed: %v", errLabFaulted, err)
-	}
-
 	// The backend closed its window and verified the tunnel again.
-	if err := l.safety.commitAuthorization(func() error {
-		if ctx.Err() != nil {
-			return errLabUnavailable
+	if err == nil {
+		err = l.safety.commitAuthorization(func() error {
+			if ctx.Err() != nil {
+				return errLabUnavailable
+			}
+
+			l.labs.set(lab.ProfileID, lab)
+
+			return nil
+		})
+		if err == nil {
+			return info, nil
 		}
 
-		l.labs.set(lab.ProfileID, lab)
-
-		return nil
-	}); err != nil {
-		return ProbeInfo{}, err
+		if safetyErr := l.safety.authorizationError(); safetyErr != nil {
+			return ProbeInfo{}, safetyErr
+		}
 	}
 
-	return info, nil
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), tunnelCleanupTimeout)
+	defer cancel()
+
+	// CleanupStage returns nil when the backend has already removed its tunnel.
+	if cleanupErr := l.clearTunnelLocked(cleanupCtx, faulted); cleanupErr != nil {
+		return ProbeInfo{}, errors.Join(errLabUncertain, err, cleanupErr)
+	}
+
+	// A clean rollback does not restore a faulted lab: only DeleteLab clears it. The cause is
+	// not wrapped, so it cannot change the code.
+	return ProbeInfo{}, fmt.Errorf("%w: probe failed: %v", errLabFaulted, err)
 }
 
 func ProbeEgress(

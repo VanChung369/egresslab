@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,34 @@ type NetNSLabManager struct {
 	abortClosingTCP func(context.Context, string, netnsIdentity) error
 }
 
+func ipRunner(ipPath string) func(context.Context, ...string) ([]byte, error) {
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, ipPath, args...)
+		isolateFromTerminalSignals(cmd)
+
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		output, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("ip command failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+
+		if stderr.Len() != 0 && ipReadsState(args) {
+			return nil, fmt.Errorf("ip reported a diagnostic: %s", strings.TrimSpace(stderr.String()))
+		}
+
+		return output, nil
+	}
+}
+
+// ipReadsState says whether the caller acts on what ip prints: a diagnostic, such as an interrupted dump,
+// makes that output untrustworthy.
+func ipReadsState(args []string) bool {
+	return slices.Contains(args, "-j") || slices.Contains(args, "-json") ||
+		(len(args) >= 2 && args[0] == "netns" && args[1] == "pids")
+}
+
 func NewNetNSLabManager() (*NetNSLabManager, error) {
 	if runtime.GOOS != "linux" {
 		return nil, ErrLinuxRequired
@@ -81,17 +110,7 @@ func NewNetNSLabManager() (*NetNSLabManager, error) {
 		return nil, err
 	}
 
-	run := func(ctx context.Context, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, ipPath, args...)
-		isolateFromTerminalSignals(cmd)
-
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			return nil, fmt.Errorf("ip command failed: %w: %s", err, strings.TrimSpace(string(output)))
-		}
-
-		return output, nil
-	}
+	run := ipRunner(ipPath)
 
 	markers, err := newLabMarkers(defaultLabMarkerDir)
 	if err != nil {
