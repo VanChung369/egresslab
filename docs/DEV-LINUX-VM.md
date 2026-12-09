@@ -150,8 +150,46 @@ changes nothing: the installation must be `activation_pending`, each worker acco
 `missing` or `present` with its IDs (refused if shared, root, a login shell or with
 supplementary groups), and the vault is `uninitialized`, `key_present`, `recovery_required`
 or `pending_import`. It always reports `activation_allowed: false` for now.
-Provision worker accounts and the vault
-only for a new runtime, pair using the controller's public key, then start the helper
+
+Provision worker accounts and the vault only for a new runtime, with the installer:
+
+```bash
+RUNTIME_ID=runtime_...   # from provision-status, checked against the intended guest
+sudo python3 -I "$INSTALLER" prepare-provisioning --agent-user "$(id -un)" --runtime-id "$RUNTIME_ID" --approve
+sudo /usr/local/bin/egresslab-helper vault-init   # only while the vault is uninitialized
+```
+
+`prepare-provisioning` refuses a running helper, another runtime ID, an installation not
+`activation_pending`, vault data, a pending import or `helper-epochs.json` (signs of a
+runtime already used; a runtime once trusted also needs its host authority checked), and
+a lab left behind (`egresslab-lab-recover -require-empty`). It creates a missing
+`egresslab-probe` or `egresslab-proxy` with `useradd --system --user-group
+--no-create-home --shell /usr/sbin/nologin`, checks every account in place and changes
+none (no `usermod`, `groupmod` or `userdel`): each worker needs its own group with no
+other member, and no other local account may share its UID or primary GID. A run that
+fails after one `useradd` keeps that account and continues from it next time. It then
+makes `/etc/egresslab/vault` and `/var/lib/egresslab/vault` at 0700. The vault itself
+stays the helper's: `vault-init` writes only the key and its lock.
+
+On the host, read the controller key and pair. `public-key` fails while no key exists;
+run `init-key` once only for a new controller, never because `public-key` failed for
+another reason.
+
+```bash
+PUBLIC_KEY="$("$CONTROLLER_CLI" public-key)"
+FINGERPRINT="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(bytes.fromhex(sys.argv[1])).hexdigest())' "$PUBLIC_KEY")"
+printf '%s\n' "$PUBLIC_KEY" | limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" pair \
+  --agent-user "$AGENT_USER" --runtime-id "$RUNTIME_ID" --fingerprint "$FINGERPRINT" --approve
+```
+
+`pair` needs both workers and the vault key. It writes `/etc/egresslab/helper-auth.pub`
+(root, 0600) as the lowercase hex key and reports `configured`; the same key again is
+`unchanged` and leaves the file as it is, and another key is refused, never rotated.
+Both commands hold `maintenance.lock`, and `vault.lock` once the vault directory exists.
+Neither authenticates the helper: `authenticated` and `activation_allowed` stay `false`
+until the helper is started and verified.
+
+Then start the helper
 using the intended flags. Verify its runtime ID, helper epoch, authorization and
 public-key fingerprint before trusting it. Read the interface from `helper-info`.
 State, signing keys, vault contents and reservation history stay in their existing
@@ -181,6 +219,33 @@ original hashes. The test ended with no helper socket or named lab namespace.
 Hosted provenance, fresh WSL deployment, desktop first-run provisioning and full
 migration and uninstall acceptance remain open.
 
+#### J3.C.01 to J3.C.06 validation (2026-12-09)
+
+A new Lima guest, `egresslab-j3c` (Ubuntu 24.04, arm64), the `v0.3.0-fix.1209` runtime
+archive, and the installer from the working tree in a root-owned `/opt/egresslab-installer`.
+The controller CLI was built from the tree and ran under a scratch HOME with a throwaway
+keychain. The helper was never started. Logs are in `~/egresslab-j3c-20261209/logs`.
+
+- `install` from `absent` ended at `activation_pending`.
+- `provision-status` reported both workers `missing` and the vault `uninitialized`. The two
+  trees and the hashes of `/etc/passwd`, `/etc/group`, `/etc/shadow` and `/etc/gshadow` were
+  the same before and after.
+- `prepare-provisioning` refused a missing `--approve`, another runtime ID and an unknown
+  agent user, each changing nothing. It then created `egresslab-probe` (999:988) and
+  `egresslab-proxy` (997:987), each in its own group only, with `/usr/sbin/nologin`, and both
+  vault directories at 0700. A second run left the account files as they were; it added only
+  the empty `vault.lock`.
+- `vault-init` wrote only the 32-byte key (0600) and `vault.lock`; a second run refused.
+- Controller: `public-key` before `init-key` failed with "signing key not initialized" and
+  left the keychain file alone; a second `init-key` refused and kept the key.
+- `pair`, run from macOS through `limactl shell`, refused a wrong fingerprint, a truncated key,
+  a missing `--approve` and another runtime ID, changing nothing. It then wrote
+  `helper-auth.pub` (root, 0600, one link, 65 bytes, the same SHA-256 as the `public-key`
+  output) and reported `configured`. A second run reported `unchanged` with the same inode
+  and mtime, and another key was refused with the file untouched.
+- The runtime ended at `activation_pending`, with no helper socket or process. The real
+  keychain list and the real data directory on the Mac were unchanged.
+
 ## Windows and WSL2 quickstart
 
 Use a Windows controller and Linux runtime built from the same release or revision. This guide uses the controller CLI with `-retry-evidence` and a single-hop WireGuard config with `AllowedIPs = 0.0.0.0/0`. Keep the helper running through release and deletion.
@@ -208,7 +273,7 @@ Use a Windows controller and Linux runtime built from the same release or revisi
    $PublicKey | wsl -d $Distro -- sudo install -D -o root -g root -m 0600 /dev/stdin /etc/egresslab/helper-auth.pub
    ```
 
-3. **Provision the Linux runtime.** In the WSL shell, create the two dedicated worker users and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
+3. **Provision the Linux runtime.** On a runtime `install-runtime.py` manages, use `prepare-provisioning`, `vault-init` and `pair` as described under [Installing a release](#installing-a-release) instead of the manual commands here and the manual `helper-auth.pub` copy in step 2. Otherwise, in the WSL shell, create the two dedicated worker users and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
 
    ```bash
    for user in egresslab-probe egresslab-proxy; do

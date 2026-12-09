@@ -24,9 +24,7 @@ WORKERS = ("proxy", "probe")
 def load_phase(directory):
     directory = Path(directory)
 
-    summary = json.loads(
-        (directory / "summary.json").read_text()
-    )
+    summary = json.loads((directory / "summary.json").read_text())
 
     with (directory / "processes.csv").open() as f:
         processes = list(csv.DictReader(f))
@@ -41,20 +39,20 @@ def load_phase(directory):
 
 
 def tail_metrics(processes, resources, component):
-    samples = {
-        row["sample"] for row in resources[-TAIL:]
-    }
+    samples = {row["sample"] for row in resources[-TAIL:]}
 
     rows = [
-        row for row in processes
-        if row["sample"] in samples
-        and row["component"] == component
+        row
+        for row in processes
+        if row["sample"] in samples and row["component"] == component
     ]
 
     if not rows:
         return None
 
-    return {field: statistics.median(int(row[field]) for row in rows) for field in STATS}
+    return {
+        field: statistics.median(int(row[field]) for row in rows) for field in STATS
+    }
 
 
 def peak_metrics(processes, component):
@@ -72,7 +70,9 @@ def check_session(summaries):
 
     identities = [summary.get("session_identity") for summary in summaries]
 
-    if identities[0] is None or any(identity != identities[0] for identity in identities):
+    if identities[0] is None or any(
+        identity != identities[0] for identity in identities
+    ):
         raise ValueError("The helper or an endpoint changed between phases")
 
 
@@ -101,13 +101,17 @@ def compare(phases):
 
         for field in ("fds", "threads"):
             if drain[field] > idle[field]:
-                report["investigate"].append(f"{component} {field}: idle {idle[field]:g}, drain {drain[field]:g}")
+                report["investigate"].append(
+                    f"{component} {field}: idle {idle[field]:g}, drain {drain[field]:g}"
+                )
 
     workers = max(int(row["proxy_workers"]) for row in drain_r[-TAIL:])
     report["drain_proxy_workers"] = workers
 
     if workers:
-        report["failures"].append(f"{workers} proxy worker(s) left at the end of the drain")
+        report["failures"].append(
+            f"{workers} proxy worker(s) left at the end of the drain"
+        )
 
     report["peak_proxy_workers"] = max(int(row["proxy_workers"]) for row in active_r)
 
@@ -136,10 +140,14 @@ def main(directories):
             m = entry[phase]
 
             if m is not None:
-                print(f"{component:14} {phase:12} {mib(m['rss_bytes']):>8} {m['fds']:>6g} {m['threads']:>8g}")
+                print(
+                    f"{component:14} {phase:12} {mib(m['rss_bytes']):>8} {m['fds']:>6g} {m['threads']:>8g}"
+                )
 
-    print(f"proxy workers: peak {report['peak_proxy_workers']} while active, {report['drain_proxy_workers']} at the "
-          f"end of the drain")
+    print(
+        f"proxy workers: peak {report['peak_proxy_workers']} while active, {report['drain_proxy_workers']} at the "
+        f"end of the drain"
+    )
 
     for item in report["investigate"]:
         print(f"INVESTIGATE: {item}")

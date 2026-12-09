@@ -5,11 +5,12 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
-
 
 MODULE = runpy.run_path(str(Path(__file__).with_name("install-runtime.py")))
 Installer = MODULE["Installer"]
@@ -30,17 +31,28 @@ class RuntimeFixture(unittest.TestCase):
         self.installer.prepare()
         machine = "b" * 32
         (self.root / "etc/machine-id").write_text(machine + "\n")
-        self.runtime_id = "runtime_" + hmac.digest(bytes.fromhex(machine), MODULE["RUNTIME_ID_CONTEXT"], "sha256")[:16].hex()
+        self.runtime_id = (
+            "runtime_"
+            + hmac.digest(
+                bytes.fromhex(machine), MODULE["RUNTIME_ID_CONTEXT"], "sha256"
+            )[:16].hex()
+        )
         self.snapshot = {
             "authority": {"id": "authority_" + "0" * 32, "public_key_sha256": "a" * 64},
-            "runtime_id": self.runtime_id, "reservations": [],
+            "runtime_id": self.runtime_id,
+            "reservations": [],
         }
 
     def package(self, n):
         binaries = {name: f"{name}-{n}".encode() for name in BINARIES}
         metadata = {
-            "version": f"v1.0.{n}", "commit": str(n) * 40, "goarch": "arm64",
-            "binaries": {name: hashlib.sha256(data).hexdigest() for name, data in binaries.items()},
+            "version": f"v1.0.{n}",
+            "commit": str(n) * 40,
+            "goarch": "arm64",
+            "binaries": {
+                name: hashlib.sha256(data).hexdigest()
+                for name, data in binaries.items()
+            },
         }
         return metadata, binaries
 
@@ -49,7 +61,10 @@ class RuntimeFixture(unittest.TestCase):
 
     def assert_installed(self, n):
         metadata, binaries = self.package(n)
-        self.assertEqual(self.installer.inspect(), {"state": "activation_pending", "installation": metadata})
+        self.assertEqual(
+            self.installer.inspect(),
+            {"state": "activation_pending", "installation": metadata},
+        )
         self.assertEqual(self.installer.snapshot_binaries(), binaries)
         self.assertFalse(self.installer.transaction.exists())
 
@@ -61,12 +76,20 @@ class RuntimeFixture(unittest.TestCase):
                 raise OSError("simulated interruption after replacing helper")
             return original(path, data, mode)
 
-        with mock.patch.dict(Installer.install.__globals__, {"atomic_write": interrupt}):
+        with mock.patch.dict(
+            Installer.install.__globals__, {"atomic_write": interrupt}
+        ):
             with self.assertRaisesRegex(OSError, "simulated interruption"):
                 self.install(2, json.dumps(self.snapshot))
         self.assertEqual(self.installer.inspect(), {"state": "interrupted"})
-        self.assertEqual((self.installer.bin / "egresslab-helper").read_bytes(), self.package(2)[1]["egresslab-helper"])
-        self.assertEqual((self.installer.bin / "egresslab-probe").read_bytes(), self.package(1)[1]["egresslab-probe"])
+        self.assertEqual(
+            (self.installer.bin / "egresslab-helper").read_bytes(),
+            self.package(2)[1]["egresslab-helper"],
+        )
+        self.assertEqual(
+            (self.installer.bin / "egresslab-probe").read_bytes(),
+            self.package(1)[1]["egresslab-probe"],
+        )
         return self.installer.read_state(self.installer.transaction, 0o600)
 
 
@@ -86,7 +109,12 @@ class InstallTests(RuntimeFixture):
         snapshots = [
             None,
             json.dumps(dict(self.snapshot, runtime_id="runtime_" + "0" * 32)),
-            json.dumps(dict(self.snapshot, reservations=[{"owner": {"runtime_id": self.runtime_id}}])),
+            json.dumps(
+                dict(
+                    self.snapshot,
+                    reservations=[{"owner": {"runtime_id": self.runtime_id}}],
+                )
+            ),
         ]
         for snapshot in snapshots:
             with self.subTest(snapshot=snapshot), self.assertRaises(REFUSED):
@@ -102,7 +130,12 @@ class InstallTests(RuntimeFixture):
     def test_partial_publication_recovers_by_rollback(self):
         self.install(1)
         transaction = self.interrupt_second_install()
-        broken = self.installer.staging / transaction["stage"] / "candidate" / "egresslab-helper"
+        broken = (
+            self.installer.staging
+            / transaction["stage"]
+            / "candidate"
+            / "egresslab-helper"
+        )
         broken.write_bytes(b"broken candidate")
         self.installer.finish(transaction, json.dumps(self.snapshot), rollback=True)
         scanner, helper = self.installer.scan.call_args.args
@@ -120,10 +153,17 @@ class InstallTests(RuntimeFixture):
     def test_untrusted_candidate_blocks_resume(self):
         self.install(1)
         transaction = self.interrupt_second_install()
-        candidate = self.installer.staging / transaction["stage"] / "candidate" / "egresslab-probe"
+        candidate = (
+            self.installer.staging
+            / transaction["stage"]
+            / "candidate"
+            / "egresslab-probe"
+        )
         candidate.write_bytes(b"old binary")
         with self.assertRaisesRegex(REFUSED, "fingerprint mismatch"):
-            self.installer.finish(transaction, json.dumps(self.snapshot), rollback=False)
+            self.installer.finish(
+                transaction, json.dumps(self.snapshot), rollback=False
+            )
         self.assertEqual(self.installer.inspect(), {"state": "interrupted"})
 
     def test_downgrade_refused(self):
@@ -135,8 +175,12 @@ class InstallTests(RuntimeFixture):
     def test_directories_follow_documented_modes(self):
         self.install(1)
         modes = {
-            "etc": 0o755, "etc/egresslab": 0o755, "usr/local/bin": 0o755, "var/lib/egresslab": 0o755,
-            "var/lib/egresslab/maintenance": 0o700, "var/lib/egresslab/maintenance/staging": 0o700,
+            "etc": 0o755,
+            "etc/egresslab": 0o755,
+            "usr/local/bin": 0o755,
+            "var/lib/egresslab": 0o755,
+            "var/lib/egresslab/maintenance": 0o700,
+            "var/lib/egresslab/maintenance/staging": 0o700,
         }
         for path, mode in modes.items():
             with self.subTest(path=path):
@@ -147,8 +191,13 @@ class InstallTests(RuntimeFixture):
         orphan = self.installer.staging / "txn-abcdefgh"
         (orphan / "candidate").mkdir(parents=True)
         (orphan / "candidate" / "egresslab-helper").write_bytes(b"left")
-        for n, snapshot, refusal in ((2, None, "fresh controller reservation snapshot"), (0, json.dumps(self.snapshot), "downgrade")):
-            with self.subTest(refusal=refusal), self.assertRaisesRegex(REFUSED, refusal):
+        for n, snapshot, refusal in (
+            (2, None, "fresh controller reservation snapshot"),
+            (0, json.dumps(self.snapshot), "downgrade"),
+        ):
+            with self.subTest(refusal=refusal), self.assertRaisesRegex(
+                REFUSED, refusal
+            ):
                 self.install(n, snapshot)
             self.assertTrue(orphan.exists())
         self.install(2, json.dumps(self.snapshot))
@@ -157,7 +206,9 @@ class InstallTests(RuntimeFixture):
 
     def test_crash_after_dropping_transaction_leaves_no_stage_after_next_run(self):
         self.install(1)
-        with mock.patch.object(self.installer, "clean_staging", side_effect=[None, OSError("crash")]):
+        with mock.patch.object(
+            self.installer, "clean_staging", side_effect=[None, OSError("crash")]
+        ):
             with self.assertRaisesRegex(OSError, "crash"):
                 self.install(2, json.dumps(self.snapshot))
         self.assertFalse(self.installer.transaction.exists())
@@ -167,21 +218,31 @@ class InstallTests(RuntimeFixture):
         self.assertEqual(list(self.installer.staging.iterdir()), [])
 
     def test_inspect_reports_real_state(self):
-        self.assertEqual(self.installer.inspect(), {"architecture": "arm64", "state": "absent"})
+        self.assertEqual(
+            self.installer.inspect(), {"architecture": "arm64", "state": "absent"}
+        )
         self.install(1)
         metadata = self.package(1)[0]
         self.installer.helper_process.return_value = True
-        self.assertEqual(self.installer.inspect(), {"state": "active", "installation": metadata})
+        self.assertEqual(
+            self.installer.inspect(), {"state": "active", "installation": metadata}
+        )
         self.installer.helper_process.return_value = False
         self.installer.socket.parent.mkdir(parents=True)
         self.installer.socket.write_bytes(b"")
-        self.assertEqual(self.installer.inspect(), {"state": "active", "installation": metadata})
+        self.assertEqual(
+            self.installer.inspect(), {"state": "active", "installation": metadata}
+        )
         self.installer.socket.unlink()
         helper = self.installer.bin / "egresslab-helper"
         helper.write_bytes(b"replaced outside the installer")
-        self.assertEqual(self.installer.inspect(), {"state": "modified", "installation": metadata})
+        self.assertEqual(
+            self.installer.inspect(), {"state": "modified", "installation": metadata}
+        )
         self.installer.receipt.unlink()
-        self.assertEqual(self.installer.inspect(), {"architecture": "arm64", "state": "unmanaged"})
+        self.assertEqual(
+            self.installer.inspect(), {"architecture": "arm64", "state": "unmanaged"}
+        )
 
     def test_inspect_reports_any_departure_as_modified(self):
         self.install(1)
@@ -212,7 +273,10 @@ class InstallTests(RuntimeFixture):
             with self.subTest(departure=departure):
                 apply()
                 try:
-                    self.assertEqual(self.installer.inspect(), {"state": "modified", "installation": metadata})
+                    self.assertEqual(
+                        self.installer.inspect(),
+                        {"state": "modified", "installation": metadata},
+                    )
                 finally:
                     self.installer.bin.chmod(0o755)
                     if helper.is_dir() and not helper.is_symlink():
@@ -221,10 +285,14 @@ class InstallTests(RuntimeFixture):
                         helper.unlink(missing_ok=True)
                     spare.unlink(missing_ok=True)
                     MODULE["atomic_write"](helper, original, 0o755)
-                self.assertEqual(self.installer.inspect()["state"], "activation_pending")
+                self.assertEqual(
+                    self.installer.inspect()["state"], "activation_pending"
+                )
 
     def test_machine_id_size_limit(self):
-        (self.root / "etc/machine-id").write_text("b" * 32 + "\n" * MODULE["MACHINE_ID_LIMIT"])
+        (self.root / "etc/machine-id").write_text(
+            "b" * 32 + "\n" * MODULE["MACHINE_ID_LIMIT"]
+        )
         self.install(1)
         with self.assertRaisesRegex(REFUSED, "Invalid guest machine ID"):
             self.install(2, json.dumps(self.snapshot))
@@ -239,11 +307,16 @@ class InstallTests(RuntimeFixture):
     def test_scan_requires_every_runtime_tool(self):
         installer = Installer(self.root, "arm64", os.geteuid())
         for missing in ("sysctl", "ss", "cat", "setpriv", "nsenter"):
+
             def which(name, path, missing=missing):
                 return None if name == missing else f"/usr/bin/{name}"
-            with self.subTest(missing=missing), mock.patch.object(MODULE["shutil"], "which", which), \
-                    mock.patch.object(MODULE["subprocess"], "run") as run:
-                with self.assertRaisesRegex(REFUSED, f"Missing runtime dependency: {missing}$"):
+
+            with self.subTest(missing=missing), mock.patch.object(
+                MODULE["shutil"], "which", which
+            ), mock.patch.object(MODULE["subprocess"], "run") as run:
+                with self.assertRaisesRegex(
+                    REFUSED, f"Missing runtime dependency: {missing}$"
+                ):
                     installer.scan(self.root / "egresslab-lab-recover")
                 run.assert_not_called()
 
@@ -252,16 +325,25 @@ class InstallTests(RuntimeFixture):
         directory = self.root / "tools"
         directory.mkdir(mode=0o755)
         verifier = directory / "verify-release.py"
-        verifier.write_bytes(Path(MODULE["__file__"]).with_name("verify-release.py").read_bytes())
+        verifier.write_bytes(
+            Path(MODULE["__file__"]).with_name("verify-release.py").read_bytes()
+        )
         verifier.chmod(0o644)
         owners = {os.geteuid()}
         self.assertIs(load(verifier, owners)["VerificationError"].__base__, ValueError)
-        for path, mode in ((verifier, 0o664), (verifier, 0o646), (directory, 0o775), (directory, 0o757)):
+        for path, mode in (
+            (verifier, 0o664),
+            (verifier, 0o646),
+            (directory, 0o775),
+            (directory, 0o757),
+        ):
             with self.subTest(path=path.name, mode=oct(mode)):
                 original = path.stat().st_mode & 0o777
                 path.chmod(mode)
                 try:
-                    with self.assertRaisesRegex(ValueError, "Untrusted release verifier"):
+                    with self.assertRaisesRegex(
+                        ValueError, "Untrusted release verifier"
+                    ):
                         load(verifier, owners)
                 finally:
                     path.chmod(original)
@@ -283,38 +365,107 @@ class InstallTests(RuntimeFixture):
                     self.fail("second writer acquired maintenance lock")
 
 
-
 AGENT = "agent"
 NOLOGIN = "/usr/sbin/nologin"
+PROBE, PROXY = "egresslab-probe", "egresslab-proxy"
+KEY = b"ab" * 32
+OTHER_KEY = b"cd" * 32
+
+
+def fingerprint(key):
+    return hashlib.sha256(bytes.fromhex(key.decode())).hexdigest()
 
 
 class ProvisionTests(RuntimeFixture):
     def setUp(self):
         super().setUp()
-        self.users = {AGENT: (1000, 1000, "/bin/bash", [1000])}
+        self.users, self.grouplists, self.groups = {}, {}, {}
+        self.commands, self.useradd_fails, self.useradd_skips, self.next_id = (
+            [],
+            set(),
+            set(),
+            999,
+        )
+        self.add_account(AGENT, 1000, 1000, "/bin/bash")
+        nologin = self.root / NOLOGIN.removeprefix("/")
+        nologin.parent.mkdir(parents=True, exist_ok=True)
+        nologin.write_bytes(b"")
+        self.accounts()
+
+    def add_account(
+        self, name, uid, gid, shell=NOLOGIN, groups=None, group=None, members=()
+    ):
+        self.users[name] = SimpleNamespace(
+            pw_name=name, pw_uid=uid, pw_gid=gid, pw_shell=shell
+        )
+        self.grouplists[name] = [gid] if groups is None else groups
+        self.groups.setdefault(
+            gid,
+            SimpleNamespace(gr_name=group or name, gr_gid=gid, gr_mem=list(members)),
+        )
 
     def accounts(self):
         def getpwnam(name):
             if name not in self.users:
                 raise KeyError(name)
-            uid, gid, shell, _ = self.users[name]
-            return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid, pw_shell=shell)
+            return self.users[name]
 
-        def getgrouplist(name, gid):
-            return self.users[name][3]
+        def getgrgid(gid):
+            if gid not in self.groups:
+                raise KeyError(gid)
+            return self.groups[gid]
 
-        for patcher in (mock.patch.dict(Installer.provision_workers_status.__globals__,
-                                        {"pwd": SimpleNamespace(getpwnam=getpwnam)}),
-                        mock.patch.object(os, "getgrouplist", getgrouplist)):
+        def getgrnam(name):
+            for group in self.groups.values():
+                if group.gr_name == name:
+                    return group
+            raise KeyError(name)
+
+        real_which = shutil.which
+
+        def which(command, path=None):
+            return (
+                "/usr/sbin/useradd"
+                if command == "useradd"
+                else real_which(command, path=path)
+            )
+
+        def run(argv, **kwargs):
+            self.commands.append(list(argv))
+            name = argv[-1]
+            if name in self.useradd_fails:
+                raise subprocess.CalledProcessError(1, argv)
+            if name in self.useradd_skips:
+                return subprocess.CompletedProcess(argv, 0)
+            self.add_account(
+                name, self.next_id, self.next_id, argv[argv.index("--shell") + 1]
+            )
+            self.next_id -= 1
+            return subprocess.CompletedProcess(argv, 0)
+
+        names = Installer.provision_workers_status.__globals__
+        for patcher in (
+            mock.patch.dict(
+                names,
+                {
+                    "pwd": SimpleNamespace(
+                        getpwnam=getpwnam, getpwall=lambda: list(self.users.values())
+                    ),
+                    "grp": SimpleNamespace(getgrgid=getgrgid, getgrnam=getgrnam),
+                },
+            ),
+            mock.patch.object(
+                os, "getgrouplist", lambda name, gid: self.grouplists[name]
+            ),
+            mock.patch.object(shutil, "which", which),
+            mock.patch.object(subprocess, "run", run),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def worker(self, name, uid, gid, shell=NOLOGIN, groups=None):
-        self.users[name] = (uid, gid, shell, [gid] if groups is None else groups)
-
     def vault_dir(self, base):
         directory = base / "vault"
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700, exist_ok=True)
         directory.chmod(0o700)
         return directory
 
@@ -322,17 +473,56 @@ class ProvisionTests(RuntimeFixture):
         path.write_bytes(data)
         path.chmod(mode)
 
+    def vault_key(self):
+        self.vault_file(
+            self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32
+        )
+
     def tree(self):
         entries = {}
         for directory, names, files in os.walk(self.root):
             for name in [*names, *files]:
                 path = Path(directory) / name
                 info = path.lstat()
-                content = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+                content = (
+                    path.read_bytes()
+                    if path.is_file() and not path.is_symlink()
+                    else None
+                )
                 link = os.readlink(path) if path.is_symlink() else None
-                entries[str(path.relative_to(self.root))] = (info.st_mode, info.st_uid, info.st_size,
-                                                             info.st_mtime_ns, content, link)
+                entries[str(path.relative_to(self.root))] = (
+                    info.st_mode,
+                    info.st_uid,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ino,
+                    content,
+                    link,
+                )
         return entries
+
+    def prepare(self, runtime_id=None, approved=True):
+        return self.installer.provision(
+            "prepare-provisioning", AGENT, runtime_id or self.runtime_id, approved
+        )
+
+    def pair(self, key=KEY, expected=None, runtime_id=None, approved=True):
+        return self.installer.provision(
+            "pair",
+            AGENT,
+            runtime_id or self.runtime_id,
+            approved,
+            key + b"\n",
+            expected or fingerprint(key),
+        )
+
+    def ready_to_pair(self):
+        self.install(1)
+        self.prepare()
+        self.vault_key()
+
+    def useradds(self):
+        return [argv[-1] for argv in self.commands]
 
     def test_provision_vault_is_uninitialized(self):
         self.assertEqual(self.installer.provision_vault_status(), "uninitialized")
@@ -344,32 +534,39 @@ class ProvisionTests(RuntimeFixture):
         self.assertEqual(data.read_bytes(), b"existing vault")
 
     def test_provision_vault_rejects_invalid_key_size(self):
-        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"invalid")
-        with self.assertRaisesRegex(REFUSED, "Invalid provisioning file size: wg-vault.key"):
+        self.vault_file(
+            self.vault_dir(self.installer.config) / "wg-vault.key", b"invalid"
+        )
+        with self.assertRaisesRegex(
+            REFUSED, "Invalid provisioning file size: wg-vault.key"
+        ):
             self.installer.provision_vault_status()
 
     def test_provision_vault_with_a_key(self):
-        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32)
+        self.vault_key()
         self.assertEqual(self.installer.provision_vault_status(), "key_present")
         self.vault_file(self.vault_dir(self.installer.state) / "wg-vault.json", b"{}")
         self.assertEqual(self.installer.provision_vault_status(), "key_present")
 
     def test_provision_status_on_a_verified_stopped_runtime(self):
         self.install(1)
-        self.worker("egresslab-probe", 990, 990)
-        self.accounts()
-        self.assertEqual(self.installer.provision_status(AGENT), {
-            "installation_state": "activation_pending",
-            "runtime_id": self.runtime_id,
-            "workers": {"egresslab-probe": {"state": "present", "uid": 990, "gid": 990},
-                        "egresslab-proxy": {"state": "missing"}},
-            "vault": "uninitialized",
-            "authenticated": False,
-            "activation_allowed": False,
-        })
+        self.add_account(PROBE, 990, 990)
+        self.assertEqual(
+            self.installer.provision_status(AGENT),
+            {
+                "installation_state": "activation_pending",
+                "runtime_id": self.runtime_id,
+                "workers": {
+                    PROBE: {"state": "present", "uid": 990, "gid": 990},
+                    PROXY: {"state": "missing"},
+                },
+                "vault": "uninitialized",
+                "authenticated": False,
+                "activation_allowed": False,
+            },
+        )
 
     def test_provision_status_refuses_a_runtime_not_ready(self):
-        self.accounts()
         with self.assertRaisesRegex(REFUSED, "not absent"):
             self.installer.provision_status(AGENT)
 
@@ -392,49 +589,94 @@ class ProvisionTests(RuntimeFixture):
 
     def test_provision_status_refuses_an_unknown_agent(self):
         self.install(1)
-        self.accounts()
         with self.assertRaisesRegex(REFUSED, "Unknown agent user: nobody-here"):
             self.installer.provision_status("nobody-here")
 
     def test_provision_workers_refuse_shared_ids(self):
         self.install(1)
-        self.accounts()
         cases = {
-            "probe shares the agent UID": (("egresslab-probe", 1000, 990),),
-            "probe shares the agent GID": (("egresslab-probe", 990, 1000),),
-            "proxy shares the probe UID": (("egresslab-probe", 990, 990), ("egresslab-proxy", 990, 991)),
-            "proxy shares the probe GID": (("egresslab-probe", 990, 990), ("egresslab-proxy", 991, 990)),
-            "root worker": (("egresslab-probe", 0, 990),),
+            "probe shares the agent UID": [(PROBE, 1000, 990)],
+            "probe shares the agent GID": [(PROBE, 990, 1000)],
+            "proxy shares the probe UID": [(PROBE, 990, 990), (PROXY, 990, 991)],
+            "proxy shares the probe GID": [(PROBE, 990, 990), (PROXY, 991, 990)],
+            "root worker": [(PROBE, 0, 990)],
         }
         for case, workers in cases.items():
             with self.subTest(case=case):
-                for name in ("egresslab-probe", "egresslab-proxy"):
+                for name in (PROBE, PROXY):
                     self.users.pop(name, None)
                 for worker in workers:
-                    self.worker(*worker)
-                with self.assertRaisesRegex(REFUSED, "Conflicting worker identity"):
+                    self.add_account(*worker)
+                with self.assertRaisesRegex(
+                    REFUSED, "Conflicting worker identity|is shared"
+                ):
                     self.installer.provision_status(AGENT)
+                with self.assertRaisesRegex(
+                    REFUSED, "Conflicting worker identity|is shared"
+                ):
+                    self.prepare()
+                self.assertEqual(self.commands, [])
+
+    def test_provision_workers_refuse_an_id_another_account_uses(self):
+        self.install(1)
+        self.add_account(PROBE, 990, 990)
+        self.add_account("backup", 990, 34, "/usr/sbin/nologin")
+        with self.assertRaisesRegex(REFUSED, f"Worker UID is shared: {PROBE}"):
+            self.prepare()
+        self.users["backup"].pw_uid = 34
+        self.users["backup"].pw_gid = 990
+        with self.assertRaisesRegex(REFUSED, f"Worker primary GID is shared: {PROBE}"):
+            self.prepare()
+        self.assertEqual(self.commands, [])
 
     def test_provision_workers_refuse_an_interactive_shell(self):
         self.install(1)
-        self.accounts()
-        self.worker("egresslab-proxy", 991, 991, shell="/bin/bash")
-        with self.assertRaisesRegex(REFUSED, "Interactive worker shell: egresslab-proxy"):
+        self.add_account(PROXY, 991, 991, shell="/bin/bash")
+        with self.assertRaisesRegex(REFUSED, f"Interactive worker shell: {PROXY}"):
             self.installer.provision_status(AGENT)
 
     def test_provision_workers_refuse_supplementary_groups(self):
         self.install(1)
-        self.accounts()
-        self.worker("egresslab-probe", 990, 990, groups=[990, 27])
-        with self.assertRaisesRegex(REFUSED, "Worker has supplementary groups: egresslab-probe"):
+        self.add_account(PROBE, 990, 990, groups=[990, 27])
+        with self.assertRaisesRegex(
+            REFUSED, f"Worker has supplementary groups: {PROBE}"
+        ):
             self.installer.provision_status(AGENT)
+
+    def test_provision_workers_require_a_dedicated_group(self):
+        self.install(1)
+        cases = {
+            "group named otherwise": (
+                dict(group="workers"),
+                "Worker requires a dedicated group",
+            ),
+            "group with another member": (
+                dict(members=(PROBE, "alice")),
+                "Worker group contains another user",
+            ),
+        }
+        for case, (group, message) in cases.items():
+            with self.subTest(case=case):
+                self.users.pop(PROBE, None)
+                self.groups.pop(990, None)
+                self.add_account(PROBE, 990, 990, **group)
+                with self.assertRaisesRegex(REFUSED, f"{message}: {PROBE}"):
+                    self.prepare()
+        self.groups.pop(990)
+        with self.assertRaisesRegex(
+            REFUSED, f"Worker requires a dedicated group: {PROBE}"
+        ):
+            self.prepare()
+        self.assertEqual(self.commands, [])
 
     def test_provision_vault_refuses_an_unsafe_key(self):
         key = self.vault_dir(self.installer.config) / "wg-vault.key"
         for mode in (0o644, 0o640, 0o400):
             with self.subTest(mode=oct(mode)):
                 self.vault_file(key, b"k" * 32, mode)
-                with self.assertRaisesRegex(REFUSED, "Unsafe provisioning file: wg-vault.key"):
+                with self.assertRaisesRegex(
+                    REFUSED, "Unsafe provisioning file: wg-vault.key"
+                ):
                     self.installer.provision_vault_status()
         key.chmod(0o600)
         os.link(key, self.root / "spare")
@@ -455,7 +697,7 @@ class ProvisionTests(RuntimeFixture):
             self.installer.provision_vault_status()
 
     def test_provision_vault_reports_a_pending_import(self):
-        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32)
+        self.vault_key()
         data = self.vault_dir(self.installer.state)
         self.vault_file(data / "wg-vault.json", b"{}")
         self.vault_file(data / "import.conf", b"[Interface]")
@@ -463,19 +705,330 @@ class ProvisionTests(RuntimeFixture):
 
     def test_provision_status_changes_nothing(self):
         self.install(1)
-        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32)
+        self.vault_key()
         self.vault_file(self.vault_dir(self.installer.state) / "wg-vault.json", b"{}")
-        self.worker("egresslab-probe", 990, 990)
-        self.accounts()
+        self.add_account(PROBE, 990, 990)
         before = self.tree()
         self.assertEqual(self.installer.provision_status(AGENT)["vault"], "key_present")
         self.assertEqual(self.tree(), before)
-        self.worker("egresslab-proxy", 991, 991, shell="/bin/sh")
+        self.add_account(PROXY, 991, 991, shell="/bin/sh")
         with self.assertRaises(REFUSED):
             self.installer.provision_status(AGENT)
         self.assertEqual(self.tree(), before)
-        self.assertFalse((self.installer.maintenance / "maintenance.lock").exists())
         self.assertFalse((self.installer.state / "vault/vault.lock").exists())
+
+    def test_prepare_creates_both_missing_workers_and_the_vault_directories(self):
+        self.install(1)
+        status = self.prepare()
+        self.assertEqual(
+            self.commands,
+            [
+                [
+                    "/usr/sbin/useradd",
+                    "--system",
+                    "--user-group",
+                    "--no-create-home",
+                    "--shell",
+                    NOLOGIN,
+                    name,
+                ]
+                for name in (PROBE, PROXY)
+            ],
+        )
+        self.assertEqual(
+            status["workers"],
+            {
+                PROBE: {"state": "present", "uid": 999, "gid": 999},
+                PROXY: {"state": "present", "uid": 998, "gid": 998},
+            },
+        )
+        self.assertEqual(status["vault"], "uninitialized")
+        self.assertFalse(status["activation_allowed"])
+        for directory in (
+            self.installer.config / "vault",
+            self.installer.state / "vault",
+        ):
+            info = directory.lstat()
+            self.assertTrue(MODULE["stat"].S_ISDIR(info.st_mode))
+            self.assertEqual(info.st_mode & 0o777, 0o700)
+        self.assertEqual(self.installer.config.lstat().st_mode & 0o777, 0o755)
+        self.assertEqual(list((self.installer.state / "vault").iterdir()), [])
+        self.installer.scan.assert_called_with(
+            self.installer.bin / "egresslab-lab-recover"
+        )
+
+    def test_prepare_keeps_an_existing_worker_as_it_is(self):
+        self.install(1)
+        self.add_account(PROBE, 990, 990, shell="/bin/false")
+        kept = dict(vars(self.users[PROBE]))
+        self.prepare()
+        self.assertEqual(self.useradds(), [PROXY])
+        self.assertEqual(vars(self.users[PROBE]), kept)
+        self.prepare()
+        self.assertEqual(self.useradds(), [PROXY])
+
+    def test_prepare_resumes_after_useradd_fails_midway(self):
+        self.install(1)
+        self.useradd_fails.add(PROXY)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.prepare()
+        created = dict(vars(self.users[PROBE]))
+        self.assertNotIn(PROXY, self.users)
+        self.assertFalse((self.installer.state / "vault").exists())
+        self.useradd_fails.clear()
+        self.prepare()
+        self.assertEqual(self.useradds(), [PROBE, PROXY, PROXY])
+        self.assertEqual(vars(self.users[PROBE]), created)
+
+    def test_prepare_refuses_a_worker_useradd_did_not_make(self):
+        self.install(1)
+        self.useradd_skips.add(PROXY)
+        with self.assertRaisesRegex(REFUSED, "Worker provisioning incomplete"):
+            self.prepare()
+        self.assertFalse((self.installer.state / "vault").exists())
+
+    def test_prepare_refuses_a_group_already_named_for_a_worker(self):
+        self.install(1)
+        self.groups[500] = SimpleNamespace(gr_name=PROBE, gr_gid=500, gr_mem=[])
+        with self.assertRaisesRegex(
+            REFUSED, f"Existing group requires manual review: {PROBE}"
+        ):
+            self.prepare()
+        self.assertEqual(self.commands, [])
+
+    def test_prepare_refuses_without_useradd_or_nologin(self):
+        self.install(1)
+        (self.root / NOLOGIN.removeprefix("/")).unlink()
+        with self.assertRaisesRegex(REFUSED, "Missing nologin shell"):
+            self.prepare()
+        with mock.patch.object(shutil, "which", lambda command, path=None: None):
+            with self.assertRaisesRegex(REFUSED, "Missing runtime dependency: useradd"):
+                self.prepare()
+        self.assertEqual(self.commands, [])
+
+    def test_prepare_keeps_an_existing_vault_key(self):
+        self.install(1)
+        self.vault_key()
+        key = self.installer.config / "vault/wg-vault.key"
+        before = key.lstat()
+        self.assertEqual(self.prepare()["vault"], "key_present")
+        self.assertEqual(key.read_bytes(), b"k" * 32)
+        self.assertEqual(
+            (key.lstat().st_ino, key.lstat().st_mtime_ns),
+            (before.st_ino, before.st_mtime_ns),
+        )
+
+    def test_prepare_refuses_runtime_state_or_history(self):
+        self.install(1)
+        for name in ("wg-vault.json", "import.conf", "helper-epochs.json"):
+            with self.subTest(name=name):
+                path = self.vault_dir(self.installer.state) / name
+                self.vault_file(path, b"{}")
+                with self.assertRaisesRegex(
+                    REFUSED, f"Existing runtime state requires review: {name}"
+                ):
+                    self.prepare()
+                path.unlink()
+        self.assertEqual(self.commands, [])
+
+    def test_prepare_refuses_a_symlinked_vault_directory(self):
+        self.install(1)
+        target = self.root / "elsewhere"
+        target.mkdir(mode=0o700)
+        target.chmod(0o700)
+        for base in (self.installer.config, self.installer.state):
+            with self.subTest(base=base.name):
+                link = base / "vault"
+                link.symlink_to(target)
+                with self.assertRaisesRegex(REFUSED, "Unsafe installation directory"):
+                    self.prepare()
+                link.unlink()
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_prepare_refuses_a_running_helper(self):
+        self.install(1)
+        self.installer.check_processes = Installer.check_processes.__get__(
+            self.installer
+        )
+        self.installer.socket.parent.mkdir(parents=True)
+        self.installer.socket.write_bytes(b"")
+        with self.assertRaisesRegex(REFUSED, "Expected a stopped, verified runtime"):
+            self.prepare()
+        self.installer.socket.unlink()
+        self.installer.helper_process.return_value = True
+        with self.assertRaisesRegex(REFUSED, "Expected a stopped, verified runtime"):
+            self.prepare()
+        self.installer.helper_process.return_value = False
+        with mock.patch.object(
+            Installer, "inspect", return_value={"state": "activation_pending"}
+        ):
+            self.installer.helper_process.return_value = True
+            with self.assertRaisesRegex(REFUSED, "Stop the old helper"):
+                self.installer.require_fresh_provisioning(self.runtime_id)
+        self.assertEqual(self.commands, [])
+
+    def test_prepare_and_pair_refuse_another_runtime(self):
+        self.ready_to_pair()
+        other = "runtime_" + "f" * 32
+        for operation in (
+            lambda: self.prepare(runtime_id=other),
+            lambda: self.pair(runtime_id=other),
+        ):
+            with self.assertRaisesRegex(REFUSED, "Runtime identity mismatch"):
+                operation()
+        with self.assertRaisesRegex(REFUSED, "Invalid runtime ID"):
+            self.prepare(runtime_id="runtime_x")
+        self.assertFalse((self.installer.config / "helper-auth.pub").exists())
+
+    def test_pair_configures_the_key(self):
+        self.ready_to_pair()
+        self.assertEqual(
+            self.pair(),
+            {
+                "runtime_id": self.runtime_id,
+                "pairing_state": "configured",
+                "public_key_sha256": fingerprint(KEY),
+                "authenticated": False,
+                "activation_allowed": False,
+            },
+        )
+        paired = self.installer.config / "helper-auth.pub"
+        self.assertEqual(paired.read_bytes(), KEY + b"\n")
+        info = paired.lstat()
+        self.assertEqual(
+            (info.st_mode & 0o777, info.st_uid, info.st_nlink), (0o600, os.geteuid(), 1)
+        )
+
+    def test_pair_accepts_either_case_and_writes_lowercase(self):
+        self.ready_to_pair()
+        upper = KEY.upper()
+        self.assertEqual(
+            self.pair(upper, expected=fingerprint(KEY))["pairing_state"], "configured"
+        )
+        self.assertEqual(
+            (self.installer.config / "helper-auth.pub").read_bytes(), KEY + b"\n"
+        )
+
+    def test_pair_refuses_a_malformed_key(self):
+        self.ready_to_pair()
+        cases = {
+            b"ab" * 31: "Invalid Ed25519 public key",
+            b"zz" * 32: "Invalid Ed25519 public key",
+            b"": "Invalid Ed25519 public key",
+            b"ab" * 32 + b"0": "Invalid Ed25519 public key",
+            b"ab" * 16 + b" " + b"ab" * 16: "Invalid Ed25519 public key",
+            b"ab" * 32 + b" " * 70: "Public key exceeds size limit",
+        }
+        for key, message in cases.items():
+            with self.subTest(key=key[:8]):
+                with self.assertRaisesRegex(REFUSED, message):
+                    self.installer.provision(
+                        "pair", AGENT, self.runtime_id, True, key, fingerprint(KEY)
+                    )
+        self.assertFalse((self.installer.config / "helper-auth.pub").exists())
+
+    def test_pair_refuses_a_fingerprint_that_does_not_match(self):
+        self.ready_to_pair()
+        with self.assertRaisesRegex(REFUSED, "Controller fingerprint mismatch"):
+            self.pair(expected=fingerprint(OTHER_KEY))
+        with self.assertRaisesRegex(REFUSED, "Controller fingerprint mismatch"):
+            self.pair(expected=hashlib.sha256(KEY).hexdigest())
+        with self.assertRaisesRegex(REFUSED, "Invalid expected fingerprint"):
+            self.pair(expected=fingerprint(KEY).upper())
+        self.assertFalse((self.installer.config / "helper-auth.pub").exists())
+
+    def test_pair_again_changes_nothing(self):
+        self.ready_to_pair()
+        self.pair()
+        before = self.tree()
+        self.assertEqual(self.pair()["pairing_state"], "unchanged")
+        self.assertEqual(self.tree(), before)
+
+    def test_pair_refuses_another_controller_key(self):
+        self.ready_to_pair()
+        self.pair()
+        paired = self.installer.config / "helper-auth.pub"
+        before = paired.lstat()
+        with self.assertRaisesRegex(
+            REFUSED, "Runtime is paired with another controller key"
+        ):
+            self.pair(OTHER_KEY)
+        self.assertEqual(paired.read_bytes(), KEY + b"\n")
+        self.assertEqual(paired.lstat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_pair_requires_the_vault_key_and_the_workers(self):
+        self.install(1)
+        self.prepare()
+        with self.assertRaisesRegex(REFUSED, "Vault key is not initialized"):
+            self.pair()
+        self.vault_key()
+        self.users.pop(PROXY)
+        with self.assertRaisesRegex(REFUSED, "Prepare the worker accounts first"):
+            self.pair()
+        self.assertFalse((self.installer.config / "helper-auth.pub").exists())
+
+    def test_provisioning_requires_approval(self):
+        self.install(1)
+        before = self.tree()
+        with self.assertRaisesRegex(REFUSED, "Explicit provisioning approval required"):
+            self.prepare(approved=False)
+        self.vault_key()
+        with self.assertRaisesRegex(REFUSED, "Explicit provisioning approval required"):
+            self.pair(approved=False)
+        self.assertEqual(self.commands, [])
+        self.assertNotIn("etc/egresslab/helper-auth.pub", self.tree())
+        self.assertNotIn("var/lib/egresslab/vault", before)
+
+    def test_provisioning_refuses_a_held_maintenance_lock(self):
+        self.ready_to_pair()
+        with self.installer.lock(self.installer.maintenance / "maintenance.lock"):
+            for operation in (self.prepare, self.pair):
+                with self.assertRaisesRegex(
+                    REFUSED, "Runtime is busy: maintenance.lock"
+                ):
+                    operation()
+        with self.installer.lock(self.installer.state / "vault/vault.lock"):
+            with self.assertRaisesRegex(REFUSED, "Runtime is busy: vault.lock"):
+                self.pair()
+        self.assertFalse((self.installer.config / "helper-auth.pub").exists())
+
+    def test_provisioning_refuses_an_interrupted_installation(self):
+        self.install(1)
+        self.interrupt_second_install()
+        for operation in (self.prepare, self.pair):
+            with self.assertRaisesRegex(
+                REFUSED, "Expected a stopped, verified runtime"
+            ):
+                operation()
+        self.assertEqual(self.commands, [])
+
+    def test_provisioning_writes_only_the_vault_directories_and_the_pairing(self):
+        self.install(1)
+        before = self.tree()
+        self.prepare()
+        self.vault_key()
+        self.pair()
+        after = self.tree()
+        changed = {
+            path
+            for path in before.keys() | after.keys()
+            if before.get(path) != after.get(path)
+        }
+        self.assertEqual(
+            changed,
+            {
+                "etc/egresslab",
+                "etc/egresslab/vault",
+                "etc/egresslab/vault/wg-vault.key",
+                "etc/egresslab/helper-auth.pub",
+                "var/lib/egresslab",
+                "var/lib/egresslab/vault",
+                "var/lib/egresslab/vault/vault.lock",
+                "var/lib/egresslab/maintenance",
+                "var/lib/egresslab/maintenance/maintenance.lock",
+            },
+        )
+        self.assertEqual(after["var/lib/egresslab/maintenance/maintenance.lock"][2], 0)
 
 
 if __name__ == "__main__":
