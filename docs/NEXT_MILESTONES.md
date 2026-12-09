@@ -4,6 +4,12 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 
 ## Next
 
+- **J3.C, fresh provisioning and authenticated pairing (started 2026-12-09).** Steps J3.C.01 to J3.C.10: preflight, worker accounts, filesystem permissions, vault initialization, controller signing key, pairing, helper activation, capability verification, interrupted provisioning and regression tests. Installation, provisioning and runtime stay three separate states. Nothing the helper or controller already does is rebuilt.
+  - J3.C.01, done in the tree (uncommitted): `install-runtime.py provision-status --agent-user USER` reports the worker accounts and the vault on an `activation_pending` runtime, and changes nothing. It takes no lock, as a lock file would be created, and refuses any other installation state. It reports `authenticated: false` and `activation_allowed: false` until the later steps.
+  - The vault states are `uninitialized`, `key_present` (whether it opens is for the helper), `recovery_required` (data without its key) and `pending_import`. A key must be a 32-byte, owner-only, single-link regular file, and both vault directories must be 0700 and not symlinks.
+  - A worker (`egresslab-probe`, `egresslab-proxy`) is `missing`, or `present` with its UID and GID. It is refused if its IDs are root or shared with the agent or the other worker, if it has a login shell, or if it has supplementary groups. An existing account is never changed. An unknown agent user is a refusal, not an error.
+  - 14 unit tests cover each checklist case, and mutation checks caught 9 of 9 removed checks. Not run on a guest.
+
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
   strict churn and the 24-hour runs remain acceptance gates. [J2 procedure](DEV-LINUX-VM.md#j2-performance-capacity-churn-and-soak)

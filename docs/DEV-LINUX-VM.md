@@ -144,7 +144,13 @@ namespace as `--namespace-fd 3`, which an older worker refuses. `scripts/soak/ws
 is a development shortcut for a guest without a receipt; it refuses a runtime this installer
 manages (a receipt or an open transaction) and takes the same maintenance lock.
 
-Installation ends at `activation_pending`. Provision worker accounts and the vault
+Installation ends at `activation_pending`. Before provisioning, run
+`sudo python3 -I "$INSTALLER" provision-status --agent-user "$(id -un)"`. It reads, and
+changes nothing: the installation must be `activation_pending`, each worker account is
+`missing` or `present` with its IDs (refused if shared, root, a login shell or with
+supplementary groups), and the vault is `uninitialized`, `key_present`, `recovery_required`
+or `pending_import`. It always reports `activation_allowed: false` for now.
+Provision worker accounts and the vault
 only for a new runtime, pair using the controller's public key, then start the helper
 using the intended flags. Verify its runtime ID, helper epoch, authorization and
 public-key fingerprint before trusting it. Read the interface from `helper-info`.

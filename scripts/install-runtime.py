@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import shutil
 import stat
@@ -23,6 +24,15 @@ PUBLIC_DIRECTORY = 0o755
 PRIVATE_DIRECTORY = 0o700
 EXECUTABLE = 0o755
 RUNTIME_TOOLS = ("ip", "nft", "wg", "sysctl", "ss", "cat", "setpriv", "nsenter")
+# As the helper sees them (vault_linux.go, -probe-uid and -proxy-uid).
+WORKER_ACCOUNTS = ("egresslab-probe", "egresslab-proxy")
+NOLOGIN_SHELLS = frozenset(("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"))
+ID_LIMIT = 2**32 - 1
+VAULT_FILE = 0o600
+VAULT_KEY_BYTES = 32
+VAULT_KEY_NAME = "wg-vault.key"
+VAULT_DATA_NAME = "wg-vault.json"
+VAULT_IMPORT_NAME = "import.conf"
 
 
 def trusted(info, kind, owners, path):
@@ -390,6 +400,72 @@ class Installer:
             raise
         return self.finish(transaction, snapshot, rollback=False)
 
+    def provision_file_exists(self, path, mode, size=None):
+        try:
+            self.directory(path.parent)
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == self.owner and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == mode, f"Unsafe provisioning file: {path.name}")
+        require(size is None or info.st_size == size, f"Invalid provisioning file size: {path.name}")
+        return True
+
+    # Metadata only: whether the vault opens is for the helper to find out.
+    def provision_vault_status(self):
+        key_dir, data_dir = self.config / "vault", self.state / "vault"
+        for directory in (key_dir, data_dir):
+            if os.path.lexists(directory):
+                self.directory(directory)
+                require(stat.S_IMODE(directory.lstat().st_mode) == PRIVATE_DIRECTORY,
+                        f"Vault directory must be mode {PRIVATE_DIRECTORY:04o}")
+        key_exists = self.provision_file_exists(key_dir / VAULT_KEY_NAME, VAULT_FILE, size=VAULT_KEY_BYTES)
+        data_exists = self.provision_file_exists(data_dir / VAULT_DATA_NAME, VAULT_FILE)
+        if os.path.lexists(data_dir / VAULT_IMPORT_NAME):
+            return "pending_import"
+        if data_exists and not key_exists:
+            return "recovery_required"
+        return "key_present" if key_exists else "uninitialized"
+
+    # An account in use is reported, never changed: a conflicting one is refused for review.
+    def provision_workers_status(self, agent_user):
+        try:
+            agent = pwd.getpwnam(agent_user)
+        except KeyError:
+            raise REFUSED(f"Unknown agent user: {agent_user}") from None
+        require(0 < agent.pw_uid < ID_LIMIT and 0 < agent.pw_gid < ID_LIMIT, "Agent must use non-root UID and GID")
+        used_uids, used_gids = {agent.pw_uid}, {agent.pw_gid}
+        workers = {}
+        for name in WORKER_ACCOUNTS:
+            try:
+                user = pwd.getpwnam(name)
+            except KeyError:
+                workers[name] = {"state": "missing"}
+                continue
+            require(0 < user.pw_uid < ID_LIMIT and 0 < user.pw_gid < ID_LIMIT
+                    and user.pw_uid not in used_uids and user.pw_gid not in used_gids,
+                    f"Conflicting worker identity: {name}")
+            require(user.pw_shell in NOLOGIN_SHELLS, f"Interactive worker shell: {name}")
+            require(set(os.getgrouplist(name, user.pw_gid)) == {user.pw_gid},
+                    f"Worker has supplementary groups: {name}")
+            used_uids.add(user.pw_uid)
+            used_gids.add(user.pw_gid)
+            workers[name] = {"state": "present", "uid": user.pw_uid, "gid": user.pw_gid}
+        return workers
+
+    def provision_status(self, agent_user):
+        installation = self.inspect()
+        require(installation["state"] == "activation_pending",
+                f"Provisioning requires a stopped, verified installation, not {installation['state']}")
+        return {
+            "installation_state": installation["state"],
+            "runtime_id": self.runtime_id(),
+            "workers": self.provision_workers_status(agent_user),
+            "vault": self.provision_vault_status(),
+            "authenticated": False,
+            "activation_allowed": False,
+        }
+
     def inspect(self):
         if os.path.lexists(self.transaction):
             return {"state": "interrupted"}
@@ -411,6 +487,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect")
+    provision = commands.add_parser("provision-status", help="report worker accounts and the vault; changes nothing")
+    provision.add_argument("--agent-user", required=True)
     install = commands.add_parser("install")
     install.add_argument("archive", type=Path)
     install.add_argument("--sha256", required=True)
@@ -427,6 +505,9 @@ def main():
         installer = Installer(Path("/"), ARCH[platform.machine()], 0)
         if args.command == "inspect":
             print(json.dumps(installer.inspect(), indent=2, sort_keys=True))
+            return 0
+        if args.command == "provision-status":
+            print(json.dumps(installer.provision_status(args.agent_user), indent=2, sort_keys=True))
             return 0
         if args.command == "install":
             release["validate_release"](args.version, args.commit)

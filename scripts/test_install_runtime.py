@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -16,7 +17,7 @@ REFUSED = MODULE["REFUSED"]
 BINARIES = MODULE["BINARIES"]
 
 
-class InstallTests(unittest.TestCase):
+class RuntimeFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -68,6 +69,8 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((self.installer.bin / "egresslab-probe").read_bytes(), self.package(1)[1]["egresslab-probe"])
         return self.installer.read_state(self.installer.transaction, 0o600)
 
+
+class InstallTests(RuntimeFixture):
     def test_fresh_install_and_upgrade_preserve_vault(self):
         self.install(1)
         self.assert_installed(1)
@@ -278,6 +281,201 @@ class InstallTests(unittest.TestCase):
             with self.assertRaisesRegex(REFUSED, "Runtime is busy"):
                 with self.installer.lock(lock):
                     self.fail("second writer acquired maintenance lock")
+
+
+
+AGENT = "agent"
+NOLOGIN = "/usr/sbin/nologin"
+
+
+class ProvisionTests(RuntimeFixture):
+    def setUp(self):
+        super().setUp()
+        self.users = {AGENT: (1000, 1000, "/bin/bash", [1000])}
+
+    def accounts(self):
+        def getpwnam(name):
+            if name not in self.users:
+                raise KeyError(name)
+            uid, gid, shell, _ = self.users[name]
+            return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid, pw_shell=shell)
+
+        def getgrouplist(name, gid):
+            return self.users[name][3]
+
+        for patcher in (mock.patch.dict(Installer.provision_workers_status.__globals__,
+                                        {"pwd": SimpleNamespace(getpwnam=getpwnam)}),
+                        mock.patch.object(os, "getgrouplist", getgrouplist)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def worker(self, name, uid, gid, shell=NOLOGIN, groups=None):
+        self.users[name] = (uid, gid, shell, [gid] if groups is None else groups)
+
+    def vault_dir(self, base):
+        directory = base / "vault"
+        directory.mkdir(mode=0o700)
+        directory.chmod(0o700)
+        return directory
+
+    def vault_file(self, path, data, mode=0o600):
+        path.write_bytes(data)
+        path.chmod(mode)
+
+    def tree(self):
+        entries = {}
+        for directory, names, files in os.walk(self.root):
+            for name in [*names, *files]:
+                path = Path(directory) / name
+                info = path.lstat()
+                content = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+                link = os.readlink(path) if path.is_symlink() else None
+                entries[str(path.relative_to(self.root))] = (info.st_mode, info.st_uid, info.st_size,
+                                                             info.st_mtime_ns, content, link)
+        return entries
+
+    def test_provision_vault_is_uninitialized(self):
+        self.assertEqual(self.installer.provision_vault_status(), "uninitialized")
+
+    def test_provision_vault_requires_recovery_without_key(self):
+        data = self.vault_dir(self.installer.state) / "wg-vault.json"
+        self.vault_file(data, b"existing vault")
+        self.assertEqual(self.installer.provision_vault_status(), "recovery_required")
+        self.assertEqual(data.read_bytes(), b"existing vault")
+
+    def test_provision_vault_rejects_invalid_key_size(self):
+        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"invalid")
+        with self.assertRaisesRegex(REFUSED, "Invalid provisioning file size: wg-vault.key"):
+            self.installer.provision_vault_status()
+
+    def test_provision_vault_with_a_key(self):
+        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32)
+        self.assertEqual(self.installer.provision_vault_status(), "key_present")
+        self.vault_file(self.vault_dir(self.installer.state) / "wg-vault.json", b"{}")
+        self.assertEqual(self.installer.provision_vault_status(), "key_present")
+
+    def test_provision_status_on_a_verified_stopped_runtime(self):
+        self.install(1)
+        self.worker("egresslab-probe", 990, 990)
+        self.accounts()
+        self.assertEqual(self.installer.provision_status(AGENT), {
+            "installation_state": "activation_pending",
+            "runtime_id": self.runtime_id,
+            "workers": {"egresslab-probe": {"state": "present", "uid": 990, "gid": 990},
+                        "egresslab-proxy": {"state": "missing"}},
+            "vault": "uninitialized",
+            "authenticated": False,
+            "activation_allowed": False,
+        })
+
+    def test_provision_status_refuses_a_runtime_not_ready(self):
+        self.accounts()
+        with self.assertRaisesRegex(REFUSED, "not absent"):
+            self.installer.provision_status(AGENT)
+
+        self.install(1)
+        self.installer.helper_process.return_value = True
+        with self.assertRaisesRegex(REFUSED, "not active"):
+            self.installer.provision_status(AGENT)
+        self.installer.helper_process.return_value = False
+
+        helper = self.installer.bin / "egresslab-helper"
+        original = helper.read_bytes()
+        MODULE["atomic_write"](helper, b"changed", 0o755)
+        with self.assertRaisesRegex(REFUSED, "not modified"):
+            self.installer.provision_status(AGENT)
+        MODULE["atomic_write"](helper, original, 0o755)
+
+        self.interrupt_second_install()
+        with self.assertRaisesRegex(REFUSED, "not interrupted"):
+            self.installer.provision_status(AGENT)
+
+    def test_provision_status_refuses_an_unknown_agent(self):
+        self.install(1)
+        self.accounts()
+        with self.assertRaisesRegex(REFUSED, "Unknown agent user: nobody-here"):
+            self.installer.provision_status("nobody-here")
+
+    def test_provision_workers_refuse_shared_ids(self):
+        self.install(1)
+        self.accounts()
+        cases = {
+            "probe shares the agent UID": (("egresslab-probe", 1000, 990),),
+            "probe shares the agent GID": (("egresslab-probe", 990, 1000),),
+            "proxy shares the probe UID": (("egresslab-probe", 990, 990), ("egresslab-proxy", 990, 991)),
+            "proxy shares the probe GID": (("egresslab-probe", 990, 990), ("egresslab-proxy", 991, 990)),
+            "root worker": (("egresslab-probe", 0, 990),),
+        }
+        for case, workers in cases.items():
+            with self.subTest(case=case):
+                for name in ("egresslab-probe", "egresslab-proxy"):
+                    self.users.pop(name, None)
+                for worker in workers:
+                    self.worker(*worker)
+                with self.assertRaisesRegex(REFUSED, "Conflicting worker identity"):
+                    self.installer.provision_status(AGENT)
+
+    def test_provision_workers_refuse_an_interactive_shell(self):
+        self.install(1)
+        self.accounts()
+        self.worker("egresslab-proxy", 991, 991, shell="/bin/bash")
+        with self.assertRaisesRegex(REFUSED, "Interactive worker shell: egresslab-proxy"):
+            self.installer.provision_status(AGENT)
+
+    def test_provision_workers_refuse_supplementary_groups(self):
+        self.install(1)
+        self.accounts()
+        self.worker("egresslab-probe", 990, 990, groups=[990, 27])
+        with self.assertRaisesRegex(REFUSED, "Worker has supplementary groups: egresslab-probe"):
+            self.installer.provision_status(AGENT)
+
+    def test_provision_vault_refuses_an_unsafe_key(self):
+        key = self.vault_dir(self.installer.config) / "wg-vault.key"
+        for mode in (0o644, 0o640, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.vault_file(key, b"k" * 32, mode)
+                with self.assertRaisesRegex(REFUSED, "Unsafe provisioning file: wg-vault.key"):
+                    self.installer.provision_vault_status()
+        key.chmod(0o600)
+        os.link(key, self.root / "spare")
+        with self.assertRaisesRegex(REFUSED, "Unsafe provisioning file: wg-vault.key"):
+            self.installer.provision_vault_status()
+
+    def test_provision_vault_refuses_an_unsafe_directory(self):
+        target = self.root / "elsewhere"
+        target.mkdir(mode=0o700)
+        target.chmod(0o700)
+        link = self.installer.config / "vault"
+        link.symlink_to(target)
+        with self.assertRaisesRegex(REFUSED, "Unsafe installation directory"):
+            self.installer.provision_vault_status()
+        link.unlink()
+        self.vault_dir(self.installer.config).chmod(0o755)
+        with self.assertRaisesRegex(REFUSED, "Vault directory must be mode 0700"):
+            self.installer.provision_vault_status()
+
+    def test_provision_vault_reports_a_pending_import(self):
+        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32)
+        data = self.vault_dir(self.installer.state)
+        self.vault_file(data / "wg-vault.json", b"{}")
+        self.vault_file(data / "import.conf", b"[Interface]")
+        self.assertEqual(self.installer.provision_vault_status(), "pending_import")
+
+    def test_provision_status_changes_nothing(self):
+        self.install(1)
+        self.vault_file(self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32)
+        self.vault_file(self.vault_dir(self.installer.state) / "wg-vault.json", b"{}")
+        self.worker("egresslab-probe", 990, 990)
+        self.accounts()
+        before = self.tree()
+        self.assertEqual(self.installer.provision_status(AGENT)["vault"], "key_present")
+        self.assertEqual(self.tree(), before)
+        self.worker("egresslab-proxy", 991, 991, shell="/bin/sh")
+        with self.assertRaises(REFUSED):
+            self.installer.provision_status(AGENT)
+        self.assertEqual(self.tree(), before)
+        self.assertFalse((self.installer.maintenance / "maintenance.lock").exists())
+        self.assertFalse((self.installer.state / "vault/vault.lock").exists())
 
 
 if __name__ == "__main__":
