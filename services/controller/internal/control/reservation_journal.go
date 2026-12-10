@@ -676,6 +676,12 @@ func reserveDurableEgressTransaction(ctx context.Context, journal reservationJou
 		return EgressReservation{}, err
 	}
 
+	if journal.authority != nil {
+		if err := refuseMaintainedRuntime(journal, admission.runtime.ID); err != nil {
+			return EgressReservation{}, err
+		}
+	}
+
 	// An interrupted initialization may not have flushed the journal's directory entry; a grant
 	// must not rely on a name that a crash can still remove.
 	if err := syncReservationDirectory(journal.directory); err != nil {

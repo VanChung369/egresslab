@@ -305,10 +305,7 @@ func TestCommittedHoldRefusesUntrust(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = authority.WithRuntimeMaintenance(admission.runtime.ID, func() error {
-		_, err := UpdateRuntimeState(dir, func(s *RuntimeState) error { return s.Untrust(admission.runtime.ID) })
-		return err
-	})
+	err = untrustUnheld(authority, dir, admission.runtime.ID)
 	if !errors.Is(err, ErrRuntimeReservationsHeld) {
 		t.Fatalf("untrust with a hold: %v", err)
 	}
@@ -477,12 +474,15 @@ func blockedCommit(t *testing.T, name string, want error) bool {
 }
 
 func TestEveryAdmissionPathChecksRuntimeOwnership(t *testing.T) {
-	untrust := func(t *testing.T, trust ReservationContext) {
+	everyAdmissionPath(t, ErrReservationRuntimeChanged, func(t *testing.T, _ *ReservationAuthority, trust ReservationContext) {
 		changeRuntimeState(t, trust.RuntimeStateDir, func(s *RuntimeState) error { return s.Untrust(trust.Runtime.ID) })
-	}
+	})
+}
+
+func everyAdmissionPath(t *testing.T, want error, block func(*testing.T, *ReservationAuthority, ReservationContext)) {
 	check := func(t *testing.T, err error, calls []string, authority *ReservationAuthority) {
 		t.Helper()
-		if !errors.Is(err, ErrReservationRuntimeChanged) || slices.Contains(calls, "prepare") || len(calls) == 0 {
+		if !errors.Is(err, want) || slices.Contains(calls, "prepare") || len(calls) == 0 {
 			t.Fatalf("got %v after %v", err, calls)
 		}
 		if items, err := authority.List(); err != nil || len(items) != 0 {
@@ -497,7 +497,7 @@ func TestEveryAdmissionPathChecksRuntimeOwnership(t *testing.T) {
 			t.Fatal(err)
 		}
 		transport, trust, signer := newReservationFlowFixture(t, 1, "8.8.4.4")
-		untrust(t, trust)
+		block(t, authority, trust)
 		_, err = reserveVerifiedEgressJournalAt(t.Context(), journal, transport, signer, trust, transport.clock)
 		check(t, err, transport.calls, authority)
 	})
@@ -505,7 +505,7 @@ func TestEveryAdmissionPathChecksRuntimeOwnership(t *testing.T) {
 	t.Run("single-hop preparation", func(t *testing.T) {
 		_, authority, _ := newTestAuthority(t)
 		transport, trust, signer := newSameRuntimePreparation(t, authority, 1, 1, "8.8.4.4")
-		untrust(t, trust)
+		block(t, authority, trust)
 		_, err := authority.reserveAndPrepareEgressAt(t.Context(), transport, signer, trust, transport.clock)
 		check(t, err, transport.calls, authority)
 	})
@@ -520,7 +520,7 @@ func TestEveryAdmissionPathChecksRuntimeOwnership(t *testing.T) {
 		transport := &routeReservationFlowTransport{reservationFlowTransport{fixture: a, now: reservationTestBase}}
 		trust := withRuntimeState(t, ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime,
 			Helper: a.helper, Lab: a.lab})
-		untrust(t, trust)
+		block(t, authority, trust)
 		_, err = reserveVerifiedEgressJournalAt(t.Context(), journal, transport, signer, trust, transport.clock)
 		check(t, err, transport.calls, authority)
 	})
@@ -540,7 +540,7 @@ func TestEveryAdmissionPathChecksRuntimeOwnership(t *testing.T) {
 				}}
 			trust := withRuntimeState(t, ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime,
 				Helper: a.helper, Lab: a.lab})
-			untrust(t, trust)
+			block(t, authority, trust)
 			var err error
 			if monitored {
 				_, err = authority.validateMonitoredRouteAt(t.Context(), transport, signer, trust, transport.clock)
@@ -572,13 +572,13 @@ func TestEveryAdmissionPathChecksRuntimeOwnership(t *testing.T) {
 			var calls []string
 			if prepare {
 				transport := &routePreparationFlowTransport{authority: f.authority, routeReservationFlowTransport: route}
-				untrust(t, trust)
+				block(t, f.authority, trust)
 				_, err = f.authority.reserveAndPrepareRebuiltRouteAt(t.Context(), transport, f.signer, trust, f.previous,
 					true, transport.clock)
 				calls = transport.calls
 			} else {
 				transport := rebuildFlowTransport{routeReservationFlowTransport: &route,
-					beforeCandidate: func() { untrust(t, trust) }}
+					beforeCandidate: func() { block(t, f.authority, trust) }}
 				constraint := &routeRebuildConstraint{previous: f.previous, sameIP: true}
 				_, err = reserveVerifiedEgressWithConstraintAt(t.Context(), f.journal, transport, f.signer, trust,
 					constraint, transport.clock)

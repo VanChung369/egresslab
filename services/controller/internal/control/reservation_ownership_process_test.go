@@ -54,10 +54,7 @@ func runOwnershipChild(t *testing.T, mode, dir string) {
 			_, err = reserveDurableEgressJournalForRuntime(context.Background(), journal, admission, stateDir,
 				func() time.Time { return ownershipNow })
 		} else {
-			err = authority.WithRuntimeMaintenance(admission.runtime.ID, func() error {
-				_, err := UpdateRuntimeState(stateDir, func(s *RuntimeState) error { return s.Untrust(admission.runtime.ID) })
-				return err
-			})
+			err = untrustUnheld(authority, stateDir, admission.runtime.ID)
 		}
 		if !errors.Is(err, ErrReservationBusy) {
 			break

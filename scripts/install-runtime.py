@@ -63,6 +63,15 @@ UNINSTALL_MARKER = "uninstall.pending"
 UNINSTALLING = "uninstalling"
 UNINSTALL_INTERRUPTED = "uninstall_interrupted"
 AUTHORITY_ID = re.compile(r"authority_[0-9a-f]{32}")
+MAINTENANCE_ID = re.compile(r"maintenance_[0-9a-f]{32}")
+MAINTENANCE_RECORD = re.compile(r"maintenance_[0-9a-f]{32}\.json")
+MAINTENANCE_VERSION = 1
+MAINTENANCE_SEALED = "sealed"
+MAINTENANCE_TICKET = frozenset(
+    ("version", "maintenance_id", "runtime_id", "authority_id", "public_key_sha256")
+)
+MAINTENANCE_MODE = 0o600
+MAX_MAINTENANCE_RECORDS = 4096
 # What atomic_write leaves when killed, as tempfile names it; other names are not the installer's.
 TEMPORARY = re.compile(r"\.egresslab-[a-z0-9_]{8}")
 TRANSACTION_STAGE = re.compile(r"txn-[a-z0-9_]{8}")
@@ -176,10 +185,29 @@ def atomic_write(path, data, mode):
             temporary.unlink(missing_ok=True)
 
 
+def json_bytes(value):
+    return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+
+
 def write_json(path, value, mode):
-    atomic_write(
-        path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode(), mode
-    )
+    atomic_write(path, json_bytes(value), mode)
+
+
+# Never replaces: the link fails when the name exists, and the content is durable before it.
+def create_json(path, value, mode):
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=".egresslab-", delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(json_bytes(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+            fsync_directory(path.parent)
 
 
 def read_snapshot(stream):
@@ -213,6 +241,24 @@ def valid_authority(authority):
     )
 
 
+def valid_ticket(ticket):
+    return (
+        isinstance(ticket, dict)
+        and set(ticket) == MAINTENANCE_TICKET
+        and type(ticket["version"]) is int
+        and ticket["version"] == MAINTENANCE_VERSION
+        and isinstance(ticket["maintenance_id"], str)
+        and MAINTENANCE_ID.fullmatch(ticket["maintenance_id"]) is not None
+        and isinstance(ticket["runtime_id"], str)
+        and RUNTIME_ID.fullmatch(ticket["runtime_id"]) is not None
+        and valid_authority(ticket_authority(ticket))
+    )
+
+
+def ticket_authority(ticket):
+    return {"id": ticket["authority_id"], "public_key_sha256": ticket["public_key_sha256"]}
+
+
 def valid_digests(digests, empty=False):
     return (
         isinstance(digests, dict)
@@ -233,6 +279,8 @@ class Installer:
         self.maintenance = self.state / "maintenance"
         self.staging = self.maintenance / "staging"
         self.transaction = self.maintenance / "transaction.json"
+        self.completed_maintenance = self.maintenance / "completed"
+        self.pending_maintenance = self.maintenance / "pending.json"
         self.receipt = self.config / "installation.json"
         self.uninstall_marker = self.state / UNINSTALL_MARKER
         self.socket = root / "run/egresslab/helper.sock"
@@ -406,7 +454,7 @@ class Installer:
                 running.append(f"{process.name}:{name}")
         require(
             not running,
-            "Stop runtime processes before uninstall: " + ", ".join(running),
+            "Stop runtime processes before runtime maintenance: " + ", ".join(running),
         )
 
     def runtime_id(self):
@@ -429,6 +477,139 @@ class Installer:
                 :16
             ].hex()
         )
+
+    def maintenance_ticket(self, snapshot):
+        require(
+            snapshot is not None,
+            "Runtime maintenance requires the host maintenance input on stdin",
+        )
+        data = json.loads(snapshot)
+        require(isinstance(data, dict), "Invalid controller reservation snapshot")
+        require(
+            "maintenance" in data,
+            "Runtime maintenance requires a maintenance ticket; upgrade the controller",
+        )
+        ticket = data["maintenance"]
+        require(valid_ticket(ticket), "Invalid maintenance ticket")
+        require(
+            ticket["runtime_id"] == self.runtime_id(),
+            "Maintenance runtime identity mismatch",
+        )
+        require(
+            data.get("runtime_id") == ticket["runtime_id"]
+            and data.get("authority") == ticket_authority(ticket),
+            "Maintenance ticket does not match its snapshot",
+        )
+        paired = self.paired_fingerprint()
+        require(
+            paired is None or paired == ticket["public_key_sha256"],
+            "Maintenance authority is not the paired controller",
+        )
+        return ticket
+
+    def maintenance_record_path(self, ticket):
+        return self.completed_maintenance / (ticket["maintenance_id"] + ".json")
+
+    def sealed_record(self, ticket):
+        record = self.read_state(self.maintenance_record_path(ticket), MAINTENANCE_MODE)
+        require(
+            record is None or record == {**ticket, "state": MAINTENANCE_SEALED},
+            "Maintenance receipt does not match its ticket; review it by hand",
+        )
+        return record
+
+    # Read-only: a sealed ticket returns its receipt and nothing runs again.
+    def maintenance_receipt(self, snapshot):
+        return self.sealed_record(self.maintenance_ticket(snapshot))
+
+    # Under the maintenance lock, before anything changes. The pending file pins one ticket, and so
+    # one authority, until that ticket is sealed.
+    def begin_maintenance(self, snapshot):
+        ticket = self.maintenance_ticket(snapshot)
+        require(
+            self.sealed_record(ticket) is None,
+            "Maintenance ticket is already sealed; read its receipt with seal-maintenance",
+        )
+        self.check_runtime_processes()
+        self.directory(self.completed_maintenance, create=True)
+        pending = self.read_state(self.pending_maintenance, MAINTENANCE_MODE)
+        if pending is not None and pending != ticket:
+            require(
+                valid_ticket(pending) and self.sealed_record(pending) is not None,
+                "Another runtime maintenance is pending on this runtime: "
+                f"{pending.get('maintenance_id')}; review it by hand",
+            )
+            self.remove(self.pending_maintenance)
+            pending = None
+        if pending is None:
+            with os.scandir(self.completed_maintenance) as entries:
+                records = sum(
+                    1 for entry in entries if MAINTENANCE_RECORD.fullmatch(entry.name)
+                )
+            require(
+                records < MAX_MAINTENANCE_RECORDS,
+                "The maintenance receipt ledger is full; review it by hand",
+            )
+            write_json(self.pending_maintenance, ticket, MAINTENANCE_MODE)
+            require(
+                self.read_state(self.pending_maintenance, MAINTENANCE_MODE) == ticket,
+                "Maintenance ticket readback failed",
+            )
+        return ticket
+
+    def seal_maintenance(self, ticket):
+        require(
+            not os.path.lexists(self.transaction), "Installation is still interrupted"
+        )
+        require(
+            not os.path.lexists(self.uninstall_marker), "Uninstall is still interrupted"
+        )
+        self.check_runtime_processes()
+        state = self.inspect()["state"]
+        require(
+            state in STOPPED_STATES or state == "absent",
+            f"Runtime maintenance state is not stable: {state}",
+        )
+        require(
+            self.read_state(self.pending_maintenance, MAINTENANCE_MODE) == ticket,
+            "Maintenance ticket is not pending on this runtime",
+        )
+        record = {**ticket, "state": MAINTENANCE_SEALED}
+        path = self.maintenance_record_path(ticket)
+        try:
+            create_json(path, record, MAINTENANCE_MODE)
+        except FileExistsError:
+            pass
+        require(
+            self.read_state(path, MAINTENANCE_MODE) == record,
+            "Maintenance receipt readback failed",
+        )
+        self.remove(self.pending_maintenance)
+        return record
+
+    # Runs operation under the caller's maintenance locks. A ticket is required with any snapshot.
+    def maintain(self, snapshot, operation):
+        ticket = None if snapshot is None else self.begin_maintenance(snapshot)
+        result = operation()
+        if ticket is not None:
+            try:
+                result["maintenance"] = self.seal_maintenance(ticket)
+            except REFUSED as exc:
+                raise REFUSED(
+                    f"The operation finished, but maintenance {ticket['maintenance_id']}"
+                    f" is not sealed: {exc}"
+                ) from exc
+        return result
+
+    def seal_pending(self, snapshot):
+        record = self.maintenance_receipt(snapshot)
+        if record is not None:
+            return {"maintenance": record}
+        self.directory(self.maintenance, create=True)
+        with self.maintenance_locks():
+            self.check_reservations(snapshot)
+            ticket = self.begin_maintenance(snapshot)
+            return {**self.inspect(), "maintenance": self.seal_maintenance(ticket)}
 
     def check_reservations(self, snapshot):
         # The snapshot comes from the stopped controller's authority on its host.
@@ -800,7 +981,13 @@ class Installer:
 
     def atomic_temporaries(self):
         found = []
-        for directory in (self.bin, self.config, self.maintenance, self.state):
+        for directory in (
+            self.bin,
+            self.config,
+            self.maintenance,
+            self.completed_maintenance,
+            self.state,
+        ):
             if not os.path.lexists(directory):
                 continue
             self.directory(directory)
@@ -851,6 +1038,7 @@ class Installer:
             self.bin,
             self.config,
             self.staging,
+            self.completed_maintenance,
             self.maintenance,
             self.state,
         ):
@@ -1469,6 +1657,16 @@ def main():
         required=True,
         help="read the host maintenance snapshot from stdin",
     )
+    seal = commands.add_parser(
+        "seal-maintenance",
+        help="return the sealed receipt, or seal the ticket of a stable runtime; installs nothing",
+    )
+    seal.add_argument(
+        "--reservations",
+        choices=("-",),
+        required=True,
+        help="read the host maintenance input from stdin",
+    )
     for operation in ("resume", "rollback"):
         recovery = commands.add_parser(operation)
         recovery.add_argument(
@@ -1542,25 +1740,30 @@ def main():
                 key: report[key] for key in ("version", "commit", "goarch", "binaries")
             }
         snapshot = read_snapshot(sys.stdin.buffer) if args.reservations == "-" else None
+        if args.command == "seal-maintenance":
+            print(json.dumps(installer.seal_pending(snapshot), indent=2, sort_keys=True))
+            return 0
         installer.directory(installer.maintenance, create=True)
         with installer.maintenance_locks() as lock_fds:
-            if args.command == "uninstall":
-                result = installer.uninstall(snapshot, args.approve)
-            elif args.command == "install":
+
+            def operation():
+                if args.command == "uninstall":
+                    return installer.uninstall(snapshot, args.approve)
                 installer.prepare()
-                result = installer.install(
-                    candidate, binaries, snapshot, lock_fds=lock_fds
-                )
-            else:
-                installer.prepare()
+                if args.command == "install":
+                    return installer.install(
+                        candidate, binaries, snapshot, lock_fds=lock_fds
+                    )
                 pending = installer.read_state(installer.transaction, 0o600)
                 require(pending is not None, "No interrupted installation to reconcile")
-                result = installer.finish(
+                return installer.finish(
                     pending,
                     snapshot,
                     rollback=args.command == "rollback",
                     lock_fds=lock_fds,
                 )
+
+            result = installer.maintain(snapshot, operation)
     except (*release["ARCHIVE_ERRORS"], subprocess.SubprocessError, ValueError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1

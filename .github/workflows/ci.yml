@@ -184,6 +184,7 @@ jobs:
           python3 -I -B -m unittest discover -s . -p 'test_verify_release.py'
           python3 -I -B -m unittest discover -s . -p 'test_install_runtime.py'
           python3 -I -B -m unittest discover -s . -p 'test_uninstall_runtime.py'
+          python3 -I -B -m unittest discover -s . -p 'test_maintenance_runtime.py'
 
       # controlled-origin has no module of its own; it is built from its files.
       - name: controlled-origin

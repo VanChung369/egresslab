@@ -119,6 +119,10 @@ export const vi: Record<MessageKey, string> = {
   'errors.RUNTIME_IN_USE': 'Vẫn còn profile gắn với runtime này. Hãy gỡ nó trước.',
   'errors.RUNTIME_RESERVATION_HELD':
     'Runtime vẫn giữ một IP egress không thuộc profile nào đang gắn. Hãy giải phóng nó bằng lab CLI trước (list-reservations, rồi release-egress hoặc recover-egress). Nếu runtime đã mất hẳn, lệnh abandon-runtime của lab CLI sẽ gỡ runtime nhưng vẫn giữ IP.',
+  'errors.RUNTIME_MAINTENANCE_PENDING':
+    'Việc bảo trì runtime này chưa xong nên runtime chưa thể giữ IP egress hay bị gỡ. Hãy hoàn tất bằng lab CLI (maintenance-status, rồi resume-runtime-maintenance).',
+  'errors.RUNTIME_MAINTENANCE_INVALID':
+    'Không xác minh được bản ghi bảo trì runtime của authority giữ IP nên chưa thể giữ IP egress nào. Hãy kiểm tra runtime-maintenance.json trong thư mục authority.',
   'errors.RUNTIME_TARGETS_UNAVAILABLE': 'Không liệt kê được các runtime trên máy này.',
   'errors.INVALID_REQUEST': 'Yêu cầu bị từ chối vì không hợp lệ.',
   'errors.RUNTIME_UNTRUSTED':

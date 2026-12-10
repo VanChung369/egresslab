@@ -74,7 +74,8 @@ func RecoveryTerminal(err error) bool {
 	case labruntime.CodeStateUncertain, labruntime.CodeRuntimeUntrusted, labruntime.CodeOwnershipMismatch,
 		labruntime.CodeAuthorizationDenied, labruntime.CodeLabLimit, CodeLeasePreparationUnconfirmed, CodeReservationJournalCorrupt,
 		CodeReservationAuthorityMismatch, CodeReservationUnavailable, CodeReservationLimit, CodeReservationHeld,
-		CodeReservationReleaseUnconfirmed, CodeLeaseRevocationUnconfirmed:
+		CodeReservationReleaseUnconfirmed, CodeLeaseRevocationUnconfirmed, CodeRuntimeMaintenancePending,
+		CodeRuntimeMaintenanceInvalid:
 		return true
 	}
 

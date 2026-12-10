@@ -105,7 +105,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - P1: a controller crash while serving (J4.03), now live on Lima.
     - P1: the race between `untrust-runtime` and `reserve-egress` (J4.04), fixed in J4.B.01–02.
     - P1: stale socket and kernel resources after a helper crash (J4.05), done in J4.B.03–04. A crash with a tunnel still needs a kernel restart.
-    - P1, still open: the host maintenance lock lost when the controller is killed (J4.06).
+    - P1: the host maintenance lock lost when the controller is killed (J4.06), done in J4.B.05 (uncommitted).
   - Crash recovery contract: a gone helper process, socket or name, an empty `ListLabs` or a silent VPN never proves a generation retired. Only the retirement proof or the reboot recovery proof does, and no TTL removes an orphan hold.
   - J4.A.01 (committed as 3742567; its CI run on Linux, Windows and macOS passed): `cmd/egresslab-controller-lab/maintenance_test.go` runs `with-runtime-maintenance` through the CLI with a real journal hold. The child, the test binary itself, must not run, and the hold must stay unchanged. After a normal release, the child runs and gets this runtime and authority.
     - The pasted test compared the whole authority, but the snapshot carries only its ID and key hash. The test compares those two fields.
@@ -197,8 +197,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
         - Still open, and the owner's decision: it does not release anything. The IP stays held, and the profile can neither reserve nor be deleted. Releasing without a retirement or reboot proof would break the J4.A crash contract.
         - Older controllers would read a new journal record type as corruption, so nothing is written to the journal or to `runtimes.json` to mark the abandonment.
         - The desktop's `RUNTIME_RESERVATION_HELD` text now names the command. There is no desktop button.
-      - Not covered yet: `CreateLab`, `VerifyLab`, profile recovery, and host maintenance when the parent is killed (J4.B.05–06).
-  - **J4.B.03–04, done in the tree (uncommitted).**
+      - `CreateLab`, `VerifyLab`, route recovery and host maintenance when the parent is killed: covered in J4.B.05–06 (below).
+  - **J4.B.03–04, committed by the owner as a4aeb53 (CI passed).**
     - Socket recovery:
       - `sudo egresslab-helper recover-stale-socket --approve` holds the maintenance lock exclusively. Every helper holds it shared while it runs, so a running helper refuses it and no helper starts during it.
       - It verifies the installation as a managed start does: the receipt, the digests, the installed helper running it, and no interrupted install or uninstall.
@@ -232,6 +232,52 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - A development build has no installation receipt and keeps the manual route.
       - A crash with a tunnel still needs a kernel restart. Neither the scanner nor socket recovery removes a WireGuard namespace or an underlay table, and the managed preflight refuses them first.
       - Tested on one arm64 Lima guest. WSL and amd64 kernels are left to the WSL run and CI.
+  - **J4.B.05–06, done in the tree (uncommitted).** The host maintenance lock was lost with a killed controller (J4.06). It is now a durable fence that only the guest's own receipt clears.
+    - Host fence:
+      - `with-runtime-maintenance` publishes `runtime-maintenance.json` in the reservation authority's directory before the guest command starts. It holds a ticket: the maintenance ID, the runtime ID, the authority ID and the controller key's fingerprint.
+      - Begin is refused while the runtime holds an address, or while any fence exists (one per authority). The fence has no TTL, and nothing clears it on its own.
+      - It is read only under the journal lock, and strictly: size, no link, no unknown field, canonical bytes, this authority. A corrupt fence fails closed with `RUNTIME_MAINTENANCE_INVALID`.
+      - While it exists, these are refused for that runtime with `RUNTIME_MAINTENANCE_PENDING`: every reserve commit (single-hop, double-hop, route rebuild), `untrust-runtime` and `abandon-runtime`. Other runtimes reserve as before.
+      - Both codes are definite in the desktop, with English and Vietnamese text, and terminal for recovery.
+      - The fence is cleared only under the exclusive journal lock, after a re-read, and only for the guest's receipt of exactly that ticket in state `sealed`.
+        - The receipt is read from the guest command's stdout: one JSON value, at most 1 MiB, no unknown field.
+        - A failed or silent command, or a forged, unsealed or extra output, keeps the fence. No receipt file is accepted.
+      - `maintenance-status` reads the fence. `-approve resume-runtime-maintenance RUNTIME_ID COMMAND...` sends the pending ticket again. With no fence, or a fence for another runtime, it answers `RUNTIME_MAINTENANCE_NOT_PENDING`.
+    - Guest, in `install-runtime.py`:
+      - A ticket is required with the reservation snapshot. It must be well-formed, for this runtime, consistent with the snapshot's authority, and for the paired controller key.
+      - It is checked under the maintenance lock, with the runtime processes, before any change.
+      - The open ticket is pinned in `maintenance/pending.json`. A different unsealed ticket is refused, for review by hand.
+      - Finishing seals `maintenance/completed/<id>.json`. That record is created once, never replaced and never deleted (4096 at most), and a sealed ticket is refused for any new command.
+      - `seal-maintenance --reservations -` returns a sealed ticket's receipt without a lock and runs nothing. Otherwise it seals the pinned ticket on a stable runtime, and refuses an interrupted install or uninstall.
+    - J4.B.06 races (no global lock was added):
+      - `CreateLab` against untrust, rebind and `unbind_profile`, and `VerifyLab` against unbind, untrust and rebind: five labops tests. All passed without a code change, and mutants that drop the rechecks or the binding lock were caught.
+      - Reserve against maintenance: the commit checks the fence under the journal lock, and Begin checks the holds under the same lock. In 40 concurrent rounds, both never won.
+      - Recovery against maintenance: the route-rebuild admission honours the fence, and both fence codes stop a recovery (a test added after the live run).
+      - Resume against rollback: the guest maintenance lock and the pinned ticket (Python tests).
+      - Finalize against a delayed installer: the sealed record refuses the late command (Python tests, and live).
+    - Checklist, 25 of 25 in scope:
+      - Host fence, 6 of 6:
+        - a hold refuses Begin;
+        - the fence survives SIGKILL (subprocess test, and live);
+        - it survives a restart (a new authority handle and a new process; simulated, not a host reboot);
+        - concurrent Begins have one winner;
+        - 13 corrupt cases fail closed;
+        - another authority, key, version or runtime is refused.
+      - Guest protection, 7 of 7: the helper start is refused during an install; a sealed ticket is not reusable; a delayed installer is refused; a guest crash keeps the fence; an interrupted install resumes or rolls back; an interrupted uninstall resumes; a receipt with the wrong identity is refused. All in Python or CLI tests, and live.
+      - Reservation safety, 6 of 6, in unit and CLI tests: the reserve is refused; another runtime reserves; all three admission paths honour the fence; untrust and abandon are refused; the journal keeps its bytes; the holds are kept. Live only untrust, abandon and the journal hash, since no tunnel was used.
+      - Live fault recovery, 6 of 6, on `egresslab-j4b-maintenance`: [J4.B.05–06 run](DEV-LINUX-VM.md#j4b0506-maintenance-fence-on-lima-2026-12-10).
+    - Suites:
+      - controller `go vet` for darwin, linux and windows, and `go test` on macOS;
+      - `go test` and `-race` for the whole module in the guest;
+      - the installer suites, 125 of 125, in the guest; one test added afterwards ran on macOS only.
+      - CI's installer step now also runs `test_maintenance_runtime.py`. The CI checks were run locally: gofmt (one test file fixed), the acceptance hook build, and `go vet` for all six targets.
+      - Mutations, 41 of 42 caught:
+        - Go: 18 of 19, and 4 of 4 for the code mapping. The survivor, removing the fence size limit, is equivalent: an oversized fence also fails the canonical-bytes check.
+        - Python: 19 of 19 on the final installer. One of them, `seal-maintenance` skipping the snapshot check, needed a new test.
+    - Limits:
+      - Compatibility boundary: a controller older than J4.B.05 does not read the fence, and an older installer ignores the ticket. Every controller and installer that uses the authority must be upgraded together, and older controllers must no longer be used. The journal format is unchanged, so nothing makes an old reader fail closed.
+      - A lost guest leaves its fence until it is restored. The owner chose this on 2026-12-10, so there is no force-clear. Restore the guest from a disk backup that keeps `/etc/machine-id`, then resume against it (tested live with a `limactl clone`). Without a backup, the fence stays, and blocks every maintenance of the authority as well as untrust and abandon of that runtime.
+      - WSL and linux/amd64 were not run. On Windows the controller was only vetted; CI will be the first run of its fence file handling.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,

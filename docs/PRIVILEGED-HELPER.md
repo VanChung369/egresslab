@@ -636,7 +636,8 @@ The lab CLI keeps `runtimes.json` next to `state.json`:
   removes a runtime that is gone, with its bindings; labs inside it are not touched. It refuses while
   the reservation journal holds an address for the runtime (`RUNTIME_RESERVATION_HELD`), or while
   that journal cannot be read. **`abandon-runtime`** does the same for a runtime that is gone for good
-  while it still holds addresses. The journal is not touched: the addresses stay held, and their
+  while it still holds addresses. Both refuse a runtime under a pending maintenance fence
+  (`RUNTIME_MAINTENANCE_PENDING`) until `resume-runtime-maintenance` clears it. The journal is not touched: the addresses stay held, and their
   profiles can neither reserve again nor be deleted. Trusting the same runtime again lets
   `release-egress` or `recover-egress` release them.
 

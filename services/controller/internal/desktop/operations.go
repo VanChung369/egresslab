@@ -225,7 +225,7 @@ var definite = map[string]bool{
 	labops.CodeReservationExpired: true, labops.CodeReservationInvalid: true, labops.CodeReservationNotFound: true,
 	labops.CodeReservationOwnerRetired: true, labops.CodeReservationReleaseInvalid: true,
 	labops.CodeProfileBound: true, labops.CodeProfileSupervised: true, labops.CodeProfileHasEndpoints: true,
-	labops.CodeRouteUnsupported: true,
+	labops.CodeRouteUnsupported: true, labops.CodeRuntimeMaintenancePending: true, labops.CodeRuntimeMaintenanceInvalid: true,
 
 	CodeOperationStore: true, CodeStateStore: true, CodeEndpointActive: true, CodeMonitorUnhealthy: true, CodeProfileNotFound: true,
 	CodeProfileNotBound: true, CodeHelperIncompatible: true, CodeEndpointNotFound: true, CodeCredentialsBusy: true,

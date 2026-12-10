@@ -93,15 +93,16 @@ installation. Only a package with the maintenance-aware helper can be installed 
 
 Record the target runtime ID from `helper-info` before shutdown. Stop its endpoints
 and confirm reservation release and retirement while its original helper is reachable.
-Stop the helper, pause its launchers and finish any offline vault import. Keep the
-guest out of service during maintenance. Legacy helpers that predate the lock must
+Stop the helper, `egresslab-agent` and any other runtime process, pause their launchers and
+finish any offline vault import. Keep the guest out of service during maintenance. Legacy helpers that predate the lock must
 remain stopped, including instances started from other executable paths. On WSL,
 take other runtimes sharing the same underlay into account before running maintenance.
 
 Run the guest installer synchronously through the approved controller's host-side
-maintenance command. This pins the host authority with a shared journal lock, checks
-the target for active reservations and sends the snapshot to the guest over stdin.
-Journal readers can proceed while writers wait or receive a busy error. Use a
+maintenance command. Under the exclusive journal lock it checks that the target holds no
+reservation and publishes a maintenance fence, `runtime-maintenance.json`, in the
+reservation authority directory. Then it sends the snapshot and the fence's ticket to the
+guest over stdin, without holding the journal lock while the guest runs. Use a
 guest command that propagates its exit status and keeps sudo's input available for
 the snapshot. For example, from macOS:
 
@@ -160,9 +161,9 @@ Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. It repor
 runs or its socket exists), `activated` (stopped, and a helper has registered an epoch
 here) or `activation_pending` (stopped, never activated). Provisioning runs only at
 `activation_pending`; `provision-status` also reads an `activated` runtime. If it reports
-`interrupted`, use the same host maintenance command and substitute `resume` or
+`interrupted`, use `resume-runtime-maintenance` and substitute `resume` or
 `rollback` for `install`, omitting the archive, version and digest arguments and
-keeping `--reservations -` for an existing runtime. Resume verifies the staged archive
+keeping `--reservations -`. Resume verifies the staged archive
 contents before finishing the switch. Rollback verifies the staged prior binaries,
 restores the previous receipt and restores the previous helper last. A fresh
 installation can resume or roll back directly on the new guest. Keep the transaction
@@ -330,6 +331,66 @@ flow are unchanged.
 State, signing keys, vault contents and reservation history stay in their existing
 locations across the binary transaction. Use the existing format readers when
 checking a migration. A binary rollback only reconciles a pending installation.
+
+#### Maintenance fence and receipt
+
+The fence has no expiry. Nothing removes it on a timeout, a process check or an
+unreachable guest. While it exists:
+- No reservation commits for the target runtime (Single-hop, Double-hop and route rebuild
+  are all checked at the commit), and `untrust-runtime` and `abandon-runtime` refuse it, with
+  `RUNTIME_MAINTENANCE_PENDING`. Other runtimes reserve as usual.
+- The authority takes no second maintenance: there is one fence per authority.
+- A damaged fence (unreadable, not canonical, or for another authority) refuses every
+  reservation of the authority with `RUNTIME_MAINTENANCE_INVALID`. Review it by hand.
+
+The guest installer takes the ticket under its maintenance lock, before it changes anything,
+idempotent installs and cleanup included. It refuses a snapshot without a ticket, a ticket for
+another runtime or authority, and one whose key is not the paired controller key. It pins the
+ticket in `maintenance/pending.json` until the ticket is sealed, so a resume continues only
+under that ticket and authority. It also refuses while any runtime process runs, the agent
+included. When the operation leaves a stable runtime (`absent`, `activation_pending` or
+`activated`, with no transaction and no uninstall marker), it writes the sealed receipt
+`maintenance/completed/MAINTENANCE_ID.json` and adds it to its result as `maintenance`. A sealed
+ticket never starts anything again. The receipts are never removed, uninstall included; at
+4096 of them the installer refuses new maintenance.
+
+The host removes the fence only when the guest command exits 0 and prints exactly one JSON
+object whose `maintenance` is the sealed receipt of the pending fence. It reads that fence
+again under the exclusive journal lock first. Otherwise the fence stays, and the command
+names it:
+- `maintenance-status` reads the fence and changes nothing.
+- `resume-runtime-maintenance RUNTIME_ID COMMAND...` sends the same ticket to a new guest
+  command. Use `seal-maintenance --reservations -` first. It returns the receipt of a sealed
+  ticket and runs nothing. On a stable runtime it seals the ticket and installs nothing. If
+  the guest is `interrupted`, resume with `resume` or `rollback` instead, and with `uninstall`
+  after an interrupted uninstall.
+
+```bash
+"$CONTROLLER_CLI" maintenance-status
+"$CONTROLLER_CLI" -approve resume-runtime-maintenance "$RUNTIME_ID" \
+  limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" seal-maintenance --reservations -
+```
+
+Every controller and installer that uses the authority must support the fence; older
+releases do not read it. Upgrade the host binaries together and stop using older
+controllers.
+
+There is no command that removes a fence without the guest's receipt (the owner's decision,
+2026-12-10). If the guest is lost while its fence is pending, restore it:
+1. Restore the guest from a backup of its disk. The backup must keep `/etc/machine-id`, so the
+   runtime ID and the pairing stay the same. Never start the lost copy again: it has the same
+   runtime ID, and its pinned ticket is refused for review by hand.
+2. Run the resume against the restored guest. Use `seal-maintenance` on a stable runtime, or
+   `resume`, `rollback` or `uninstall` if the backup holds an interrupted transaction or
+   uninstall.
+
+```bash
+"$CONTROLLER_CLI" -approve resume-runtime-maintenance "$RUNTIME_ID" \
+  limactl shell "$RESTORED_INSTANCE" -- sudo -n python3 -I "$INSTALLER" seal-maintenance --reservations -
+```
+
+Without a backup, the fence stays. It then blocks every later maintenance of the authority, and
+untrust and abandon of that runtime.
 
 #### J3.A and J3.B validation
 
@@ -668,12 +729,16 @@ left the tree hash of `/etc/egresslab` and `/var/lib/egresslab` unchanged.
   limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" uninstall --approve --reservations -
 ```
 
+A killed uninstall keeps the fence; run the same `uninstall` through `resume-runtime-maintenance`.
+
 On Windows, use `wsl.exe --distribution DISTRO --exec sudo -n python3 -I` in place of the Lima
 command. The result is `{"state": "absent", "uninstalled": true, "data_preserved": true}` with
-the architecture; on a runtime already absent it adds `already_absent: true`.
+the architecture and the sealed `maintenance` receipt; on a runtime already absent it adds
+`already_absent: true`.
 
 It refuses, with nothing removed:
 - Without `--approve`, with a reservation for the runtime, or with a snapshot for another runtime.
+- Without a maintenance ticket, or with a ticket already sealed.
 - On an `active`, `modified`, `unmanaged` or `interrupted` runtime, or with a helper socket.
 - While any process runs a runtime executable, by name, the agent and deleted executables
   included.
@@ -1057,13 +1122,152 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
   - original epoch and boot differed from the recovering ones;
   - `generation_retired` true; the hold was released;
   - a repeated call was refused with `EGRESS_RESERVATION_NOT_FOUND`.
-- `SIGTERM` stopped helper 4 and removed the socket. The guest is stopped.
+- `SIGTERM` stopped helper 4 and removed the socket.
+
+**Cleanup**
+- On 2026-12-10, at the owner's request, `egresslab-j4b` (with its copy of the CA-28 stage),
+  its scratch keychain, key, authority and data, and the release clone were deleted. Logs and
+  the run scripts are kept in `~/egresslab-j4b-20261210`.
 
 **Not done**
 - WSL.
 - linux/amd64 was only vetted. CI after the commit will be the first run of `openPathOnly` and the socket tests there.
 - A helper start racing a running `recover-stale-socket` was tested in the unit tests only.
 - A crash with a lab but no tunnel, then `-delete` exiting 0, socket recovery and a restart.
+
+#### J4.B.05–06 maintenance fence on Lima (2026-12-10)
+
+**Setup**
+- Releases `v0.3.0-j4b5.1` to `.5`, all built from one scratch commit (`5724645`) of the working
+  tree on a4aeb53, in a clone (never pushed). `verify-release.py` accepted all 60 host and guest
+  pairs. The installer refuses a downgrade, so each upgrade case used the next release.
+- A new guest, `egresslab-j4b-maintenance` (Ubuntu 24.04, kernel 6.8.0-147, arm64), with a scratch
+  `HOME`, keychain, data directory, controller key and reservation authority. No tunnel, profile
+  or VPN config was used.
+- The guest ran the working tree's installer from `/opt/egresslab-installer`. From the
+  mid-transaction case on, that was the fixed installer (see "Fix from this run").
+- Logs and scripts are in `~/egresslab-j4b5-20261210`. Every step recorded:
+  - the fence;
+  - the guest state: transaction, uninstall marker, pinned ticket and sealed ledger;
+  - the binary digests;
+  - the scratch journal's hash.
+
+**Tests in the guest (Go 1.26.11, Python 3.12.3)**
+- Controller `go vet`, `go test` and `go test -race` for the whole module: all passed. The labops
+  test added after the run passed with `-race` too.
+- The installer suites (`test_*runtime.py`): 125 of 125, again with the final installer. One test
+  added after the run (a held snapshot refused by `seal-maintenance`) ran on macOS only. On macOS,
+  three of the suites' tests need Linux `/proc/self/fd`; they fail the same way on HEAD.
+
+**Install and refusals**
+- A fresh install through `with-runtime-maintenance` returned a sealed receipt, the fence was
+  cleared, and the journal was unchanged.
+- Provisioning then ran: workers, vault and pairing (no pin or managed start). The runtime was
+  trusted while a plain helper ran.
+- With that helper running, an upgrade was refused by the guest ("Runtime is busy:
+  maintenance.lock"), and the fence stayed.
+  - `maintenance-status` showed the fence.
+  - `untrust-runtime`, `abandon-runtime` and a second maintenance (for another runtime) got
+    `RUNTIME_MAINTENANCE_PENDING`.
+  - A resume for another runtime got `RUNTIME_MAINTENANCE_NOT_PENDING`.
+- The guest refused a ticket carrying another controller's fingerprint ("Maintenance authority is
+  not the paired controller").
+- Once the helper stopped, a resume with `seal-maintenance` sealed the ticket and cleared the fence.
+- An upgrade to the older `.2` (after `.2` was installed) was refused by the guest ("Version
+  downgrade or release replacement refused"), after its ticket was pinned. The fence stayed, and a
+  resume with `seal-maintenance` sealed it on the unchanged runtime.
+- The upgrade from `.1` to `.2` was meant as the mid-transaction kill. Its strace filter named
+  `renameat2`, but Python on arm64 calls `renameat`, so nothing was killed. It stands as the normal
+  upgrade: sealed and cleared.
+
+**Controller killed**
+- Before the ticket reached the guest:
+  - the guest command waited 20 s on the host, and the controller's process group was SIGKILLed;
+  - a new process still read the fence, and the guest had no pin;
+  - a resume with `seal-maintenance` sealed it;
+  - the installer, run by hand afterwards with that ticket, was refused ("already sealed"), and
+    the binaries were unchanged.
+- During the guest install (strace delayed the `renameat` that publishes the agent by 25 s):
+  - during the delay, a helper start was refused ("runtime maintenance lock unavailable");
+  - the controller's group was SIGKILLed. The guest installer carried on, installed `.3` and
+    sealed it. The host fence stayed, and untrust was refused;
+  - a resume with `seal-maintenance` returned only the receipt, through the lock-free read. The
+    binaries, and the inode and mtime of the receipt, were unchanged.
+- After the seal (the guest command slept 40 s after the installer printed its receipt): the
+  same for `.4`. The 8 ledger entries were unchanged too.
+
+**Installer killed, guest reboot and guest crash**
+- strace SIGKILLed the installer at the `renameat` that publishes the agent, after the helper's.
+  The guest was `interrupted` with the ticket pinned, and the fence stayed.
+- Each of these was refused, and the fence stayed:
+  - `seal-maintenance` ("Installation is still interrupted");
+  - a resume whose command printed a receipt for another maintenance ID, or the ticket unsealed
+    (`RUNTIME_MAINTENANCE_PENDING`);
+  - the guest's `resume` with another ticket ("Another runtime maintenance is pending … review it
+    by hand"), or without one;
+  - the helper start ("interrupted installation…").
+- A guest reboot followed: new boot ID; fence, transaction and pin unchanged; the helper start
+  still refused.
+  - A resume with `rollback` restored the `.2` binaries and sealed.
+  - A later `resume` with that ticket was refused ("already sealed").
+- Guest crash (`limactl stop -f`) during an install delayed at the agent:
+  - the controller exited with `RUNTIME_MAINTENANCE_PENDING`, and the fence stayed;
+  - after a start (new boot ID), the guest was `interrupted` with the pin, and the helper start
+    was refused;
+  - a resume with `resume` installed `.5` and sealed it.
+
+**Uninstall**
+- strace SIGKILLed the uninstall at the `unlinkat` of the agent. The guest was
+  `uninstall_interrupted` with the pin, and the fence stayed.
+  - The helper start was refused ("runtime uninstall is incomplete").
+  - `seal-maintenance` was refused ("Uninstall is still interrupted").
+- A resume with `uninstall` reached `absent`, sealed and cleared the fence.
+- The ledger kept all 10 receipts. A delayed `uninstall` with that ticket was refused, and
+  `seal-maintenance` still returned its receipt.
+
+**Throughout the run**
+- The scratch journal's hash never changed, and no hold existed, was made or was released.
+- The real data's four files and the real keychain list were unchanged, and the real directory
+  has no fence.
+
+**Fix from this run**
+- `seal-maintenance` on an interrupted runtime said "The operation finished, but maintenance … is
+  not sealed: Installation is still interrupted", although nothing had run.
+- The seal-only path is now one installer method, `seal_pending`, used by `main` and the tests.
+  It refuses with the plain reason, and the tests match the exact message.
+- The earlier seals of a ticket that never reached an installer ran on the old code. On the fixed
+  installer, after the uninstall case: a maintenance whose command was `false` kept its fence, and
+  a resume with `seal-maintenance` sealed it on the `absent` runtime and cleared the fence (11
+  receipts).
+- Before the docs, the release commit was compared with the final tree: among the packaged
+  sources only `lifecycle_race_test.go` differs. The installer is not in the release; the guest
+  ran the tree's copy.
+
+**Restoring a lost guest (after the owner's decision)**
+- The runtime `.5` was installed again, the guest stopped, and `limactl clone` copied it to
+  `egresslab-j4b-restore` as its backup.
+- On the original, strace SIGKILLed an uninstall at the agent's `unlinkat`: it was
+  `uninstall_interrupted` with the ticket pinned, and the fence stayed. The original was then
+  stopped and treated as lost.
+- The clone started with the same `/etc/machine-id` (the same runtime ID) and the same pairing,
+  without that ticket. `untrust-runtime` was still refused.
+- A resume with `seal-maintenance` against the clone sealed the ticket on its stable runtime
+  (`.5`, 13 receipts), and the fence was cleared. The journal was unchanged.
+
+**Not done**
+- A host reboot: the controller restart was simulated by SIGKILL and a new process.
+- Restoring without a disk backup, from the machine ID alone.
+- A reserve against the fenced runtime, and another runtime reserving alongside it, with a real
+  tunnel. Both are in the unit and CLI tests only.
+- WSL and linux/amd64.
+- Windows: the controller was only vetted. The fence opens its file with
+  `FILE_FLAG_OPEN_REPARSE_POINT` there, and CI after the commit will be its first run.
+- An installer or controller older than J4.B.05 against this authority (the compatibility boundary).
+
+**Guests**
+- `egresslab-j4b-maintenance` (now the "lost" copy, `uninstall_interrupted`) and its clone
+  `egresslab-j4b-restore` are stopped and kept, with the scratch key, authority and data, until
+  the owner decides on cleanup.
 
 ## Windows and WSL2 quickstart
 

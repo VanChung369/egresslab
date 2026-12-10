@@ -87,6 +87,9 @@ func TestReservationJournalSubprocess(t *testing.T) {
 	case "ownership-reserve", "ownership-untrust":
 		runOwnershipChild(t, mode, dir)
 
+	case "maintenance-begin":
+		runMaintenanceBeginChild(t, dir)
+
 	default:
 		t.Fatal("unknown reservation child mode")
 	}

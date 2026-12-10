@@ -38,7 +38,7 @@ var approvalRequired = map[string]bool{
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
 	"prepare-monitored-route": true, "rebuild-route-once": true,
 	"serve-socks": true, "serve-route-socks": true, "serve-endpoint": true,
-	"with-runtime-maintenance": true, "trust-ready-runtime": true,
+	"with-runtime-maintenance": true, "resume-runtime-maintenance": true, "trust-ready-runtime": true,
 }
 
 func main() {
@@ -143,11 +143,20 @@ func run(argv []string, d deps) error {
 		}
 		return s.listReservations()
 
-	case "with-runtime-maintenance":
+	case "with-runtime-maintenance", "resume-runtime-maintenance":
 		if len(args) < 3 || !control.ValidRuntimeID(args[1]) || args[2] == "" {
 			return usageError()
 		}
+		if args[0] == "resume-runtime-maintenance" {
+			return s.resumeRuntimeMaintenance(args[1], args[2:])
+		}
 		return s.withRuntimeMaintenance(args[1], args[2:])
+
+	case "maintenance-status":
+		if len(args) != 1 {
+			return usageError()
+		}
+		return s.maintenanceStatus()
 
 	case "endpoint-credentials", "rotate-endpoint-credentials":
 		if len(args) != 2 || !control.ValidEndpointID(args[1]) {
@@ -501,7 +510,8 @@ func usageError() error {
 	return errors.New("usage: egresslab-controller-lab [-runtime auto|wsl|lima|native] [-wsl-distro NAME] [-lima-instance NAME] [-approve] COMMAND\n" +
 		"  init-key | public-key | runtimes | runtime-status | helper-info | list-labs | multi-probe-policy\n" +
 		"  init-reservations | list-reservations | inspect-state-compatibility\n" +
-		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
+		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...] | resume-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
+		"  maintenance-status\n" +
 		"  trust-runtime | untrust-runtime RUNTIME_ID | abandon-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
 		"  verify-runtime-readiness RUNTIME_ID MIN_INTERFACE | verify-runtime-authorization RUNTIME_ID MIN_INTERFACE\n" +
 		"  trust-ready-runtime RUNTIME_ID MIN_INTERFACE\n" +

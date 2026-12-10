@@ -131,6 +131,21 @@ Revision 6916010, release `v0.3.0-j4a.1`, disposable guest `egresslab-j4a`, one 
 | Controller (sidecar) SIGKILL while serving | **PASS**, live. The listener and stream ended, the hold stayed, and the next sidecar reported `LISTENER_LOST` and started nothing. |
 | Controlled origin | **OPEN**. Public sites only. |
 
+## Maintenance fence (J4.B.05–06, 2026-12-10, Lima)
+
+Working tree on a4aeb53 (uncommitted), releases `v0.3.0-j4b5.1` to `.5`, disposable guest `egresslab-j4b-maintenance`, scratch authority, no tunnel. [Run details](DEV-LINUX-VM.md#j4b0506-maintenance-fence-on-lima-2026-12-10).
+
+| Check | Result |
+|---|---|
+| Controller SIGKILL before the ticket, during the guest install and after the seal | **PASS**, live. The fence stayed each time, and a resume sealed it or read the receipt without running the installer again. |
+| Installer SIGKILL mid-transaction, then a guest reboot | **PASS**, live. The seal, forged or unsealed receipts, another ticket and the helper start were refused. Rollback sealed after the reboot. |
+| Guest crash during an install | **PASS**, live. The fence stayed, and `resume` installed and sealed after the restart. |
+| Interrupted uninstall | **PASS**, live. `uninstall` through the resume reached `absent`, and the ledger kept every receipt. |
+| Sealed ticket replayed | **PASS**, live. Install, resume and uninstall with a sealed ticket were refused. |
+| Lost guest restored from a backup | **PASS**, live. A clone with the same machine ID sealed the lost guest's ticket, and the fence was cleared. |
+| Reserve against a fenced runtime | **PASS** in unit and CLI tests. **OPEN** live: no tunnel was used. |
+| Host reboot | **OPEN**. Simulated by SIGKILL and a new process. |
+
 ## Outstanding acceptance from the roadmap
 
 - Multi-hop public egress and installation, normal desktop activation for double hop, WSL 5.15 and production listen-port retirement/load evidence, mixed-topology acceptance and transport evaluation remain open. The local two-hop race test does not resolve them.

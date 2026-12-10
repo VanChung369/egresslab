@@ -53,6 +53,10 @@ const (
 	CodeReservationReleaseInvalid     = "INVALID_EGRESS_RELEASE"
 	CodeLeaseRevocationUnconfirmed    = "EGRESS_REVOCATION_UNCONFIRMED"
 	CodeReservationReleaseUnconfirmed = "EGRESS_RELEASE_UNCONFIRMED"
+
+	CodeRuntimeMaintenancePending    = "RUNTIME_MAINTENANCE_PENDING"
+	CodeRuntimeMaintenanceInvalid    = "RUNTIME_MAINTENANCE_INVALID"
+	CodeRuntimeMaintenanceNotPending = "RUNTIME_MAINTENANCE_NOT_PENDING"
 )
 
 // An uncertain or committed-expired outcome stays STATE_UNCERTAIN, never "expired": the hold may be
@@ -70,6 +74,12 @@ func ReservationError(err error) error {
 		code = CodeLeasePreparationUnconfirmed
 	case errors.Is(err, control.ErrReservationStateUncertain), errors.Is(err, control.ErrReservationCommittedExpired):
 		code = labruntime.CodeStateUncertain
+	case errors.Is(err, control.ErrMaintenanceNotPending):
+		code = CodeRuntimeMaintenanceNotPending
+	case errors.Is(err, control.ErrRuntimeMaintenancePending):
+		code = CodeRuntimeMaintenancePending
+	case errors.Is(err, control.ErrMaintenanceIdentityMismatch):
+		code = CodeRuntimeMaintenanceInvalid
 	// After the revocation was sent: list-reservations tells whether the hold stays, and a newly
 	// approved release can confirm the retirement.
 	case errors.Is(err, control.ErrReservationReleaseUnconfirmed):

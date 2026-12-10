@@ -5,7 +5,7 @@ import "errors"
 var ErrRuntimeReservationsHeld = errors.New("runtime still has active egress reservations")
 
 // WithRuntimeHolds runs with the verified journal's shared lock held: run sees runtimeID's holds, and
-// no reservation commits until it returns.
+// no reservation commits until it returns. A runtime under maintenance is refused.
 func (a *ReservationAuthority) WithRuntimeHolds(runtimeID string, run func([]EgressReservation) error) error {
 	if !ValidRuntimeID(runtimeID) || run == nil {
 		return ErrValidation
@@ -23,6 +23,9 @@ func (a *ReservationAuthority) WithRuntimeHolds(runtimeID string, run func([]Egr
 	if err != nil {
 		return err
 	}
+	if err := refuseMaintainedRuntime(journal, runtimeID); err != nil {
+		return err
+	}
 	held := []EgressReservation{}
 	for _, hold := range state.registry.snapshot() {
 		if hold.Owner.RuntimeID == runtimeID {
@@ -30,18 +33,4 @@ func (a *ReservationAuthority) WithRuntimeHolds(runtimeID string, run func([]Egr
 		}
 	}
 	return run(held)
-}
-
-// WithRuntimeMaintenance keeps the verified reservation journal readable but blocks
-// commits until the synchronous maintenance command returns.
-func (a *ReservationAuthority) WithRuntimeMaintenance(runtimeID string, run func() error) error {
-	if run == nil {
-		return ErrValidation
-	}
-	return a.WithRuntimeHolds(runtimeID, func(held []EgressReservation) error {
-		if len(held) > 0 {
-			return ErrRuntimeReservationsHeld
-		}
-		return run()
-	})
 }

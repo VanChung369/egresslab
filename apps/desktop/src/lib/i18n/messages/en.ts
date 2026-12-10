@@ -118,6 +118,10 @@ export const en = {
   'errors.RUNTIME_IN_USE': 'A profile is still bound to this runtime. Unbind it first.',
   'errors.RUNTIME_RESERVATION_HELD':
     'The runtime still holds an egress IP that no bound profile owns. Release it with the lab CLI first (list-reservations, then release-egress or recover-egress). If the runtime is gone for good, the lab CLI command abandon-runtime removes it and keeps the IP held.',
+  'errors.RUNTIME_MAINTENANCE_PENDING':
+    'Maintenance of this runtime is not finished, so it cannot hold an egress IP or be removed. Finish it with the lab CLI (maintenance-status, then resume-runtime-maintenance).',
+  'errors.RUNTIME_MAINTENANCE_INVALID':
+    'The runtime maintenance record of the reservation authority could not be verified, so no egress IP can be held. Review runtime-maintenance.json in the authority directory.',
   'errors.RUNTIME_TARGETS_UNAVAILABLE': 'The runtimes on this machine could not be listed.',
   'errors.INVALID_REQUEST': 'The request was refused as invalid.',
   'errors.RUNTIME_UNTRUSTED':

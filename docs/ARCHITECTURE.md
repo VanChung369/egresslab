@@ -264,6 +264,7 @@ The desktop controller runs the lab CLI's code to trust and untrust runtimes and
   - `check_runtime`: trusted, no bound profile, no journal hold it owns (`RUNTIME_RESERVATION_HELD`; only the CLI's `release-egress` or `recover-egress` can release such a hold).
   - `untrust_runtime` (mutating, last, so a later record-write failure cannot fail it): `labops.UntrustUnusedRuntime` re-checks bindings under the runtime state lock and removes the record. The CLI's `untrust-runtime` also drops the bindings.
   - Both hold the journal's shared lock across the change. They refuse a runtime the journal holds an address for (`RUNTIME_RESERVATION_HELD`) and a journal that cannot be read: damaged, another controller key, or no authority root.
+  - They, and `abandon-runtime`, also refuse a runtime under a pending maintenance fence (`RUNTIME_MAINTENANCE_PENDING`; see the upgrade flow below), or any runtime of an authority whose fence is unreadable (`RUNTIME_MAINTENANCE_INVALID`).
   - With no authority ever initialized, they check under `runtimes.lock` that it is still absent.
   - The lab CLI's `abandon-runtime RUNTIME_ID` takes the same locks for a runtime that is gone for good.
     - It removes the runtime and its bindings even while the journal holds addresses for it, and prints the profiles it unbound and the holds it kept.
@@ -724,6 +725,7 @@ Formats change lazily: a file moves to a newer format only when it stores data t
 | --- | --- | --- |
 | Release | the package | given to `build-release.sh` (`vX.Y.Z`); `0.3.0-dev` unstamped |
 | Maintenance interface | the helper taking part in an installer transaction | `1` |
+| Maintenance ticket | the host fence `runtime-maintenance.json` and the guest receipts | `1` |
 | Helper interface | the operations a controller may call | `3` to `6` by provisioning |
 | Controller state | profiles and endpoints (`state.json`) | `1`, or `2` with a route or preferred runtime |
 | Vault | encrypted stages (`wg-vault.json`) | `1`, or `2` with an entry or exit stage |
@@ -752,13 +754,21 @@ A rollback past these revisions therefore needs the version 2 data removed first
 
 The upgrade flow:
 1. Stop the endpoints and confirm retirement.
-2. Take the host maintenance ownership.
+2. Publish the host maintenance fence (J4.B.05) and hand its ticket to the guest.
 3. Verify the candidate package.
 4. Check that the candidate reads the persisted data.
 5. Stage and publish the binaries.
 6. Verify the installed binary set.
 7. Commit the installation receipt.
-8. Verify the runtime authorization after the restart.
+8. Seal the ticket in the guest; the host removes the fence only for that sealed receipt.
+9. Verify the runtime authorization after the restart.
+
+The fence lives in the reservation authority directory, so every controller of the authority
+sees it. It has no expiry: only the guest's sealed receipt for the same ticket, read back from
+the installer through the maintenance command, removes it. A sealed ticket never starts a
+guest mutation again, so a delayed or repeated installer run with it changes nothing. Older
+controllers and installers do not know the fence; the boundary is in "Maintenance fence and
+receipt" in `docs/DEV-LINUX-VM.md`.
 
 Step 4 is the candidate helper's `staged-vault-check`, run by the installer under its maintenance and vault locks (J3.D.04). It runs once before `transaction.json` is written, and again when a transaction is resumed, before any binary is replaced. A refusal before the transaction keeps the old release; one at resume leaves the transaction interrupted, for a rollback. The vault is unchanged either way.
 
