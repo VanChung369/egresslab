@@ -26,7 +26,7 @@ A desktop workstation for configuring and observing network routing resources. T
 - No credentials or VPN private keys are stored in control-plane state.
 - A local-only control API is *not* sufficient authorization for privileged network actions; those need authenticated IPC or a mutually authenticated transport.
 
-### Trust boundary (J4.F)
+### Trust boundary (J4.F, J4.G)
 
 | Threat | Guarantee |
 |---|---|
@@ -37,8 +37,13 @@ A desktop workstation for configuring and observing network routing resources. T
 | A corrupt journal | fail-closed |
 | A process of the same host user | not isolated: it can read the user's files, the DPAPI key and an unlocked Keychain |
 | An administrator or root | outside the boundary |
-| A filesystem rolled back to a valid journal prefix | not detected |
-| A controller or installer older than the maintenance fence | not supported: every controller and installer of an authority upgrades together |
+| A filesystem or snapshot rolled back to an older valid journal | not detected |
+| A controller or installer older than the maintenance fence | not supported: every controller and installer of an authority upgrades together; an older one run outside the upgrade procedure is not stopped |
+| A maintenance receipt | matched to its ticket, not signed: trusted as far as the installer and the command that ran it |
+| An echoing agent | its replies never carry the controller's whole token into discovery |
+| More than 4,096 reservations in an authority's history | refused; no compaction |
+| A power loss on Windows | no directory flush: a name just published may be lost |
+| A provider that changes its NAT | two routes may share an exit address until a monitor sees it |
 
 - Secret-bearing text is kept out where it starts, not redacted afterwards: an operation logs its metadata, a helper call given input drops the helper's stderr, the endpoint request error is fixed, and the parsers refuse with fixed messages. A helper's own failure text still reaches the error, and recovery logs keep the engine's error text.
 - `limactl` and the guest system tools are found only in fixed locations and checked for ownership; system tools run with an explicit environment list. This guards against a careless filesystem, not against root.

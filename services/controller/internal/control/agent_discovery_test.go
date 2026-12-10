@@ -206,3 +206,42 @@ func TestDiscoveryAPIUsesOneSnapshot(t *testing.T) {
 		t.Fatalf("unexpected discovery: %+v", discovery)
 	}
 }
+
+// An agent that echoes the controller's token, in an error code or a field of a good reply, never
+// gets it into the discovery result or its errors.
+func TestAgentDiscoveryDoesNotReflectToken(t *testing.T) {
+	token, upper := testAgentToken(), strings.ToUpper(testAgentToken())
+	reflected := func(code string) string { return `!{"error": {"code": "` + code + `", "message": "` + code + `"}}` }
+
+	for name, replies := range map[string]map[string]string{
+		"error codes": {
+			"/capabilities":       reflected(token),
+			"/network/links":      reflected(token),
+			"/network/namespaces": reflected(token),
+		},
+		"fields of a good reply": {
+			"/capabilities": `{"os": "` + token + `", "checks": {"ip": {"status": "` + token + `"}}}`,
+			"/network/links": `{"links": [{"name": "` + token + `", "kind": "wireguard", "category": "tunnel", "operational_state": "up"},
+				{"name": "wg0", "kind": "` + upper + `", "category": "` + token + `", "operational_state": "` + upper + `"}]}`,
+			"/network/namespaces": `{"namespaces": [{"name": "` + token + `"}]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := fullDiscoveryRoutes()
+			for path, reply := range replies {
+				routes[path] = reply
+			}
+
+			status := discoveryAgent(t, routes).Snapshot(context.Background())
+
+			data, err := json.Marshal(status)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if status.Discovery == nil || strings.Contains(strings.ToLower(string(data)), token) {
+				t.Fatalf("the token reached discovery: %s", data)
+			}
+		})
+	}
+}

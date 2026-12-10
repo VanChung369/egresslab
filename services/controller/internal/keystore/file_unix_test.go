@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestFileKeyStore(t *testing.T) {
@@ -122,5 +124,51 @@ func write(t *testing.T, path, content string) {
 
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A FIFO swapped in between the key's check and its open neither blocks the open nor loads.
+func TestFileKeyStoreRefusesAFIFOSwappedIn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+
+	keys, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := keys.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, keyFileName)
+
+	t.Cleanup(func() { keyChecked = func(string) {} })
+
+	keyChecked = func(string) {
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
+		}
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := keys.PublicKey()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") && !strings.Contains(err.Error(), "changed while opening") {
+			t.Fatalf("a FIFO was not refused as one: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		// A writer releases the blocked open, so the test binary can exit.
+		if writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = writer.Close()
+		}
+		t.Fatal("the open blocked on a FIFO")
 	}
 }

@@ -102,6 +102,9 @@ func (s fileStore) create(seed []byte) error {
 	return confirmKey(s, seed)
 }
 
+// keyChecked runs between the key's check and its open; tests swap the file there.
+var keyChecked = func(string) {}
+
 func (s fileStore) load() ([]byte, error) {
 	if err := s.checkDir(); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -121,6 +124,8 @@ func (s fileStore) load() ([]byte, error) {
 	if err := s.checkOwned(before, false); err != nil {
 		return nil, fmt.Errorf("signing key %s: %w", s.path, err)
 	}
+
+	keyChecked(s.path)
 
 	// O_NONBLOCK: a FIFO swapped in after the check must not block the open.
 	file, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)

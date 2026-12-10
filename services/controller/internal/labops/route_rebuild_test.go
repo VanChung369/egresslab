@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ type routeRebuildTestTransport struct {
 	mode       string
 	mutations  []string
 	onDelete   func()
+	onRevoke   func() // after the helper retired the generation, before its receipt is returned
 	onLease    func()
 	leaseWait  func(context.Context) error // after onLease; an error is the read's answer
 	leaseErr   error
@@ -110,8 +112,20 @@ func (f *routeRebuildTestTransport) RevokeEgressLease(_ context.Context, profile
 	if f.mode == "helper restarts after release" {
 		f.info.HelperID = "helper_ffffffffffffffffffffffffffffffff"
 	}
-	return control.LabRevokedLeaseInfo{Intent: claims.Intent, HelperID: claims.HelperID, PublicKeySHA256: f.info.PublicKeySHA256,
-		RevocationNonce: claims.Nonce, GenerationRetired: true}, nil
+	if f.onRevoke != nil {
+		f.onRevoke()
+	}
+	receipt := control.LabRevokedLeaseInfo{Intent: claims.Intent, HelperID: claims.HelperID, PublicKeySHA256: f.info.PublicKeySHA256,
+		RevocationNonce: claims.Nonce, GenerationRetired: true}
+	switch f.mode {
+	case "not retired":
+		receipt.GenerationRetired = false
+	case "other generation":
+		receipt.Intent.TunnelGeneration = rebuildNewGen
+	case "other reservation":
+		receipt.Intent.ReservationID = "reservation_" + strings.Repeat("f", 32)
+	}
+	return receipt, nil
 }
 
 func (f *routeRebuildTestTransport) DeleteLab(_ context.Context, profileID, namespace string) (control.LabInfo, error) {
@@ -369,6 +383,10 @@ func TestRouteRebuildControlledAttempt(t *testing.T) {
 		{mode: "topology missing", keepsOldHold: true},
 		{mode: "changed stage", keepsOldHold: true},
 		{mode: "lost receipt", steps: 1, keepsOldHold: true},
+		{mode: "not retired", steps: 1, keepsOldHold: true},
+		{mode: "other generation", steps: 1, keepsOldHold: true},
+		{mode: "other reservation", steps: 1, keepsOldHold: true},
+		{mode: "release unconfirmed", steps: 1, keepsOldHold: true},
 		{mode: "helper restarts after release", steps: 1},
 		{mode: "delete failure", steps: 2},
 		{mode: "create uncertain", steps: 3},
@@ -404,10 +422,24 @@ func TestRouteRebuildControlledAttempt(t *testing.T) {
 			}
 			timings := DefaultRecoveryTimings()
 			timings.BindingWait, timings.OpTimeout = time.Second, 3*time.Second
-			result, err := s.rebuildFaultedDoubleHopOnce(t.Context(), timings, plan)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.mode == "release unconfirmed" {
+				f.onRevoke = cancel // the generation retired, then the durable release could not be confirmed
+			}
+			result, err := s.rebuildFaultedDoubleHopOnce(ctx, timings, plan)
 			if (err == nil) != (tt.exitIP != "") || result.previousReleased == tt.keepsOldHold ||
 				!slices.Equal(f.mutations, steps[:tt.steps]) {
 				t.Fatalf("unexpected rebuild outcome: %+v %v, steps %v", result, err, f.mutations)
+			}
+			// A retirement the authority cannot confirm stops the loop, not just this attempt.
+			var stop *RecoveryStop
+			want := CodeLeaseRevocationUnconfirmed
+			if tt.mode == "release unconfirmed" {
+				want = CodeReservationReleaseUnconfirmed
+			}
+			if tt.steps == 1 && tt.keepsOldHold && (!errors.As(err, &stop) || labruntime.ErrorCode(err) != want) {
+				t.Fatalf("an unconfirmed retirement did not stop the rebuild: %v", err)
 			}
 			holds, err := authority.List()
 			if err != nil {

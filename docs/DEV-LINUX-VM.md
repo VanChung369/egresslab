@@ -372,9 +372,21 @@ names it:
   limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" seal-maintenance --reservations -
 ```
 
-Every controller and installer that uses the authority must support the fence; older
-releases do not read it. Upgrade the host binaries together and stop using older
-controllers.
+Release compatibility gate (J4.G). The controller, desktop sidecar, installer and helper of an
+authority come from one verified release:
+- Verify the archives as above, and copy `install-runtime.py` and `verify-release.py` from that
+  release's commit (`RELEASE_COMMIT`); `SHA256SUMS` does not cover them.
+- Never go back to a controller, sidecar or installer older than the fence (160d5bd) on an
+  authority that has used it. The installer refuses an older or replaced release, and a snapshot
+  without a ticket, which an older controller sends. An older controller run outside this
+  procedure ignores the fence, and nothing stops it.
+- Never roll back the reservation journal (the recovery contract in `docs/ARCHITECTURE.md`).
+- Never run a runtime and a clone with the same machine ID at the same time.
+
+The receipt is read from the stdout of the command given to the controller. It is matched to the
+ticket, not signed: it shows which ticket was sealed, not which program sealed it. Run only the
+installer from the release's commit over the runtime's own transport (`limactl shell`, `wsl.exe --exec`); another
+wrapper is an administrator's choice in the lab CLI.
 
 There is no command that removes a fence without the guest's receipt (the owner's decision,
 2026-12-10). If the guest is lost while its fence is pending, restore it:

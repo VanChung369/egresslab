@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 // Discovery data is read from the agent's read-only GET endpoints and passed to the desktop only
@@ -22,6 +23,12 @@ var (
 	safeTokenPattern   = regexp.MustCompile(`^[A-Za-z0-9_.@:+-]{1,64}$`)
 	checkKeyPattern    = regexp.MustCompile(`^[a-z0-9_]{1,40}$`)
 	labNamespaceFormat = regexp.MustCompile(`^egresslab-lab-[0-9a-f]{16}$`)
+
+	// The codes the network agent sends. Any other, a reflected token too, reads as the HTTP status.
+	agentErrorCodes = map[string]bool{
+		"HOST_BLOCKED": true, "INTERNAL_ERROR": true, "LINKS_UNAVAILABLE": true, "LINUX_REQUIRED": true,
+		"NAMESPACES_UNAVAILABLE": true, "ORIGIN_BLOCKED": true, "UNAUTHORIZED": true,
+	}
 )
 
 type AgentCheck struct {
@@ -85,7 +92,7 @@ func (c *AgentClient) getJSON(ctx context.Context, path string, into any) error 
 			} `json:"error"`
 		}
 
-		if json.Unmarshal(body, &failure) == nil && safeTokenPattern.MatchString(failure.Error.Code) {
+		if json.Unmarshal(body, &failure) == nil && agentErrorCodes[failure.Error.Code] {
 			return fmt.Errorf("%s", failure.Error.Code)
 		}
 
@@ -99,8 +106,9 @@ func (c *AgentClient) getJSON(ctx context.Context, path string, into any) error 
 	return nil
 }
 
-func safeToken(value, fallback string) string {
-	if safeTokenPattern.MatchString(value) {
+// safeToken also refuses the controller's own token, in any case, which an echoing agent could send back.
+func (c *AgentClient) safeToken(value, fallback string) string {
+	if !strings.EqualFold(value, c.token) && safeTokenPattern.MatchString(value) {
 		return value
 	}
 
@@ -126,11 +134,11 @@ func (c *AgentClient) discover(ctx context.Context) *AgentDiscovery {
 	if err := c.getJSON(ctx, "/capabilities", &capabilities); err != nil {
 		d.Errors = append(d.Errors, "capabilities: "+err.Error())
 	} else {
-		d.OS = safeToken(capabilities.OS, "unknown")
+		d.OS = c.safeToken(capabilities.OS, "unknown")
 
 		for key, check := range capabilities.Checks {
 			if checkKeyPattern.MatchString(key) && len(d.Capabilities) < 64 {
-				d.Capabilities[key] = AgentCheck{Status: safeToken(check.Status, "unknown")}
+				d.Capabilities[key] = AgentCheck{Status: c.safeToken(check.Status, "unknown")}
 			}
 		}
 	}
@@ -143,15 +151,15 @@ func (c *AgentClient) discover(ctx context.Context) *AgentDiscovery {
 		d.Errors = append(d.Errors, "links: "+err.Error())
 	} else {
 		for _, link := range links.Links {
-			if len(d.Links) == maxDiscoveredLinks || !safeTokenPattern.MatchString(link.Name) {
+			if len(d.Links) == maxDiscoveredLinks || c.safeToken(link.Name, "") == "" {
 				continue
 			}
 
 			d.Links = append(d.Links, AgentLink{
 				Name:             link.Name,
-				Kind:             safeToken(link.Kind, "unknown"),
-				Category:         safeToken(link.Category, "unknown"),
-				OperationalState: safeToken(link.OperationalState, "unknown"),
+				Kind:             c.safeToken(link.Kind, "unknown"),
+				Category:         c.safeToken(link.Category, "unknown"),
+				OperationalState: c.safeToken(link.OperationalState, "unknown"),
 			})
 		}
 	}

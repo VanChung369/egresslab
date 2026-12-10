@@ -98,12 +98,12 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J4.A: helper crash, controller crash, orphan reservations.
   - J4.B: runtime lifecycle races and ownership.
   - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 committed by the owner as e0112e2, below.
-  - J4.D: journal integrity and persistence. Implemented in the tree, not committed; macOS suite open. Below.
+  - J4.D: journal integrity and persistence. Committed by the owner as d5737c7; macOS suite open. Below.
   - J4.E: IPC, capability and traffic-window safety. Committed by the owner as 284a060, below; Windows CI not checked. At 284a060 both Go modules and the desktop checks passed on Windows locally, and both Go modules with `-race` and the Python suite on linux/amd64 ([J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10)).
   - J4.F: secret management and privilege boundaries. Committed by the owner as 55b5f77; live acceptance open. Below.
-  - J4.G: an independent security review and the final regression. Carried from J4.B:
-    - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it.
-    - Controllers and installers older than J4.B.05 do not know the fence. Upgrades must go through a release compatibility gate, so every controller and installer of an authority moves together.
+  - J4.G: an independent security review and the final regression. Implemented in the tree, not committed; 4 of 12 closing items, the rest need the owner. Below. Carried from J4.B:
+    - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it. Documented in J4.G as a boundary: only the installer from the release's commit over the runtime's own transport.
+    - Controllers and installers older than J4.B.05 do not know the fence. The release compatibility gate is documented and tested in J4.G; an older controller run outside the procedure is still not stopped.
   - Risks to address first:
     - P0: helper crash while streaming (J4.01) and recovery after a kernel reboot with a real hold (J4.02). Both are now live on Lima.
     - P1: a controller crash while serving (J4.03), now live on Lima.
@@ -420,12 +420,12 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Mutants: 33 of 33 on macOS and 3 of 3 Linux-only, each against the tests named for it.
     - Limits:
       - The live crash run shows the stream cut and the fail-closed endpoint. The relay dies with the helper, so it does not show the gate's expiry: the real-kernel test does.
-      - The public `Preflight` still waits for the topology lock without a context.
-      - `GenerationRetired == false` in labops (`route_rebuild.go:233`, `recovery.go:334`) has no direct test.
+      - The public `Preflight` still waits for the topology lock without a context. Deferred to the performance and refactor work (P3, J4.G).
+      - `GenerationRetired == false` in labops (`route_rebuild.go:233`, `recovery.go:334`) has no direct test. Tested in J4.G, below.
       - The desktop IPC reader is joined only on Unix FIFOs.
       - After a helper crash, the endpoint read `listening` with no error code 31 s later. New requests still failed closed.
 
-  - **J4.F, committed by the owner as 55b5f77; live acceptance open.** Secret management and privilege boundaries. Cryptography, vault, IPC and the privilege split are unchanged. Trust boundary: [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f).
+  - **J4.F, committed by the owner as 55b5f77; live acceptance open.** Secret management and privilege boundaries. Cryptography, vault, IPC and the privilege split are unchanged. Trust boundary: [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f-j4g).
     - J4.F.01, secrets in logs and errors:
       - A failed desktop operation, submitted or recovery, logs only its ID, kind, status, step and code (`desktop/operation_log.go`).
       - A helper call that sent input (a config, a capability) drops helperctl's stderr from its error. Keychain read errors drop `security`'s stderr. The endpoint-create JSON error is a fixed message: the decoder quoted the request, a password included.
@@ -444,10 +444,10 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Go: `go mod verify` and govulncheck 1.10.0 (DB 2026-12-04), both modules, windows, linux and darwin. No dependency besides the standard library; no vulnerability at go1.26.11.
       - Rust: cargo-audit 0.23.0 (DB 2026-12-10, 482 lock entries). `serde_json` 1.0.154 had RUSTSEC-2026-0649, -0650 and -0659; bumped to 1.0.157, the only lockfile change, and the audit then finds no vulnerability. fmt, clippy `-D warnings` and the 43 Rust tests pass against a rebuilt sidecar (log 19). Warnings: `chrono` and `proc-macro-error` unmaintained, `glib` 0.18.5 unsound (Linux, through Tauri), five yanked versions.
       - Frontend: yarn 1.22.22 `audit`. No advisory in the 5 runtime packages. Dev: 5 in `@sveltejs/kit` 2.70.4 and `cookie` 0.6.0 (1 high, 1 moderate, 3 low), all in server features the static build lacks (form actions, remote functions, prerendered headers, cookies); not upgraded.
-    - J4.F.07, acceptance, 26 of 33:
-      - Secrets, 4 of 5: a private key in an error and a submitted config (`TestFailedOperationsLogNoErrorText`), a capability (`TestCommandTransportFailures` "echo-crash"), a password (`TestDesktopCreatesEndpointsWithRandomAndCustomCredentials`). Open: a token.
+    - J4.F.07, acceptance, 28 of 33 (two closed in J4.G):
+      - Secrets, 5 of 5: a private key in an error and a submitted config (`TestFailedOperationsLogNoErrorText`), a capability (`TestCommandTransportFailures` "echo-crash"), a password (`TestDesktopCreatesEndpointsWithRandomAndCustomCredentials`), a token an agent echoes (`TestAgentDiscoveryDoesNotReflectToken`, J4.G).
       - Key safety, 5 of 6: missing, damaged, concurrent, interrupted (leftover temporaries and links), never overwritten (`publish_test.go`, `TestACredentialsReadMakesNoReplacementKey`, `TestACredentialsReadAfterAConcurrentKey`). Open: a locked Keychain. No kill mid-write is injected.
-      - Filesystem, 4 of 5: links and junctions, ownership, permissions, oversized files. Open: a FIFO swapped in after the check (no test).
+      - Filesystem, 5 of 5: links and junctions, ownership, permissions, oversized files, a FIFO swapped in after the check (`TestFileKeyStoreRefusesAFIFOSwappedIn`, J4.G, Linux).
       - Privilege, 5 of 5, for the managed probe and proxy-dial workers: root and capability sets and `no_new_privs` (`TestCheckDroppedWorker`), supplementary groups (the probe runner tests), saved and filesystem IDs (`TestDialRefusesASavedOrFilesystemRootID`).
       - Executables, 4 of 4: `TestResolveLimactl*`, `TestFindExecutable*`, the real tools on egresslab-kernel. Homebrew's layout was not run.
       - Trust and dependencies, 4 of 4: the Go, Rust and frontend audits run (findings above), and the trust boundary written.
@@ -457,7 +457,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Codex, three passes. Fixed: the endpoint JSON error, the concurrent key read, the reparse attribute, the link walk and `..`, a group-writable `limactl`, the VPN lab's environment and roots, and an existing test the new lookup broke. Left:
       - A token in an operator's own `--probe-url` can reach the VPN lab's stderr.
       - A helper's free-form failure text reaches the error; the stock helper's are fixed.
-      - An agent could reflect its own token into a discovery error.
+      - An agent could reflect its own token into a discovery error. Fixed in J4.G.
       - A key published before a failed directory sync or read-back stays, and the error is returned.
       - A new data directory's parents are not synced (as before).
       - Per call site, nothing tests that a tool runs through `systemCommand`.
@@ -477,7 +477,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - On a Mac with Homebrew: in `services/controller`, `go test -count=1 -run Limactl ./internal/labruntime`. Then a known Lima instance appears in the desktop's runtime list.
       - Locked storage, in a disposable macOS account: open **Credentials** for an authenticated test endpoint, lock the login Keychain, and open it again. Expect `KEYS_UNAVAILABLE` and no `security` output.
 
-  - **J4.D, implemented in the tree (not committed); macOS suite open.** Journal integrity and persistence. Journal V2, the locks and the recovery architecture are unchanged; no compaction. Contract: [ARCHITECTURE.md](ARCHITECTURE.md#journal-recovery-contract-j4d); evidence: [VERIFICATION.md](VERIFICATION.md#journal-integrity-and-persistence-j4d-2026-12-10-windows-and-wsl).
+  - **J4.D, committed by the owner as d5737c7; macOS suite open.** Journal integrity and persistence. Journal V2, the locks and the recovery architecture are unchanged; no compaction. Contract: [ARCHITECTURE.md](ARCHITECTURE.md#journal-recovery-contract-j4d); evidence: [VERIFICATION.md](VERIFICATION.md#journal-integrity-and-persistence-j4d-2026-12-10-windows-and-wsl).
     - J4.D.01: every cut inside a hold or release frame is corrupt, with no partial registry. A cut on a frame boundary is a valid prefix (`reservation_journal_torn_test.go`).
     - J4.D.02: `appendJournalFrame` takes a small `journalAppender`, so tests inject short writes and failed syncs. A short write, with or without an error, is uncertain and leaves exactly the bytes written; a full frame whose sync fails is uncertain and in force. These tests call the append, not the whole transaction (`reservation_journal_fault_test.go`).
     - J4.D.03: child processes released by a stdin barrier. One hold per profile, distinct owners all hold, readers never see part of a frame, three initializers make one authority, a committed hold or release outlives a killed controller (`reservation_contention_process_test.go`). The unlock wait takes the marker and journal locks exclusive and, on Windows, unlocks them before closing.
@@ -498,6 +498,20 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - No real installer rollback ran against a host journal.
       - Windows has no directory flush.
     - For the owner to test, on a Mac, in `services/controller`: `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, and `go test -count=20 ./internal/control -run 'TestReservation|TestJournal|TestMaintenance|TestConcurrentMaintenance|TestReserveAndMaintenance'`. The dangling-fence case runs there too.
+
+  - **J4.G, implemented in the tree (not committed); 4 of 12 closing items.** Independent review and final regression. The guide's review found no new P0; no new mechanism. Limits: the trust boundary in [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f-j4g); evidence: [VERIFICATION.md](VERIFICATION.md#security-review-and-final-regression-j4g-2026-12-10-windows-and-wsl).
+    - Release compatibility gate (docs; the tests already existed), in "Maintenance fence and receipt" in [DEV-LINUX-VM.md](DEV-LINUX-VM.md#maintenance-fence-and-receipt): one verified release for the controller, sidecar, installer and helper; no going back past the fence; no journal rollback; no clone with the same machine ID running beside its runtime. The three upgrade directions were already tested: an older controller's snapshot without a ticket (`TicketTests`), an installer that returns no sealed receipt (`TestMaintenanceFenceNeedsTheGuestReceipt`), an older candidate (`test_downgrade_refused`). An older controller run outside the procedure is not stopped.
+    - Maintenance receipt: matched to its ticket, not signed. `install-runtime.py` comes from the release's commit; `SHA256SUMS` does not cover it. Documented; no protocol change.
+    - Token reflection: an agent's error code is reported only if the agent sends it (an allowlist from its `writeError` calls), else `HTTP <status>`. A discovered field equal to the token is dropped too, beyond the guide's error code (`TestAgentDiscoveryDoesNotReflectToken`).
+    - Retirement: single-hop recovery stops on a release without a retired generation, an uncertain outcome, and a receipt not retired, of another generation or reservation, or lost: no attempt, lab, hold or route (`TestRecoveryStopsWithoutAConfirmedRetirement`). The route rebuild stops the same way, and on a durable release left unconfirmed after the retirement (`TestRouteRebuildControlledAttempt`). Its own check (`route_rebuild.go:233`) cannot be reached, since the authority refuses those receipts before it writes. No implementation changed.
+    - FIFO: a FIFO swapped in between the key's check and its open is refused without blocking (`TestFileKeyStoreRefusesAFIFOSwappedIn`, Linux), through a test hook in `keystore/file_unix.go`.
+    - P3, deferred and marked in place: the clipboard's check-then-clear, and `Preflight`'s lock wait without a context.
+    - Closing items, 4 of 12: the J4.F token and FIFO regressions, the release compatibility gate, the retirement regression. Open, for the owner: the J4.D macOS suite; CI on the last commit (J4.E, J4.G); the locked Keychain and the four live J4.F checks (one disposable Lima guest, one tunnel, a scratch authority); an independent review.
+    - Final regression: on Windows, both Go modules (`go mod verify`, vet on three OSes, tests) and the desktop (format, check, 546 tests, build, sidecar, `cargo fmt`, clippy, 43 Rust tests); on linux/amd64 (egresslab-kernel), both modules with `-race` and 147 Python tests. The WSL clock stepped 36–44 times an hour: `TestServeEndpointBusyLimitRestartsAfterARead` (an expired admission, 1 of 50; 50 of 50 on Windows) and an agent probe test under `-race` (`WALL_CLOCK_STEPPED`) each failed once and passed on rerun. Neither touches the J4.G changes. Logs in `C:\EgressLabAcceptance\j4g-20261210\logs`.
+    - Mutants: 4 of 5 Go (log 07): the error code, any field, another case, recovery's own check. The rebuild's check survives, as expected. Dropping `O_NONBLOCK` blocks the FIFO test on Linux (log 03).
+    - Review: Codex was out of credits, so an independent agent reviewed instead. Fixed: the token in another case, a recovery row that passed without its check, the helper rows now pin their refusal, the FIFO's refusal reason, a missing build tag. Left:
+      - A token split across fields, or a 40-character piece of it as a check key: only a hostile agent, which holds the token anyway.
+      - The rebuild's own check is reachable only if the authority stops validating receipts.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
@@ -685,16 +699,16 @@ An external review list, agy on the controller's `desktop` and `labops` packages
   - A Double-hop cleanup's wait for the write lock holds every profile off (low, read from the code). Each route cleanup goes through `lockTopology`, which raises `cleanups`, and `tryLockTrafficNamespace` then refuses every new guard; another profile's route probe holds the read lock for up to 60 s plus a 20 s window close. The cleanup gives up after 40 s (`ErrManagedTunnelUncertain`, retried). Meanwhile a third profile's traffic windows get `ErrTrafficGateBusy` and its monitor read can wait past its health, which then tears it down. The hold-off itself is by design (`ROUTE-TOPOLOGY.md`).
   - A route cleanup whose exit `link add` failed retires the route without having seen the link (fail-closed: the link was never configured and a failed connect has no candidate generation).
   - Revoke shows a lab `sealed` before its verification, and a safety stop during it leaves that state (connect is refused under the block).
-  - The generation-contradiction paths are tested since J4.E.03 (`helperipc/generation_contradiction_test.go`); labops' `GenerationRetired == false` branches still have no direct test.
+  - The generation-contradiction paths are tested since J4.E.03 (`helperipc/generation_contradiction_test.go`); labops' `GenerationRetired == false` branches since J4.G: `recovery.go` directly, `route_rebuild.go`'s through the receipts the authority refuses first.
   - Staging consumes its capability inside `commitAuthorization` since J4.E.02.
-  - `ConnectStage` and `ConnectRouteStage` wait for the manager lock within their context since J4.E.05. They still resolve the endpoint (up to 5 s) while holding it, and the public `Preflight` still waits without a context.
+  - `ConnectStage` and `ConnectRouteStage` wait for the manager lock within their context since J4.E.05. They still resolve the endpoint (up to 5 s) while holding it, and the public `Preflight` still waits without a context (deferred to the performance and refactor work, P3, J4.G).
   - `VPNEgressLab` (`agent/netns_vpn_egress_lab.go`, used by the `egresslab-vpn-lab` CLI only) deletes the underlay table when `wg0` is renamed.
   - `runIP` (`agent/netns_identity_linux.go:297`) runs with `requireQuiet=false`, so a link inventory accepts output that `ip` also wrote a diagnostic for.
   - The privilege self-check, `logDetached` (`helperipc/egress_monitor.go:32`, `helperauth/epoch.go:26`) and the reserved-range list are duplicated.
   - Marker v3 has a writer used only by tests.
   - The `ip -j` readers do not call `requireUniqueKeys` (checklist 2.2; nft, marker and loopback paths do).
 - Desktop app: the native secret copy and its expiry, the pending import's reload guard and the focus fixes passed unit tests only. They were not exercised in a live webview.
-- The clipboard expiry compares, then clears, in two calls: a copy made between them is cleared too (Codex P3). A guard needs the platform's change counter (`NSPasteboard.changeCount`, `GetClipboardSequenceNumber`), which arboard does not expose.
+- The clipboard expiry compares, then clears, in two calls: a copy made between them is cleared too (Codex P3). A guard needs the platform's change counter (`NSPasteboard.changeCount`, `GetClipboardSequenceNumber`), which arboard does not expose. Deferred (P3, J4.G); there is no later milestone for it yet.
 
 **Already recorded or refuted.**
 - Recorded:

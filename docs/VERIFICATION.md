@@ -210,6 +210,20 @@ Working tree on 55b5f77 (uncommitted). Temporary authorities and real child proc
 | Suites | **PASS** on Windows and linux/amd64 (`-race` on Linux), the `-count=20` regressions and 132 installer tests. **OPEN**: the macOS suite. |
 | Mutants | **PASS**: 12 of 12 Go and 5 of 5 installer mutants fail their tests. |
 
+## Security review and final regression (J4.G, 2026-12-10, Windows and WSL)
+
+Working tree on d5737c7 (uncommitted). No live run and no install; the real authority was not touched. 4 of the 12 items that close J4.
+
+| Check | Result |
+|---|---|
+| Token reflection | **PASS** in tests: an agent echoing the controller's token, in an error code or a field of a good reply, in either case, never gets it into discovery. |
+| Retirement not confirmed | **PASS** in tests: single-hop recovery and the route rebuild stop with the old hold, and make no lab, hold or route. The rebuild's own check cannot be reached: the authority refuses those receipts first. |
+| FIFO swapped in after the key's check | **PASS** on Linux: refused as not a regular file, without blocking. |
+| Release compatibility gate | **PASS** in tests for the three upgrade directions; documented. An older controller run outside the procedure is not stopped. |
+| Final regression | **PASS**: both Go modules on Windows (tests) and linux/amd64 (`-race`), 147 Python tests, the desktop checks. Two clock-sensitive tests failed once each on WSL while its clock stepped, and passed on rerun. |
+| Mutants | **PASS**: 4 of 5 Go and the Linux FIFO mutant fail their tests; the fifth is the rebuild check that cannot be reached. |
+| Open, for the owner | The J4.D macOS suite; CI on the last commit; the locked Keychain; the four live J4.F checks; an independent review. |
+
 ## Outstanding acceptance from the roadmap
 
 - Multi-hop public egress and installation, normal desktop activation for double hop, WSL 5.15 and production listen-port retirement/load evidence, mixed-topology acceptance and transport evaluation remain open. The local two-hop race test does not resolve them.
