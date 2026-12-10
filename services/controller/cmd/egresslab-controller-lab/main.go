@@ -32,7 +32,7 @@ type deps struct {
 }
 
 var approvalRequired = map[string]bool{
-	"create-lab": true, "delete-lab": true, "trust-runtime": true, "untrust-runtime": true, "unbind-profile": true,
+	"create-lab": true, "delete-lab": true, "trust-runtime": true, "untrust-runtime": true, "abandon-runtime": true, "unbind-profile": true,
 	"connect-tunnel": true, "disconnect": true, "probe-egress": true, "probe-egress-multi": true,
 	"create-route-lab": true, "connect-route": true, "route-stage-config": true,
 	"init-reservations": true, "reserve-egress": true, "release-egress": true, "recover-egress": true,
@@ -219,6 +219,8 @@ func run(argv []string, d deps) error {
 		result, err = s.ops().VerifyRuntimeAuthorization(args[1], readinessInterface(args[2]))
 	case "untrust-runtime":
 		result, err = s.untrustRuntime(args[1])
+	case "abandon-runtime":
+		result, err = s.ops().AbandonRuntime(args[1])
 	case "create-lab":
 		result, err = s.createLab(args[1])
 	case "create-route-lab":
@@ -340,7 +342,7 @@ func checkArgs(args []string) error {
 		if len(args) == 2 && control.ValidProfileID(args[1]) {
 			return nil
 		}
-	case "untrust-runtime":
+	case "untrust-runtime", "abandon-runtime":
 		if len(args) == 2 && control.ValidRuntimeID(args[1]) {
 			return nil
 		}
@@ -500,7 +502,7 @@ func usageError() error {
 		"  init-key | public-key | runtimes | runtime-status | helper-info | list-labs | multi-probe-policy\n" +
 		"  init-reservations | list-reservations | inspect-state-compatibility\n" +
 		"  with-runtime-maintenance RUNTIME_ID COMMAND [ARG ...]\n" +
-		"  trust-runtime | untrust-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
+		"  trust-runtime | untrust-runtime RUNTIME_ID | abandon-runtime RUNTIME_ID | unbind-profile PROFILE_ID\n" +
 		"  verify-runtime-readiness RUNTIME_ID MIN_INTERFACE | verify-runtime-authorization RUNTIME_ID MIN_INTERFACE\n" +
 		"  trust-ready-runtime RUNTIME_ID MIN_INTERFACE\n" +
 		"  create-lab PROFILE_ID | verify-lab PROFILE_ID NAMESPACE | delete-lab PROFILE_ID NAMESPACE\n" +

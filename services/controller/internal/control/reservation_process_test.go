@@ -84,6 +84,9 @@ func TestReservationJournalSubprocess(t *testing.T) {
 	case "authority-hold", "marker-hold":
 		runAuthorityHoldChild(t, mode, dir)
 
+	case "ownership-reserve", "ownership-untrust":
+		runOwnershipChild(t, mode, dir)
+
 	default:
 		t.Fatal("unknown reservation child mode")
 	}

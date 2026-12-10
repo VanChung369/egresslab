@@ -73,7 +73,8 @@ func TestRoutePreparationFlow(t *testing.T) {
 				},
 				authority: authority, prepareMode: tt.mode,
 			}
-			trust := ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime, Helper: a.helper, Lab: a.lab}
+			trust := withRuntimeState(t, ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime,
+				Helper: a.helper, Lab: a.lab})
 			var result PreparedEgressResult
 			var err error
 			switch {

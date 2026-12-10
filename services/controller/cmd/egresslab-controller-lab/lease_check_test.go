@@ -294,7 +294,11 @@ func TestServeSocksChecksTheHelperBeforeTheLease(t *testing.T) {
 	}
 
 	e.rt.info.HelperID = epoch1
-	e.mustRun("-approve", "untrust-runtime", runtimeA)
+	if _, err := control.UpdateRuntimeState(e.dir, func(state *control.RuntimeState) error {
+		return state.Untrust(runtimeA)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	helperCalls := e.rt.helperInfoCalls
 
 	if err := e.startRefused(t, port, serveSocks); labruntime.ErrorCode(err) != labruntime.CodeRuntimeUntrusted ||

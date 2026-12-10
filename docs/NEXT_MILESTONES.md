@@ -90,7 +90,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Network-agent race tests on Linux: run (above).
     - A real journal hold behind `with-runtime-maintenance`: tested in J4.A.
     - Desktop authorization integration: moved to L.
-    - Temporaries after an interrupted install: done in the tree (uncommitted). Every install, resume and rollback removes them, after the same safety checks as uninstall. An unsafe one now refuses every install, and after a commit leaves `cleanup_pending`. Tests: 4 new, 4 mutations caught; live on Lima, `rollback` and `resume` each removed the temporary a killed install left.
+    - Temporaries after an interrupted install: done (committed as 3742567). Every install, resume and rollback removes them, after the same safety checks as uninstall. An unsafe one now refuses every install, and after a commit leaves `cleanup_pending`. Tests: 4 new, 4 mutations caught; live on Lima, `rollback` and `resume` each removed the temporary a killed install left.
 
 - **J4, crash safety and security hardening (started 2026-12-10).** No mechanism that exists is rewritten. Batches:
   - J4.A: helper crash, controller crash, orphan reservations.
@@ -103,12 +103,12 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - Risks to address first:
     - P0: helper crash while streaming (J4.01) and recovery after a kernel reboot with a real hold (J4.02). Both are now live on Lima.
     - P1: a controller crash while serving (J4.03), now live on Lima.
+    - P1: the race between `untrust-runtime` and `reserve-egress` (J4.04), fixed in J4.B.01–02.
     - P1, still open:
-      - the race between `untrust-runtime` and `reserve-egress` (J4.04);
       - stale socket and kernel resources after a helper crash (J4.05);
       - the host maintenance lock lost when the controller is killed (J4.06).
   - Crash recovery contract: a gone helper process, socket or name, an empty `ListLabs` or a silent VPN never proves a generation retired. Only the retirement proof or the reboot recovery proof does, and no TTL removes an orphan hold.
-  - J4.A.01, done in the tree (uncommitted; run on macOS, with Linux and Windows left to CI): `cmd/egresslab-controller-lab/maintenance_test.go` runs `with-runtime-maintenance` through the CLI with a real journal hold. The child, the test binary itself, must not run, and the hold must stay unchanged. After a normal release, the child runs and gets this runtime and authority.
+  - J4.A.01 (committed as 3742567; its CI run on Linux, Windows and macOS passed): `cmd/egresslab-controller-lab/maintenance_test.go` runs `with-runtime-maintenance` through the CLI with a real journal hold. The child, the test binary itself, must not run, and the hold must stay unchanged. After a normal release, the child runs and gets this runtime and authority.
     - The pasted test compared the whole authority, but the snapshot carries only its ID and key hash. The test compares those two fields.
     - The helper transport is fake.
   - **J4.A Lima record (2026-12-10).** Release `v0.3.0-j4a.1` from 6916010 on the new guest `egresslab-j4a`, with a scratch controller context, one CA-28 tunnel and public origins. Details: [J4.A crash safety on Lima](DEV-LINUX-VM.md#j4a-crash-safety-on-lima-2026-12-10).
@@ -139,6 +139,66 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - After a helper or controller crash, a slow client keeps receiving what was buffered in the relay chain. A client throttled to 50 kB/s was still receiving at the end of the 60 s watched. That no new upstream byte arrives is inferred from the unthrottled run (end within 0.25 s) and from the helper's log, which closed the stream 1 s after a controller kill.
       - The desktop keeps listener operations (`start_endpoint` and the like) in memory only, so a restarted sidecar lists none. That is by design, and nothing restarts from them.
     - Open: the same cohorts on WSL; a controlled origin.
+  - **J4.B, runtime lifecycle and ownership (started 2026-12-10).** Steps:
+    - J4.B.01: untrust against reserve;
+    - J4.B.02: trust and binding revalidation at commit;
+    - J4.B.03: stale socket recovery;
+    - J4.B.04: orphan kernel resources;
+    - J4.B.05: host maintenance interruption;
+    - J4.B.06: lifecycle concurrency regression.
+  - **J4.B.01–02, done in the tree (uncommitted).** Reproduced first at 3742567 by two CLI tests: a `reserve-egress` committed its hold after an `untrust-runtime` that landed after the candidate, and `untrust-runtime` removed a runtime that held an address.
+    - Commit guard:
+      - `ReservationContext.RuntimeStateDir` is the controller's data folder, set by the three production call sites (reservations, monitored route preparation, route rebuild).
+      - The shared commit, `reserveDurableEgressJournalForRuntime`, takes `runtimes.lock` inside the journal's exclusive lock, waiting at most 2 s.
+      - It compares the runtime (provider, target, ID, key, trust time) and the binding (runtime, namespace, helper epoch, update time). Times are compared with `Equal`.
+      - On any change it refuses: `RUNTIME_UNTRUSTED`, or `OWNERSHIP_MISMATCH` for a changed binding. Nothing is appended and nothing is prepared.
+      - A workflow without an absolute folder is refused before any runtime call.
+      - `reserveDurableEgressJournal` without the guard is left for storage tests only; no production path reaches it.
+    - Untrust:
+      - `UntrustRuntime` (CLI) and `UntrustUnusedRuntime` (desktop) change `runtimes.json` inside `WithRuntimeMaintenance`, i.e. under the journal's shared lock.
+      - They refuse a held runtime with `RUNTIME_RESERVATION_HELD`. The desktop's existing code is now that one constant, and a definite refusal.
+      - They also refuse a damaged journal, another controller key and a missing authority root.
+      - With no authority ever initialized, they still untrust, checking again under `runtimes.lock` that it is absent.
+      - The existing codes and messages are kept: `INVALID_REQUEST` for the CLI, `RUNTIME_UNTRUSTED` for the desktop, `RUNTIME_IN_USE`.
+    - Error mapping: `ErrRuntimeStateBusy` gives `LAB_BUSY`.
+    - The desktop controller now makes `EGRESSLAB_DATA_DIR` absolute, as the lab CLI already did.
+    - Checklist, 24 of 24, in unit and process tests (fake transports; no runtime was used):
+      - Runtime ownership, 8 of 8, with an unchanged control that commits: untrusted, key changed, target changed, untrusted and trusted again, binding removed, namespace changed, helper epoch changed, binding rewritten.
+      - Reservation transaction, 7 of 7:
+        - reserve first refuses the untrust, and untrust first refuses the reserve (CLI, control, and real processes);
+        - no append on a mismatch (journal bytes compared);
+        - no lease prepared;
+        - a candidate that expires, or a context canceled, while the commit waits for `runtimes.lock` is refused;
+        - a damaged journal is refused by both the commit and the untrust.
+      - Lifecycle, 9 of 9:
+        - single-hop (CLI and control), Double-hop, monitored route preparation, and route rebuild with and without preparation;
+        - CLI untrust and desktop untrust of a held runtime refused, the latter also for a hold no binding owns;
+        - no deadlock across 8 processes, and both orders seen;
+        - neither lock held during a helper call (checked at the probe; the untrust lands after the candidate);
+        - hold and journal bytes kept.
+    - Also checked:
+      - `runtimes.lock` is held up to the append.
+      - A lock never released gives `LAB_BUSY`.
+      - 11 mutations were all caught: the guard skipped, each comparison removed, the lock released before the check, a workflow without a folder, the untrust's journal check skipped, the error mapping, and the desktop's definite refusal.
+    - Suites on macOS:
+      - controller `go vet` for linux, windows and darwin;
+      - `go test` and `go test -race` for the whole module;
+      - the new concurrency tests at `-count=50`, with and without `-race`.
+      - The lock tests ran on macOS only; Linux and Windows are left to CI.
+    - Limits:
+      - The guard protects trust and binding within one controller data folder, and the holds of the shared per-user authority. Untrusting in one data folder revokes nothing in another.
+      - The journal lock never waits. When a reserve and an untrust meet, the second may get `RESERVATION_BUSY` and must be retried.
+      - A served CONNECT that meets a commit already failed during the commit's journal I/O. The commit now also waits for `runtimes.lock`. That wait is normally file I/O only, but a stuck `runtimes.json` writer can stretch the window to 2 s for every profile's CONNECTs.
+      - A `verify-lab` of the same profile during a reservation rewrites the binding's time and so refuses that reservation (`OWNERSHIP_MISMATCH`). This is the guide's choice: refuse rather than compare fewer fields. A CLI test pins it.
+      - A runtime destroyed while it holds an address could no longer be untrusted, nor its target trusted under a new runtime ID. Added on the owner's request (2026-12-10): `-approve abandon-runtime RUNTIME_ID`.
+        - It runs under the same locks as untrust. It removes the runtime and its bindings, keeps the journal byte for byte, and prints the unbound profiles and the kept holds.
+        - The target can then be trusted under a new ID.
+        - The same runtime trusted again can still `release-egress` its holds; this is tested.
+        - It refuses an unreadable journal, works on a runtime without holds, and checks no liveness.
+        - Still open, and the owner's decision: it does not release anything. The IP stays held, and the profile can neither reserve nor be deleted. Releasing without a retirement or reboot proof would break the J4.A crash contract.
+        - Older controllers would read a new journal record type as corruption, so nothing is written to the journal or to `runtimes.json` to mark the abandonment.
+        - The desktop's `RUNTIME_RESERVATION_HELD` text now names the command. There is no desktop button.
+      - Not covered yet: `CreateLab`, `VerifyLab`, profile recovery, and host maintenance when the parent is killed (J4.B.03–06).
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
@@ -389,8 +449,8 @@ An external review list, agy on the controller's `desktop` and `labops` packages
 **Profiles, runtimes and import:**
 
 - Deleting a profile leaves its WireGuard stage in the helper's vault on each runtime that has one. No helper operation deletes a stage; a later profile never reuses the ID.
-- The lab CLI's `untrust-runtime` still drops the runtime's bindings, whatever they hold, and touches only `runtimes.json`: new streams stop, open ones go on, and `release-egress` and `recover-egress` refuse until the runtime is trusted again.
-- Untrust against `reserve-egress` (narrow): untrust reads the journal before its write, and `reserve-egress` reads the runtime state without its lock, so a `reserve-egress` whose profile is deleted and unbound from the CLI meanwhile can commit a hold owned by a runtime untrusted in between. Closing it needs `ReserveEgress` to check the runtime under that lock.
+- The lab CLI's `untrust-runtime` drops the runtime's bindings and touches only `runtimes.json`; since J4.B.01–02 it refuses a runtime that the journal holds an address for. Open streams go on until their next lookup.
+- Untrust against `reserve-egress`: fixed in J4.B.01–02 (below).
 - A refused WireGuard config says only `CONFIG_INVALID`; `vault-stage` on the same file in the runtime prints why. Import config is disabled on a helper older than interface 2. An import interrupted by a controller restart is lost, and the file must be picked again.
 - Deferred by reviews, not scheduled: a runtime installer (provisioning), controller key initialization (first-run setup), helper crash recovery (runtime lifecycle), detecting an ad-hoc `serve-socks`.
 

@@ -135,13 +135,13 @@ func newReservationFlowFixture(t *testing.T, number int, ip string) (*reservatio
 	admission := testReservationAdmission(t, number, number, number, ip, base)
 
 	transport := &reservationFlowTransport{fixture: admission, now: base}
-	trust := ReservationContext{
+	trust := withRuntimeState(t, ReservationContext{
 		Profile: admission.profile,
 		Binding: admission.binding,
 		Runtime: admission.runtime,
 		Helper:  admission.helper,
 		Lab:     admission.lab,
-	}
+	})
 
 	signer := newSeedSigner()
 

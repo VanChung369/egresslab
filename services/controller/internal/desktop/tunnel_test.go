@@ -1435,13 +1435,15 @@ func TestUntrustRefusals(t *testing.T) {
 }
 
 func TestUntrustRefusedAtTheWriteFails(t *testing.T) {
-	f := newEngineFixture(t, "")
-	f.trustSpare(t)
-	f.ops.errs["UntrustUnusedRuntime"] = []error{labruntime.Errorf(labops.CodeRuntimeInUse, "x")}
+	for _, code := range []string{labops.CodeRuntimeInUse, labops.CodeRuntimeReservationHeld} {
+		f := newEngineFixture(t, "")
+		f.trustSpare(t)
+		f.ops.errs["UntrustUnusedRuntime"] = []error{labruntime.Errorf(code, "x")}
 
-	err := f.engine.Untrust(context.Background(), spareRuntime, f.step)
-	if status, c := classify(err, true); status != OpFailed || c != labops.CodeRuntimeInUse {
-		t.Fatalf("%v: %s %s", err, status, c)
+		err := f.engine.Untrust(context.Background(), spareRuntime, f.step)
+		if status, c := classify(err, true); status != OpFailed || c != code {
+			t.Fatalf("%v: %s %s", err, status, c)
+		}
 	}
 }
 

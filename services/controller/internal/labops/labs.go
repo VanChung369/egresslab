@@ -293,7 +293,8 @@ func (s *Session) existingLabLocked(profileID, namespace, operation string) (con
 }
 
 // UnbindProfile releases a profile from its runtime once that runtime's helper owns no lab for it.
-// If the runtime is gone for good, untrust-runtime removes its bindings instead.
+// If the runtime is gone for good, untrust-runtime removes its bindings instead, once it holds no
+// reservation; abandon-runtime does so while it still holds some.
 func (s *Session) UnbindProfile(profileID string) (*control.RuntimeState, error) {
 	// From the helper's answer to the removal: a create-lab between them would bind the profile again.
 	unlock, err := s.LockBinding(s.Ctx, profileID, s.bindingWait())

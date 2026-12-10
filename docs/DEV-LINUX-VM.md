@@ -704,8 +704,14 @@ While the marker exists:
 
 A reinstall is a normal `install`. It reuses the vault and the pairing, and with the epoch ledger
 kept it ends at `activated`. With no receipt the version guard does not apply; the vault check
-does. Run `untrust-runtime` only when the runtime will not come back, and never while a lab or
-reservation remains. Never delete the reservation authority or the signing key.
+does. Run `untrust-runtime` only when the runtime will not come back, and never while a lab
+remains. It refuses a runtime that still holds a reservation (`RUNTIME_RESERVATION_HELD`).
+
+For a runtime destroyed while it holds one (for example a deleted WSL distribution or Lima
+instance), `-approve abandon-runtime RUNTIME_ID` removes the runtime and its bindings and keeps
+the holds. The IP stays reserved, and that profile cannot reserve again or be deleted, so create a
+new profile. If the runtime turns out to exist, trust it again and run `release-egress`. Never
+delete the reservation authority or the signing key.
 
 #### J3.D.06 and J3.D.07 validation (2026-12-10)
 
@@ -890,9 +896,9 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 - A hold in the real journal behind `with-runtime-maintenance` (done in J4.A, cohort A), and a
   resume under another authority through the host command (shown on the guest side only).
 
-**Kept**
-- Both guests are stopped, not deleted. The scratch keychains, keys and data they are paired
-  with, and the release clones, are in `~/egresslab-j3e-20261210`.
+**Cleanup**
+- Both guests, their scratch keychains, keys and data, and the release clones were deleted on
+  2026-12-10 at the owner's request. The logs are kept in `~/egresslab-j3e-20261210/logs`.
 
 #### J4.A crash safety on Lima (2026-12-10)
 
@@ -976,7 +982,7 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 **Suites**
 - macOS: controller `go vet` (windows, linux, darwin) for the CLI package; `go test -race` for
   it and `internal/control`; the installer tests (108; the 3 Linux-only errors as before).
-  `maintenance_test.go` has run on macOS only; Linux and Windows wait for CI.
+  `maintenance_test.go` also passed in CI for 3742567 on Linux, Windows and macOS.
 - Guest: the Python suite, 123 tests, as the user (umask 0002), root and uid 65534.
 - Mutations, 7 of 7 caught: four in the installer cleanup, and three in maintenance (no hold
   check, the child skipped, another runtime in the snapshot).
@@ -985,9 +991,10 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 - A controlled origin, so A04 and A09 rest on public sites, and a packet capture for A09.
 - The same cohorts on WSL.
 
-**Kept**
-- `egresslab-j4a` is stopped with its scratch key and authority; `egresslab-j3e-lima` is
-  stopped with the `v0.3.0-j4a.1` runtime now installed.
+**Cleanup**
+- `egresslab-j4a` (with its copy of the CA-28 stage), `egresslab-j3e-lima`, their scratch
+  keychains, keys, authorities and the release clone were deleted on 2026-12-10 at the
+  owner's request. Logs and the run scripts are kept in `~/egresslab-j4a-20261210`.
 
 ## Windows and WSL2 quickstart
 

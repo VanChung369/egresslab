@@ -292,13 +292,17 @@ func UpdateRuntimeState(dataDir string, change func(*RuntimeState) error) (*Runt
 }
 
 func lockRuntimeState(dataDir string) (*os.File, error) {
+	return lockRuntimeStateWithin(dataDir, runtimeStateLockWait)
+}
+
+func lockRuntimeStateWithin(dataDir string, wait time.Duration) (*os.File, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
 
 	path := filepath.Join(dataDir, runtimeStateLockFile)
 
-	file, err := lockNamedFileWithin(path, runtimeStateLockWait, 20*time.Millisecond)
+	file, err := lockNamedFileWithin(path, wait, 20*time.Millisecond)
 	switch {
 	case errors.Is(err, ErrReservationBusy):
 		return nil, ErrRuntimeStateBusy

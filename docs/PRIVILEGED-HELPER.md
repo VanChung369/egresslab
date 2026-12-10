@@ -617,7 +617,12 @@ The lab CLI keeps `runtimes.json` next to `state.json`:
   current one (or any binding, e.g. after `untrust-runtime`) the helper's registry decides, and
   `verify-lab` writes the record back.
 - **`unbind-profile`** releases a profile once its runtime owns no lab for it. **`untrust-runtime`**
-  removes a runtime that is gone, with its bindings; labs inside it are not touched.
+  removes a runtime that is gone, with its bindings; labs inside it are not touched. It refuses while
+  the reservation journal holds an address for the runtime (`RUNTIME_RESERVATION_HELD`), or while
+  that journal cannot be read. **`abandon-runtime`** does the same for a runtime that is gone for good
+  while it still holds addresses. The journal is not touched: the addresses stay held, and their
+  profiles can neither reserve again nor be deleted. Trusting the same runtime again lets
+  `release-egress` or `recover-egress` release them.
 
 Locking:
 
@@ -625,6 +630,12 @@ Locking:
   applies only its own change, so concurrent lab CLI and `serve-endpoint` processes do not undo each
   other (an `untrust-runtime` or rebind meanwhile wins over a record written after it). No write holds
   this lock across a helper call. The HTTP controller does not read `runtimes.json`.
+- A reservation commit takes `runtimes.lock` inside the journal's exclusive lock. It commits only if
+  the runtime and the profile's binding are still exactly what the reservation read. An untrust or
+  abandon takes the journal's shared lock first. So a hold is never committed for a runtime that is
+  no longer trusted, and only `abandon-runtime`, by an explicit choice, leaves holds behind on an
+  untrusted runtime. The lock order is the journal, then `runtimes.lock`; nothing takes the journal
+  while holding `runtimes.lock`.
 - A per-profile lock, `binding-<profile>.lock`, is held from before a command reads the binding to
   after it writes it, across the helper call, by `create-lab`, `unbind-profile`, `verify-lab`,
   `delete-lab` and an automatic recovery (its whole attempt). It prevents an `unbind-profile` between

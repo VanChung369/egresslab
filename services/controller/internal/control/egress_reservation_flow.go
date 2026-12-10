@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 )
 
@@ -25,12 +26,16 @@ type RouteReservationTransport interface {
 // never from an HTTP request or user-supplied JSON. The transport must belong to the same provider
 // target as Runtime, as the CLI's currentRuntime ensures: the workflow cannot check that, and a
 // transport to another runtime could echo this runtime's public identity and fabricate evidence.
+// RuntimeStateDir is the controller's own data folder, whose runtimes.json Runtime and Binding were
+// read from; the commit checks them there again.
 type ReservationContext struct {
 	Profile RoutingProfile
 	Binding RuntimeBinding
 	Runtime TrustedRuntime
 	Helper  LabHelperInfo
 	Lab     LabInfo
+
+	RuntimeStateDir string
 }
 
 func (c ReservationContext) validAt(now time.Time) bool {
@@ -149,7 +154,7 @@ func reserveVerifiedEgressWithConstraintAt(
 	rebuild *routeRebuildConstraint,
 	now func() time.Time,
 ) (EgressReservation, error) {
-	if ctx == nil || transport == nil || signer == nil || now == nil {
+	if ctx == nil || transport == nil || signer == nil || now == nil || !filepath.IsAbs(trust.RuntimeStateDir) {
 		return EgressReservation{}, ErrReservationUnavailable
 	}
 
@@ -307,8 +312,8 @@ func reserveVerifiedEgressWithConstraintAt(
 		return EgressReservation{}, err
 	}
 
-	// The authoritative admission and uniqueness check, under the journal's OS lock.
-	hold, err := reserveDurableEgressJournal(ctx, journal, admission, now)
+	// The authoritative admission, ownership and uniqueness check, under the journal's OS lock.
+	hold, err := reserveDurableEgressJournalForRuntime(ctx, journal, admission, trust.RuntimeStateDir, now)
 	if err != nil {
 		return hold, fmt.Errorf("commit durable reservation: %w", err)
 	}

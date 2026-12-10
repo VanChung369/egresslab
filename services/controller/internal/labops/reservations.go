@@ -101,6 +101,12 @@ func ReservationError(err error) error {
 		code = CodeReservationExpired
 	case errors.Is(err, control.ErrReservationCandidateInvalid):
 		code = CodeReservationInvalid
+	case errors.Is(err, control.ErrReservationRuntimeChanged):
+		code = labruntime.CodeRuntimeUntrusted
+	case errors.Is(err, control.ErrReservationBindingChanged):
+		code = labruntime.CodeOwnershipMismatch
+	case errors.Is(err, control.ErrRuntimeStateBusy):
+		code = labruntime.CodeLabBusy
 	case errors.Is(err, control.ErrReservationUnavailable):
 		code = CodeReservationUnavailable
 	default:
@@ -280,7 +286,8 @@ func (s *Session) reserveEgress(profileID, namespace string, mode reservationMod
 		return ReserveResult{}, labruntime.Errorf(labruntime.CodeLabFaulted, "reservation requires a configured tunnel")
 	}
 
-	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab}
+	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab,
+		RuntimeStateDir: s.DataDir}
 	if profile.DirectDoubleHop() && mode == reserveProfile {
 		hold, err := authority.ReserveVerifiedEgress(s.Ctx, transport, keys, trust)
 		if err != nil {

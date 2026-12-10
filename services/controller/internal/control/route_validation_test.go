@@ -19,8 +19,8 @@ func TestRouteValidationReport(t *testing.T) {
 					reservationFlowTransport{fixture: fixture, now: reservationTestBase},
 				},
 			}
-			trust := ReservationContext{Profile: fixture.profile, Binding: fixture.binding, Runtime: fixture.runtime,
-				Helper: fixture.helper, Lab: fixture.lab}
+			trust := withRuntimeState(t, ReservationContext{Profile: fixture.profile, Binding: fixture.binding,
+				Runtime: fixture.runtime, Helper: fixture.helper, Lab: fixture.lab})
 			report, err := authority.validateMonitoredRouteAt(t.Context(), transport, signer, trust, transport.clock)
 			if !slices.Equal(transport.calls, []string{"route target", "route probe", "route candidate", "prepare"}) || signer.signs != 3 {
 				t.Fatalf("unexpected operations or signatures: %v, %d", transport.calls, signer.signs)

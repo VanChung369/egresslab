@@ -126,7 +126,8 @@ func TestRouteRebuildPreparation(t *testing.T) {
 			}
 			transport := &routePreparationFlowTransport{authority: f.authority, prepareMode: tc.mode,
 				routeReservationFlowTransport: routeReservationFlowTransport{reservationFlowTransport{fixture: a, now: base}}}
-			trust := ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime, Helper: a.helper, Lab: a.lab}
+			trust := withRuntimeState(t, ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime,
+				Helper: a.helper, Lab: a.lab})
 			result, err := f.authority.reserveAndPrepareRebuiltRouteAt(t.Context(), transport, f.signer, trust, previous,
 				tc.name != "change approved", transport.clock)
 			if !errors.Is(err, tc.want) || !slices.Equal(transport.calls, steps[:tc.calls]) {
@@ -245,7 +246,8 @@ func TestRouteRebuildReservationWorkflow(t *testing.T) {
 					}
 				}
 			}
-			trust := ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime, Helper: a.helper, Lab: a.lab}
+			trust := withRuntimeState(t, ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime,
+				Helper: a.helper, Lab: a.lab})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			calls := 0

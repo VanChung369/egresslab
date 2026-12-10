@@ -153,7 +153,8 @@ func (s *Session) prepareMonitoredRouteLocked(profileID, namespace string, bound
 	if lab.Namespace != namespace || lab.Topology != control.TopologyDoubleHop || lab.State != control.LabTunnelConfigured {
 		return empty, labruntime.Errorf(labruntime.CodeStateUncertain, "route lab identity or state mismatch")
 	}
-	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab}
+	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: lab,
+		RuntimeStateDir: s.DataDir}
 	calls := boundedRouteCalls{LeasePreparationTransport: transport, route: route, bounds: bounds}
 	report, err := authority.ValidateMonitoredRoute(s.Ctx, calls, keys, trust)
 	return report, ReservationError(err)

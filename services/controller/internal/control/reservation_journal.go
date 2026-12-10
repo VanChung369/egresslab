@@ -627,8 +627,25 @@ func reserveDurableEgressContext(ctx context.Context, dataDir string, admission 
 	return reserveDurableEgressJournal(ctx, legacyReservationJournal(dataDir), admission, now)
 }
 
+// reserveDurableEgressJournal checks no runtime state: storage-level tests only.
 func reserveDurableEgressJournal(ctx context.Context, journal reservationJournalSpec, admission candidateAdmission,
-	now func() time.Time) (reservation EgressReservation, resultErr error) {
+	now func() time.Time) (EgressReservation, error) {
+	return reserveDurableEgressTransaction(ctx, journal, admission, "", now)
+}
+
+// reserveDurableEgressJournalForRuntime commits only while dataDir's runtimes.json still trusts the
+// admission's runtime and binds its profile as the admission read them.
+func reserveDurableEgressJournalForRuntime(ctx context.Context, journal reservationJournalSpec,
+	admission candidateAdmission, dataDir string, now func() time.Time) (EgressReservation, error) {
+	if !filepath.IsAbs(dataDir) {
+		return EgressReservation{}, ErrReservationUnavailable
+	}
+
+	return reserveDurableEgressTransaction(ctx, journal, admission, dataDir, now)
+}
+
+func reserveDurableEgressTransaction(ctx context.Context, journal reservationJournalSpec, admission candidateAdmission,
+	runtimeStateDir string, now func() time.Time) (reservation EgressReservation, resultErr error) {
 	if ctx == nil || now == nil {
 		return EgressReservation{}, ErrReservationUnavailable
 	}
@@ -663,6 +680,18 @@ func reserveDurableEgressJournal(ctx context.Context, journal reservationJournal
 	// must not rely on a name that a crash can still remove.
 	if err := syncReservationDirectory(journal.directory); err != nil {
 		return EgressReservation{}, errors.Join(ErrReservationUnavailable, err)
+	}
+
+	if runtimeStateDir != "" {
+		runtimeLock, err := lockReservationRuntime(runtimeStateDir, admission)
+		if err != nil {
+			return EgressReservation{}, err
+		}
+		defer runtimeLock.Close()
+	}
+
+	if err := ctx.Err(); err != nil {
+		return EgressReservation{}, err
 	}
 
 	state.registry.now = now

@@ -24,13 +24,13 @@ func newSameRuntimePreparation(t *testing.T, authority *ReservationAuthority, pr
 		reservationFlowTransport: &reservationFlowTransport{fixture: admission, now: reservationTestBase},
 	}
 
-	trust := ReservationContext{
+	trust := withRuntimeState(t, ReservationContext{
 		Profile: admission.profile,
 		Binding: admission.binding,
 		Runtime: admission.runtime,
 		Helper:  admission.helper,
 		Lab:     admission.lab,
-	}
+	})
 
 	return transport, trust, newSeedSigner()
 }

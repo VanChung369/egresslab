@@ -118,7 +118,7 @@ export const vi: Record<MessageKey, string> = {
   'errors.PROFILE_NOT_BOUND': 'Profile chưa gắn với runtime nào.',
   'errors.RUNTIME_IN_USE': 'Vẫn còn profile gắn với runtime này. Hãy gỡ nó trước.',
   'errors.RUNTIME_RESERVATION_HELD':
-    'Runtime vẫn giữ một IP egress không thuộc profile nào đang gắn. Hãy giải phóng nó bằng lab CLI trước (list-reservations, rồi release-egress hoặc recover-egress).',
+    'Runtime vẫn giữ một IP egress không thuộc profile nào đang gắn. Hãy giải phóng nó bằng lab CLI trước (list-reservations, rồi release-egress hoặc recover-egress). Nếu runtime đã mất hẳn, lệnh abandon-runtime của lab CLI sẽ gỡ runtime nhưng vẫn giữ IP.',
   'errors.RUNTIME_TARGETS_UNAVAILABLE': 'Không liệt kê được các runtime trên máy này.',
   'errors.INVALID_REQUEST': 'Yêu cầu bị từ chối vì không hợp lệ.',
   'errors.RUNTIME_UNTRUSTED':

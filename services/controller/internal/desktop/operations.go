@@ -197,7 +197,7 @@ const (
 	CodeProfileNotFound     = labops.CodeProfileNotFound
 	CodeProfileNotBound     = "PROFILE_NOT_BOUND"
 	CodeHelperIncompatible  = "HELPER_INCOMPATIBLE"
-	CodeRuntimeHoldsAddress = "RUNTIME_RESERVATION_HELD"
+	CodeRuntimeHoldsAddress = labops.CodeRuntimeReservationHeld
 )
 
 // freshRoutes is how long after a helper read the observer's round does not read the helpers again.
@@ -218,6 +218,7 @@ var definite = map[string]bool{
 	labruntime.CodeFirewallDrift: true, labruntime.CodeRecoveryRequired: true, labruntime.CodeKernelIncompatible: true,
 	labruntime.CodeStageNotFound: true, labruntime.CodeUnderlayUnavailable: true, labruntime.CodeEvidenceUnavailable: true,
 	labruntime.CodeRuntimeUntrusted: true, labruntime.CodeConfigInvalid: true, labops.CodeRuntimeInUse: true,
+	CodeRuntimeHoldsAddress: true,
 
 	labops.CodeReservationBusy: true, labops.CodeReservationAuthorityExists: true, labops.CodeReservationAuthorityMismatch: true,
 	labops.CodeReservationCollision: true, labops.CodeReservationHeld: true, labops.CodeReservationLimit: true,

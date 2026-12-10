@@ -263,6 +263,15 @@ The desktop controller runs the lab CLI's code to trust and untrust runtimes and
 - **Untrust** never calls the runtime or builds a provider, so a runtime that is gone can be removed.
   - `check_runtime`: trusted, no bound profile, no journal hold it owns (`RUNTIME_RESERVATION_HELD`; only the CLI's `release-egress` or `recover-egress` can release such a hold).
   - `untrust_runtime` (mutating, last, so a later record-write failure cannot fail it): `labops.UntrustUnusedRuntime` re-checks bindings under the runtime state lock and removes the record. The CLI's `untrust-runtime` also drops the bindings.
+  - Both hold the journal's shared lock across the change. They refuse a runtime the journal holds an address for (`RUNTIME_RESERVATION_HELD`) and a journal that cannot be read: damaged, another controller key, or no authority root.
+  - With no authority ever initialized, they check under `runtimes.lock` that it is still absent.
+  - The lab CLI's `abandon-runtime RUNTIME_ID` takes the same locks for a runtime that is gone for good.
+    - It removes the runtime and its bindings even while the journal holds addresses for it, and prints the profiles it unbound and the holds it kept.
+    - The journal stays byte for byte, because only a retirement receipt or a reboot recovery may release a hold.
+    - The addresses therefore stay held, and their profiles can neither reserve nor be deleted.
+    - The same runtime trusted again can release them.
+    - It builds no provider and makes no liveness check, so abandoning a live runtime only costs its trust record.
+    - The desktop shows a hold on an untrusted runtime as `RUNTIME_UNTRUSTED`, as before.
   - The helper keeps running; trusting it again restores the runtime.
   - The Runtimes page offers Untrust, with a confirmation, only on a runtime with no bound profile, and shows the last failed or unfinished untrust.
 
@@ -552,8 +561,17 @@ The transport must belong to the trusted runtime's provider target (the CLI's `c
 2. Discover the current tunnel generation, sign one `PermitMultiProbeV2` and validate the observation.
 3. Sign one `ReserveEgressCandidateV1` for exactly that attempt; the signer needs the original probe capability and the validated observation, not just a generation. Each capability is re-checked right before submission, since the key store (DPAPI, Keychain) can be slow; a candidate request no longer fresh for the evidence is not submitted.
 4. Check the receipt against both capabilities and the original verified IPv4. The admission uses this operation's own observations only; the authority reloads its journal under the exclusive lock for the final admission and uniqueness checks.
+5. Still under that lock, take `runtimes.lock` in the controller's data folder (`ReservationContext.RuntimeStateDir`, absolute, never from a request) and read `runtimes.json` again.
+   - The commit needs the same trusted runtime: provider, target, ID, key fingerprint and trust time.
+   - It also needs the profile's binding with the same runtime, namespace, helper epoch and update time.
+   - Any change refuses the commit: `ErrReservationRuntimeChanged` (`RUNTIME_UNTRUSTED`) or `ErrReservationBindingChanged` (`OWNERSHIP_MISMATCH`). Nothing is appended and no lease is prepared.
+   - The consumed candidate is not retried.
+   - The lock is held until the append returns, and waited for at most 2 s (`LAB_BUSY`). Its writers only do file I/O.
+   - A served CONNECT's hold lookup does not wait for the journal lock: one that meets a commit fails, as it did before.
+   - Every admission path (single-hop, Double-hop, monitored preparation, route rebuild) commits here.
 
-- No journal lock is held during network operations. A failed phase stops every later one.
+- No journal lock or `runtimes.lock` is held during network operations. A failed phase stops every later one.
+- Lock order: the journal lock, then `runtimes.lock`. An untrust takes the journal's shared lock and refuses a runtime that owns a hold, then changes `runtimes.json` under its lock. Whichever comes first wins: a committed hold refuses the untrust, and an untrust first refuses the commit. Because the journal lock never waits, the one that meets the other's lock gets `RESERVATION_BUSY` instead.
 - A failed global reservation does not restore consumed helper evidence; a lost candidate response is uncertain. Nothing is retried, falls back, activates or releases.
 - A cancellation before the journal append leaves nothing durable; after the commit, cancellation or expiry keeps the hold and returns no grant.
 - A collision does not disconnect the tunnel: cleanup needs the right owner and generation.

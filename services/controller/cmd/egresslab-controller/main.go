@@ -46,6 +46,12 @@ func main() {
 		root = filepath.Join(config, "EgressLab")
 	}
 
+	// A reservation commit checks runtimes.json by absolute path.
+	root, err = filepath.Abs(root)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	storeLock, err := control.LockControllerStore(root)
 	if errors.Is(err, control.ErrControllerRunning) {
 		log.Print("Controller store unavailable: ", err)

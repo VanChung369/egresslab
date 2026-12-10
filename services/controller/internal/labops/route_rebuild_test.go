@@ -292,7 +292,7 @@ func newRouteRebuildSession(t *testing.T) (*Session, *routeRebuildTestTransport,
 		t.Fatal(err)
 	}
 	hold, err := authority.ReserveVerifiedEgress(t.Context(), f, keys, control.ReservationContext{
-		Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: f.lab,
+		Profile: profile, Binding: binding, Runtime: rt, Helper: info, Lab: f.lab, RuntimeStateDir: s.DataDir,
 	})
 	if err != nil {
 		t.Fatal(err)

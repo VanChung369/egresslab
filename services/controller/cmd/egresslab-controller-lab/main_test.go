@@ -473,6 +473,7 @@ func TestMutationsNeedApproval(t *testing.T) {
 		{"delete-lab", h.profile.ID, labNS},
 		{"trust-runtime"},
 		{"untrust-runtime", runtimeA},
+		{"abandon-runtime", runtimeA},
 		{"unbind-profile", h.profile.ID},
 	} {
 		if err := h.run(append([]string{"-wsl-distro", "Ubuntu-A"}, args...)...); err == nil ||
@@ -739,6 +740,8 @@ func TestBadArguments(t *testing.T) {
 		{"-approve", "create-lab", "profile_x"},
 		{"verify-lab", "profile_0123456789abcdef", "../default"},
 		{"-approve", "untrust-runtime", "runtime_x"},
+		{"-approve", "abandon-runtime", "runtime_x"},
+		{"-approve", "abandon-runtime"},
 		{"connect-tunnel"},
 		{"-approve", "connect-tunnel", "profile_0123456789abcdef", "egresslab-lab-0123456789abcdef"},
 		{"-approve", "connect-tunnel", "profile_0123456789abcdef", "egresslab-lab-0123456789abcdef", "wgstage_x"},

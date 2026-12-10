@@ -248,7 +248,8 @@ func TestRouteReservationFlow(t *testing.T) {
 			}
 			a := testRouteReservationAdmission(t, 1, "8.8.8.8", "8.8.4.4", base)
 			transport := &routeReservationFlowTransport{reservationFlowTransport{fixture: a, now: base, mode: tt.mode}}
-			trust := ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime, Helper: a.helper, Lab: a.lab}
+			trust := withRuntimeState(t, ReservationContext{Profile: a.profile, Binding: a.binding, Runtime: a.runtime,
+				Helper: a.helper, Lab: a.lab})
 			var hold EgressReservation
 			if tt.mode == "prepare" {
 				_, err = authority.reserveAndPrepareEgressAt(context.Background(), transport, signer, trust, transport.clock)

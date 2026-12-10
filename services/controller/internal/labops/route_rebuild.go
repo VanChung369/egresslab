@@ -312,7 +312,8 @@ func (s *Session) rebuildFaultedDoubleHop(ctx context.Context, timings RecoveryT
 	if err != nil {
 		return result, &RecoveryStop{err}
 	}
-	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: currentRT, Helper: info, Lab: connected}
+	trust := control.ReservationContext{Profile: profile, Binding: binding, Runtime: currentRT, Helper: info,
+		Lab: connected, RuntimeStateDir: op.DataDir}
 	var prepared control.LabPreparedLeaseInfo
 	if hooks.afterPrepared != nil {
 		if hooks.checkpoint != nil {
