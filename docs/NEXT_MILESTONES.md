@@ -30,7 +30,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - `trust-ready-runtime` now requires that check, then reads the labs and `HelperInfo` again. It refuses an older helper rather than fall back. No helper interface level was added: support shows only when the check is accepted.
     - The rest of `provision_recovery_status` past the guide's `interrupted` branch is our own design, and so is the action list.
     - Tests: 76 installer tests and 29 of 29 mutants caught across installer, helper and controller. The network-agent suite passed with and without `-race` on the `egresslab` guest, the helper test binaries on `egresslab-j3c3`, and the controller suite with and without `-race` on macOS. Live on a new guest, `egresslab-j3c3`: [J3.C.09–10 validation](DEV-LINUX-VM.md#j3c09-and-j3c10-validation-2026-12-09).
-  - Open: fresh WSL provisioning and activation, and the desktop using the authorization gate. `authenticated` and `activation_allowed` stay `false` until then. A failing secure storage on the controller (J3.C.05) was exercised only with fakes. A helper older than J3.C.10 behind `trust-ready-runtime` was tested only with fakes. A `.egresslab-*` temporary file that a killed `pair` leaves in `/etc/egresslab` is never read; `uninstall` removes it (J3.D.06).
+  - Fresh WSL provisioning and activation through the CLI: done in the [J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10). Open: the desktop using the authorization gate. `authenticated` and `activation_allowed` stay `false` until then. A failing secure storage on the controller (J3.C.05) was exercised only with fakes. A helper older than J3.C.10 behind `trust-ready-runtime` was tested only with fakes. A `.egresslab-*` temporary file that a killed `pair` leaves in `/etc/egresslab` is never read; `uninstall` removes it (J3.D.06).
 
 - **J3.D, upgrade, migration and rollback (started 2026-12-09).** Steps J3.D.01 to J3.D.07: state compatibility, vault compatibility, the compatibility matrix, upgrade safety, downgrade and rollback safety, runtime uninstall, full migration regression. Formats change lazily; no migration engine. Design: "Upgrade and rollback compatibility" in `docs/ARCHITECTURE.md`.
   - J3.D.01 to J3.D.03, committed (d09c2a9).
@@ -50,7 +50,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J3.D.08 (committed as 6916010):
     - `scripts/soak/wsl-root.sh` refuses `install`, `start-helper` and `stage` over the uninstall marker, a dangling link included.
     - The agent refuses to start when it cannot look for the marker, not only when it is present.
-    - `install` sets `/var/lib/egresslab` to 0755 before its transaction, so the agent can look; the vault and `maintenance/` stay 0700. A runtime whose helper made that directory 0700 without the installer keeps its agent refused until its next managed install.
+    - `install` sets `/var/lib/egresslab` to 0755 before its transaction, or before it returns for the release already installed, so the agent can look; the vault and `maintenance/` stay 0700. A runtime whose helper made that directory 0700 without the installer keeps its agent refused until its next managed install; since the J3.E WSL record that includes the release already installed.
     - Every staging cleanup, on install, commit and rollback, runs the uninstall's staging check: only root-owned `txn-*` directories and no mount. Anything else is kept and refused.
     - Tests: 119 Python tests, and `check-wsl-root.sh` 97 of 97. Mutations: 10 of 10 caught.
   - The live J3.D.07 run is J3.E's Lima record below.
@@ -84,9 +84,11 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Remaining limitations:
       - Entry and Exit were throwaway configs, and no tunnel connected.
       - Closed afterwards (2026-12-10): a hold in a real journal behind `with-runtime-maintenance` (J4.A cohort A); the network-agent `-race` suite on Linux (12 packages passed); the temporaries a killed `install` leaves (fixed, below).
-  - **WSL record:** not run (J3.E.03). It needs a Windows host with a new disposable distro, `egresslab-j3e-wsl`.
+  - **WSL record (2026-12-10, J3.E.03).** Baseline `v0.3.0-j3ew.1` (d09c2a9), candidate `.2` and `.3` (284a060). Windows 11 host, WSL2 6.6.87.2, two new distros (`egresslab-j3e-wsl`, `egresslab-j3e-wsl2`) from copies of `egresslab-kernel`, each with its own scratch `APPDATA`. Throwaway Entry and Exit configs, no tunnel; the Ubuntu-22.04 helper stayed up and idle. Details: [J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10).
+    - PASS, live: release verification (host and guest), fresh installs of `.1` and `.3`, provisioning (another key refused, the same key `unchanged`), signed authorization at each recorded start, the cross-version upgrade with the captured data and stage IDs unchanged, three interrupted upgrades (two rolled back, one of them after a refused resume; one resumed), safe uninstall, four interrupted uninstalls each resumed, and six uninstalls and six reinstalls with the captured guest data unchanged.
+    - Findings, both fixed afterwards in the tree (uncommitted): the Windows CLI crashed in the Go runtime during `with-runtime-maintenance` (it gave the child its own stderr, most likely still on Go's I/O completion port; reproduced 8 of 8, none in 20 runs after the fix); a managed install of the release already installed did not repair a 0700 `/var/lib/egresslab` (now it does, live).
   - **J3 closure (owner decision, 2026-12-10).** J3's implementation scope and the Lima acceptance are done; cross-platform acceptance is not.
-    - Fresh WSL installation: accepted once a Windows host is available.
+    - Fresh WSL installation: done (WSL record above).
     - Network-agent race tests on Linux: run (above).
     - A real journal hold behind `with-runtime-maintenance`: tested in J4.A.
     - Desktop authorization integration: moved to L.
@@ -97,7 +99,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J4.B: runtime lifecycle races and ownership.
   - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 committed by the owner as e0112e2, below.
   - J4.D: journal integrity and persistence. No guide received; not started.
-  - J4.E: IPC, capability and traffic-window safety. Done in the tree on e0112e2 (uncommitted), below; Windows CI open.
+  - J4.E: IPC, capability and traffic-window safety. Committed by the owner as 284a060, below; Windows CI not checked. At 284a060 both Go modules and the desktop checks passed on Windows locally, and both Go modules with `-race` and the Python suite on linux/amd64 ([J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10)).
   - J4.F: secret management and privilege boundaries.
   - J4.G: an independent security review and the final regression. Carried from J4.B:
     - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it.
@@ -223,6 +225,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
         - the existing recovery tests for unknown and WireGuard namespaces and underlay tables;
         - JSON, `-delete` and the WireGuard namespace also live.
       - Live, 6 of 6, on `egresslab-j4b` with CA-28: [J4.B.03–04 run](DEV-LINUX-VM.md#j4b0304-stale-socket-and-orphan-resources-on-lima-2026-12-10).
+      - Live on WSL, no tunnel: socket recovery, the idle crash, and a crash with a lab but no tunnel through `-delete` (exit 0), socket recovery and a restart: [J4 checks on WSL](DEV-LINUX-VM.md#j4-checks-on-wsl-2026-12-10).
     - Suites:
       - network-agent `go vet` for linux (amd64 and arm64), darwin and windows;
       - `go test` on macOS;
@@ -233,7 +236,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - The command trusts the maintenance lock. A helper that does not take it is not excluded: a legacy build, a root process outside EgressLab, or another mount namespace sharing the path.
       - A development build has no installation receipt and keeps the manual route.
       - A crash with a tunnel still needs a kernel restart. Neither the scanner nor socket recovery removes a WireGuard namespace or an underlay table, and the managed preflight refuses them first.
-      - Tested on one arm64 Lima guest. WSL and amd64 kernels are left to the WSL run and CI.
+      - Tested on one arm64 Lima guest. On WSL (amd64), without a tunnel: [J4 checks on WSL](DEV-LINUX-VM.md#j4-checks-on-wsl-2026-12-10). A crash with a tunnel on WSL was not run.
   - **J4.B.05–06, done (committed by the owner as 160d5bd; its CI run passed).** The J4.C review accepted it: 25 of 25, 41 of 42 mutations, 6 of 6 live. Kept as decided: no TTL, no force-clear, no journal format change, no reuse of a sealed ID, no global lock. J4.B is closed; its two limits for J4.G are listed above. The host maintenance lock was lost with a killed controller (J4.06). It is now a durable fence that only the guest's own receipt clears.
     - Host fence:
       - `with-runtime-maintenance` publishes `runtime-maintenance.json` in the reservation authority's directory before the guest command starts. It holds a ticket: the maintenance ID, the runtime ID, the authority ID and the controller key's fingerprint.
@@ -268,6 +271,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Guest protection, 7 of 7: the helper start is refused during an install; a sealed ticket is not reusable; a delayed installer is refused; a guest crash keeps the fence; an interrupted install resumes or rolls back; an interrupted uninstall resumes; a receipt with the wrong identity is refused. All in Python or CLI tests, and live.
       - Reservation safety, 6 of 6, in unit and CLI tests: the reserve is refused; another runtime reserves; all three admission paths honour the fence; untrust and abandon are refused; the journal keeps its bytes; the holds are kept. Live only untrust, abandon and the journal hash, since no tunnel was used.
       - Live fault recovery, 6 of 6, on `egresslab-j4b-maintenance`: [J4.B.05–06 run](DEV-LINUX-VM.md#j4b0506-maintenance-fence-on-lima-2026-12-10).
+      - On Windows and linux/amd64: the fence was created, resumed, sealed and cleared by the Windows CLI about 20 times in the [J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10), kills and refusals included.
     - Suites:
       - controller `go vet` for darwin, linux and windows, and `go test` on macOS;
       - `go test` and `-race` for the whole module in the guest;
@@ -279,7 +283,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Limits:
       - Compatibility boundary: a controller older than J4.B.05 does not read the fence, and an older installer ignores the ticket. Every controller and installer that uses the authority must be upgraded together, and older controllers must no longer be used. The journal format is unchanged, so nothing makes an old reader fail closed.
       - A lost guest leaves its fence until it is restored. The owner chose this on 2026-12-10, so there is no force-clear. Restore the guest from a disk backup that keeps `/etc/machine-id`, then resume against it (tested live with a `limactl clone`). Without a backup, the fence stays, and blocks every maintenance of the authority as well as untrust and abandon of that runtime.
-      - WSL and linux/amd64 were not run. On Windows the controller was only vetted; CI will be the first run of its fence file handling.
+      - On WSL (linux/amd64), the Windows controller opened and cleared 21 fences in the [J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10), with kills, resumes and seals, but no hold or reserve.
   - **J4.C.01–02, done (committed by the owner as c5c275d).** Profile deletion, stage residue and a metadata-only vault inventory.
     - J4.C.01, the deletion contract: deleting a profile, revoking its staged configs and releasing its address are three separate actions. None performs another, and there is no distributed delete transaction.
       - Delete is refused while the profile has an endpoint, a binding, an address hold or a recovery supervisor (unchanged).
@@ -316,6 +320,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Stale sets refused with the vault file unchanged.
       - Checked revokes, then a reopen showed the control's two stage IDs unchanged.
       - The key, journal and ledger were unchanged, and the managed helper restarted.
+    - Live on WSL: deleting a bound profile refused (`PROFILE_BOUND`), the vault refusals while the helper listens, and the offline inventory and a refused revoke: [J4 checks on WSL](DEV-LINUX-VM.md#j4-checks-on-wsl-2026-12-10).
     - Suites:
       - network-agent `go vet` for darwin, linux and windows, and `go test` on macOS;
       - `go test` and `-race` for the module in the guest;
@@ -324,8 +329,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Limits:
       - The unchecked `vault-revoke PROFILE_ID` is still there. Retiring it is the owner's decision ("Waiting on the owner").
       - A stage whose profile is missing from one data folder may belong to another controller context. The operator checks before revoking.
-      - The binding, hold and supervisor refusals are tested in unit and CLI tests only.
-      - WSL and linux/amd64 were not run.
+      - The binding refusal ran live on WSL; the hold and supervisor refusals are tested in unit and CLI tests only.
+      - On WSL (linux/amd64) only the refusals and the inventory ran; no revoke or delete succeeded there.
 
   - **J4.C.03–07, done (committed by the owner as e0112e2).** Stop, disconnect and release; endpoint races; credential rotation and cleanup; the full lifecycle acceptance.
     - J4.C.03: each lifecycle operation acts only on its own resource (table in `docs/ARCHITECTURE.md`, "Stop, disconnect and release").
@@ -360,11 +365,11 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Live on `egresslab-j4c`, one real tunnel (CA-28) and two SOCKS5 endpoints on one profile: [J4.C.03–07 run](DEV-LINUX-VM.md#j4c0307-full-lifecycle-on-lima-2026-12-10). All 12 steps passed on the second attempt; the first was stopped by a wrong check in the script, and its bail-out left no hold.
     - Suites: controller and network-agent `go vet`, `go test` and `go test -race` in the guest; the controller's on macOS too, with `go vet` for darwin, linux and windows. The cross-process and lock-order tests passed 20 times with `-race` on both. Mutants: 6 of 6 (J4.C.03), 15 of 15 (J4.C.04–06), 2 of 2 (the key guard).
     - Limits:
-      - Windows was only vetted; CI will be the first Windows run of the cross-process tests.
+      - The cross-process tests passed on Windows locally at 284a060; Windows CI was not checked.
       - Revoking a stage is not a secure erase: the CA-28 config's ciphertext may remain on the guest's disk until the guest is deleted.
       - `endpoint-serving/` keeps an empty lock file per endpoint ever served, by design.
 
-  - **J4.E, done in the tree on e0112e2 (uncommitted).** IPC, capability and traffic-window safety. J4.D was never received and is not in the tree, so no combined J4.D/E acceptance was run.
+  - **J4.E, done (committed by the owner as 284a060).** IPC, capability and traffic-window safety. J4.D was never received and is not in the tree, so no combined J4.D/E acceptance was run.
     - J4.E.01: one key scanner, `network-agent/internal/strictjson` (replaces `agent/json_unique_keys.go`; it scans keys only and copies no value, checked against the old walker on 20,000 random documents and 1.2 M fuzz inputs). It now also checks every helper IPC frame and helperctl's stdin. The controller's `RejectRepeatedKeys` now also checks helper replies, proxy-stream acks, agent replies, DoH answers and the maintenance receipt. `WriteFrame` reports a short write. No error carries the raw request, response or config.
     - J4.E.02: `StageWireGuardConfigV1` consumes its capability inside `commitAuthorization`. Consumes elsewhere were not moved (CreateLab, ConnectTunnel, the recovered generation, the proxy stream, the `AuthorizeCheck` dry run).
     - J4.E.03–04: regressions only, plus one fix. `adaptTrafficWindowError` (`cmd/egresslab-helper`) never reports an unconfirmed gate close as busy or too late, even when joined with one of them.
@@ -411,7 +416,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Final suites, 3 of 4:
         - macOS and Linux suites, and the race detector: passed on the final tree, package by package in the guest (two wall-clock tests failed once there, see the run);
         - live kernel fault acceptance: [J4.E run](DEV-LINUX-VM.md#j4e-ipc-capability-and-traffic-window-safety-on-lima-2026-12-10);
-        - **open: Windows CI.** Windows was only vetted; CI runs once the owner pushes.
+        - **open: Windows CI**, not checked. The Windows suites passed locally at 284a060.
     - Mutants: 33 of 33 on macOS and 3 of 3 Linux-only, each against the tests named for it.
     - Limits:
       - The live crash run shows the stream cut and the fail-closed endpoint. The relay dies with the helper, so it does not show the gate's expiry: the real-kernel test does.
@@ -636,6 +641,10 @@ An external review list, agy on the controller's `desktop` and `labops` packages
   - a lost record in `delete_profile` (one mutating step).
 
 ## Open findings: desktop app and controller
+
+**Runtime maintenance (J3.E WSL record, 2026-12-10):**
+
+- The Go runtime on Windows reads the OVERLAPPED address of every completion on a handle it registered. Go 1.26 keeps an overlapped stdout or stderr there (a Git Bash pipe, for one), so another process doing overlapped I/O on the same pipe can crash a controller. `with-runtime-maintenance` gave its child the CLI's own stderr and most likely crashed that way; since the fix no child the Go controller starts gets one of the process's own files (`TestMaintenanceChildGetsOnlyPipes`). The desktop app still passes its own stderr to the sidecar; that path was not checked. Not reported upstream.
 
 **Endpoints and listeners:**
 

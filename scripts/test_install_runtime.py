@@ -434,6 +434,13 @@ class InstallTests(RuntimeFixture):
             with self.subTest(path=path):
                 self.assertEqual(path.stat().st_mode & 0o7777, mode)
 
+    def test_same_release_install_makes_the_state_directory_searchable(self):
+        self.install(2)
+        self.installer.state.chmod(0o700)
+        self.install(2)
+        self.assert_installed(2)
+        self.assertEqual(self.installer.state.stat().st_mode & 0o7777, 0o755)
+
     def test_cleanup_failure_after_commit_is_reported_and_retried(self):
         self.install(1)
         with mock.patch.object(

@@ -8,11 +8,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 )
 
 const maintenanceOutputLimit = 1 << 20
+
+// maintenanceOutputWait is how long the child's pipes may stay open after it exits; a descendant may hold them.
+var maintenanceOutputWait = 5 * time.Second
 
 var errMaintenanceReceipt = errors.New("the guest command printed no sealed maintenance receipt")
 
@@ -101,12 +105,10 @@ func (s *session) runMaintenance(authority *control.ReservationAuthority, ticket
 	}
 
 	output := &boundedOutput{}
-	child := exec.Command(command[0], command[1:]...)
-	child.Stdin = bytes.NewReader(data)
-	child.Stdout = io.MultiWriter(s.d.stdout, output)
-	child.Stderr = os.Stderr
+	child := maintenanceProcess(command, data, s.d.stdout, output)
 
-	if err := child.Run(); err != nil {
+	// ErrWaitDelay: the child exited 0 and its pipes were then closed; the receipt captured until then decides.
+	if err := child.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return stillPending(ticket, err)
 	}
 
@@ -121,6 +123,17 @@ func (s *session) runMaintenance(authority *control.ReservationAuthority, ticket
 	}
 
 	return reservationCommandError(err)
+}
+
+// maintenanceProcess gives the child pipes, never this process's own handles. On Windows Go may keep an
+// overlapped stdout or stderr on its I/O completion port, and the child's own I/O on it can then crash this process.
+func maintenanceProcess(command []string, input []byte, stdout, receipt io.Writer) *exec.Cmd {
+	child := exec.Command(command[0], command[1:]...)
+	child.Stdin = bytes.NewReader(input)
+	child.Stdout = io.MultiWriter(stdout, receipt)
+	child.Stderr = struct{ io.Writer }{os.Stderr}
+	child.WaitDelay = maintenanceOutputWait
+	return child
 }
 
 func stillPending(ticket control.MaintenanceTicket, err error) error {

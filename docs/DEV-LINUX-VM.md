@@ -132,8 +132,8 @@ The same cleanup removes the `.egresslab-XXXXXXXX` temporaries a killed write le
 `/usr/local/bin`, `/etc/egresslab`, `/var/lib/egresslab` and `maintenance/`. An unsafe one
 (a link, another owner or mode, or too large) refuses every install before its transaction,
 and after a commit it leaves `cleanup_pending` with staging kept; remove it by hand.
-`install` also sets `/var/lib/egresslab` to 0755 before the transaction, so the agent can look
-for the uninstall marker. The vault and `maintenance/` stay 0700.
+`install` also sets `/var/lib/egresslab` to 0755 before the transaction, or before it returns
+for the release already installed, so the agent can look for the uninstall marker. The vault and `maintenance/` stay 0700.
 
 On the host, check the candidate controller CLI against the existing data first:
 1. Its `inspect-state-compatibility` and `runtimes` must succeed.
@@ -355,7 +355,8 @@ ticket never starts anything again. The receipts are never removed, uninstall in
 4096 of them the installer refuses new maintenance.
 
 The host removes the fence only when the guest command exits 0 and prints exactly one JSON
-object whose `maintenance` is the sealed receipt of the pending fence. It reads that fence
+object whose `maintenance` is the sealed receipt of the pending fence. Output still arriving 5 s
+after the command exits is cut off and not read. It reads that fence
 again under the exclusive journal lock first. Otherwise the fence stays, and the command
 names it:
 - `maintenance-status` reads the fence and changes nothing.
@@ -413,7 +414,8 @@ the helper to start. The guest vault key and pairing public key matched their
 original hashes. The test ended with no helper socket or named lab namespace.
 
 Hosted provenance, fresh WSL deployment, desktop first-run provisioning and full
-migration and uninstall acceptance remain open.
+migration and uninstall acceptance remain open. Fresh WSL deployment and the migration and
+uninstall acceptance were done later: see "J3.E WSL record".
 
 #### J3.C.01 to J3.C.06 validation (2026-12-09)
 
@@ -755,7 +757,8 @@ While the marker exists:
 - `inspect` reports `uninstall_interrupted`; `install`, `resume`, `rollback` and provisioning refuse.
 - The helper and the agent refuse to start. The agent also refuses when it cannot look for the
   marker: a `/var/lib/egresslab` that a helper created without the installer is 0700, and the
-  agent then refuses until the next managed `install` sets it to 0755.
+  agent then refuses until a managed `install` sets it to 0755. Before the fix in the "J3.E WSL
+  record", installing the release already installed did not.
 - Helpers before J3.D.06 ignore the marker, so a resume checks the processes again and, while
   the scanner remains, scans for labs again.
 - `scripts/soak/wsl-root.sh` refuses `install`, `start-helper` and `stage` while the marker,
@@ -954,7 +957,7 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
   df54b2a. The test now sets the receipt's mode.
 
 **Not done**
-- J3.E.03, fresh WSL.
+- J3.E.03, fresh WSL. Done afterwards: see "J3.E WSL record".
 - The network-agent suite with `-race` on Linux: the only guest with a race toolchain is
   `egresslab`, which stayed off. Run afterwards on `egresslab-j3e-lima`: see "J4.A crash
   safety on Lima".
@@ -964,6 +967,183 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 **Cleanup**
 - Both guests, their scratch keychains, keys and data, and the release clones were deleted on
   2026-12-10 at the owner's request. The logs are kept in `~/egresslab-j3e-20261210/logs`.
+
+#### J3.E WSL record (2026-12-10)
+
+**Setup**
+- Host: Windows 11, WSL2 kernel 6.6.87.2. Go 1.26.11, the modules' toolchain (the default `go` is
+  1.26.2). Releases built in `egresslab-kernel` from
+  a bundle of 284a060:
+  - baseline `v0.3.0-j3ew.1` from d09c2a9;
+  - candidate `v0.3.0-j3ew.2` and `.3`, both from 284a060.
+- Guests: two new distros registered in place from copies of `egresslab-kernel`'s disk. The J1
+  install, worker accounts and scratch files were removed first, each got a new machine ID, and
+  the default user is a normal user with sudo. `systemd-timesyncd` was disabled in both.
+  - `egresslab-j3e-wsl`: baseline install, upgrade, faults, uninstall and reinstall.
+  - `egresslab-j3e-wsl2`: fresh candidate install, plus the J4 checks below.
+- Controller: each guest has its own scratch `APPDATA` (store, DPAPI key and authority). A
+  wrapper refuses the real one and pins `-runtime wsl -wsl-distro`. The real
+  `%APPDATA%\EgressLab` (48 files) hashed the same before and after.
+- Profiles came from the HTTP controller of the release under test, on a private port. Entry
+  and Exit were throwaway configs with random keys and public endpoints; no tunnel connected.
+- The Ubuntu-22.04 helper kept running, idle, with the same PID. At each check the shared root
+  namespace had no nft table, no lab and no link besides `lo` and `eth0`.
+- Interruptions: `killat.py` runs the installer under a Python audit hook that SIGKILLs it just
+  before the `rename` onto, or the `unlink` of, one path. The hook does not reach child
+  processes. On a scratch directory the target stayed as it was and earlier steps went ahead.
+  Ubuntu 22.04's `strace` 5.16 `-P` killed on `unlink` but missed `rename`'s target, so the
+  Lima method was not used.
+- Logs and scripts are in `C:\EgressLabAcceptance\j3e-wsl-20261210`.
+
+**Results** (all live)
+- Releases: `verify-release.py` accepted all three releases for the four Windows host and
+  guest pairs, on the host and in the guest. The guest refused a wrong version and a wrong
+  commit; the host refused a copy with one flipped byte.
+- Fresh install and provisioning:
+  - Both ended `activation_pending`, with the receipt 0644 root, `/var/lib/egresslab` 0755 and
+    `maintenance/` 0700.
+  - A second `vault-init` was refused, with the key unchanged.
+  - On the candidate guest, another key was refused ("Runtime is paired with another controller
+    key") and the same key reported `unchanged`.
+  - After the pin, `provision-recovery-status` named `start_managed_helper`.
+- Signed authorization: `verify-runtime-readiness` and `verify-runtime-authorization 6` passed.
+  It was checked at first start and after a SIGTERM stop and restart on both guests, after the
+  upgrade, after the final reinstall, and after both crash recoveries below. A second
+  `trust-ready-runtime` left `runtimes.json` unchanged.
+- The installed agent started as the normal user and answered `/health` (read-only).
+- Upgrade 1 to 2 through the candidate's `with-runtime-maintenance`:
+  - The candidate CLI first read the baseline data: state version 2, compatible, the same
+    runtimes, bindings and public key, and no reservation.
+  - Unchanged: every file of the host scratch store by hash (`state.json`, `runtimes.json`,
+    the journal, the authority, the DPAPI key), and the guest's captured data by hash, inode
+    and mode (vault key and data, `helper-auth.pub`, the pin, the machine ID, the worker
+    accounts).
+  - The receipt named the candidate. Its helper read Entry and Exit with the same stage IDs, and
+    a new epoch passed the signed check.
+- Interrupted upgrade:
+  - Killed at the helper's `rename`: `interrupted`, all six binaries the baseline's. `rollback`
+    through `resume-runtime-maintenance` restored the baseline capture (binaries, receipt and
+    data) and removed the leftover temporary; only the count of completed tickets differed.
+  - Killed at the agent's `rename`: `interrupted` with the candidate helper, and the helper
+    refused to start. With a staged candidate binary corrupted, `resume` was refused ("Staged
+    runtime fingerprint mismatch") and changed nothing; `rollback` restored the baseline.
+  - The same kill on 2 to 3 was resumed to 3 with all data unchanged.
+  - A modified installed binary was refused ("Previous runtime fingerprints do not match its
+    receipt"); after it was restored, `seal-maintenance` cleared the fence. Both downgrades
+    were refused.
+- Uninstall:
+  - Refused while the helper ran ("Runtime is busy") and while a `systemd-run` service ran a
+    copy of `sleep` named `egresslab-probe`.
+  - Killed at the `unlink` of the agent (after the marker), `egresslab-helperctl`, the receipt
+    and the marker. Each left `uninstall_interrupted` with exactly the files the removal order
+    allows, and each resume under the same authority ended `absent` with `data_preserved`.
+  - After the first kill:
+    - the helper and the agent refused to start ("runtime uninstall is incomplete; resume
+      uninstall");
+    - `install` was refused ("An uninstall is interrupted; resume it first");
+    - a resume was refused while a process named `egresslab-helper` ran;
+    - hand-made input for another authority ID or key, sent straight to the installer, was
+      refused (guest side).
+- Reinstall: from `absent` with kept data, `install` ended `activated`. `vault-init` and `pair`
+  refused, `provision-recovery-status` named `review_used_runtime`, and the stage IDs, trust and
+  bindings were kept.
+- Data: six uninstalls (four interrupted) and six reinstalls. Each of the 28 guest captures,
+  from the baseline install to the last uninstall, matched in its data lines (hash, inode and
+  mode). The epoch ledger also matched across the uninstalls and reinstalls; it changed only
+  when a helper started. A capture after the final reinstall and three helper starts differed
+  only in the ledger.
+- The fence: 20 tickets on `egresslab-j3e-wsl` and one on `egresslab-j3e-wsl2`, each opened by
+  the Windows CLI and closed by the guest's sealed receipt, some through `resume` or `seal`.
+
+**Findings, both fixed afterwards in the tree**
+- The candidate CLI on Windows crashed once in the Go runtime during `with-runtime-maintenance`
+  ("unexpected signal", access violation in `runtime.netpoll`, `pollOperationFromOverlappedEntry`)
+  while it waited for its child, in the first upgrade killed at the helper's `rename`. It was
+  safe: the fence stayed, the guest was `interrupted`, and `resume` rolled it back.
+  - Cause: the CLI gave the child its own stderr. Under `2>&1 | tee` stdout and stderr are one
+    overlapped Git Bash pipe (measured), and the crashed run was piped that way. Likely, from the
+    Go source and not observed directly: Go 1.26 keeps that pipe on its I/O completion port
+    through stdout, so detaching stderr before the child starts does not help. The completions
+    of `wsl.exe`'s own writes then reach that port, and Go reads the child's OVERLAPPED address
+    in its own memory. The 76 earlier repro runs wrote to a file, which
+    is not overlapped, and their children wrote little to stderr.
+  - With piped output and a child writing 4 MB to stderr, the `.2` CLI crashed 8 of 8.
+  - Fix: the child gets pipes only, and its stderr is copied (`maintenanceProcess`). In one
+    loop the fixed CLI never crashed in 20 runs (exit 1, all 4 MB copied, the resume hint
+    printed) and the `.2` CLI crashed 5 of 5. A test refuses a child stream that is nil or one
+    of the process's own files.
+  - The Go runtime still reads such an address: another process doing overlapped I/O on the
+    CLI's piped stdout or stderr could still crash it. No child the Go controller starts gets
+    one now; the desktop app still passes its own stderr to the sidecar (not checked).
+  - Pipes the child leaves open (a descendant may hold them) are closed 5 s after it exits, and
+    only the receipt captured until then counts. A test leaves a process holding both pipes:
+    without a receipt the fence stays, with one it clears without waiting for that process.
+- A managed `install` of the release already installed returned before it set
+  `/var/lib/egresslab` to 0755, so with that directory at 0700 the agent stayed refused
+  ("cannot verify runtime maintenance state"). That path now sets it too. Live on
+  `egresslab-j3e-wsl2`, through the fixed CLI with piped output: refused at 0700; after the
+  same-release install, 0755 with `vault` and `maintenance` 0700, the fence cleared, the host
+  store unchanged, and the agent started.
+- WSL: a process started from a `wsl.exe` session ends with it, even under `setsid nohup`. A
+  process meant to outlive the command needs `systemd-run` or a detached `wsl.exe`.
+
+#### J4 checks on WSL (2026-12-10)
+
+On `egresslab-j3e-wsl2` and `egresslab-j3e-wsl` with the candidate, no tunnel.
+- J4.B.03–04, socket recovery:
+  - While the helper ran, `recover-stale-socket --approve` was refused ("runtime maintenance
+    lock unavailable") and `helper-info` still answered.
+  - Idle crash: after SIGKILL, the managed start was refused (the socket exists). Recovery
+    removed the socket, and a second run found it absent. The next start passed the signed
+    check. The ledger holds five entries, one per helper that started, so neither refused start
+    added an epoch.
+  - Crash with a lab and no tunnel (not run before):
+    - the scanner listed the namespace `orphan` with `recovery_required`, and
+      `-require-empty` exited 1;
+    - the managed start was refused by its preflight, and `recover-stale-socket` by the lab;
+    - `-delete` removed the namespace and exited 0, and `-require-empty` then exited 0;
+    - the socket was then removed, and the restart passed the signed check with no lab left.
+- J4.C binding and vault refusals:
+  - Deleting either bound profile through the candidate HTTP API was refused (409
+    `PROFILE_BOUND`). Store, journal and authority were unchanged; the first attempt created two
+    empty `recover-profile_*.lock` files.
+  - While the helper listened, `vault-inventory` and a checked `vault-revoke` were refused ("vault
+    is in use"). In a first attempt, about 4 s after a detached start, the inventory still
+    succeeded; the revoke right after it was refused.
+  - Stopped, the inventory listed Entry and Exit by identifier. A revoke without the Exit was
+    refused ("staged configurations changed"), and the vault digest stayed the same.
+- J3.D.08: with `/var/lib/egresslab` set to 0700, the agent was refused as on Lima; at 0755 it
+  started.
+
+**Suites**
+- Windows at 284a060: both Go modules `gofmt`, `go vet` (windows, linux, darwin) and `go test`;
+  desktop `yarn run check` (0 errors), `yarn test` (546) and `cargo test` (43).
+- `egresslab-kernel` at 284a060 (linux/amd64): network-agent and controller `go vet`, `go test`
+  and `go test -race` for each whole module; the 141 Python tests under `scripts`, as root and
+  as uid 65534. All passed. The opt-in real-kernel tests were not enabled.
+- With both fixes:
+  - Windows: controller `gofmt`, `go vet` for three systems, and `go test`.
+  - linux/amd64: controller `go vet`, `go test` and `-race`, and the 142 Python tests as root
+    and as uid 65534, passed.
+  - Mutants: 5 of 5 for the CLI (stderr as `os.Stderr` or nil, stdout passed through, no wait
+    bound, a cut-off child treated as failed) and 1 of 1 for the installer.
+  - One `-race` run failed `TestConnectMonitoredRouteBoundsEachCallAlone`, and one of three
+    `labops` reruns failed `TestRouteRebuildOnce/changed_exit`, both with
+    `INVALID_EGRESS_CANDIDATE`. The guest's clock stepped every 33 s (15 steps in 30 minutes),
+    which the admission refuses. The first test then passed 20 of 20, and the whole module
+    passed `-race`. Neither test skips on a clock step, and neither is in the changed code.
+
+**Not done**
+- The J4.A cohorts on WSL: a tunnel there puts `egresslab_ul_*` in the root namespace that the
+  Ubuntu-22.04 helper shares, and cohort C's kernel reboot means `wsl --shutdown`.
+- A real hold behind `with-runtime-maintenance`, and a reserve against a fenced runtime, on WSL.
+- CI for 284a060 was not checked.
+
+**Cleanup**
+- Both guests and their disks, the scratch controller contexts, the releases and the built CLIs
+  were deleted on 2026-12-10 at the owner's request, and `zip` was removed from
+  `egresslab-kernel`. The logs and scripts are kept in `C:\EgressLabAcceptance\j3e-wsl-20261210`;
+  the crash logs no longer hold the child's NUL output (`61-crash-output-sizes.txt` lists it).
 
 #### J4.A crash safety on Lima (2026-12-10)
 
@@ -1130,10 +1310,10 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
   the run scripts are kept in `~/egresslab-j4b-20261210`.
 
 **Not done**
-- WSL.
-- linux/amd64 was only vetted. CI after the commit will be the first run of `openPathOnly` and the socket tests there.
+- WSL and linux/amd64: done afterwards without a tunnel, suites included (see "J4 checks on WSL").
 - A helper start racing a running `recover-stale-socket` was tested in the unit tests only.
-- A crash with a lab but no tunnel, then `-delete` exiting 0, socket recovery and a restart.
+- A crash with a lab but no tunnel, then `-delete` exiting 0, socket recovery and a restart: done
+  afterwards on WSL (see "J4 checks on WSL").
 
 #### J4.B.05–06 maintenance fence on Lima (2026-12-10)
 
@@ -1259,9 +1439,8 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 - Restoring without a disk backup, from the machine ID alone.
 - A reserve against the fenced runtime, and another runtime reserving alongside it, with a real
   tunnel. Both are in the unit and CLI tests only.
-- WSL and linux/amd64.
-- Windows: the controller was only vetted. The fence opens its file with
-  `FILE_FLAG_OPEN_REPARSE_POINT` there, and CI after the commit will be its first run.
+- WSL and linux/amd64, and the Windows controller: done afterwards, without a hold or a reserve
+  (see "J3.E WSL record").
 - An installer or controller older than J4.B.05 against this authority (the compatibility boundary).
 
 **Guests**
@@ -1348,9 +1527,10 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 - The real data's four files and the real keychain list were unchanged.
 
 **Not done**
-- The binding, hold and supervisor refusals live: they are in the unit and CLI tests. A binding
-  needs a lab, and a hold needs a reserved address.
-- WSL and linux/amd64.
+- The hold and supervisor refusals live: they are in the unit and CLI tests. A hold needs a
+  reserved address. The binding refusal ran live afterwards on WSL.
+- WSL and linux/amd64: refusals and the inventory done afterwards; no revoke or delete
+  succeeded there (see "J4 checks on WSL").
 
 **Guest**
 - `egresslab-j4c` is stopped and kept, with the scratch key, authority and data, until the owner

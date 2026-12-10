@@ -878,6 +878,7 @@ class Installer:
             )
             if previous == candidate:
                 self.clean_leftovers()
+                self.keep_state_searchable()
                 return self.inspect()
             require(
                 version_key(previous["version"]) < version_key(candidate["version"]),

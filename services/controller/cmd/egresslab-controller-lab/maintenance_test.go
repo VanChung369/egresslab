@@ -7,18 +7,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
 const (
 	maintenanceMarkerEnv = "EGRESSLAB_TEST_MAINTENANCE_MARKER"
 	maintenanceReplyEnv  = "EGRESSLAB_TEST_MAINTENANCE_REPLY"
+	maintenanceLingerEnv = "EGRESSLAB_TEST_MAINTENANCE_LINGER"
 )
 
 type maintenanceSnapshot struct {
@@ -32,6 +37,11 @@ type maintenanceSnapshot struct {
 }
 
 func TestMaintenanceChild(t *testing.T) {
+	if os.Getenv(maintenanceLingerEnv) != "" {
+		time.Sleep(time.Minute)
+		return
+	}
+
 	marker := os.Getenv(maintenanceMarkerEnv)
 	if marker == "" {
 		return
@@ -64,6 +74,12 @@ func TestMaintenanceChild(t *testing.T) {
 	case "fail":
 		t.Fatal("the guest command failed")
 	case "silent":
+		os.Exit(0)
+	case "lingering":
+		lingerWithPipes(t, marker)
+		printReceipt(t, receipt, "")
+	case "lingering silent":
+		lingerWithPipes(t, marker)
 		os.Exit(0)
 	case "forged":
 		receipt.ID = "maintenance_" + strings.Repeat("0", 32)
@@ -108,6 +124,45 @@ func printReceipt(t *testing.T, receipt control.MaintenanceReceipt, trailer stri
 	os.Exit(0)
 }
 
+// lingerWithPipes leaves a process holding this one's stdout and stderr, and adds its PID to a list next to
+// the marker.
+func lingerWithPipes(t *testing.T, marker string) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	descendant := exec.Command(executable, "-test.run=^TestMaintenanceChild$")
+	descendant.Env = append(os.Environ(), maintenanceLingerEnv+"=1")
+	descendant.Stdout, descendant.Stderr = os.Stdout, os.Stderr
+
+	if err := descendant.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := os.OpenFile(marker+".pids", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err == nil {
+		_, err = fmt.Fprintln(list, descendant.Process.Pid)
+		err = errors.Join(err, list.Close())
+	}
+	if err != nil {
+		_ = descendant.Process.Kill()
+		t.Fatal(err)
+	}
+}
+
+// stopLingering kills every listed descendant; one that already ended is ignored.
+func stopLingering(marker string) {
+	data, _ := os.ReadFile(marker + ".pids")
+	for _, field := range strings.Fields(string(data)) {
+		if pid, err := strconv.Atoi(field); err == nil {
+			if process, err := os.FindProcess(pid); err == nil {
+				_ = process.Kill()
+			}
+		}
+	}
+}
+
 func maintenanceCommand(t *testing.T, operation, runtimeID string) []string {
 	t.Helper()
 
@@ -148,6 +203,52 @@ func maintenanceStatus(t *testing.T, h *harness) *control.MaintenanceTicket {
 	}
 
 	return status.Maintenance
+}
+
+func TestMaintenanceChildGetsOnlyPipes(t *testing.T) {
+	child := maintenanceProcess([]string{os.Args[0]}, nil, os.Stdout, &boundedOutput{})
+
+	for name, stream := range map[string]any{"stdin": child.Stdin, "stdout": child.Stdout, "stderr": child.Stderr} {
+		if _, ok := stream.(*os.File); ok || stream == nil {
+			t.Errorf("the child's %s is not a pipe to this process: %T", name, stream)
+		}
+	}
+}
+
+// A descendant holding the child's pipes delays the fence by at most maintenanceOutputWait, and only a
+// complete receipt clears it.
+func TestMaintenanceStopsWaitingForADescendant(t *testing.T) {
+	h, _, reservationID := setupReleaseCLI(t)
+	runtimeID := reservationList(t, h).Reservations[0].Owner.RuntimeID
+	h.mustRun(releaseCommand("Ubuntu-A", reservationID)...)
+
+	marker := filepath.Join(t.TempDir(), "maintenance-ran.json")
+	t.Setenv(maintenanceMarkerEnv, marker)
+	t.Cleanup(func() { stopLingering(marker) })
+
+	wait := maintenanceOutputWait
+	maintenanceOutputWait = 200 * time.Millisecond
+	t.Cleanup(func() { maintenanceOutputWait = wait })
+
+	timed := func(reply, operation string) error {
+		t.Setenv(maintenanceReplyEnv, reply)
+		started := time.Now()
+		err := h.run(maintenanceCommand(t, operation, runtimeID)...)
+		if elapsed := time.Since(started); elapsed > 15*time.Second {
+			t.Fatalf("%s: waited %v for the descendant", reply, elapsed)
+		}
+		return err
+	}
+
+	err := timed("lingering silent", "with-runtime-maintenance")
+	if labruntime.ErrorCode(err) != labops.CodeRuntimeMaintenancePending ||
+		!strings.Contains(err.Error(), errMaintenanceReceipt.Error()) || maintenanceStatus(t, h) == nil {
+		t.Fatalf("a guest command without a receipt: %v", err)
+	}
+
+	if err := timed("lingering", "resume-runtime-maintenance"); err != nil || maintenanceStatus(t, h) != nil {
+		t.Fatalf("the sealed receipt did not clear the fence: %v", err)
+	}
 }
 
 func TestMaintenanceRefusesDurableHold(t *testing.T) {
