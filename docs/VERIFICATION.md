@@ -195,6 +195,21 @@ Working tree on e0112e2 (uncommitted), release `v0.3.0-j4e.2`, disposable guest 
 | Operation outcomes | **PASS** in tests: a failed probe after the tunnel and a lost record after a mutating step are `uncertain`. |
 | Windows CI | **OPEN**: vetted only; runs once the owner pushes. |
 
+## Journal integrity and persistence (J4.D, 2026-12-10, Windows and WSL)
+
+Working tree on 55b5f77 (uncommitted). Temporary authorities and real child processes only; the real authority was not touched. Contract: [ARCHITECTURE.md](ARCHITECTURE.md#journal-recovery-contract-j4d). 30 of 31.
+
+| Check | Result |
+|---|---|
+| Integrity | **PASS** in tests: a bad header, length or digest, repeated keys and an unknown record type; every cut inside a hold or release frame is corrupt with no partial registry; the parse cache follows the bytes. |
+| Durability | **PASS** in tests: a short write is uncertain and leaves exactly the bytes written; a failed sync is uncertain and the record is in force; a committed hold or release outlives a killed controller; cancellation before the append commits nothing, expiry after the flush keeps the hold. |
+| Concurrency | **PASS**, child processes on Windows (`LockFileEx`) and Linux (`flock`): one hold per address and per profile, distinct owners all hold, readers never see part of a frame, one of two releases, a killed writer's lock freed, one of three initializers, reserve and maintenance never both. |
+| History | **PASS** in tests: a released ID or owner never returns, in a new hold or a replayed frame; a full history refuses a hold and still allows a release. |
+| Authority | **PASS** in tests: a missing marker or journal fails closed; a foreign authority or key is refused; a fence alone counts as provisioned, for initialization, the desktop key, profile deletion, untrust and abandon; a fence is flushed before resume, status, a reservation or finish uses it; a sealed guest receipt is flushed before it is reported or unpins its ticket. |
+| Recovery | **PASS** in tests: nothing repairs a torn journal or changes its bytes; each failed guest run and resume leaves the host journal unchanged (fake guest). **KNOWN LIMITATION**: an earlier valid prefix replays cleanly. |
+| Suites | **PASS** on Windows and linux/amd64 (`-race` on Linux), the `-count=20` regressions and 132 installer tests. **OPEN**: the macOS suite. |
+| Mutants | **PASS**: 12 of 12 Go and 5 of 5 installer mutants fail their tests. |
+
 ## Outstanding acceptance from the roadmap
 
 - Multi-hop public egress and installation, normal desktop activation for double hop, WSL 5.15 and production listen-port retirement/load evidence, mixed-topology acceptance and transport evaluation remain open. The local two-hop race test does not resolve them.

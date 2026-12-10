@@ -107,6 +107,16 @@ func readMaintenanceFence(journal reservationJournalSpec) (*MaintenanceTicket, e
 		return nil, ErrMaintenanceIdentityMismatch
 	}
 
+	// The call that published it may have failed its directory sync: a fence a crash can still take
+	// away is never acted on.
+	if err := file.Sync(); err != nil {
+		return nil, errors.Join(ErrReservationUnavailable, err)
+	}
+
+	if err := syncAuthorityDirectory(journal.directory); err != nil {
+		return nil, errors.Join(ErrReservationUnavailable, err)
+	}
+
 	return &ticket, nil
 }
 

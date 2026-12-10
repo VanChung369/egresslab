@@ -518,9 +518,19 @@ class Installer:
         )
         return record
 
-    # Read-only: a sealed ticket returns its receipt and nothing runs again.
+    # Read-only: a sealed ticket returns its receipt and nothing runs again. The seal that published
+    # it may not have flushed its name yet: a receipt the host acts on must survive a crash.
     def maintenance_receipt(self, snapshot):
-        return self.sealed_record(self.maintenance_ticket(snapshot))
+        record = self.sealed_record(self.maintenance_ticket(snapshot))
+        if record is not None:
+            self.flush_maintenance_records()
+        return record
+
+    # Up to the state directory: a retry finds maintenance/ made by a run that died before its sync.
+    def flush_maintenance_records(self):
+        fsync_directory(self.completed_maintenance)
+        fsync_directory(self.maintenance)
+        fsync_directory(self.state)
 
     # Under the maintenance lock, before anything changes. The pending file pins one ticket, and so
     # one authority, until that ticket is sealed.
@@ -539,6 +549,7 @@ class Installer:
                 "Another runtime maintenance is pending on this runtime: "
                 f"{pending.get('maintenance_id')}; review it by hand",
             )
+            self.flush_maintenance_records()
             self.remove(self.pending_maintenance)
             pending = None
         if pending is None:
@@ -584,6 +595,7 @@ class Installer:
             self.read_state(path, MAINTENANCE_MODE) == record,
             "Maintenance receipt readback failed",
         )
+        self.flush_maintenance_records()
         self.remove(self.pending_maintenance)
         return record
 

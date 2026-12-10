@@ -65,8 +65,15 @@ func newReservationAuthorityID() (string, error) {
 	return "authority_" + hex.EncodeToString(raw[:]), nil
 }
 
+// syncAuthorityDirectory is syncReservationDirectory; tests replace it to fail.
+var syncAuthorityDirectory = syncReservationDirectory
+
+// authorityFiles: any one left means an authority was provisioned here. A fence outlives a lost
+// marker and journal, so it counts too; a directory lost whole still looks like a first run.
+var authorityFiles = []string{reservationAuthorityFile, reservationJournalFile, maintenanceFenceFile}
+
 // ReservationAuthorityAbsent reports that root was never provisioned: the folder does not exist, or
-// neither the marker nor the journal does, not even as a broken symlink. Anything unreadable is an error.
+// none of authorityFiles does, not even as a broken symlink. Anything unreadable is an error.
 func ReservationAuthorityAbsent(root string) (bool, error) {
 	if root == "" || !filepath.IsAbs(root) {
 		return false, ErrReservationUnavailable
@@ -81,7 +88,7 @@ func ReservationAuthorityAbsent(root string) (bool, error) {
 		return false, err
 	}
 
-	for _, name := range []string{reservationAuthorityFile, reservationJournalFile} {
+	for _, name := range authorityFiles {
 		_, err := os.Lstat(filepath.Join(dir, name))
 
 		switch {
@@ -177,8 +184,8 @@ func InitializeReservationAuthority(root string, signer LabSigner) (ReservationA
 		return ReservationAuthorityInfo{}, err
 	}
 
-	// Neither may exist, not even as a broken symlink or a leftover of an interrupted run.
-	for _, name := range []string{reservationAuthorityFile, reservationJournalFile} {
+	// None may exist, not even as a broken symlink or a leftover of an interrupted run.
+	for _, name := range authorityFiles {
 		_, err := os.Lstat(filepath.Join(dir, name))
 
 		switch {
@@ -287,7 +294,7 @@ func readReservationAuthorityMarker(file *os.File, dir string) (ReservationAutho
 		return ReservationAuthorityInfo{}, ErrReservationAuthorityMismatch
 	}
 
-	if err := syncReservationDirectory(dir); err != nil {
+	if err := syncAuthorityDirectory(dir); err != nil {
 		return ReservationAuthorityInfo{}, errors.Join(ErrReservationUnavailable, err)
 	}
 

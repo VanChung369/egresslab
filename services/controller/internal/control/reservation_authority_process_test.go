@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -241,13 +242,14 @@ func (r *authorityRace) finish(t *testing.T) []string {
 }
 
 // waitForAuthorityUnlock polls, tests only: Windows may release a closed handle's lock shortly after.
+// It takes the marker and journal locks exclusive, so no departed reader still holds either.
 func waitForAuthorityUnlock(t *testing.T, dir string) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)
 
 	for {
-		_, err := OpenReservationAuthority(dir, newSeedSigner())
+		err := lockAuthorityExclusive(dir)
 		if err == nil {
 			return
 		}
@@ -258,6 +260,25 @@ func waitForAuthorityUnlock(t *testing.T, dir string) {
 
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func lockAuthorityExclusive(dir string) error {
+	marker, _, err := openReservationAuthorityMarker(dir, false)
+	if err != nil {
+		return err
+	}
+
+	defer marker.Close()
+	defer releaseProbeLock(marker)
+
+	journal, err := openLockedReservationFile(filepath.Join(dir, reservationJournalFile), false, false)
+	if err != nil {
+		return err
+	}
+
+	defer journal.Close()
+
+	return releaseProbeLock(journal)
 }
 
 func runAuthorityRace(t *testing.T, dir string, requests ...authorityRaceRequest) []string {

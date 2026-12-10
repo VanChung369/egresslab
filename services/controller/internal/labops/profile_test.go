@@ -92,6 +92,14 @@ func TestDeleteProfileRefusals(t *testing.T) {
 			},
 			code: labruntime.CodeInternal,
 		},
+		"only a maintenance fence left of an authority": {
+			setup: func(t *testing.T, _ *Session, root string) {
+				if err := writeFile(filepath.Join(root, "runtime-maintenance.json")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			code: labruntime.CodeInternal,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, root := deleteSession(t)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,6 +299,21 @@ func TestMaintenanceFenceNeedsTheGuestReceipt(t *testing.T) {
 	runtimeID := listed.Reservations[0].Owner.RuntimeID
 	h.mustRun(releaseCommand("Ubuntu-A", reservationID)...)
 
+	// The host writes nothing to the journal around failed guest replies or the resume.
+	journalPath := filepath.Join(h.dir, "egress-reservations.journal")
+	journal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unchanged := func(when string) {
+		t.Helper()
+
+		if after, err := os.ReadFile(journalPath); err != nil || !bytes.Equal(journal, after) {
+			t.Fatalf("%s changed the journal: %v", when, err)
+		}
+	}
+
 	marker := filepath.Join(t.TempDir(), "maintenance-ran.json")
 	t.Setenv(maintenanceMarkerEnv, marker)
 	t.Setenv(maintenanceReplyEnv, "fail")
@@ -308,6 +324,8 @@ func TestMaintenanceFenceNeedsTheGuestReceipt(t *testing.T) {
 	if ticket == nil || ticket.RuntimeID != runtimeID || readMaintenanceMarker(t, marker).Maintenance != *ticket {
 		t.Fatalf("fence after a failed guest command: %+v", ticket)
 	}
+
+	unchanged("the failed guest command")
 
 	reconnect := []string{"-approve", "-wsl-distro", "Ubuntu-A", "connect-tunnel", h.profile.ID, labNS, cliTestStage}
 	h.mustRun(reconnect...)
@@ -321,11 +339,19 @@ func TestMaintenanceFenceNeedsTheGuestReceipt(t *testing.T) {
 
 	for _, reply := range []string{"fail", "silent", "forged", "unsealed", "extra", "unknown field", "repeated state"} {
 		t.Setenv(maintenanceReplyEnv, reply)
+
+		// Each resume must run the guest command again: its marker is written anew.
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+
 		h.requireCode(labops.CodeRuntimeMaintenancePending, maintenanceCommand(t, "resume-runtime-maintenance", runtimeID)...)
 
 		if now := maintenanceStatus(t, h); now == nil || *now != *ticket || readMaintenanceMarker(t, marker).Maintenance != *ticket {
 			t.Fatalf("%s: the fence or its ticket changed: %+v", reply, now)
 		}
+
+		unchanged(reply)
 	}
 
 	t.Setenv(maintenanceReplyEnv, "")
@@ -344,6 +370,8 @@ func TestMaintenanceFenceNeedsTheGuestReceipt(t *testing.T) {
 	if err := h.run("resume-runtime-maintenance", runtimeID, "true"); err == nil || !strings.Contains(err.Error(), "requires -approve") {
 		t.Fatalf("unapproved resume: %v", err)
 	}
+
+	unchanged("the resume")
 
 	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
 }

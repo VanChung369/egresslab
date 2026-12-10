@@ -279,6 +279,24 @@ func TestACredentialsReadMakesNoReplacementKey(t *testing.T) {
 	access.reservationRoot = func() (string, error) { return authority, nil }
 	refused("a reservation authority")
 
+	opened, err := control.OpenReservationAuthority(authority, fakeKeys{seed: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := opened.BeginRuntimeMaintenance("runtime_11111111111111111111111111111111"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulated loss of the marker and the journal, in a test directory only.
+	for _, name := range []string{"reservation-authority.json", "egress-reservations.journal"} {
+		if err := os.Remove(filepath.Join(authority, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	refused("only a maintenance fence left of an authority")
+
 	access.reservationRoot = nil
 	refused("no known reservation root")
 

@@ -81,6 +81,17 @@ func TestUntrustRefusedWithoutAReadableJournal(t *testing.T) {
 			setup: func(_ *testing.T, session *Session, _ string) { session.ReservationRoot = nil },
 			code:  CodeReservationUnavailable,
 		},
+		"only a maintenance fence left of an authority": {
+			setup: func(t *testing.T, _ *Session, root string) {
+				if err := os.MkdirAll(root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeFile(filepath.Join(root, "runtime-maintenance.json")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			code: CodeReservationUnavailable,
+		},
 		"damaged journal": {
 			setup: func(t *testing.T, session *Session, root string) {
 				if _, err := session.InitReservations(); err != nil {

@@ -567,7 +567,7 @@ func readReservationJournalBytes(file *os.File, headerText string) ([]byte, erro
 	return data.Bytes(), nil
 }
 
-func appendReservationHold(file *os.File, state reservationJournalState, reservation EgressReservation) error {
+func appendReservationHold(file journalAppender, state reservationJournalState, reservation EgressReservation) error {
 	if err := state.checkNewHold(reservation); err != nil {
 		return err
 	}
@@ -580,9 +580,16 @@ func appendReservationHold(file *os.File, state reservationJournalState, reserva
 	return appendJournalFrame(file, state, frame)
 }
 
+// journalAppender is what an append needs of the locked journal file; tests wrap it to inject faults.
+type journalAppender interface {
+	io.Writer
+	io.Seeker
+	Sync() error
+}
+
 // appendJournalFrame appends one complete frame and flushes it before reporting success. Once the
 // write starts, a failure is uncertain: never truncate or try to roll back.
-func appendJournalFrame(file *os.File, state reservationJournalState, frame []byte) error {
+func appendJournalFrame(file journalAppender, state reservationJournalState, frame []byte) error {
 	if state.length+int64(len(frame)) > int64(maxReservationJournalBytes) {
 		return ErrReservationLimit
 	}

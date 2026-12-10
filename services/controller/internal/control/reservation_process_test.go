@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -91,7 +92,11 @@ func TestReservationJournalSubprocess(t *testing.T) {
 		runMaintenanceBeginChild(t, dir)
 
 	default:
-		t.Fatal("unknown reservation child mode")
+		if !slices.Contains(contentionModes, mode) {
+			t.Fatal("unknown reservation child mode")
+		}
+
+		runContentionChild(t, mode, dir)
 	}
 }
 

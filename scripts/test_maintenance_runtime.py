@@ -3,6 +3,7 @@ import json
 import os
 import stat
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from test_install_runtime import BINARIES, MODULE, REFUSED, RuntimeFixture
@@ -265,6 +266,92 @@ class TicketTests(MaintenanceFixture):
             sorted(p.name for p in self.installer.completed_maintenance.iterdir()),
             [f"maintenance_{n:032x}.json" for n in (1, 2)],
         )
+
+
+class ReceiptDurabilityTests(MaintenanceFixture):
+    # Records each directory flush and each removal, in order, around the real ones.
+    def recorded(self, fail=None):
+        events, fsync, remove = [], MODULE["fsync_directory"], self.installer.remove
+
+        def flush(directory):
+            events.append(("flush", Path(directory)))
+            if fail is not None and fail(Path(directory)):
+                raise OSError("simulated flush failure")
+            fsync(directory)
+
+        def removed(path):
+            events.append(("remove", path))
+            remove(path)
+
+        patched = mock.patch.dict(Installer.seal_maintenance.__globals__, {"fsync_directory": flush})
+        return events, patched, mock.patch.object(self.installer, "remove", removed)
+
+    def record_flushes(self):
+        i = self.installer
+        return [("flush", d) for d in (i.completed_maintenance, i.maintenance, i.state)]
+
+    def flushed_last(self, events, before):
+        index = events.index(("remove", before))
+        return events[index - 3 : index] == self.record_flushes()
+
+    def test_a_seal_flushes_its_record_before_it_unpins_the_ticket(self):
+        self.install(1)
+        for written in (False, True):
+            ticket = self.ticket(2 if written else 1)
+            events, flushes, removes = self.recorded()
+            with self.installer.maintenance_locks():
+                begun = self.installer.begin_maintenance(self.maintenance_input(ticket))
+                if written:
+                    MODULE["create_json"](self.record_path(begun), {**begun, "state": SEALED}, 0o600)
+                with flushes, removes:
+                    self.installer.seal_maintenance(begun)
+            self.assertTrue(self.flushed_last(events, self.installer.pending_maintenance), events)
+
+    def test_a_sealed_pin_is_replaced_only_after_its_record_is_flushed(self):
+        self.install(1)
+        self.assert_sealed(self.ticket(), self.seal(self.maintenance_input()))
+        MODULE["write_json"](self.installer.pending_maintenance, self.ticket(), 0o600)
+        events, flushes, removes = self.recorded()
+        with self.installer.maintenance_locks(), flushes, removes:
+            self.installer.begin_maintenance(self.maintenance_input(self.ticket(2)))
+        self.assertTrue(self.flushed_last(events, self.installer.pending_maintenance), events)
+
+    def test_an_unflushed_sealed_pin_is_not_replaced(self):
+        self.install(1)
+        self.assert_sealed(self.ticket(), self.seal(self.maintenance_input()))
+        MODULE["write_json"](self.installer.pending_maintenance, self.ticket(), 0o600)
+        _, flushes, _ = self.recorded(fail=lambda d: d == self.installer.maintenance)
+        with self.installer.maintenance_locks(), flushes:
+            with self.assertRaisesRegex(OSError, "simulated flush failure"):
+                self.installer.begin_maintenance(self.maintenance_input(self.ticket(2)))
+        self.assertEqual(
+            self.installer.read_state(self.installer.pending_maintenance, 0o600), self.ticket()
+        )
+
+    def test_an_unflushed_seal_keeps_the_ticket_pinned(self):
+        self.install(1)
+        _, flushes, _ = self.recorded(fail=lambda d: d == self.installer.maintenance)
+        with self.installer.maintenance_locks():
+            ticket = self.installer.begin_maintenance(self.maintenance_input())
+            with flushes, self.assertRaisesRegex(OSError, "simulated flush failure"):
+                self.installer.seal_maintenance(ticket)
+        self.assertEqual(
+            self.installer.read_state(self.installer.pending_maintenance, 0o600), ticket
+        )
+
+    def test_a_receipt_is_flushed_before_it_is_returned(self):
+        self.install(1)
+        snapshot = self.maintenance_input()
+        self.assert_sealed(self.ticket(), self.seal(snapshot))
+        events, flushes, _ = self.recorded()
+        with flushes:
+            self.assertEqual(
+                self.installer.maintenance_receipt(snapshot), {**self.ticket(), "state": SEALED}
+            )
+        self.assertEqual(events, self.record_flushes())
+        _, failing, _ = self.recorded(fail=lambda d: True)
+        with failing, self.assertRaisesRegex(OSError, "simulated flush failure"):
+            self.seal(snapshot)
 
 
 class InterruptedMaintenanceTests(MaintenanceFixture):

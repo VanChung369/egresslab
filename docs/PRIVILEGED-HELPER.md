@@ -551,8 +551,8 @@ default `<user config dir>/EgressLab`), next to `state.json`. The controller sig
   has no directory sync, and new parent directories are not synced. A damaged key is refused and never
   replaced. A data directory on a filesystem without hard links (FAT32, exFAT) cannot make a key.
 - **A lost key:** the desktop makes a key only while there is no credential record of a current
-  authenticated endpoint, no trusted runtime, and no authority marker or journal at the default root.
-  Otherwise it answers `KEYS_UNAVAILABLE`. `init-key` makes a new key explicitly; it does not restore
+  authenticated endpoint, no trusted runtime, and no authority marker, journal or maintenance fence at
+  the default root. Otherwise it answers `KEYS_UNAVAILABLE`. `init-key` makes a new key explicitly; it does not restore
   what the old one made. A second data directory of the same account shares the default root, so it
   needs `init-key` first, and that authority still refuses its key.
 - **Loading:** the Unix key file is opened without following a link at its name or blocking, and

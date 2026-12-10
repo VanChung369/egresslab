@@ -98,9 +98,9 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J4.A: helper crash, controller crash, orphan reservations.
   - J4.B: runtime lifecycle races and ownership.
   - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 committed by the owner as e0112e2, below.
-  - J4.D: journal integrity and persistence. No guide received; not started.
+  - J4.D: journal integrity and persistence. Implemented in the tree, not committed; macOS suite open. Below.
   - J4.E: IPC, capability and traffic-window safety. Committed by the owner as 284a060, below; Windows CI not checked. At 284a060 both Go modules and the desktop checks passed on Windows locally, and both Go modules with `-race` and the Python suite on linux/amd64 ([J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10)).
-  - J4.F: secret management and privilege boundaries. Implemented in the tree, not committed; live acceptance open. Below.
+  - J4.F: secret management and privilege boundaries. Committed by the owner as 55b5f77; live acceptance open. Below.
   - J4.G: an independent security review and the final regression. Carried from J4.B:
     - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it.
     - Controllers and installers older than J4.B.05 do not know the fence. Upgrades must go through a release compatibility gate, so every controller and installer of an authority moves together.
@@ -425,13 +425,13 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - The desktop IPC reader is joined only on Unix FIFOs.
       - After a helper crash, the endpoint read `listening` with no error code 31 s later. New requests still failed closed.
 
-  - **J4.F, implemented in the tree (not committed); live acceptance open.** Secret management and privilege boundaries. Cryptography, vault, IPC and the privilege split are unchanged. Trust boundary: [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f).
+  - **J4.F, committed by the owner as 55b5f77; live acceptance open.** Secret management and privilege boundaries. Cryptography, vault, IPC and the privilege split are unchanged. Trust boundary: [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f).
     - J4.F.01, secrets in logs and errors:
       - A failed desktop operation, submitted or recovery, logs only its ID, kind, status, step and code (`desktop/operation_log.go`).
       - A helper call that sent input (a config, a capability) drops helperctl's stderr from its error. Keychain read errors drop `security`'s stderr. The endpoint-create JSON error is a fixed message: the decoder quoted the request, a password included.
       - Read and left as they are: helperctl's input refusals, the helper's staging log and refusals (fixed messages, line numbers only), desktop diagnostics, operation and event records.
     - J4.F.02, the controller key:
-      - The desktop makes a missing key only while there is no credential record of a current authenticated endpoint, no trusted runtime, and no authority marker or journal at the default root (`desktop/endpoint_key.go`). Otherwise it answers `KEYS_UNAVAILABLE`. `init-key` makes a new key explicitly; it does not restore what the old one made. A request that finds the key made meanwhile reads it.
+      - The desktop makes a missing key only while there is no credential record of a current authenticated endpoint, no trusted runtime, and no authority marker, journal or maintenance fence (since J4.D) at the default root (`desktop/endpoint_key.go`). Otherwise it answers `KEYS_UNAVAILABLE`. `init-key` makes a new key explicitly; it does not restore what the old one made. A request that finds the key made meanwhile reads it.
       - File and DPAPI keys are hard-linked to their name only after a temporary file is synced, then read back (`keystore/publish.go`). An existing or damaged key is never replaced. A filesystem without hard links (FAT32, exFAT) cannot make a key.
       - The Keychain backend is unchanged.
     - J4.F.03: the Unix key opens with `O_NOFOLLOW|O_NONBLOCK` and is checked through its handle. A Windows key directory (not its parents) that is a reparse point is refused by its attribute. The real data directory's attributes show a plain directory; the real key was not opened. No Windows ACL check: DPAPI binds the key to the account.
@@ -476,6 +476,28 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Real-kernel tests, as root, in a disposable Linux VM with no other lab on its kernel (not a WSL distro beside Ubuntu-22.04), with `ip`, `nft`, `wg`, `nsenter`, `setpriv` and `ss` installed. In `services/network-agent`: `EGRESSLAB_TEST_REAL_KERNEL=1 go test -count=1 ./internal/agent`. Both rewritten stubs, in `TestNetNSRollbackAfterAttachRealKernel` and `TestNetNSRetirementRealKernel`, run through `systemCommand`.
       - On a Mac with Homebrew: in `services/controller`, `go test -count=1 -run Limactl ./internal/labruntime`. Then a known Lima instance appears in the desktop's runtime list.
       - Locked storage, in a disposable macOS account: open **Credentials** for an authenticated test endpoint, lock the login Keychain, and open it again. Expect `KEYS_UNAVAILABLE` and no `security` output.
+
+  - **J4.D, implemented in the tree (not committed); macOS suite open.** Journal integrity and persistence. Journal V2, the locks and the recovery architecture are unchanged; no compaction. Contract: [ARCHITECTURE.md](ARCHITECTURE.md#journal-recovery-contract-j4d); evidence: [VERIFICATION.md](VERIFICATION.md#journal-integrity-and-persistence-j4d-2026-12-10-windows-and-wsl).
+    - J4.D.01: every cut inside a hold or release frame is corrupt, with no partial registry. A cut on a frame boundary is a valid prefix (`reservation_journal_torn_test.go`).
+    - J4.D.02: `appendJournalFrame` takes a small `journalAppender`, so tests inject short writes and failed syncs. A short write, with or without an error, is uncertain and leaves exactly the bytes written; a full frame whose sync fails is uncertain and in force. These tests call the append, not the whole transaction (`reservation_journal_fault_test.go`).
+    - J4.D.03: child processes released by a stdin barrier. One hold per profile, distinct owners all hold, readers never see part of a frame, three initializers make one authority, a committed hold or release outlives a killed controller (`reservation_contention_process_test.go`). The unlock wait takes the marker and journal locks exclusive and, on Windows, unlocks them before closing.
+    - J4.D.04: replay keeps released IDs and owners, a frame reusing either is corrupt, and a new owner of a released address is granted (`reservation_history_test.go`).
+    - J4.D.05:
+      - A maintenance fence counts as authority state: with the marker and journal gone, the authority is not absent, `init-reservations` refuses, the desktop makes no key, and profile deletion, untrust and abandon refuse.
+      - `readMaintenanceFence` flushes the fence and syncs the authority directory after validating it. If either fails, resume, status, a reservation and finish refuse (`runtime_maintenance_durability_test.go`).
+      - The installer flushes the completed-records, maintenance and state directories before it returns a sealed receipt, before a seal unpins its ticket, and before it replaces a sealed ticket's pin. The pin and the state directory go beyond the guide.
+    - J4.D.06: no operation repairs a torn journal or changes its bytes. Each failed guest run and resume, which runs the guest again, leaves the host journal unchanged, with a fake guest. Contract written.
+    - J4.D.07, acceptance, 30 of 31: D.01–D.06 26 of 26, new tests with the existing ones listed in VERIFICATION; the Linux suite with `-race`, Windows native locking, crash and mutation tests. Open: the macOS suite.
+    - Suites: vet on three OSes; tests on Windows; on linux/amd64 (egresslab-kernel) vet, tests and `-race`. The guide's `-count=20` regression and one over the new tests, on both. The 132 installer tests on Python 3.10.
+    - Mutants: 12 of 12 Go (log 03), 5 of 5 installer (log 04), in `C:\EgressLabAcceptance\j4d-20261210\logs`. The real `%APPDATA%\EgressLab` holds the same 48 files and hashes as before.
+    - Codex, two passes. Fixed: a sealed pin replaced before its record was flushed; the `maintenance/` name; the unlock probe's shared locks; tests that could pass without their claim (a release appending nothing or one byte, any error accepted, finish missing, a short write cut back, a retired owner under a new ID, the fence-only callers, a resume that skips the guest); two doc sentences. Left:
+      - While a fence is pending, its sync adds a failure point to every reservation, other runtimes' too; the guide requires it.
+      - The fence's own `file.Sync()` has no fault test, and the sync injection counts calls.
+      - The reader and writer barrier does not force an overlap.
+      - The kill test reopens the authority, which flushes the journal: a missing writer-side flush needs a power loss to show.
+      - No real installer rollback ran against a host journal.
+      - Windows has no directory flush.
+    - For the owner to test, on a Mac, in `services/controller`: `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, and `go test -count=20 ./internal/control -run 'TestReservation|TestJournal|TestMaintenance|TestConcurrentMaintenance|TestReserveAndMaintenance'`. The dangling-fence case runs there too.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
@@ -775,9 +797,9 @@ Each needs a decision before any change. Details are in `docs/DEV-LINUX-VM.md` u
 
 - **Two profiles can share an address for a while.** The duplicate check runs only at reserve; later the stored sticky pin authorizes streams. If a provider's NAT moves one tunnel onto the other's address, the monitor faults it at its next check (every 20 s), and new streams stop by the end of the 60 s health. No per-stream check; the docs cover an address change, not two profiles on one address.
 - **A hold whose helper stopped needs a reboot.** Retirement proofs live only in the helper's memory: `release-egress` needs the original epoch, `recover-egress` a new epoch and boot ID. Meanwhile the profile cannot reserve and its endpoint will not start. Releasing every hold before stopping the helper is practice only (the scripts follow it); there is no forced release.
-- **A torn journal frame blocks every profile.** A short tail or a bad digest makes the whole journal corrupt, by design, and every CONNECT replays it (`MintProxyStream`, one authority per OS user): new streams, reserve, release, recover, listing and `serve-endpoint` stop for every profile, while open streams go on. A write error after a short write leaves the partial bytes. No repair; the effect on every profile is not recorded.
-- **Cumulative limits.** At most 1,024 retirement records per helper process, never deleted; a restart clears them but spends one of 4,096 epoch witnesses, never evicted. The controller allows 4,096 reservations in its history, with no compaction, and a second `init-reservations` is refused.
-- **Release edge cases.** A release whose journal handle fails to close after the append is still `STATE_UNCERTAIN`. An operator's release during the recovery's own release ends it with `EGRESS_RESERVATION_NOT_FOUND`; the journal keeps no record of released IDs.
+- **A torn journal frame blocks every profile.** A short tail or a bad digest makes the whole journal corrupt, by design, and every CONNECT replays it (`MintProxyStream`, one authority per OS user): new streams, reserve, release, recover, listing and `serve-endpoint` stop for every profile, while open streams go on. A write error after a short write leaves the partial bytes. No repair, by design ([contract](ARCHITECTURE.md#journal-recovery-contract-j4d)); J4.D tests every cut and short write. The effect on every profile is not recorded.
+- **Cumulative limits.** At most 1,024 retirement records per helper process, never deleted; a restart clears them but spends one of 4,096 epoch witnesses, never evicted. The controller allows 4,096 reservations in its history, with no compaction, and a second `init-reservations` is refused. A full history still allows a release (tested again in J4.D).
+- **Release edge cases.** A release whose journal handle fails to close after the append is still `STATE_UNCERTAIN`. An operator's release during the recovery's own release ends it with `EGRESS_RESERVATION_NOT_FOUND`: replay keeps released IDs (J4.D), but a release answers one as it does an unknown ID.
 - **Recovery cleanup against a manual reserve.** Only a failed attempt's lab is at risk: `reserve-egress` takes no binding lock, and `dropLeftover` reads the holds before it locks and deletes. Not recorded.
 - **Probe sources.** Both must answer (recorded), and new streams stall from the first unanswered check, about 20 s in. The ident.me pin is read only at start, so a new pin means a new epoch, whose holds need a reboot; the docs do not link the two. A clock step back pauses the helper's capability checks, not the controller's signing.
 

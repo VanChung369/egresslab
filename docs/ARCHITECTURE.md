@@ -644,6 +644,16 @@ Every participating controller must use the same journal on a trusted local file
 - **Holds outlive the process**: an exit releases the lock, not the ownership. A record read back is a recovered hold; its timestamps lost the monotonic reading, so it keeps its address but is never eligible for activation. Expiry does not release an address either.
 - **Limits.** The checksum chain detects corruption, not deliberate rewriting or a rollback to an earlier complete prefix. No coordination across data directories or hosts. Windows has no directory flush. Locking and recovery are tested with real child processes on Windows and Linux; macOS runs the same tests in CI.
 
+### Journal recovery contract (J4.D)
+
+- The chain proves a journal whole, not latest. A backup, a filesystem snapshot or an administrator can put back an earlier prefix of whole frames, and it replays cleanly (`TestJournalRejectsEveryTornFrame`). That can drop active holds or bring retired history back.
+- So nothing restores, repairs, truncates or re-initializes a journal: not the controller, an installer rollback or a maintenance resume. A journal that does not verify stops reservation admission for every profile until a person recovers it.
+- A backup is input to a checked manual recovery, never a retirement proof.
+- A failed write is uncertain, never evidence that nothing was committed: inspect the journal.
+- The marker, the journal and a maintenance fence each mark a provisioned authority; any one left refuses a first-run initialization. A directory lost whole still looks like a first run.
+- A fence is flushed, name included, before resume, status, a reservation or finish acts on it; if that fails they refuse. A sealed guest receipt is flushed the same way before the guest reports it or unpins its ticket. Windows has no directory flush.
+- Rollback resistance against snapshots or an administrator needs an external monotonic checkpoint. None is built.
+
 ### Signed reservation orchestration (Step 31D.1)
 
 `ReserveVerifiedEgress` (`internal/control/egress_reservation_flow.go`), a method of the provisioned authority, runs one reservation attempt through the trusted runtime transport.
@@ -679,8 +689,8 @@ The authority lives in a fixed per-user directory, `os.UserConfigDir()` + `Egres
   - The immutable marker `reservation-authority.json` holds the authority's random ID, its canonical directory (symlinks resolved; later compared by directory identity, not spelling) and the controller key fingerprint.
   - It is written to a private temporary file, flushed and hard-linked into place exclusively; the journal is then published the same way, so neither name ever shows an empty or partial file that a concurrent reader could lock and strand.
   - The V2 journal header binds the journal to the marker with the SHA-256 of its canonical form.
-- An existing marker or journal, even a broken symlink or an interrupted initialization's leftover, prevents another initialization.
-  - Missing, mismatched, non-canonical or corrupted authority files block allocation and listing; nothing recreates, repairs or migrates them, and V1 journals are not migrated.
+- An existing marker, journal or maintenance fence, even a broken symlink or an interrupted initialization's leftover, prevents another initialization.
+  - A missing, mismatched, non-canonical or corrupted marker or journal blocks allocation and listing; a corrupt fence blocks allocation and maintenance. Nothing recreates, repairs or migrates them, and V1 journals are not migrated.
   - A marker left by an interrupted initialization blocks the authority until a trusted recovery exists.
 - Every operation re-reads the marker and keeps it locked with the journal throughout, compares it with the identity it opened, and requires the journal header, the controller key and every stored hold's key to agree. No key rotation, no migration.
 - `init-reservations` and `list-reservations` are local and never reach a runtime.
