@@ -1356,6 +1356,75 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 - `egresslab-j4c` is stopped and kept, with the scratch key, authority and data, until the owner
   decides on cleanup.
 
+#### J4.C.03–07 full lifecycle on Lima (2026-12-10)
+
+**Setup**
+- Release `v0.3.0-j4c.2` was built from a scratch commit (`38876ce`, never pushed) of the working
+  tree on c5c275d. `verify-release.py` accepted all 12 pairs. The controller binaries come from it.
+- The guest `egresslab-j4c` kept its `v0.3.0-j4c.1` runtime: since that release, only two
+  network-agent test files and no script changed.
+- The scratch `HOME`, keychain, data directory, key and authority of the J4.C.01–02 run were reused.
+  The managed helper ran with the J4.B flags.
+- One real tunnel: CA-28, staged through `import_wireguard` from the sidecar. The config was never
+  printed. Two SOCKS5 endpoints, A and B, on one single-hop profile. Each egress check compared the
+  address seen through the endpoint with the hold's; the address was never printed.
+- Logs and scripts are in `~/egresslab-j4c-20261210` (`tools/lifecycle.py`, `vault-phase2.sh`,
+  `after-restart.py`). Each step stops the run on a wrong result, then stops the endpoints and
+  disconnects.
+
+**First attempt, stopped by the script**
+- At step 3 the rotation was refused with `ENDPOINT_ACTIVE` before an operation was recorded
+  (`refused`), and the script expected a failed operation. That was the script's error.
+- Its bail-out stopped both endpoints and disconnected: no hold was left.
+- Its endpoints were deleted, then the profile was unbound and deleted. Its CA-28 stage was revoked
+  in step 11.
+
+**Steps, second attempt**
+1. `connect_profile`: one hold for the profile.
+2. Both endpoints started and listened. Each one's egress matched the hold.
+3. While served, rotating A was refused (`ENDPOINT_ACTIVE`), and deleting it was refused (HTTP 409,
+   `ENDPOINT_ACTIVE`). A's credentials, egress and credential record were unchanged.
+4. A stopped: its port closed, and B's egress still matched.
+5. A's rotation succeeded and gave other credentials. After A restarted, the old credentials were
+   refused (curl exit 97, SOCKS authentication) and the new ones matched.
+6. A was stopped again and deleted (HTTP 204). Its credential record was gone, and B's egress still
+   matched.
+7. B stopped. The profile still had one hold, the same one.
+8. `disconnect_profile` succeeded. The hold was gone from the journal and the lab from `list-labs`;
+   the guest's namespaces went from 1 to 0. Events: `route.disconnected`, `reservation.removed`.
+   The helper does not log a revocation; the operation succeeds only once the helper confirms the
+   tunnel generation is retired (`TestDisconnectNeverDeletesWithoutAConfirmedRelease`).
+9. B was deleted (HTTP 204), with its record gone, and the profile was unbound.
+10. `delete_profile` succeeded. The profile was not listed, and the journal had no hold.
+11. With no hold, the helper was stopped. `vault-inventory` listed both CA-28 legacy stages (this
+    profile's and the first attempt's) and the control profile's Entry and Exit.
+    - A checked revoke naming a wrong stage was refused ("staged WireGuard configurations
+      changed").
+    - The checked revokes of both CA-28 stages succeeded.
+    - The reopened inventory listed only the control profile's two stages.
+    - The vault key and the epoch ledger (`/var/lib/egresslab/vault/helper-epochs.json`) were
+      unchanged; the managed helper started again.
+12. The guest was rebooted, and a new helper and sidecar started. Nothing came back:
+    - no profile, endpoint or served endpoint, and no credential record;
+    - neither port listened;
+    - no hold, lab, binding, namespace or WireGuard link;
+    - the lab scanner found no EgressLab resources.
+
+**Observations**
+- `endpoint-serving/` keeps an empty lock file for every endpoint ever served. That is by design:
+  deleting a lock file that another process holds would split the lock. A lock file holds no
+  credential and serves nothing.
+- The real data's four files and the real keychain list were unchanged.
+- Revoking a stage is not a secure erase. The CA-28 config's ciphertext may remain in the guest's
+  free disk blocks until the guest is deleted.
+
+**Tests in the guest**
+- GUEST_SUITES
+
+**Guest**
+- `egresslab-j4c` is stopped and kept, with the scratch key, authority and data, until the owner
+  decides on cleanup.
+
 ## Windows and WSL2 quickstart
 
 Use a Windows controller and Linux runtime built from the same release or revision. This guide uses the controller CLI with `-retry-evidence` and a single-hop WireGuard config with `AllowedIPs = 0.0.0.0/0`. Keep the helper running through release and deletion.

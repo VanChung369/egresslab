@@ -24,11 +24,6 @@ func TestRecoveryLeftoverWaitsForTheJournal(t *testing.T) {
 
 	s := &session{d: h.deps(), dataDir: h.dir, provider: rt}
 
-	authority, _, err := s.openReservationAuthority()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	journal, err := os.OpenFile(filepath.Join(h.dir, "egress-reservations.journal"), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +44,7 @@ func TestRecoveryLeftoverWaitsForTheJournal(t *testing.T) {
 	})
 
 	started := time.Now()
-	err = s.dropLeftover(context.Background(), authority, h.profile.ID, labNS)
+	err = s.dropLeftover(context.Background(), h.profile.ID, labNS)
 	<-unlocked
 
 	if err != nil {

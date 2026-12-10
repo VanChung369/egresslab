@@ -172,7 +172,19 @@ func (f *fakeOps) ReleaseEgress(string) (labops.ReleaseResult, error) {
 	return f.release, f.call("ReleaseEgress")
 }
 
-func (f *fakeOps) DeleteLab(string, string) (control.LabInfo, error) {
+// DeleteLabWithoutHold reads the holds as the real one does under the binding lock, then deletes.
+func (f *fakeOps) DeleteLabWithoutHold(profileID, _ string) (control.LabInfo, error) {
+	holds, err := f.ListReservations()
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+
+	for _, hold := range holds.Reservations {
+		if hold.Owner.ProfileID == profileID {
+			return control.LabInfo{}, labruntime.Errorf(labops.CodeReservationHeld, "profile still holds an address")
+		}
+	}
+
 	return control.LabInfo{}, f.call("DeleteLab")
 }
 
@@ -480,7 +492,7 @@ func TestDisconnectReleasesThenDeletes(t *testing.T) {
 	}
 
 	want := []string{"ListReservations", "ReleaseEgress", "ReleaseEgress", "ListReservations", "CurrentRuntime", "ListLabs",
-		"DeleteLab", "ListReservations", "DeleteLab"}
+		"ListReservations", "DeleteLab", "ListReservations", "DeleteLab"}
 	if !slices.Equal(f.ops.calls, want) {
 		t.Fatalf("calls %v", f.ops.calls)
 	}
@@ -494,7 +506,7 @@ func TestDisconnectReleasesThenDeletes(t *testing.T) {
 
 func TestDisconnectLeavesALabWhoseHoldAppearsBetweenDeletes(t *testing.T) {
 	f := newEngineFixture(t, testNamespace)
-	f.ops.holds = [][]control.EgressReservation{nil, nil, {f.hold(testNamespace)}}
+	f.ops.holds = [][]control.EgressReservation{nil, nil, nil, {f.hold(testNamespace)}}
 	f.ops.labs = []control.LabInfo{{ProfileID: f.profileID, Namespace: testNamespace, State: control.LabSealed}}
 	f.ops.errs["DeleteLab"] = []error{labruntime.Errorf(labruntime.CodeLabBusy, "x")}
 
@@ -862,6 +874,10 @@ func TestUnbindRefusals(t *testing.T) {
 
 			if tc.steps == "check_route" && f.ops.count("UnbindProfile") != 0 {
 				t.Fatalf("unbound anyway: %v", f.ops.calls)
+			}
+
+			if f.ops.count("ReleaseEgress") != 0 || f.ops.count("DeleteLab") != 0 {
+				t.Fatalf("an unbind released or deleted: %v", f.ops.calls)
 			}
 		})
 	}

@@ -215,7 +215,20 @@ func (s *Session) ReserveMonitoredRouteEgress(profileID, namespace string) (Rese
 	return s.reserveEgress(profileID, namespace, reserveMonitoredRoute)
 }
 
+// reserveEgress holds the profile's binding lock through the commit, as a lab's deletion does, so a
+// cleanup never deletes the lab a reservation is being made on.
 func (s *Session) reserveEgress(profileID, namespace string, mode reservationMode) (ReserveResult, error) {
+	unlock, err := s.LockBinding(s.Ctx, profileID, s.longBindingWait())
+	if err != nil {
+		return ReserveResult{}, err
+	}
+	defer unlock()
+
+	return s.reserveEgressLocked(profileID, namespace, mode)
+}
+
+// The caller holds the profile's binding lock.
+func (s *Session) reserveEgressLocked(profileID, namespace string, mode reservationMode) (ReserveResult, error) {
 	authority, keys, err := s.OpenReservationAuthority()
 	if err != nil {
 		return ReserveResult{}, err

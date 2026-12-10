@@ -165,6 +165,6 @@ func (s *session) recoverEndpoint(ctx context.Context, endpointID string, author
 	return next, nil
 }
 
-func (s *session) dropLeftover(ctx context.Context, authority *control.ReservationAuthority, profileID, namespace string) error {
-	return s.ops().DropLeftover(ctx, recoveryTimings(), authority, profileID, namespace)
+func (s *session) dropLeftover(ctx context.Context, profileID, namespace string) error {
+	return s.ops().DropLeftover(ctx, recoveryTimings(), profileID, namespace)
 }

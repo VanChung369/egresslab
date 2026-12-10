@@ -770,6 +770,8 @@ func endpointCredentialsError(err error) error {
 		return labruntime.Errorf(CodeCredentialsDisabled, err.Error())
 	case errors.Is(err, control.ErrEndpointPortChanged):
 		return labruntime.Errorf(labruntime.CodeInvalidRequest, err.Error())
+	case errors.Is(err, control.ErrEndpointNonceUnsynced):
+		return labruntime.Errorf(labruntime.CodeStateUncertain, "credentials changed but durability is unconfirmed; read them again")
 	}
 
 	return err

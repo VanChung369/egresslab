@@ -102,7 +102,7 @@ type labOps interface {
 	ReserveEgress(profileID, namespace string) (labops.ReserveResult, error)
 	LeaseInfo(profileID, namespace string) (control.LabLeaseInfo, error)
 	ReleaseEgress(reservationID string) (labops.ReleaseResult, error)
-	DeleteLab(profileID, namespace string) (control.LabInfo, error)
+	DeleteLabWithoutHold(profileID, namespace string) (control.LabInfo, error)
 	UnbindProfile(profileID string) (*control.RuntimeState, error)
 	UntrustUnusedRuntime(runtimeID string) (*control.RuntimeState, error)
 }
@@ -924,21 +924,10 @@ func (e *labEngine) Disconnect(ctx context.Context, profileID string, step Step)
 			return err
 		}
 
-		retry := false
-
+		// Every try reads the journal again under the binding lock that reservations hold.
 		if err := e.whileLabBusy(ctx, func() error {
-			// Before every retry, as recovery's: a hold may appear while the helper was busy.
-			if retry {
-				if hold, err := e.profileHold(ctx, provider, profileID); err != nil {
-					return err
-				} else if hold != nil {
-					return labruntime.Errorf(labops.CodeReservationHeld, "a hold for the profile appeared; its lab is left")
-				}
-			}
-			retry = true
-
 			return e.within(ctx, provider, e.stepTimeout, func(s labOps) error {
-				_, err := s.DeleteLab(profileID, lab.Namespace)
+				_, err := s.DeleteLabWithoutHold(profileID, lab.Namespace)
 				return err
 			})
 		}); err != nil {

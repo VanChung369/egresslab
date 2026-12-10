@@ -13,8 +13,13 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
+
+// holdBetweenTriesGap is far longer than the binding lock's poll, so a reservation waiting for the
+// lock takes it before the cleanup tries again.
+const holdBetweenTriesGap = 400 * time.Millisecond
 
 func shortRecoveryTimings(t *testing.T) {
 	t.Helper()
@@ -675,17 +680,12 @@ func TestServeEndpointOneSupervisorPerProfile(t *testing.T) {
 func TestRecoveryLeavesALabWithAHold(t *testing.T) {
 	e := newEndpointHarness(t)
 
-	authority, _, err := (&session{d: e.deps(), dataDir: e.dir}).openReservationAuthority()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	s := &session{d: e.deps(), dataDir: e.dir, provider: e.rt}
 
-	err = s.dropLeftover(context.Background(), authority, e.profile.ID, labNS)
+	err := s.dropLeftover(context.Background(), e.profile.ID, labNS)
 
 	var stop *recoveryStop
-	if !errors.As(err, &stop) || !strings.Contains(err.Error(), "hold for the profile exists") || e.rt.labs[e.profile.ID] != labNS {
+	if !errors.As(err, &stop) || labruntime.ErrorCode(err) != labops.CodeReservationHeld || e.rt.labs[e.profile.ID] != labNS {
 		t.Fatalf("leftover with a hold: %v", err)
 	}
 }
@@ -816,10 +816,11 @@ func TestServeEndpointRecoveryWaitsOutContention(t *testing.T) {
 	}
 }
 
-// A hold for the profile that appears while the helper answers busy keeps its lab: the authority is
-// read again before every try.
+// A hold for the profile made between the cleanup's tries keeps its lab. The reservation cannot commit
+// during a try, which holds the binding lock, and every try reads the journal again under that lock.
 func TestRecoveryLeftoverHoldBetweenRetries(t *testing.T) {
 	shortContentionTimings(t)
+	recoveryBusyWait, recoveryBusyGap = 5*time.Second, holdBetweenTriesGap
 
 	h := newHarness(t)
 	h.now = time.Now
@@ -829,26 +830,27 @@ func TestRecoveryLeftoverHoldBetweenRetries(t *testing.T) {
 
 	s := &session{d: h.deps(), dataDir: h.dir, provider: rt}
 
-	authority, _, err := s.openReservationAuthority()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	rt.deleteBusy = 1
-	reserved := false
+	reserved := make(chan error, 1)
+	var once sync.Once
 
 	rt.onRecord = func(op string) {
-		if op == "DeleteLab" && !reserved {
-			reserved = true
-			h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
+		if op == "DeleteLab" {
+			once.Do(func() {
+				go func() {
+					reserved <- h.runAside("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
+				}()
+			})
 		}
 	}
 
-	err = s.dropLeftover(context.Background(), authority, h.profile.ID, labNS)
+	err := s.dropLeftover(context.Background(), h.profile.ID, labNS)
+	if reserveErr := <-reserved; reserveErr != nil {
+		t.Fatalf("reserve between the tries: %v", reserveErr)
+	}
 
 	var stop *recoveryStop
-	if !errors.As(err, &stop) || !strings.Contains(err.Error(), "hold for the profile exists") || !reserved ||
-		rt.labs[h.profile.ID] != labNS {
+	if !errors.As(err, &stop) || labruntime.ErrorCode(err) != labops.CodeReservationHeld || rt.labs[h.profile.ID] != labNS {
 		t.Fatalf("a lab with a new hold was deleted: %v", err)
 	}
 

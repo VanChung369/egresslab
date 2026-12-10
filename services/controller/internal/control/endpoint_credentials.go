@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -407,6 +408,31 @@ func requireEndpointPassword(dataDir, endpointID string) error {
 	return err
 }
 
+// StoredEndpointCredentialsExist reports whether a stored endpoint with authentication has a
+// credential record. A record of a deleted endpoint does not count.
+func StoredEndpointCredentialsExist(dataDir string) (bool, error) {
+	store, err := NewStore(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		return false, err
+	}
+
+	for _, endpoint := range store.Endpoints() {
+		if endpoint.NoAuthentication {
+			continue
+		}
+
+		_, err := os.Stat(filepath.Join(dataDir, endpointCredentialDir, endpoint.ID))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+
+	return false, nil
+}
+
 func readCredentialEndpoint(dataDir, endpointID string) (ProxyEndpoint, error) {
 	store, err := NewStore(filepath.Join(dataDir, "state.json"))
 	if err != nil {
@@ -431,7 +457,7 @@ func writeEndpointCredentialRecord(dataDir, dir, path, record string) error {
 
 	// Every write syncs the data folder too, so that a folder made by an earlier write whose sync
 	// failed is durable before this one is reported.
-	if err := syncDir(dataDir); err != nil {
+	if err := syncCredentialDir(dataDir); err != nil {
 		return err
 	}
 
@@ -460,12 +486,12 @@ func writeEndpointCredentialRecord(dataDir, dir, path, record string) error {
 		return err
 	}
 
-	if err := replaceStateFile(tmp.Name(), path); err != nil {
+	if err := replaceCredentialRecord(tmp.Name(), path); err != nil {
 		return err
 	}
 
 	// A rotation already reported must survive a crash, or the old password would be valid again.
-	if err := syncDir(dir); err != nil {
+	if err := syncCredentialDir(dir); err != nil {
 		return errors.Join(ErrEndpointNonceUnsynced, err)
 	}
 
@@ -476,19 +502,64 @@ func writeEndpointCredentialRecord(dataDir, dir, path, record string) error {
 // waits for a credentials command.
 var endpointCredentialRemoveWait = 2 * time.Second
 
-// removeEndpointCredentials forgets a deleted endpoint's nonce, best effort: a nonce left behind
-// (the lock busy past the wait, or a file the platform refuses to delete) is harmless, since an
-// endpoint ID is never reused and the nonce alone yields nothing.
-func removeEndpointCredentials(dataDir, endpointID string) {
+// Replaced by tests.
+var (
+	replaceCredentialRecord = replaceStateFile
+	syncCredentialDir       = syncDir
+)
+
+var errCredentialRemovalUnsynced = errors.New("credential record removed, but its folder was not synced")
+
+// removeEndpointCredentialsRecord removes a deleted endpoint's credential record and syncs its folder.
+func removeEndpointCredentialsRecord(dataDir, endpointID string) error {
 	if !ValidEndpointID(endpointID) {
-		return
+		return ErrValidation
 	}
 
 	lock, err := lockEndpointCredentials(dataDir, endpointCredentialRemoveWait)
 	if err != nil {
-		return
+		return err
 	}
 	defer lock.Close()
 
-	_ = os.Remove(filepath.Join(dataDir, endpointCredentialDir, endpointID))
+	dir := filepath.Join(dataDir, endpointCredentialDir)
+
+	err = os.Remove(filepath.Join(dir, endpointID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	if err := syncCredentialDir(dir); err != nil {
+		return errors.Join(errCredentialRemovalUnsynced, err)
+	}
+
+	return nil
+}
+
+// removeEndpointCredentials forgets a deleted endpoint's record, best effort: the deletion stands
+// either way. A record left behind is harmless, since an endpoint ID is never reused and nothing
+// brings an endpoint back from its record.
+func removeEndpointCredentials(dataDir, endpointID string) {
+	if err := removeEndpointCredentialsRecord(dataDir, endpointID); err != nil {
+		log.Printf("endpoint %s: credential record cleanup incomplete: %s", endpointID, credentialCleanupFailure(err))
+	}
+}
+
+// credentialCleanupFailure names the failure without a path or the record's contents.
+func credentialCleanupFailure(err error) string {
+	switch {
+	case errors.Is(err, ErrEndpointCredentialsBusy):
+		return "the credentials lock is busy"
+	case errors.Is(err, errCredentialRemovalUnsynced):
+		return "the folder was not synced"
+	case errors.Is(err, os.ErrPermission):
+		return "permission denied"
+	case errors.Is(err, ErrValidation):
+		return "invalid endpoint ID"
+	}
+
+	return "the record could not be removed"
 }

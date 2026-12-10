@@ -4,9 +4,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -117,27 +120,102 @@ func TestUntrustUnusedRuntimeRefusedForAnUnboundHold(t *testing.T) {
 	}
 }
 
-func TestReserveRefusedWhenVerifyRewritesBinding(t *testing.T) {
+// A reservation holds the profile's binding lock through its commit: verify-lab cannot rewrite the
+// binding meanwhile. A writer that skips the lock (an older controller) is still caught at the commit.
+func TestReserveKeepsTheBindingUntilItCommits(t *testing.T) {
 	h := newHarness(t)
 	h.now = time.Now
 	h.mustRun("-approve", "init-reservations")
 	rt := setupReservationLab(t, h, "Ubuntu-A", h.profile.ID)
 
-	var verifyErr error
+	var verifyErr, rewriteErr error
 	rt.onRecord = func(op string) {
 		if op != control.LabReserveEgressCandidateOp {
 			return
 		}
 		rt.onRecord = nil
 		verifyErr = h.runAside("-approve", "-wsl-distro", "Ubuntu-A", "verify-lab", h.profile.ID, labNS)
+		_, rewriteErr = control.UpdateRuntimeState(h.dir, func(state *control.RuntimeState) error {
+			binding, _ := state.Binding(h.profile.ID)
+			binding.UpdatedAt = binding.UpdatedAt.Add(time.Second)
+			return state.SetBinding(binding)
+		})
 	}
 
 	err := h.run("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
-	if verifyErr != nil || labruntime.ErrorCode(err) != labruntime.CodeOwnershipMismatch {
-		t.Fatalf("verify %v, reserve %v", verifyErr, err)
+	if labruntime.ErrorCode(verifyErr) != labruntime.CodeLabBusy || rewriteErr != nil ||
+		labruntime.ErrorCode(err) != labruntime.CodeOwnershipMismatch {
+		t.Fatalf("verify %v, rewrite %v, reserve %v", verifyErr, rewriteErr, err)
 	}
 	if len(reservationList(t, h).Reservations) != 0 {
 		t.Fatal("hold committed")
+	}
+}
+
+// cleanupHeadStart is how long a reservation keeps its binding lock after a lab cleanup asked for it:
+// far past the lock's poll, so a cleanup that skipped the lock would act inside it.
+const cleanupHeadStart = 300 * time.Millisecond
+
+// A reservation takes the binding lock before it reads anything: while a lab cleanup holds it, the
+// reservation is refused without a helper call or a journal change.
+func TestReserveWaitsForTheBindingLock(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("-approve", "init-reservations")
+	rt := setupReservationLab(t, h, "Ubuntu-A", h.profile.ID)
+
+	saved := longBindingWait
+	longBindingWait = 100 * time.Millisecond
+	t.Cleanup(func() { longBindingWait = saved })
+
+	cleanup, err := control.LockProfileBinding(t.Context(), h.dir, h.profile.ID, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, calls := journalBytes(t, h), len(rt.calls)
+	err = h.run("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
+	if labruntime.ErrorCode(err) != labruntime.CodeLabBusy || !bytes.Equal(journalBytes(t, h), before) ||
+		slices.Contains(rt.calls[calls:], "ListLabs") || slices.Contains(rt.calls[calls:], control.LabReserveEgressCandidateOp) {
+		t.Fatalf("reserve during a cleanup: %v, calls %v", err, rt.calls[calls:])
+	}
+
+	if err := cleanup.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
+	if len(reservationList(t, h).Reservations) != 1 {
+		t.Fatal("no hold once the cleanup ended")
+	}
+}
+
+// A lab cleanup asked for during a reservation waits for its binding lock, then reads the journal and
+// keeps the lab the new hold rides on.
+func TestLabCleanupWaitsForAReservation(t *testing.T) {
+	h := newHarness(t)
+	h.now = time.Now
+	h.mustRun("-approve", "init-reservations")
+	rt := setupReservationLab(t, h, "Ubuntu-A", h.profile.ID)
+
+	s := &session{d: h.deps(), dataDir: h.dir, provider: rt}
+	dropped := make(chan error, 1)
+
+	rt.onRecord = func(op string) {
+		if op != control.LabReserveEgressCandidateOp {
+			return
+		}
+		rt.onRecord = nil
+		go func() { dropped <- s.dropLeftover(context.Background(), h.profile.ID, labNS) }()
+		time.Sleep(cleanupHeadStart)
+	}
+
+	h.mustRun("-approve", "-wsl-distro", "Ubuntu-A", "reserve-egress", h.profile.ID, labNS)
+	err := <-dropped
+
+	var stop *recoveryStop
+	if !errors.As(err, &stop) || labruntime.ErrorCode(err) != labops.CodeReservationHeld || rt.labs[h.profile.ID] != labNS ||
+		len(reservationList(t, h).Reservations) != 1 {
+		t.Fatalf("cleanup during a reservation: %v, lab %q", err, rt.labs[h.profile.ID])
 	}
 }
 

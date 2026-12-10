@@ -337,7 +337,7 @@ func (r *Recovery) Run(ctx context.Context, faulted *EndpointLive) error {
 
 		r.log("faulted hold released")
 
-		if err := s.DropLeftover(ctx, r.Timings, r.Authority, profileID, faulted.Plan.Owner.Namespace); err != nil {
+		if err := s.DropLeftover(ctx, r.Timings, profileID, faulted.Plan.Owner.Namespace); err != nil {
 			return fmt.Errorf("delete the faulted lab: %w", err)
 		}
 
@@ -376,7 +376,7 @@ func (r *Recovery) Run(ctx context.Context, faulted *EndpointLive) error {
 
 			// At once, not after the backoff: the lab this attempt left must not outlive it.
 			if namespace != "" {
-				return s.DropLeftover(ctx, r.Timings, r.Authority, profileID, namespace)
+				return s.DropLeftover(ctx, r.Timings, profileID, namespace)
 			}
 
 			return nil
@@ -429,25 +429,12 @@ func (s *Session) releaseFaulted(ctx context.Context, r *Recovery, reservationID
 
 // DropLeftover deletes the profile's own lab, the faulted one or one a failed attempt left, unless a
 // hold for the profile appeared meanwhile: that lab may then carry someone else's reservation.
-func (s *Session) DropLeftover(ctx context.Context, t RecoveryTimings, authority *control.ReservationAuthority,
-	profileID, namespace string) error {
+func (s *Session) DropLeftover(ctx context.Context, t RecoveryTimings, profileID, namespace string) error {
 	op, cancel := s.operation(ctx, t)
 	defer cancel()
 
 	_, err := RetryRecoveryContention(op.Ctx, t, true, func() (control.LabInfo, error) {
-		// Before every try: a hold may appear while the helper was busy.
-		holds, err := authority.List()
-		if err != nil {
-			return control.LabInfo{}, ReservationError(err)
-		}
-
-		for _, hold := range holds {
-			if hold.Owner.ProfileID == profileID {
-				return control.LabInfo{}, &RecoveryStop{fmt.Errorf("a hold for the profile exists (%s); its lab is left", hold.ID)}
-			}
-		}
-
-		return op.DeleteLab(profileID, namespace)
+		return op.DeleteLabWithoutHold(profileID, namespace)
 	})
 	if err != nil {
 		return &RecoveryStop{fmt.Errorf("delete lab: %w", err)}
@@ -535,7 +522,7 @@ func (s *Session) recoveryAttempt(ctx context.Context, r *Recovery, faulted *End
 
 	for i := 1; ; i++ {
 		reserved, err = RetryRecoveryContention(op.Ctx, r.Timings, false, func() (ReserveResult, error) {
-			return op.ReserveEgress(profileID, namespace)
+			return op.reserveEgressLocked(profileID, namespace, reserveSingleHop)
 		})
 		if err == nil {
 			break

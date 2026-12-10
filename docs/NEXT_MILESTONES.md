@@ -95,7 +95,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - **J4, crash safety and security hardening (started 2026-12-10).** No mechanism that exists is rewritten. Batches:
   - J4.A: helper crash, controller crash, orphan reservations.
   - J4.B: runtime lifecycle races and ownership.
-  - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 done in the tree (uncommitted), below.
+  - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 in the tree (uncommitted), acceptance in progress, below.
   - J4.D: journal integrity and persistence.
   - J4.E: IPC, capability and traffic-window safety.
   - J4.F: secret management and privilege boundaries.
@@ -280,7 +280,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Compatibility boundary: a controller older than J4.B.05 does not read the fence, and an older installer ignores the ticket. Every controller and installer that uses the authority must be upgraded together, and older controllers must no longer be used. The journal format is unchanged, so nothing makes an old reader fail closed.
       - A lost guest leaves its fence until it is restored. The owner chose this on 2026-12-10, so there is no force-clear. Restore the guest from a disk backup that keeps `/etc/machine-id`, then resume against it (tested live with a `limactl clone`). Without a backup, the fence stays, and blocks every maintenance of the authority as well as untrust and abandon of that runtime.
       - WSL and linux/amd64 were not run. On Windows the controller was only vetted; CI will be the first run of its fence file handling.
-  - **J4.C.01–02, done in the tree (uncommitted).** Profile deletion, stage residue and a metadata-only vault inventory.
+  - **J4.C.01–02, done (committed by the owner as c5c275d).** Profile deletion, stage residue and a metadata-only vault inventory.
     - J4.C.01, the deletion contract: deleting a profile, revoking its staged configs and releasing its address are three separate actions. None performs another, and there is no distributed delete transaction.
       - Delete is refused while the profile has an endpoint, a binding, an address hold or a recovery supervisor (unchanged).
       - The vault's legacy, Entry and Exit stages may remain after a delete. Reservation and helper epoch history are kept.
@@ -326,6 +326,38 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - A stage whose profile is missing from one data folder may belong to another controller context. The operator checks before revoking.
       - The binding, hold and supervisor refusals are tested in unit and CLI tests only.
       - WSL and linux/amd64 were not run.
+
+  - **J4.C.03–07, in the tree on c5c275d (uncommitted); acceptance in progress.** Stop, disconnect and release; endpoint races; credential rotation and cleanup; the full lifecycle acceptance.
+    - J4.C.03: each lifecycle operation acts only on its own resource (table in `docs/ARCHITECTURE.md`, "Stop, disconnect and release").
+      - A reservation takes the profile's binding lock before it reads anything and keeps it through the commit. Recovery, which holds that lock already, commits without taking it again.
+      - `DeleteLabWithoutHold` reads the journal and deletes the lab under the same lock, refusing with `EGRESS_RESERVATION_HELD`. Desktop Disconnect and recovery's leftover cleanup use it; the lab CLI's `delete-lab` stays the administrator's raw delete.
+    - J4.C.04: cross-process tests (a child test process holds or races for the endpoint's serving lock) for Start, Rotate, Delete and Update Port, a stop past its wait, and a killed listener. Each endpoint has its own lock: serving one does not delay another.
+    - J4.C.05: an unsynced credential write maps to `STATE_UNCERTAIN` ("read them again") in a rotation and in a credentials read. Nothing rotates again on its own; the crypto is unchanged.
+    - J4.C.06: `removeEndpointCredentialsRecord` removes a deleted endpoint's record under the credentials lock and syncs its folder. Its wrapper logs a failure (endpoint ID and kind, no path) and the delete stands. No automatic collection.
+      - The desktop made a new controller key whenever none existed (older than J4.C). It now makes one only while no stored endpoint has a credential record, and otherwise refuses with `KEYS_UNAVAILABLE` (`TestACredentialsReadMakesNoReplacementKey`). A record left by a deleted endpoint does not count.
+    - Checklist, 28 items (the three J4.C.01–02 items as above); the evidence of each, pending the live run and the suites:
+      - Lifecycle, 6 of 6:
+        - Stop Endpoint keeps the reservation (`TestListenEndpointServesItsHold`; live step 7);
+        - Stop Profile releases nothing (`TestStartAndStopEveryEndpointOfAProfile`);
+        - Disconnect releases before it deletes (`TestDisconnectReleasesThenDeletes`, `TestMonitoredRouteDisconnect`);
+        - a failed retirement keeps the hold (`TestDisconnectNeverDeletesWithoutAConfirmedRelease`);
+        - reserve and cleanup do not race (`TestReserveWaitsForTheBindingLock`, `TestLabCleanupWaitsForAReservation`, `TestReserveKeepsTheBindingUntilItCommits`, `TestRecoveryLeftoverHoldBetweenRetries`);
+        - Unbind never releases (`TestUnbindRefusals`, `TestUnbindOnlyWhatHoldsNothing`).
+      - Endpoint, 6 of 6: Start vs Delete, Start vs Rotate, Delete vs Rotate, Delete vs Update Port (`TestEndpoint*AcrossProcesses`, `TestServingAfterADeletionFindsItGone`, `TestRotationAfterADeletionFindsItGone`); a stop past its wait keeps the serving lock (`TestEndpointDeleteWaitsOutAStopThatOutlastedItsWait`, `TestEndpointServedByAnotherProcessIsKept`); a killed listener's lock is released by the OS (`TestEndpointDeletedOnceAKilledListenerIsGone`). Also `TestAServedEndpointDoesNotDelayAnother`.
+      - Credentials, 8 of 8:
+        - rotation only while stopped (`TestRotateCredentialsOnlyWhileStopped`; live 3 and 5);
+        - the old credentials refused and the new accepted at the listener (`TestRotationRetiresTheOldCredentialsAtTheListener`; live 5);
+        - they survive a restart, read by a new process, generated or custom (`TestRotatedCredentialsSurviveARestart`);
+        - a signing failure keeps the record (`TestEndpointCredentialsRefusals`);
+        - a failure before the replacement keeps it, and one after it is uncertain, generated or custom (`TestCredentialRotationDurability`, `TestFirstCredentialReadWhoseSyncFailed`, `TestUnsyncedCredentialsAreUncertain`);
+        - a rotation without authentication is refused (`TestDesktopCreatesLoopbackEndpointWithoutAuthentication`).
+      - Persistence, 5 of 5:
+        - a deleted endpoint gets no record again (`TestDeleteEndpointForgetsItsCredentials`, `TestRotationAfterADeletionFindsItGone`);
+        - an unsynced deletion keeps the credentials (`TestStoreKeepsTheNonceOfAnUnsyncedEndpointDeletion`);
+        - a corrupt record fails closed (`TestADamagedRecordIsNeverReplacedByUse`);
+        - a failed cleanup restores no endpoint (`TestARecordLeftByACrashRestoresNothing`, `TestDeletionLogsAnIncompleteCleanup`);
+        - the credentials folder is synced after a removal (`TestCredentialRecordRemoval`).
+    - Live run on `egresslab-j4c` and the final suites: pending.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,

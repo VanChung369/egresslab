@@ -496,6 +496,59 @@ Deleting a profile, revoking its staged configs and releasing its address are th
 
 Neither deleting a profile nor revoking its stages is a secure erase: copies of the vault in backups or filesystem snapshots may remain. The vault commands are in `docs/PRIVILEGED-HELPER.md`, "Managed WireGuard vault".
 
+#### Stop, disconnect and release (J4.C.03)
+
+Each operation acts only on its own column; none performs another's step.
+
+| Operation | Listener | Tunnel | Reservation | Binding |
+|---|---|---|---|---|
+| Stop Endpoint | stopped | kept | kept | kept |
+| Stop Profile Endpoints | every one of the profile's stopped | kept | kept | kept |
+| Release Egress | not stopped by it | generation retired | released with the retirement proof | kept |
+| Desktop Disconnect | must already be stopped | deleted after the retirement | released, confirmed | kept |
+| Unbind | must already be stopped | no lab may remain | never released implicitly | removed |
+| Delete Profile | no endpoint may remain | no binding may remain | no hold may remain | gone |
+
+- A reservation takes the profile's binding lock before it reads anything and keeps it through the journal commit (lock order: recovery supervisor, binding, journal). Recovery, which already holds the binding lock, uses the same commit without taking it again.
+- `DeleteLabWithoutHold` reads the journal and deletes the lab under that binding lock, refusing with `EGRESS_RESERVATION_HELD` while the profile holds an address. Desktop Disconnect and recovery's leftover cleanup use it, so a cleanup never deletes the lab a reservation is being committed on, and a reservation never commits on a lab a cleanup is deleting.
+- The lab CLI's `delete-lab` stays an administrator's raw delete. It never releases a hold.
+
+#### Endpoint races (J4.C.04)
+
+Each endpoint has its own serving lock (`endpoint-serving/<endpoint_id>.lock`), an OS file lock, so it holds across processes and is released when its holder dies. There is no global endpoint lock: serving one endpoint never delays a change to another.
+
+| Race | Outcome |
+|---|---|
+| Start and Delete | exactly one wins; a start that waited finds the endpoint gone |
+| Start and Rotate | the listener holds the credentials in force |
+| Delete and Rotate | no record is created for a deleted endpoint |
+| Delete and Update Port | the deleted endpoint is not restored |
+| Stop past its wait and Delete | the listener keeps the serving lock until it ends; the delete is refused until then |
+| Controller crash and Delete | the delete succeeds once the OS released the dead process's lock |
+
+#### Credential rotation (J4.C.05)
+
+- Rotation is refused while any process serves the endpoint (`ENDPOINT_ACTIVE`), and for an endpoint without authentication (`ENDPOINT_AUTHENTICATION_DISABLED`). It always makes new generated credentials, replacing custom ones.
+- A failed signature, or a write that fails before the new record replaces the old one, keeps the old credentials.
+- A record that replaced the old one but whose folder sync failed is in force but not known to be durable: the rotation and a first read report `STATE_UNCERTAIN` ("read them again"), and nothing rotates again on its own.
+- A restarted controller or a second process reads the rotated credentials; the old password is refused at the listener.
+
+#### Credential cleanup after a delete (J4.C.06)
+
+`removeEndpointCredentialsRecord` removes a deleted endpoint's record under the credentials lock and syncs the folder. `removeEndpointCredentials` calls it and only logs a failure (endpoint ID and the kind of failure, never a path or the record): the delete stands either way. There is no automatic collection of leftover records.
+
+| Case | Handling |
+|---|---|
+| Deletion persisted | the record is removed and its folder synced |
+| Deletion returned `ErrUnsynced` | the record is kept, since a crash could restore the endpoint |
+| Crash before the cleanup | the record may remain; nothing restores the endpoint from it, and no read, rotation or start uses it |
+| Damaged record | refused (`ErrEndpointCredentialsDamaged`); no read or start replaces it |
+| Credentials lock busy | the record is left behind and logged; the endpoint stays deleted |
+| Key storage unavailable | refused (`KEYS_UNAVAILABLE`); no credential is derived |
+| Controller key missing | a new key is made only while no stored endpoint has a credential record; otherwise refused (`KEYS_UNAVAILABLE`), since a new key would change those credentials silently |
+
+An endpoint ID is never reused, so a leftover record serves no endpoint.
+
 ### Observability and diagnostics, Batch 4
 
 Overview, topology, traffic, exit address, log and diagnostics screens. No new route calls a helper: each answers from controller memory and the endpoint store. No HTTP or WebSocket server, no database. Acceptance on a real runtime is tracked in `docs/NEXT_MILESTONES.md`.

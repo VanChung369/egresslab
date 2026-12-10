@@ -93,6 +93,12 @@ func TestStartAndStopEveryEndpointOfAProfile(t *testing.T) {
 		}
 	}
 
+	for _, call := range []string{"ReleaseEgress", "DeleteLab", "UnbindProfile"} {
+		if f.ops.count(call) != 0 {
+			t.Fatalf("stopping a profile's endpoints changed its route: %v", f.ops.calls)
+		}
+	}
+
 	if err := f.engine.StopProfileEndpoints(context.Background(), f.profileID, f.step); err != nil {
 		t.Fatalf("nothing to stop: %v", err)
 	}

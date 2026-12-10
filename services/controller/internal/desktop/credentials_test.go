@@ -3,11 +3,16 @@ package desktop
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
+	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
 )
 
 func TestRotateCredentialsOnlyWhileStopped(t *testing.T) {
@@ -82,5 +87,138 @@ func TestRotateCredentialsWithoutAKeyChangesNothing(t *testing.T) {
 	err := f.engine.RotateCredentials(context.Background(), f.endpointID, f.step)
 	if status, code := classify(err, false); status != OpFailed || code != CodeKeysUnavailable || slices.Contains(f.steps, "rotate_credentials!") {
 		t.Fatalf("%s %s, steps %v", status, code, f.steps)
+	}
+}
+
+// A rotation whose new record is in place but not yet durable reports neither success nor the old
+// credentials: the caller reads them again.
+func TestUnsyncedCredentialsAreUncertain(t *testing.T) {
+	err := endpointCredentialsError(errors.Join(control.ErrEndpointNonceUnsynced, errors.New("simulated directory sync failure")))
+	if labruntime.ErrorCode(err) != labruntime.CodeStateUncertain {
+		t.Fatalf("unsynced credentials: %v", err)
+	}
+
+	if status, code := classify(err, true); status != OpUncertain || code != labruntime.CodeStateUncertain {
+		t.Fatalf("an unsynced rotation reads as %s %s", status, code)
+	}
+	if code := labruntime.ErrorCode(credentialsReadError(errors.Join(control.ErrEndpointNonceUnsynced, errors.New("sync")))); code != labruntime.CodeStateUncertain {
+		t.Fatalf("an unsynced first read reads as %s", code)
+	}
+}
+
+// After a rotation the listener accepts only the new credentials.
+func TestRotationRetiresTheOldCredentialsAtTheListener(t *testing.T) {
+	f := newListenFixture(t)
+	addr := loopbackAddr(f.port)
+
+	authenticates := func(credentials control.EndpointCredentials) bool {
+		t.Helper()
+
+		answer, err := socksConnect(addr, credentials, socksDestination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer.conn != nil {
+			_ = answer.conn.Close()
+		}
+
+		return answer.auth == 0
+	}
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	old := f.credentials(t, f.endpointID)
+	if !authenticates(old) {
+		t.Fatal("the first credentials were refused")
+	}
+
+	if err := f.engine.RotateCredentials(t.Context(), f.endpointID, f.step); code(err) != CodeEndpointActive {
+		t.Fatalf("rotated while served: %v", err)
+	}
+
+	if err := f.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.engine.RotateCredentials(t.Context(), f.endpointID, f.step); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated := f.credentials(t, f.endpointID)
+	if rotated == old || authenticates(old) || !authenticates(rotated) {
+		t.Fatal("the listener kept the old credentials or refused the new ones")
+	}
+}
+
+// lostKeys has no key until Initialize makes one.
+type lostKeys struct {
+	fakeKeys
+	made *bool
+}
+
+func (k lostKeys) Initialize() error {
+	*k.made = true
+	return nil
+}
+
+func (k lostKeys) PublicKey() (ed25519.PublicKey, error) {
+	if !*k.made {
+		return nil, keystore.ErrNoKey
+	}
+	return k.fakeKeys.PublicKey()
+}
+
+func (k lostKeys) Sign(message []byte) ([]byte, error) {
+	if !*k.made {
+		return nil, keystore.ErrNoKey
+	}
+	return k.fakeKeys.Sign(message)
+}
+
+// With the key gone, a credentials read makes no replacement while a stored endpoint has credentials
+// made with the old one; a record left by a deleted endpoint does not count.
+func TestACredentialsReadMakesNoReplacementKey(t *testing.T) {
+	f := newEndpointFixture(t)
+
+	if _, err := control.LoadEndpointCredentials(f.dataDir, fakeKeys{seed: 7}, f.endpointID); err != nil {
+		t.Fatal(err)
+	}
+
+	made := false
+	access := endpointAccess{dataDir: f.dataDir, registry: f.engine.endpoints, credentialsWait: time.Second,
+		openKeys: func(context.Context, string) (keystore.KeyStore, error) {
+			return lostKeys{fakeKeys{seed: 9}, &made}, nil
+		}}
+
+	if read := access.credentials(t.Context(), f.endpointID); code(read.err) != CodeKeysUnavailable || made {
+		t.Fatalf("read with the key lost: %v, key made %v", read.err, made)
+	}
+
+	record := filepath.Join(f.dataDir, "endpoint-credentials", f.endpointID)
+	saved, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.DeleteEndpoint(f.endpointID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	next, err := f.store.CreateEndpoint("Next", control.ProxyProtocolSOCKS5, f.profileID, control.MaxProxyPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if read := access.credentials(t.Context(), next.ID); read.err != nil || !made {
+		t.Fatalf("read with no stored credentials: %v, key made %v", read.err, made)
 	}
 }

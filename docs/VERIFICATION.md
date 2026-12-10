@@ -160,6 +160,24 @@ Working tree on 160d5bd (uncommitted), release `v0.3.0-j4c.1`, disposable guest 
 | Key, journal, epoch ledger and restart | **PASS**, live. The key and journal were unchanged, the ledger changed only at the restart, and the managed helper started. |
 | Corrupt vault or wrong key | **PASS** in tests: an error with nothing printed, never an empty list. |
 
+## Profile, endpoint and credential lifecycle (J4.C.03–07, 2026-12-10, Lima)
+
+Working tree on c5c275d (uncommitted), release `v0.3.0-j4c.2`, disposable guest `egresslab-j4c`, scratch authority, one real tunnel (CA-28) and two SOCKS5 endpoints on one profile. [Run details](DEV-LINUX-VM.md#j4c0307-full-lifecycle-on-lima-2026-12-10). Checklist and test names: `docs/NEXT_MILESTONES.md`, J4.C.03–07.
+
+| Check | Result |
+|---|---|
+| Rotate or delete while served | **PASS**, live and in tests: refused, credentials and record unchanged. |
+| Stop one endpoint | **PASS**, live: the other kept serving the hold's address. |
+| Rotation while stopped | **PASS**, live and in tests: the old credentials refused, the new accepted; a new process reads them. |
+| Delete after stop | **PASS**, live: the record removed, the other endpoint unaffected. |
+| Stop keeps the hold | **PASS**, live and in tests. |
+| Disconnect | **PASS**, live: released with the retirement confirmed, then the lab deleted. In tests: never a delete without a confirmed release, and no race with a reservation (binding lock). |
+| Unbind and delete profile | **PASS**, live and in tests: Unbind never releases. |
+| Offline inventory and checked revoke | **PASS**, live: a wrong set refused, the CA-28 stages revoked, the other profile's stages kept. |
+| Full restart | **PASS**, live: no listener, profile, credential record, hold, lab or binding came back. |
+| Endpoint races across processes | **PASS** in tests: Start, Rotate, Delete, Update Port, a stop past its wait, a killed listener. |
+| Credential durability | **PASS** in tests: a failure before the replacement keeps the old credentials, one after it is `STATE_UNCERTAIN`; a missing key is never replaced while stored credentials exist. |
+
 ## Outstanding acceptance from the roadmap
 
 - Multi-hop public egress and installation, normal desktop activation for double hop, WSL 5.15 and production listen-port retirement/load evidence, mixed-topology acceptance and transport evaluation remain open. The local two-hop race test does not resolve them.

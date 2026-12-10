@@ -221,7 +221,7 @@ func TestMonitoredRouteDisconnect(t *testing.T) {
 	if err := f.disconnect(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ListReservations", "ReleaseEgress", "ListReservations", "CurrentRuntime", "ListLabs", "DeleteLab"}
+	want := []string{"ListReservations", "ReleaseEgress", "ListReservations", "CurrentRuntime", "ListLabs", "ListReservations", "DeleteLab"}
 	if !slices.Equal(f.ops.calls, want) {
 		t.Fatalf("disconnect calls: %v, want %v", f.ops.calls, want)
 	}

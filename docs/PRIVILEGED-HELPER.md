@@ -733,6 +733,19 @@ The helper holds a profile's encrypted WireGuard configs inside the Linux runtim
     unchecked.
   - Revocation persists before the stages leave memory; a failed save reports an error and keeps them.
 
+### Stop, disconnect and release (J4.C.03)
+
+The helper's part of each controller operation:
+
+| Operation | Helper calls |
+|---|---|
+| Stop Endpoint, Stop Profile Endpoints | none: the listener is the controller's, and the lab, tunnel and lease stay |
+| Release Egress | `RevokeEgressLease`; the controller releases the hold only with the helper's proof that the tunnel generation is retired |
+| Desktop Disconnect | as Release, then `DeleteLab` only once the journal holds no address for the profile, read under the profile's binding lock |
+| Unbind | none that changes a lab; refused while a lab or hold remains |
+| Recovery leftover cleanup | `DeleteLab` under the same binding-lock check as Disconnect |
+| `egresslab-controller-lab delete-lab` | `DeleteLab`, unchecked: the administrator's raw delete, which never releases a hold |
+
 ### Data deletion contract (J4.C.01)
 
 Deleting a profile, revoking its staged configs and releasing its address are three separate

@@ -156,6 +156,29 @@ func (s *Session) DeleteLab(profileID, namespace string) (control.LabInfo, error
 	return s.existingLab(profileID, namespace, "delete-lab")
 }
 
+// DeleteLabWithoutHold deletes the profile's lab only if the journal holds no address for the profile.
+// The check and the delete share the binding lock that every reservation commit holds.
+func (s *Session) DeleteLabWithoutHold(profileID, namespace string) (control.LabInfo, error) {
+	unlock, err := s.LockBinding(s.Ctx, profileID, s.longBindingWait())
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+	defer unlock()
+
+	holds, err := s.ListReservations()
+	if err != nil {
+		return control.LabInfo{}, err
+	}
+
+	for _, hold := range holds.Reservations {
+		if hold.Owner.ProfileID == profileID {
+			return control.LabInfo{}, labruntime.Errorf(CodeReservationHeld, "profile still holds an address")
+		}
+	}
+
+	return s.existingLabLocked(profileID, namespace, "delete-lab")
+}
+
 func (s *Session) Disconnect(profileID, namespace string) (control.LabInfo, error) {
 	return s.existingLab(profileID, namespace, "disconnect")
 }

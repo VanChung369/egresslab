@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1017,5 +1018,46 @@ func TestListenEndpointRefusals(t *testing.T) {
 				t.Fatalf("after the refusal: %+v", got)
 			}
 		})
+	}
+}
+
+// A listener still ending after its stop's wait keeps the serving lock, so the endpoint can't be deleted
+// until it has ended.
+func TestEndpointDeleteWaitsOutAStopThatOutlastedItsWait(t *testing.T) {
+	f := newListenFixture(t)
+	stuck, release := make(chan struct{}), make(chan struct{})
+	opened := sync.OnceFunc(func() { close(stuck) })
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	f.rt.update(func(r *listenRuntime) {
+		r.open = func(control.LabCapability) (labruntime.Stream, error) {
+			opened()
+			<-release
+			return newEchoStream(), nil
+		}
+	})
+
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+
+	credentials := f.credentials(t, f.endpointID)
+	go func() { _, _ = socksConnect(loopbackAddr(f.port), credentials, socksDestination) }()
+	awaitClosed(t, "a stream that never opens", stuck)
+
+	f.engine.stopWait = 200 * time.Millisecond
+	if err := f.stop(); code(err) != labruntime.CodeStateUncertain {
+		t.Fatalf("stop: %v", err)
+	}
+
+	if err := f.store.DeleteEndpoint(f.endpointID); !errors.Is(err, control.ErrEndpointServed) {
+		t.Fatalf("delete while the listener ends: %v", err)
+	}
+
+	unblock()
+	eventually(t, "the listener to end", func() bool { return !f.engine.endpoints.active(f.endpointID) })
+
+	if err := f.store.DeleteEndpoint(f.endpointID); err != nil {
+		t.Fatalf("delete once the listener ended: %v", err)
 	}
 }

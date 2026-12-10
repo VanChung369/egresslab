@@ -82,7 +82,7 @@ func endpointCredentialSigner(ctx context.Context, dataDir string) (control.LabS
 	}
 	_, err = keys.PublicKey()
 	if errors.Is(err, keystore.ErrNoKey) {
-		err = keys.Initialize()
+		err = initializeEndpointKey(dataDir, keys)
 		if errors.Is(err, keystore.ErrKeyExists) {
 			_, err = keys.PublicKey()
 		}
@@ -91,6 +91,22 @@ func endpointCredentialSigner(ctx context.Context, dataDir string) (control.LabS
 		return nil, err
 	}
 	return keys, nil
+}
+
+var errKeyLost = errors.New("the controller key is missing, but stored endpoints have credentials made with it")
+
+// initializeEndpointKey makes the controller key only while no stored endpoint has credentials: a new
+// key would give those other passwords, or read them as damaged, without an error.
+func initializeEndpointKey(dataDir string, keys keystore.KeyStore) error {
+	made, err := control.StoredEndpointCredentialsExist(dataDir)
+	if err != nil {
+		return err
+	}
+	if made {
+		return errKeyLost
+	}
+
+	return keys.Initialize()
 }
 
 // endpointAccess reads an endpoint's credentials only on its own request.
@@ -188,21 +204,27 @@ func (a endpointAccess) credentials(ctx context.Context, endpointID string) cred
 
 	credentials, err := control.LoadEndpointCredentialsContext(ctx, a.dataDir, keys, endpointID)
 	if errors.Is(err, keystore.ErrNoKey) {
-		if err = keys.Initialize(); err == nil || errors.Is(err, keystore.ErrKeyExists) {
+		if err = initializeEndpointKey(a.dataDir, keys); err == nil || errors.Is(err, keystore.ErrKeyExists) {
 			credentials, err = control.LoadEndpointCredentialsContext(ctx, a.dataDir, keys, endpointID)
 		}
 	}
 
-	switch {
-	case errors.Is(err, control.ErrNotFound):
-		return credentialsRead{err: labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")}
-	case errors.Is(err, control.ErrEndpointAuthenticationDisabled):
-		return credentialsRead{err: endpointCredentialsError(err)}
-	case err != nil:
-		return credentialsRead{err: labruntime.Errorf(CodeKeysUnavailable, "the endpoint's credentials could not be derived")}
+	if err != nil {
+		return credentialsRead{err: credentialsReadError(err)}
 	}
 
 	return credentialsRead{credentials: credentials}
+}
+
+func credentialsReadError(err error) error {
+	switch {
+	case errors.Is(err, control.ErrNotFound):
+		return labruntime.Errorf(CodeEndpointNotFound, "endpoint not found")
+	case errors.Is(err, control.ErrEndpointAuthenticationDisabled), errors.Is(err, control.ErrEndpointNonceUnsynced):
+		return endpointCredentialsError(err)
+	}
+
+	return labruntime.Errorf(CodeKeysUnavailable, "the endpoint's credentials could not be derived")
 }
 
 func newHandler(manager *Manager, observer *runtimeObserver, endpoints endpointAccess, targets runtimeTargets,
