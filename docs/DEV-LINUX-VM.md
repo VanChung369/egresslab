@@ -140,12 +140,13 @@ with `-require-empty`. It saves every candidate and previous binary before writi
 `transaction.json`. It publishes the maintenance-aware helper before the other
 executables at their regular-file paths under `/usr/local/bin`. The helper and its
 offline vault commands hold the opposite side of the lock. The helper refuses an
-unfinished transaction, a mixed installed binary set or a stale running executable.
+unfinished transaction or uninstall, a mixed installed binary set or a stale running executable.
 The committed receipt at `/etc/egresslab/installation.json` contains only the
 version, revision, architecture and executable digests.
 
 Use `sudo python3 -I "$INSTALLER" inspect` to inspect the installation. It reports
 `absent`, `unmanaged` (binaries without a receipt), `interrupted` (an open transaction),
+`uninstall_interrupted` (see [Runtime uninstall](#runtime-uninstall)),
 `modified` (an installed binary no longer matches the receipt), `active` (the helper
 runs or its socket exists), `activated` (stopped, and a helper has registered an epoch
 here) or `activation_pending` (stopped, never activated). Provisioning runs only at
@@ -634,6 +635,106 @@ left the tree hash of `/etc/egresslab` and `/var/lib/egresslab` unchanged.
 **Cleanup**
 - The scratch clone in the `egresslab-kernel` home was deleted. `egresslab-j3d45` was
   unregistered and its disk deleted.
+
+### Runtime uninstall
+
+`install-runtime.py uninstall` removes the runtime and nothing else (J3.D.06):
+- Removed: the six binaries in `/usr/local/bin`, the receipt, the `txn-*` directories in
+  `maintenance/staging`, and the temporaries a killed write left in `/usr/local/bin`,
+  `/etc/egresslab`, `/var/lib/egresslab` or `maintenance/` (`.egresslab-` and 8 characters, as
+  `tempfile` names them; other names stay).
+- Kept: the vault key, data and stages, the pairing key, the multi-probe pin, the epoch ledger,
+  the worker accounts, `/etc/machine-id`, `maintenance.lock` and `maintenance/` (their lock
+  works by inode). On the host: the signing key, the reservation authority, the journal and the
+  trust record.
+- Removing configuration and purging data are separate manual steps; there is no `--purge`.
+
+1. Record the runtime ID, stop its endpoints and confirm reservation release and retirement,
+   as for an upgrade.
+2. Stop the helper, `egresslab-agent` and any other runtime process, and pause their launchers.
+3. Run it through the host maintenance command:
+
+```bash
+"$CONTROLLER_CLI" -approve with-runtime-maintenance "$RUNTIME_ID" \
+  limactl shell "$INSTANCE" -- sudo -n python3 -I "$INSTALLER" uninstall --approve --reservations -
+```
+
+On Windows, use `wsl.exe --distribution DISTRO --exec sudo -n python3 -I` in place of the Lima
+command. The result is `{"state": "absent", "uninstalled": true, "data_preserved": true}` with
+the architecture; on a runtime already absent it adds `already_absent: true`.
+
+It refuses, with nothing removed:
+- Without `--approve`, with a reservation for the runtime, or with a snapshot for another runtime.
+- On an `active`, `modified`, `unmanaged` or `interrupted` runtime, or with a helper socket.
+- While any process runs a runtime executable, by name, the agent and deleted executables
+  included.
+- When the installed scanner finds a lab, on an unsafe temporary, on a staging entry other than
+  a root-owned `txn-*` directory, or on any mount inside staging (bind mounts included).
+
+Then it writes `/var/lib/egresslab/uninstall.pending` (runtime ID, authority, receipt) and checks
+the processes and the helper socket again. It removes the binaries with the scanner last, then
+the receipt, staging and temporaries, syncs each directory it changed, and removes the marker
+last. A process found after removal began stops it with the marker in place; resume once it is
+stopped. On a runtime already absent it still refuses a running runtime process.
+
+While the marker exists:
+- `inspect` reports `uninstall_interrupted`; `install`, `resume`, `rollback` and provisioning refuse.
+- The helper refuses to start, and so does the agent when it can see `/var/lib/egresslab`.
+  Helpers before J3.D.06 ignore the marker, so a resume checks the processes again and, while
+  the scanner remains, scans for labs again.
+- Run the same command to resume. It goes on only with the same authority, runtime and
+  receipt, and checks each remaining binary against the receipt. It first syncs every directory
+  the killed run changed, and checks processes and the socket again just before removing.
+- Files the removal order cannot leave (a binary gone out of order, binaries without the
+  receipt) are refused for review by hand.
+- A marker together with `transaction.json`, or an invalid marker, is refused for review by hand.
+
+A reinstall is a normal `install`. It reuses the vault and the pairing, and with the epoch ledger
+kept it ends at `activated`. With no receipt the version guard does not apply; the vault check
+does. Run `untrust-runtime` only when the runtime will not come back, and never while a lab or
+reservation remains. Never delete the reservation authority or the signing key.
+
+#### J3.D.06 and J3.D.07 validation (2026-12-10)
+
+**Setup**
+- Tests only. `egresslab-kernel`, from a scratch clone of cea8924 plus the uncommitted J3.D.06
+  changes. No runtime was installed, uninstalled or started on any distro.
+- The installer tests run on a temporary root with fake `/proc` entries and `mountinfo`, a
+  mocked lab scanner, and the fake candidate helper for the reinstall. The agent's
+  permission case ran as uid 65534.
+- Logs and scripts are in `C:\EgressLabAcceptance\j3d06-20261210`.
+
+**Results**
+- J3.D.07 checklist: 30 of 35 items by tests.
+  - Safe uninstall, 8 of 8: approval, a reservation, a running helper, a stale socket, a lab,
+    a modified binary, an unmanaged runtime (kept), and the marker stopping the helper.
+  - Interrupted uninstall, 8 of 8: a crash before the marker, after it, after the helper, after
+    the scanner, after the receipt and before the marker's removal, each resumed; a changed
+    authority (ID or fingerprint), receipt or marker refused.
+  - Data preservation, 8 of 10: vault key and data, pairing key, pin, epoch ledger, account
+    files and machine ID kept byte for byte with their inodes, as were both lock files. The vault
+    data and account files are stand-ins, not a sealed vault or real accounts. The host signing key and the journal are host-side; the installer only reads the
+    snapshot.
+  - Migration, 6 of 9, from the J3.D.01–05 runs above.
+- Every run fsyncs before it relies on earlier removals and before the marker goes.
+- A reinstall after the uninstall reused the vault and the pairing and ended `activated`.
+- 40 mutations of the checks, their order, the marker, the syncs and both startup guards each
+  made a test fail.
+- Two Codex reviews: their findings on durability, staging mounts, temporary names,
+  inconsistent resumes, late process and socket checks and `inspect` were fixed. Left: the
+  agent clear on `EACCES`, approval checked after the maintenance lock is created, and
+  matching runtime processes by name.
+
+**Suites**
+- `egresslab-kernel`: network-agent `go vet` and tests with and without `-race`; controller
+  `go vet` and tests with and without `-race`; the 116 Python tests under `scripts`, as root and
+  as uid 65534.
+- Windows: network-agent `gofmt`, `go vet` on the six CI targets and `go test`.
+
+**Not done**
+- The live J3.D.07 run: a guest with a running helper, Entry and Exit staged through
+  `StageRouteConfig`, the host procedure with a candidate controller CLI, the signed
+  authorization after a restart, and an uninstall and reinstall on a real guest.
 
 ## Windows and WSL2 quickstart
 

@@ -757,6 +757,13 @@ Step 4 is the candidate helper's `staged-vault-check`, run by the installer unde
 - The commit is the removal of `transaction.json`. A staging cleanup failure after it is reported as `cleanup_pending: true`, never rolled back; the next install retries it.
 - Rollback (J3.D.05) exists only for an interrupted transaction. `install` refuses a lower release version, and the same version with other binaries. The reservation journal, the vault key and the runtime identity are never rolled back.
 
+Uninstall (J3.D.06) removes the runtime binaries, the receipt, staging and the temporaries a killed `atomic_write` left, and keeps all user data. Removing configuration and purging data stay separate, manual steps.
+- It needs explicit approval and a host maintenance snapshot with no hold for the runtime. It refuses a running runtime process, the agent included, a helper socket, a lab and any unverified binary before it removes anything.
+- `/var/lib/egresslab/uninstall.pending` is written first and removed last. It pins the runtime, the authority and the receipt, so a resume can only finish the same uninstall. Meanwhile the helper refuses to start, and so does the agent when it can see `/var/lib/egresslab` (which may be private to root; the process check then covers it). `inspect` reports `uninstall_interrupted`, and every other installer operation but `uninstall` refuses.
+- A helper older than the marker ignores it, so a resume checks processes and, while the scanner remains, labs again. It refuses files the removal order cannot leave.
+- A resume syncs every directory the killed run changed before removing anything, and every run syncs them again before removing the marker, so a power loss cannot leave removals without the marker.
+- Procedure: "Runtime uninstall" in `docs/DEV-LINUX-VM.md`.
+
 ### Windows / macOS / Linux
 
 - The Go control plane runs natively on Windows and macOS.

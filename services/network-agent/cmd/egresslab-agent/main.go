@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -15,11 +17,16 @@ const (
 	readTimeout       = 10 * time.Second
 	writeTimeout      = 10 * time.Second
 	idleTimeout       = 60 * time.Second
+	// install-runtime.py writes it before removing any binary and removes it last.
+	uninstallMarker = "/var/lib/egresslab/uninstall.pending"
 )
 
 func main() {
 	// The HTTP API is read-only; refuse to serve it with root or networking capabilities.
 	if err := agent.RequireUnprivilegedAgent(); err != nil {
+		log.Fatal(err)
+	}
+	if err := requireNoUninstall(uninstallMarker); err != nil {
 		log.Fatal(err)
 	}
 
@@ -32,6 +39,18 @@ func main() {
 	log.Println("EgressLab Network Agent listening on " + listenAddress)
 
 	log.Fatal(newServer(handler).ListenAndServe())
+}
+
+// The state directory may be private to root; the installer then refuses while the agent runs.
+func requireNoUninstall(marker string) error {
+	_, err := os.Lstat(marker)
+	switch {
+	case err == nil:
+		return errors.New("runtime uninstall is incomplete; resume uninstall")
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+		return nil
+	}
+	return err
 }
 
 func newServer(handler http.Handler) *http.Server {

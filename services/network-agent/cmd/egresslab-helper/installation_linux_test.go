@@ -95,6 +95,40 @@ func TestInterruptedAndMixedInstallationRefuseHelper(t *testing.T) {
 	}
 }
 
+// The receipt and some binaries may already be gone; the marker alone blocks startup.
+func TestIncompleteUninstallRefusesHelper(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, uninstallMarker)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owner := uint32(os.Geteuid())
+	executable := filepath.Join(root, "usr/local/bin/egresslab-helper")
+	if err := verifyRuntimeInstallation(root, executable, owner, false); err != nil {
+		t.Fatalf("a manual runtime without a marker was refused: %v", err)
+	}
+	for _, create := range []func() error{
+		func() error { return os.WriteFile(marker, []byte("{}"), 0o644) },
+		func() error { return os.Symlink("missing", marker) },
+	} {
+		if err := create(); err != nil {
+			t.Fatal(err)
+		}
+		for _, required := range []bool{false, true} {
+			err := verifyRuntimeInstallation(root, executable, owner, required)
+			if err == nil || !strings.Contains(err.Error(), "resume uninstall") {
+				t.Fatalf("incomplete uninstall did not block startup: %v", err)
+			}
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestManagedActivationRequiresReceipt(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {

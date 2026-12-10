@@ -17,6 +17,8 @@ import (
 const (
 	maintenanceDirectory = "var/lib/egresslab/maintenance"
 	installationFile     = "etc/egresslab/installation.json"
+	// install-runtime.py writes it before removing any binary and removes it last.
+	uninstallMarker = "var/lib/egresslab/uninstall.pending"
 )
 
 var (
@@ -80,6 +82,11 @@ func lockRuntimeInstallation(root, executable string, owner uint32, receiptRequi
 }
 
 func verifyRuntimeInstallation(root, executable string, owner uint32, receiptRequired bool) error {
+	if _, err := os.Lstat(filepath.Join(root, uninstallMarker)); err == nil {
+		return errors.New("runtime uninstall is incomplete; resume uninstall")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if _, err := os.Lstat(filepath.Join(root, maintenanceDirectory, "transaction.json")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err

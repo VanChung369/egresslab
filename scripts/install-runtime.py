@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a verified Linux runtime under a persistent maintenance transaction."""
+"""Install, upgrade or uninstall a verified Linux runtime under persistent transactions."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -58,6 +58,16 @@ ACTIVATION_PENDING = "activation_pending"
 ACTIVATED = "activated"
 STOPPED_STATES = frozenset((ACTIVATION_PENDING, ACTIVATED))
 USED_STATES = frozenset((ACTIVATED, ACTIVE))
+# Written before an uninstall removes anything, removed last; the helper refuses to start meanwhile.
+UNINSTALL_MARKER = "uninstall.pending"
+UNINSTALLING = "uninstalling"
+UNINSTALL_INTERRUPTED = "uninstall_interrupted"
+AUTHORITY_ID = re.compile(r"authority_[0-9a-f]{32}")
+# What atomic_write leaves when killed, as tempfile names it; other names are not the installer's.
+TEMPORARY = re.compile(r"\.egresslab-[a-z0-9_]{8}")
+TRANSACTION_STAGE = re.compile(r"txn-[a-z0-9_]{8}")
+TEMPORARY_MODES = frozenset((0o600, 0o644, 0o755))
+MAX_TEMPORARY = 128 * 1024 * 1024
 # Stage directories of set-multi-probe-pin, as tempfile.mkdtemp names them.
 PIN_STAGE = re.compile(rf"\.{re.escape(PIN_FILE)}\.[a-z0-9_]{{8}}")
 # provision-recovery-status names the next step; an anomaly is refused for review instead.
@@ -101,6 +111,15 @@ try:
 except (OSError, ValueError) as exc:
     sys.exit(f"REFUSED: {exc}")
 BINARIES = release["RUNTIME_BINARIES"]
+# The recovery scanner goes last, so a resumed uninstall can scan for labs while it remains.
+UNINSTALL_ORDER = (
+    "egresslab-agent",
+    "egresslab-helperctl",
+    "egresslab-probe",
+    "egresslab-proxy-dial",
+    "egresslab-helper",
+    "egresslab-lab-recover",
+)
 DIGEST = release["DIGEST"]
 REFUSED = release["VerificationError"]
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -183,6 +202,17 @@ def public_key_fingerprint(raw_key):
     return hashlib.sha256(raw_key).hexdigest()
 
 
+def valid_authority(authority):
+    return (
+        isinstance(authority, dict)
+        and set(authority) == {"id", "public_key_sha256"}
+        and isinstance(authority["id"], str)
+        and AUTHORITY_ID.fullmatch(authority["id"]) is not None
+        and isinstance(authority["public_key_sha256"], str)
+        and DIGEST.fullmatch(authority["public_key_sha256"]) is not None
+    )
+
+
 def valid_digests(digests, empty=False):
     return (
         isinstance(digests, dict)
@@ -204,6 +234,7 @@ class Installer:
         self.staging = self.maintenance / "staging"
         self.transaction = self.maintenance / "transaction.json"
         self.receipt = self.config / "installation.json"
+        self.uninstall_marker = self.state / UNINSTALL_MARKER
         self.socket = root / "run/egresslab/helper.sock"
 
     def directory(self, path, create=False, mode=PRIVATE_DIRECTORY):
@@ -315,7 +346,7 @@ class Installer:
             == {"state", "stage", "new", "previous", "previous_binaries"}
             and fields["state"] == "installing"
             and isinstance(fields["stage"], str)
-            and re.fullmatch(r"txn-[a-z0-9_]{8}", fields["stage"])
+            and TRANSACTION_STAGE.fullmatch(fields["stage"])
             and valid_digests(fields["previous_binaries"], empty=True),
             "Invalid installation transaction",
         )
@@ -353,6 +384,25 @@ class Installer:
             not self.helper_process(), "Stop the old helper before runtime maintenance"
         )
 
+    # Every runtime binary, the unprivileged agent included; a deleted executable still counts.
+    def check_runtime_processes(self):
+        running = []
+        for process in (self.root / "proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            try:
+                name = Path(os.readlink(process / "exe")).name
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError as exc:
+                raise REFUSED("Cannot inspect runtime processes") from exc
+            if name.removesuffix(" (deleted)") in BINARIES:
+                running.append(f"{process.name}:{name}")
+        require(
+            not running,
+            "Stop runtime processes before uninstall: " + ", ".join(running),
+        )
+
     def runtime_id(self):
         fd = os.open(self.root / "etc/machine-id", os.O_RDONLY | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
@@ -378,7 +428,7 @@ class Installer:
         # The snapshot comes from the stopped controller's authority on its host.
         require(
             snapshot is not None,
-            "Upgrade requires a fresh controller reservation snapshot",
+            "Runtime maintenance requires a fresh controller reservation snapshot",
         )
         data = json.loads(snapshot)
         require(
@@ -390,7 +440,7 @@ class Installer:
         authority = data["authority"]
         require(
             isinstance(authority.get("id"), str)
-            and re.fullmatch(r"authority_[0-9a-f]{32}", authority["id"])
+            and AUTHORITY_ID.fullmatch(authority["id"])
             and isinstance(authority.get("public_key_sha256"), str)
             and DIGEST.fullmatch(authority["public_key_sha256"]),
             "Invalid snapshot authority",
@@ -414,6 +464,7 @@ class Installer:
                 runtime != runtime_id,
                 "The target runtime still has an active reservation",
             )
+        return data
 
     def scan(self, staged_recovery, helper=None):
         for component in RUNTIME_TOOLS:
@@ -538,6 +589,7 @@ class Installer:
         )
 
     def finish(self, transaction, snapshot, rollback, *, lock_fds, vault_checked=False):
+        self.require_no_uninstall()
         self.validate_transaction(transaction)
         stage = self.staging / transaction["stage"]
         candidate = transaction["new"]
@@ -618,6 +670,7 @@ class Installer:
         return result
 
     def install(self, candidate, binaries, snapshot, *, lock_fds):
+        self.require_no_uninstall()
         require(
             self.read_state(self.transaction, 0o600) is None,
             "An installation is interrupted; finish or roll back",
@@ -682,6 +735,206 @@ class Installer:
         return self.finish(
             transaction, snapshot, rollback=False, lock_fds=lock_fds, vault_checked=True
         )
+
+    def refuse_both_interrupted(self):
+        require(
+            not os.path.lexists(self.uninstall_marker)
+            or not os.path.lexists(self.transaction),
+            "Both an installation and an uninstall are interrupted; review them by hand",
+        )
+
+    def require_no_uninstall(self):
+        self.refuse_both_interrupted()
+        require(
+            not os.path.lexists(self.uninstall_marker),
+            "An uninstall is interrupted; resume it first",
+        )
+
+    def validate_uninstall_marker(self, fields):
+        require(
+            isinstance(fields, dict)
+            and set(fields) == {"state", "runtime_id", "authority", "installation"}
+            and fields["state"] == UNINSTALLING
+            and isinstance(fields["runtime_id"], str)
+            and RUNTIME_ID.fullmatch(fields["runtime_id"]) is not None
+            and valid_authority(fields["authority"]),
+            "Invalid uninstall transaction",
+        )
+        require(
+            hmac.compare_digest(fields["runtime_id"], self.runtime_id()),
+            "Uninstall runtime identity mismatch",
+        )
+        self.validate_receipt(fields["installation"])
+
+    def remove(self, path):
+        path.unlink()
+        fsync_directory(path.parent)
+
+    # In removal order; each must still be the binary the receipt names.
+    def remaining_binaries(self, digests):
+        if not os.path.lexists(self.bin):
+            return []
+        self.directory(self.bin)
+        remaining = []
+        for name in UNINSTALL_ORDER:
+            try:
+                data = self.owned_file(self.bin / name, EXECUTABLE)
+            except FileNotFoundError:
+                continue
+            require(
+                hashlib.sha256(data).hexdigest() == digests[name],
+                f"Installed binary differs from its receipt: {name}",
+            )
+            remaining.append(name)
+        return remaining
+
+    def atomic_temporaries(self):
+        found = []
+        for directory in (self.bin, self.config, self.maintenance, self.state):
+            if not os.path.lexists(directory):
+                continue
+            self.directory(directory)
+            with os.scandir(directory) as entries:
+                found += [
+                    self.atomic_temporary(entry)
+                    for entry in entries
+                    if TEMPORARY.fullmatch(entry.name)
+                ]
+        return found
+
+    def atomic_temporary(self, entry):
+        info = entry.stat(follow_symlinks=False)
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == self.owner
+            and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) in TEMPORARY_MODES
+            and info.st_size <= MAX_TEMPORARY,
+            f"Unsafe installer temporary: {entry.path}",
+        )
+        return Path(entry.path)
+
+    # Only the installer's own transaction directories, and no mount anywhere below:
+    # rmtree would delete through it. mountinfo lists bind mounts on the same filesystem too.
+    def check_staging(self):
+        if not os.path.lexists(self.staging):
+            return
+        self.directory(self.staging)
+        for entry in self.staging.iterdir():
+            info = entry.lstat()
+            require(
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == self.owner
+                and TRANSACTION_STAGE.fullmatch(entry.name) is not None,
+                f"Unexpected staging entry: {entry.name}",
+            )
+        with open(self.root / "proc/self/mountinfo", "rb") as stream:
+            points = [line.split()[4] for line in stream]
+        prefix = os.fsencode(self.staging)
+        require(
+            not any(p == prefix or p.startswith(prefix + b"/") for p in points),
+            "A filesystem is mounted in the installer staging directory",
+        )
+
+    def sync_directories(self):
+        for directory in (
+            self.bin,
+            self.config,
+            self.staging,
+            self.maintenance,
+            self.state,
+        ):
+            if os.path.lexists(directory):
+                fsync_directory(directory)
+
+    # Resumable. A killed run continues only under the runtime, authority and receipt its marker
+    # was written with. Configuration, vault, accounts and runtime identity are never touched.
+    def uninstall(self, snapshot, approved):
+        require(approved, "Uninstall requires explicit approval")
+        self.refuse_both_interrupted()
+        require(
+            not os.path.lexists(self.transaction),
+            "An installation is interrupted; finish or roll back first",
+        )
+        held = self.check_reservations(snapshot)["authority"]
+        authority = {key: held[key] for key in ("id", "public_key_sha256")}
+        marker = self.read_state(self.uninstall_marker, 0o644)
+        if marker is not None:
+            self.validate_uninstall_marker(marker)
+            require(
+                marker["authority"] == authority,
+                "Reservation authority changed during uninstall",
+            )
+            return self.remove_runtime(marker, resumed=True)
+        inspected = self.inspect()
+        state = inspected["state"]
+        if state == "absent":
+            self.check_runtime_processes()
+            return {
+                **inspected,
+                "uninstalled": True,
+                "already_absent": True,
+                "data_preserved": True,
+            }
+        require(
+            state in STOPPED_STATES,
+            f"Uninstall requires a stopped, verified runtime, not {state}",
+        )
+        marker = {
+            "state": UNINSTALLING,
+            "runtime_id": self.runtime_id(),
+            "authority": authority,
+            "installation": self.read_state(self.receipt, 0o644),
+        }
+        return self.remove_runtime(marker, resumed=False)
+
+    # Every check runs before anything is removed; a refusal after the marker leaves it to resume.
+    def remove_runtime(self, marker, resumed):
+        receipt = marker["installation"]
+        current = self.read_state(self.receipt, 0o644)
+        require(
+            current is None or current == receipt,
+            "Installation receipt changed during uninstall",
+        )
+        remaining = self.remaining_binaries(receipt["binaries"])
+        require(
+            tuple(remaining) == UNINSTALL_ORDER[len(UNINSTALL_ORDER) - len(remaining) :]
+            and (current is not None or not remaining),
+            "Uninstall state is inconsistent; review it by hand",
+        )
+        self.check_runtime_processes()
+        # A helper older than the marker ignores it, so a resume scans again while it can.
+        if "egresslab-lab-recover" in remaining:
+            self.scan(self.bin / "egresslab-lab-recover")
+        temporaries = self.atomic_temporaries()
+        self.check_staging()
+        if resumed:
+            # The killed run may have renamed or unlinked without syncing.
+            self.sync_directories()
+        else:
+            write_json(self.uninstall_marker, marker, 0o644)
+            require(
+                self.read_state(self.uninstall_marker, 0o644) == marker,
+                "Uninstall marker readback failed",
+            )
+        self.check_runtime_processes()
+        require(not os.path.lexists(self.socket), "Helper socket still exists")
+        for name in remaining:
+            self.remove(self.bin / name)
+        self.check_runtime_processes()
+        if current is not None:
+            self.remove(self.receipt)
+        self.clean_staging()
+        for path in temporaries:
+            self.remove(path)
+        require(
+            not os.path.lexists(self.receipt)
+            and not any(os.path.lexists(self.bin / name) for name in BINARIES),
+            "Runtime files remain after uninstall",
+        )
+        self.sync_directories()
+        self.remove(self.uninstall_marker)
+        return {**self.inspect(), "uninstalled": True, "data_preserved": True}
 
     def provision_file_exists(self, path, mode, size=None):
         try:
@@ -1128,6 +1381,11 @@ class Installer:
         return result
 
     def inspect(self):
+        marker = self.read_state(self.uninstall_marker, 0o644)
+        if marker is not None:
+            self.refuse_both_interrupted()
+            self.validate_uninstall_marker(marker)
+            return {"state": UNINSTALL_INTERRUPTED}
         if os.path.lexists(self.transaction):
             return {"state": INTERRUPTED}
         receipt = self.read_state(self.receipt, 0o644)
@@ -1189,6 +1447,16 @@ def main():
     install.add_argument(
         "--reservations",
         choices=("-",),
+        help="read the host maintenance snapshot from stdin",
+    )
+    uninstall = commands.add_parser(
+        "uninstall", help="remove verified runtime binaries; preserve user data"
+    )
+    uninstall.add_argument("--approve", action="store_true")
+    uninstall.add_argument(
+        "--reservations",
+        choices=("-",),
+        required=True,
         help="read the host maintenance snapshot from stdin",
     )
     for operation in ("resume", "rollback"):
@@ -1266,12 +1534,15 @@ def main():
         snapshot = read_snapshot(sys.stdin.buffer) if args.reservations == "-" else None
         installer.directory(installer.maintenance, create=True)
         with installer.maintenance_locks() as lock_fds:
-            installer.prepare()
-            if args.command == "install":
+            if args.command == "uninstall":
+                result = installer.uninstall(snapshot, args.approve)
+            elif args.command == "install":
+                installer.prepare()
                 result = installer.install(
                     candidate, binaries, snapshot, lock_fds=lock_fds
                 )
             else:
+                installer.prepare()
                 pending = installer.read_state(installer.transaction, 0o600)
                 require(pending is not None, "No interrupted installation to reconcile")
                 result = installer.finish(

@@ -123,6 +123,29 @@ class RuntimeFixture(unittest.TestCase):
             path.chmod(0o600)
         return files
 
+    def tree(self):
+        entries = {}
+        for directory, names, files in os.walk(self.root):
+            for name in [*names, *files]:
+                path = Path(directory) / name
+                info = path.lstat()
+                content = (
+                    path.read_bytes()
+                    if path.is_file() and not path.is_symlink()
+                    else None
+                )
+                link = os.readlink(path) if path.is_symlink() else None
+                entries[str(path.relative_to(self.root))] = (
+                    info.st_mode,
+                    info.st_uid,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ino,
+                    content,
+                    link,
+                )
+        return entries
+
     def assert_files(self, files):
         for path, content in files.items():
             self.assertEqual(path.read_bytes(), content)
@@ -624,29 +647,6 @@ class ProvisionTests(RuntimeFixture):
         self.vault_file(
             self.vault_dir(self.installer.config) / "wg-vault.key", b"k" * 32
         )
-
-    def tree(self):
-        entries = {}
-        for directory, names, files in os.walk(self.root):
-            for name in [*names, *files]:
-                path = Path(directory) / name
-                info = path.lstat()
-                content = (
-                    path.read_bytes()
-                    if path.is_file() and not path.is_symlink()
-                    else None
-                )
-                link = os.readlink(path) if path.is_symlink() else None
-                entries[str(path.relative_to(self.root))] = (
-                    info.st_mode,
-                    info.st_uid,
-                    info.st_size,
-                    info.st_mtime_ns,
-                    info.st_ino,
-                    content,
-                    link,
-                )
-        return entries
 
     def prepare(self, runtime_id=None, approved=True):
         return self.installer.provision(
