@@ -1269,6 +1269,93 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
   `egresslab-j4b-restore` are stopped and kept, with the scratch key, authority and data, until
   the owner decides on cleanup.
 
+#### J4.C.01–02 profile deletion and stage residue on Lima (2026-12-10)
+
+**Setup**
+- Release `v0.3.0-j4c.1` was built from a scratch commit (`d27efd6`, never pushed) of the working
+  tree on 160d5bd. `verify-release.py` accepted all 12 pairs. Of the changed files, only the docs
+  and `vault_inventory_linux_test.go` differ from that commit.
+- A new guest, `egresslab-j4c` (Ubuntu 24.04, kernel 6.8.0-147, arm64), with a scratch `HOME`,
+  keychain, data directory, controller key and reservation authority.
+  - Install through `with-runtime-maintenance`: sealed, with the fence cleared.
+  - Then provisioning, `vault-init`, pairing and the pin.
+  - Then the managed helper was started with the J4.B flags, and the runtime was trusted.
+- Logs and scripts are in `~/egresslab-j4c-20261210`. No VPN was used. Each test config was
+  generated with random keys and the public endpoint `1.0.0.9:51820`. None was printed or saved
+  outside the vault.
+
+**Tests in the guest (Go 1.26.11)**
+- network-agent `go vet`, `go test` and `go test -race`: all passed, after two fixes to the new
+  linux helper test. Its route stages needed a public exit endpoint, and its expected order was
+  wrong; the code's order was right.
+- The vault and inventory tests passed 20 times with `-race`.
+- After the run, a macOS `-race` loop found that both identifiers-only tests could fail by chance.
+  They searched the output for config text that a random hex stage ID may contain (`51820`, `fd00`).
+  - They now check each value exactly, and search only for text that cannot occur in an ID.
+  - The new tests then passed 100 times with `-race` on macOS. In the guest, the helper package
+    passed 20 times, and the vault tests 20 times with `-race`.
+- Mutants: 13 of 13 in `internal/agent` (macOS) and 6 of 6 in the helper command (guest) were
+  caught. They covered:
+  - a wrong, partial or repeated set accepted;
+  - stage IDs not compared;
+  - the legacy role not named or not parsed;
+  - an unsorted inventory;
+  - a closed vault read;
+  - memory changed before the save;
+  - a malformed argument falling back to the unchecked revoke;
+  - a `null` stage list;
+  - the check and the revoke in two lock sections (the TOCTOU the guide warns about);
+  - an inventory without the vault lock;
+  - `network_ready` set.
+
+**Profiles and stages, through the desktop sidecar**
+- Three profiles: `single` (single-hop), `double` (double-hop) and `control` (double-hop).
+- `import_wireguard` staged a legacy stage on `single`, and Entry and Exit stages on `double` and
+  `control`.
+- `delete_profile` refusals:
+  - `single` while it had an endpoint. The script read the wrong reply field, so the code was not
+    captured.
+  - `control` with an endpoint added for the check (`PROFILE_HAS_ENDPOINTS`, HTTP 409). The
+    endpoint was removed after.
+- After its endpoint was deleted, `single` was deleted, and `double` was deleted.
+- No profile was bound, and no hold existed. The scratch journal's hash was the same before and
+  after.
+
+**Vault, with the helper running and then stopped**
+- While the managed helper ran, `vault-inventory` and a checked `vault-revoke` were refused
+  ("vault is in use").
+- After SIGTERM, the inventory listed all five stages, sorted, with identifiers only:
+  - `control` entry and exit;
+  - `single` legacy;
+  - `double` entry and exit.
+- Refused, with the vault file's digest unchanged:
+  - `double` with `control`'s exit ID, or without its exit (staged configurations changed);
+  - `single` with `control`'s entry added (changed);
+  - a misspelled role, or an argument to `vault-inventory` (usage).
+- `vault-revoke single legacy=…` and `vault-revoke double entry=… exit=…` succeeded. A repeat was
+  refused ("not found").
+- After reopening, the inventory listed only `control`'s two stages, with the same IDs.
+- The vault key's digest was the same throughout.
+- The epoch ledger's digest was not recorded during these steps: the script used a wrong path. Its
+  mtime (13:29:47) is before the profiles were made (13:41), and it held one entry, so neither the
+  deletes nor the vault steps wrote it. The restart appended one entry and kept the earlier one.
+
+**Restart**
+- The managed helper started again.
+- The controller's `route-stage-info` returned `control`'s two stage IDs.
+- `verify-runtime-authorization` passed.
+- The journal was still unchanged, with no hold.
+- The real data's four files and the real keychain list were unchanged.
+
+**Not done**
+- The binding, hold and supervisor refusals live: they are in the unit and CLI tests. A binding
+  needs a lab, and a hold needs a reserved address.
+- WSL and linux/amd64.
+
+**Guest**
+- `egresslab-j4c` is stopped and kept, with the scratch key, authority and data, until the owner
+  decides on cleanup.
+
 ## Windows and WSL2 quickstart
 
 Use a Windows controller and Linux runtime built from the same release or revision. This guide uses the controller CLI with `-retry-evidence` and a single-hop WireGuard config with `AllowedIPs = 0.0.0.0/0`. Keep the helper running through release and deletion.
@@ -1614,6 +1701,16 @@ sudo /usr/local/bin/egresslab-helper vault-stage <profile ID>   # prints the sta
 Then add `-enable-vault` to the helper (with `-enable-lab-lifecycle` and the public key) and read the stage with `egresslab-helperctl stage-info <profile ID>`. `vault-stage`, `vault-revoke` and `vault-init` are refused while the helper runs. The original `vpn.conf` is not touched.
 
 `sudo /usr/local/bin/egresslab-helper vault-check`, with the helper stopped, opens and decrypts the vault and writes nothing (J3.D.02).
+
+To remove the stages of a deleted profile (J4.C.02), stop the helper, then:
+
+```bash
+sudo /usr/local/bin/egresslab-helper vault-inventory   # {"stages":[{"profile_id","role","stage_id"}...],"network_ready":false}
+sudo /usr/local/bin/egresslab-helper vault-revoke <profile ID> legacy=<stage ID>                      # single-hop
+sudo /usr/local/bin/egresslab-helper vault-revoke <profile ID> entry=<stage ID> exit=<stage ID>      # double-hop
+```
+
+Name every stage the inventory lists for that profile, with its role. If the profile's stages differ in any way, nothing is removed: "staged WireGuard configurations changed; read the inventory again". A profile missing from one controller's data folder may belong to another controller context, so check before revoking. Do not run these through `with-runtime-maintenance`.
 
 ### Managed tunnel (Step 27B.2)
 

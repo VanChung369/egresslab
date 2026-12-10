@@ -39,7 +39,7 @@ func main() {
 			fmt.Println(1)
 			return
 
-		case "vault-init", "vault-check", "vault-stage", "vault-revoke":
+		case "vault-init", "vault-check", "vault-inventory", "vault-stage", "vault-revoke":
 			if os.Geteuid() != 0 {
 				log.Fatal("vault administration requires root")
 			}
@@ -127,7 +127,7 @@ func main() {
 			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-trace-proxy-dial]\n" +
 			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel] [-experimental-route-validation [-experimental-route-traffic]]]]]]]\n" +
 			"       [-expected-runtime-id RUNTIME_ID -expected-public-key-sha256 SHA256 (managed activation: full setup)]\n" +
-			"       sudo egresslab-helper vault-init | vault-check | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
+			"       sudo egresslab-helper vault-init | vault-check | vault-inventory | vault-stage PROFILE_ID | vault-revoke PROFILE_ID [ROLE=STAGE_ID ...]\n" +
 			"       sudo egresslab-helper check-multi-probe-pin PATH\n" +
 			"       sudo egresslab-helper " + socketRecoveryCommand + " " + socketRecoveryApproval)
 	}

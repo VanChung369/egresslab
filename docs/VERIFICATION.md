@@ -133,7 +133,7 @@ Revision 6916010, release `v0.3.0-j4a.1`, disposable guest `egresslab-j4a`, one 
 
 ## Maintenance fence (J4.B.05–06, 2026-12-10, Lima)
 
-Working tree on a4aeb53 (uncommitted), releases `v0.3.0-j4b5.1` to `.5`, disposable guest `egresslab-j4b-maintenance`, scratch authority, no tunnel. [Run details](DEV-LINUX-VM.md#j4b0506-maintenance-fence-on-lima-2026-12-10).
+Committed as 160d5bd, releases `v0.3.0-j4b5.1` to `.5`, disposable guest `egresslab-j4b-maintenance`, scratch authority, no tunnel. [Run details](DEV-LINUX-VM.md#j4b0506-maintenance-fence-on-lima-2026-12-10).
 
 | Check | Result |
 |---|---|
@@ -145,6 +145,20 @@ Working tree on a4aeb53 (uncommitted), releases `v0.3.0-j4b5.1` to `.5`, disposa
 | Lost guest restored from a backup | **PASS**, live. A clone with the same machine ID sealed the lost guest's ticket, and the fence was cleared. |
 | Reserve against a fenced runtime | **PASS** in unit and CLI tests. **OPEN** live: no tunnel was used. |
 | Host reboot | **OPEN**. Simulated by SIGKILL and a new process. |
+
+## Profile deletion and stage residue (J4.C.01–02, 2026-12-10, Lima)
+
+Working tree on 160d5bd (uncommitted), release `v0.3.0-j4c.1`, disposable guest `egresslab-j4c`, scratch authority, test configs only. [Run details](DEV-LINUX-VM.md#j4c0102-profile-deletion-and-stage-residue-on-lima-2026-12-10).
+
+| Check | Result |
+|---|---|
+| Delete refused with an endpoint | **PASS**, live and in tests. With a binding, a hold or the recovery supervisor: **PASS** in unit and CLI tests. |
+| Stage residue listed after a delete | **PASS**, live. Legacy, Entry and Exit stages, identifiers only, sorted. |
+| Offline commands while the helper runs | **PASS**, live. `vault-inventory` and the checked `vault-revoke` were refused. |
+| Stale or partial set | **PASS**, live. Refused, and the vault file was unchanged. |
+| Checked revoke and reopen | **PASS**, live. The revoked profiles' stages were gone, and the control's IDs were unchanged. |
+| Key, journal, epoch ledger and restart | **PASS**, live. The key and journal were unchanged, the ledger changed only at the restart, and the managed helper started. |
+| Corrupt vault or wrong key | **PASS** in tests: an error with nothing printed, never an empty list. |
 
 ## Outstanding acceptance from the roadmap
 

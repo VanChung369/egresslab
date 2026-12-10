@@ -301,6 +301,11 @@ func (v *WireGuardConfigVault) Revoke(profileID string) error {
 		return ErrWGVaultClosed
 	}
 
+	return v.revokeLocked(profileID)
+}
+
+// revokeLocked removes every stage of the profile; the caller holds the write lock on an open vault.
+func (v *WireGuardConfigVault) revokeLocked(profileID string) error {
 	next := make(map[wireGuardStageKey]wireGuardStage, len(v.entries))
 	for key, entry := range v.entries {
 		if key.profileID != profileID {

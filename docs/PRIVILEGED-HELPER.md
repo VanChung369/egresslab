@@ -675,7 +675,8 @@ Locking:
 
 ## Managed WireGuard vault
 
-The helper holds one encrypted WireGuard config per profile, inside the Linux runtime:
+The helper holds a profile's encrypted WireGuard configs inside the Linux runtime: a single-hop
+(legacy) stage, and the Entry and Exit stages of a double-hop route:
 
 | Path | Content |
 |---|---|
@@ -710,6 +711,48 @@ The helper holds one encrypted WireGuard config per profile, inside the Linux ru
   the installer's lock, which survives its exit. It refuses a pending import, a missing or wrong key,
   corrupt data and an unknown version, writes nothing, and prints the same report as `vault-check`.
   As there, a vault with no stage passes with any 32-byte key.
+- `egresslab-helper vault-inventory` (J4.C.02), offline and as root, takes the same locks as
+  `vault-check`.
+  - It prints identifiers only, sorted by profile and then role:
+    `{"stages":[{"profile_id":…,"role":…,"stage_id":…}],"network_ready":false}`. The role is
+    `legacy`, `entry` or `exit`.
+  - It never prints a key, endpoint, address, DNS server or any other part of a config. It writes no
+    key, data or stage, and does not create the data file.
+  - While a helper holds the vault it is refused ("vault is in use").
+  - A missing or wrong key, or corrupt data, is an error with nothing printed, never an empty list.
+  - A stage whose profile one controller data folder lacks is not an orphan by that alone: another
+    controller context may own the profile.
+- `vault-revoke PROFILE_ID ROLE=STAGE_ID ...` (J4.C.02) is the checked revocation. Copy the
+  profile's stages from `vault-inventory`.
+  - It removes them only if the profile's stages are exactly that set: every role, with that stage
+    ID, and no other. The comparison and the saved file happen under one vault lock.
+  - Any other set is refused with "staged WireGuard configurations changed; read the inventory
+    again", and nothing changes. That covers a restaged or missing stage, and a stage not named.
+  - A malformed argument is a usage error. It never falls back to the unchecked form.
+  - Without stage arguments, `vault-revoke PROFILE_ID` still removes every stage of the profile,
+    unchecked.
+  - Revocation persists before the stages leave memory; a failed save reports an error and keeps them.
+
+### Data deletion contract (J4.C.01)
+
+Deleting a profile, revoking its staged configs and releasing its address are three separate
+actions. None of them performs another.
+
+| Resource | When a profile is deleted |
+|---|---|
+| Controller profile | deleted |
+| Runtime binding | must be removed first (`PROFILE_BOUND`) |
+| Endpoints | must be deleted first (`PROFILE_HAS_ENDPOINTS`) |
+| Active reservation | must be released first (`EGRESS_RESERVATION_HELD`) |
+| Recovery policy | removed best-effort, as before (a failure is only logged) |
+| Vault legacy, Entry and Exit stages | may remain; remove them with `vault-inventory` and a checked `vault-revoke` |
+| Reservation history | kept |
+| Helper epoch history | kept |
+
+Neither deleting a profile nor revoking its stages is a secure erase. A save writes a new data file
+and renames it over the old one, so the old file's blocks are not overwritten. Copies of the vault in
+backups or filesystem snapshots also remain. Vault commands are not runtime maintenance: never run
+them through `with-runtime-maintenance`, which waits for a sealed installer receipt.
 - A helper with `-enable-vault` (requires `-enable-lab-lifecycle` and a public key) holds the vault
   lock for its lifetime, so offline commands refuse with "vault is in use". The kernel releases the
   lock when the helper exits, crash included; never delete `vault.lock` to get around it.

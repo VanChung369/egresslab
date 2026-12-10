@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
@@ -226,6 +227,59 @@ func stagedConfigMetadata(status agent.WireGuardStageStatus, err error) (helperi
 	return stageMetadata(status, err)
 }
 
+const vaultAdminUsage = "usage: egresslab-helper vault-init | vault-check | vault-inventory | vault-stage PROFILE_ID |" +
+	" vault-revoke PROFILE_ID [ROLE=STAGE_ID ...]"
+
+// expectedStages parses vault-stage PROFILE_ID and vault-revoke PROFILE_ID [ROLE=STAGE_ID ...]. With
+// stages given, every one must parse: a revoke never falls back to the unchecked form.
+func expectedStages(args []string) ([]agent.WireGuardStageReference, bool) {
+	if len(args) < 2 || !helperauth.ValidProfileID(args[1]) {
+		return nil, false
+	}
+
+	if args[0] == "vault-stage" {
+		return nil, len(args) == 2
+	}
+
+	if args[0] != "vault-revoke" {
+		return nil, false
+	}
+
+	expected := make([]agent.WireGuardStageReference, 0, len(args)-2)
+	for _, arg := range args[2:] {
+		role, stageID, ok := strings.Cut(arg, "=")
+		if !ok || !helperauth.ValidStageID(stageID) ||
+			(role != agent.StageInventoryLegacyRole && !helperauth.ValidRouteStageRole(role)) {
+			return nil, false
+		}
+		expected = append(expected, agent.WireGuardStageReference{ProfileID: args[1], Role: role, StageID: stageID})
+	}
+
+	return expected, true
+}
+
+type vaultInventoryReport struct {
+	Stages       []agent.WireGuardStageReference `json:"stages"`
+	NetworkReady bool                            `json:"network_ready"`
+}
+
+// inventory prints stage identifiers only. A profile missing from one controller's data folder does
+// not make its stage an orphan: another controller context may own it.
+func (l vaultLayout) inventory(stdout io.Writer) error {
+	vault, err := l.open()
+	if err != nil {
+		return err
+	}
+	defer vault.Close()
+
+	stages, err := vault.Inventory()
+	if err != nil {
+		return err
+	}
+
+	return json.NewEncoder(stdout).Encode(vaultInventoryReport{Stages: stages})
+}
+
 // The vault commands are never reachable through the helper socket.
 func runVaultAdmin(args []string) error {
 	if os.Geteuid() != 0 {
@@ -249,8 +303,13 @@ func (l vaultLayout) admin(args []string, stdout io.Writer) error {
 		return l.check(stdout)
 	}
 
-	if len(args) != 2 || !helperauth.ValidProfileID(args[1]) || (args[0] != "vault-stage" && args[0] != "vault-revoke") {
-		return errors.New("usage: egresslab-helper vault-init | vault-check | vault-stage PROFILE_ID | vault-revoke PROFILE_ID")
+	if len(args) == 1 && args[0] == "vault-inventory" {
+		return l.inventory(stdout)
+	}
+
+	expected, ok := expectedStages(args)
+	if !ok {
+		return errors.New(vaultAdminUsage)
 	}
 
 	vault, err := l.open()
@@ -262,7 +321,10 @@ func (l vaultLayout) admin(args []string, stdout io.Writer) error {
 	profileID := args[1]
 
 	if args[0] == "vault-revoke" {
-		return vault.Revoke(profileID)
+		if len(expected) == 0 {
+			return vault.Revoke(profileID)
+		}
+		return vault.RevokeChecked(profileID, expected)
 	}
 
 	exists, err := l.fileExists(l.importPath())

@@ -411,7 +411,8 @@ Profile delete, credential rotation, per-profile recovery, restart reporting, pr
   - Run: `check_profile`; then, holding the recovery lock (`PROFILE_SUPERVISED` while the CLI's `serve-endpoint -recover` has it) and the binding lock, re-read the binding and the journal's holds (`EGRESS_RESERVATION_HELD`) and run `delete_profile` (mutating, last): the store's delete and the policy's removal.
   - No binding means no lab: `create-lab` binds before it creates, and `newLab` reads the profile under the binding lock, so a delete either comes first or finds the binding.
   - A never-provisioned authority (neither file exists) holds nothing, so the journal is not read.
-  - The profile's WireGuard stage stays in the helper's vault; no helper operation deletes a stage.
+  - The profile's WireGuard stages stay in the helper's vault; no helper IPC operation deletes one. An operator removes them offline with the helper stopped: `vault-inventory`, then a checked `vault-revoke PROFILE_ID ROLE=STAGE_ID ...` (J4.C.02).
+  - Deleting a profile, revoking its stages and releasing its address are separate actions; see "Data deletion contract" below.
 - **Credentials.**
   - `rotate_credentials` only while the endpoint is stopped; admission and the run both refuse a served one (`ENDPOINT_ACTIVE`). The key is read before the mutating step, so a missing key is a definite `KEYS_UNAVAILABLE`; the nonce is written only after the derivation, so a failed signature writes nothing.
   - **Serving lock.**
@@ -477,6 +478,23 @@ Profile delete, credential rotation, per-profile recovery, restart reporting, pr
   - Profiles: Delete, with a confirmation, only once bindings and endpoints are read and the profile is unbound, has no endpoint and shows no lab or hold (an unread route is left to the controller's checks); served endpoint count; Start and Stop endpoints; a Recovery dialog, locked while an endpoint is served.
   - A banner shows a recovery from when the endpoints read `recovering`. A recovery takes no active slot: only the profile's starts are disabled while it runs, and when it ends every mutation waits for routes read after it.
   - Endpoints: a Traffic column; Check connection, only on a `ready` endpoint (the exit IP shows until the endpoint restarts or its profile recovers); Rotate in the credentials dialog, only while stopped, with a confirmation.
+
+#### Data deletion contract (J4.C.01)
+
+Deleting a profile, revoking its staged configs and releasing its address are three separate actions. None of them performs another, and there is no distributed delete transaction.
+
+| Resource | When a profile is deleted |
+|---|---|
+| Controller profile | deleted |
+| Runtime binding | must be removed first (`PROFILE_BOUND`) |
+| Endpoints | must be deleted first (`PROFILE_HAS_ENDPOINTS`) |
+| Active reservation | must be released first (`EGRESS_RESERVATION_HELD`) |
+| Recovery policy | removed best-effort, as before (a failure is only logged) |
+| Vault legacy, Entry and Exit stages | may remain; remove them with `vault-inventory` and a checked `vault-revoke` |
+| Reservation history | kept |
+| Helper epoch history | kept |
+
+Neither deleting a profile nor revoking its stages is a secure erase: copies of the vault in backups or filesystem snapshots may remain. The vault commands are in `docs/PRIVILEGED-HELPER.md`, "Managed WireGuard vault".
 
 ### Observability and diagnostics, Batch 4
 

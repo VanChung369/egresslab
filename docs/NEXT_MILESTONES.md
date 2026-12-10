@@ -23,7 +23,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - A managed start runs the managed tunnel's preflight, which also refuses an EgressLab WireGuard link left in the root namespace.
     - Tests: 64 installer tests, and 12 of 14 installer mutants caught (the 2 left are equivalent). Live on a new guest, `egresslab-j3c2`: [J3.C gap fixes validation](DEV-LINUX-VM.md#j3c-gap-fixes-validation-2026-12-09).
   - Still open by design: after a crash with leftovers, a managed start fails until `egresslab-lab-recover` has run. The L2 supervisor must run it, or report, before restarting the helper. Since J4.B.03–04 it can read `egresslab-lab-recover -json`, and an idle crash's socket has `recover-stale-socket`.
-  - J3.C.09 and J3.C.10, done in the tree (uncommitted).
+  - J3.C.09 and J3.C.10, done (committed as 4be3833).
     - `install-runtime.py provision-recovery-status --agent-user USER --runtime-id ID --fingerprint SHA256` names the next provisioning step from the committed files only. It takes no lock and writes nothing. `host_authority_checked` is always `false`, and a used runtime (`activated`, `active`) only ever gets `review_used_runtime`. Anomalies are refused for review, never reset.
     - `prepare-provisioning` checks every missing worker's group before it creates any account. `set-multi-probe-pin` removes, under the maintenance lock, a stage a killed run left, and refuses anything else under a stage name.
     - `ProvisioningCheckV1` binds nothing and is accepted only through `AuthorizeCheck`. `egresslab-helperctl authorize-provisioning` sends it with its own fixed intent. The controller's `verify-runtime-authorization RUNTIME_ID 3|6` adds the signed check to readiness and writes nothing.
@@ -95,17 +95,19 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - **J4, crash safety and security hardening (started 2026-12-10).** No mechanism that exists is rewritten. Batches:
   - J4.A: helper crash, controller crash, orphan reservations.
   - J4.B: runtime lifecycle races and ownership.
-  - J4.C: profile, endpoint and credential lifecycle.
+  - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 done in the tree (uncommitted), below.
   - J4.D: journal integrity and persistence.
   - J4.E: IPC, capability and traffic-window safety.
   - J4.F: secret management and privilege boundaries.
-  - J4.G: an independent security review and the final regression.
+  - J4.G: an independent security review and the final regression. Carried from J4.B:
+    - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it.
+    - Controllers and installers older than J4.B.05 do not know the fence. Upgrades must go through a release compatibility gate, so every controller and installer of an authority moves together.
   - Risks to address first:
     - P0: helper crash while streaming (J4.01) and recovery after a kernel reboot with a real hold (J4.02). Both are now live on Lima.
     - P1: a controller crash while serving (J4.03), now live on Lima.
     - P1: the race between `untrust-runtime` and `reserve-egress` (J4.04), fixed in J4.B.01–02.
     - P1: stale socket and kernel resources after a helper crash (J4.05), done in J4.B.03–04. A crash with a tunnel still needs a kernel restart.
-    - P1: the host maintenance lock lost when the controller is killed (J4.06), done in J4.B.05 (uncommitted).
+    - P1: the host maintenance lock lost when the controller is killed (J4.06), done in J4.B.05 (committed as 160d5bd).
   - Crash recovery contract: a gone helper process, socket or name, an empty `ListLabs` or a silent VPN never proves a generation retired. Only the retirement proof or the reboot recovery proof does, and no TTL removes an orphan hold.
   - J4.A.01 (committed as 3742567; its CI run on Linux, Windows and macOS passed): `cmd/egresslab-controller-lab/maintenance_test.go` runs `with-runtime-maintenance` through the CLI with a real journal hold. The child, the test binary itself, must not run, and the hold must stay unchanged. After a normal release, the child runs and gets this runtime and authority.
     - The pasted test compared the whole authority, but the snapshot carries only its ID and key hash. The test compares those two fields.
@@ -232,7 +234,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - A development build has no installation receipt and keeps the manual route.
       - A crash with a tunnel still needs a kernel restart. Neither the scanner nor socket recovery removes a WireGuard namespace or an underlay table, and the managed preflight refuses them first.
       - Tested on one arm64 Lima guest. WSL and amd64 kernels are left to the WSL run and CI.
-  - **J4.B.05–06, done in the tree (uncommitted).** The host maintenance lock was lost with a killed controller (J4.06). It is now a durable fence that only the guest's own receipt clears.
+  - **J4.B.05–06, done (committed by the owner as 160d5bd; its CI run passed).** The J4.C review accepted it: 25 of 25, 41 of 42 mutations, 6 of 6 live. Kept as decided: no TTL, no force-clear, no journal format change, no reuse of a sealed ID, no global lock. J4.B is closed; its two limits for J4.G are listed above. The host maintenance lock was lost with a killed controller (J4.06). It is now a durable fence that only the guest's own receipt clears.
     - Host fence:
       - `with-runtime-maintenance` publishes `runtime-maintenance.json` in the reservation authority's directory before the guest command starts. It holds a ticket: the maintenance ID, the runtime ID, the authority ID and the controller key's fingerprint.
       - Begin is refused while the runtime holds an address, or while any fence exists (one per authority). The fence has no TTL, and nothing clears it on its own.
@@ -278,6 +280,52 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Compatibility boundary: a controller older than J4.B.05 does not read the fence, and an older installer ignores the ticket. Every controller and installer that uses the authority must be upgraded together, and older controllers must no longer be used. The journal format is unchanged, so nothing makes an old reader fail closed.
       - A lost guest leaves its fence until it is restored. The owner chose this on 2026-12-10, so there is no force-clear. Restore the guest from a disk backup that keeps `/etc/machine-id`, then resume against it (tested live with a `limactl clone`). Without a backup, the fence stays, and blocks every maintenance of the authority as well as untrust and abandon of that runtime.
       - WSL and linux/amd64 were not run. On Windows the controller was only vetted; CI will be the first run of its fence file handling.
+  - **J4.C.01–02, done in the tree (uncommitted).** Profile deletion, stage residue and a metadata-only vault inventory.
+    - J4.C.01, the deletion contract: deleting a profile, revoking its staged configs and releasing its address are three separate actions. None performs another, and there is no distributed delete transaction.
+      - Delete is refused while the profile has an endpoint, a binding, an address hold or a recovery supervisor (unchanged).
+      - The vault's legacy, Entry and Exit stages may remain after a delete. Reservation and helper epoch history are kept.
+      - Nothing here is a secure erase.
+      - Table: `docs/PRIVILEGED-HELPER.md`, "Data deletion contract".
+    - J4.C.02, the inventory and the checked revocation:
+      - `WireGuardStageReference{profile_id, role, stage_id}` and `Inventory()`, with the role `legacy`, `entry` or `exit`, sorted by profile then role. A closed vault is an error.
+      - `sudo egresslab-helper vault-inventory`, offline, prints `{"stages":[...],"network_ready":false}`. It writes no key or vault data; only lock files may be created.
+      - A corrupt vault, a missing key or another key is an error with nothing printed, never an empty list. The inventory never calls a stage an orphan.
+      - `RevokeChecked(profileID, expected)` compares and saves under one vault lock, sharing `revokeLocked` with `Revoke`.
+        - It refuses with `ErrWGStageChanged` when an entry, exit or legacy stage changed, or a stage is new or gone. It refuses a closed vault, and an empty or malformed set before locking.
+        - A failed save keeps the stages and reports the error.
+      - On the command line: `vault-revoke PROFILE_ID ROLE=STAGE_ID ...`. A malformed argument is a usage error, never the unchecked form.
+      - Checked revocation stays offline: no helper IPC. Vault admin does not use `with-runtime-maintenance`. The installer protocol is unchanged.
+    - Checklist, 19 of 19:
+      - Inventory, 7 of 7: empty gives `[]` (and no data file); legacy named; entry and exit named; stable order across profiles; identifiers only (exactly three keys, no config text); a closed vault errors; a corrupt vault, missing key or another key errors with nothing printed.
+      - Revocation, 6 of 6:
+        - all of the named profile's stages go;
+        - other profiles keep theirs;
+        - a changed, partial or extra set is refused, including a restage racing the revoke (50 rounds), and no lock is released between the check and the revoke;
+        - a failed save does not report success;
+        - a reopen confirms;
+        - a running helper blocks the offline commands.
+      - Profile lifecycle, 6 of 6:
+        - delete is refused with an endpoint (`TestDeleteProfileStoreRefusals`, and live);
+        - with a binding or the recovery supervisor (`TestDeleteProfileRefusals`);
+        - with a hold (`TestDeleteProfileWaitsForTheRouteToBeGone`);
+        - the stage residue is listed after a delete (live);
+        - no journal or epoch history change (live).
+    - Live on `egresslab-j4c`: [J4.C.01–02 run](DEV-LINUX-VM.md#j4c0102-profile-deletion-and-stage-residue-on-lima-2026-12-10).
+      - Three profiles and five test stages, through the sidecar.
+      - Two profiles deleted, and the residue listed.
+      - Stale sets refused with the vault file unchanged.
+      - Checked revokes, then a reopen showed the control's two stage IDs unchanged.
+      - The key, journal and ledger were unchanged, and the managed helper restarted.
+    - Suites:
+      - network-agent `go vet` for darwin, linux and windows, and `go test` on macOS;
+      - `go test` and `-race` for the module in the guest;
+      - the vault tests 20 times with `-race`.
+      - Mutations, 19 of 19 caught, including the check and the revoke split into two lock sections. The 50-round race did not catch that one; a deterministic test now does (a reader queued behind the revoke must not run between them).
+    - Limits:
+      - The unchecked `vault-revoke PROFILE_ID` is still there. Retiring it is the owner's decision ("Waiting on the owner").
+      - A stage whose profile is missing from one data folder may belong to another controller context. The operator checks before revoking.
+      - The binding, hold and supervisor refusals are tested in unit and CLI tests only.
+      - WSL and linux/amd64 were not run.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
@@ -349,7 +397,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 
 **Decisions:**
 
-- **Before a multi-hop runtime ships.** Close or decide first the open items on ownership and reservation: untrust against `reserve-egress`, a WireGuard stage left after a profile's deletion, helper crash recovery and its leftovers, recovery cancellation, run live once (Stop during `release` in the [J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)). CONNECT latency from window contention and slow-client read-ahead stay open too; a second hop adds verification time, never less verification.
+- **Before a multi-hop runtime ships.** Close or decide first the open items on ownership and reservation: untrust against `reserve-egress`, a WireGuard stage left after a profile's deletion (now removed offline with `vault-inventory` and a checked `vault-revoke`, J4.C.02), helper crash recovery and its leftovers, recovery cancellation, run live once (Stop during `release` in the [J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)). CONNECT latency from window contention and slow-client read-ahead stay open too; a second hop adds verification time, never less verification.
 - **Shipping the app.** The release archives carry no desktop app, so a release user creates profiles and endpoints over the HTTP API (README quickstart, step 4). Shipping the app means Tauri bundles per platform and their signing.
 - **Legacy HTTP routes.** `GET /api/v1/overview`, `/tunnels`, `/agents` and `/discovery` are called by no UI but still served, also through the desktop allowlist: keep or remove. That API still refuses activation (`POST /api/v1/endpoints/{id}/start` answers 409 `ROUTE_NOT_VERIFIED`), and its `/tunnels` lists only discovered interfaces.
 - **Sidecar watch.** A dead controller restarts only when the UI sends a request; the supervisor's reader sees the exit at once but reports nothing. Once tunnels or endpoints live in the controller, the supervisor should watch the sidecar and report its exit as an event. Needs the go-ahead, since it changes the Rust supervisor.
@@ -358,6 +406,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - **The observer's 30 s interval** keeps a WSL distribution awake while the app is open.
 - **UI scope:** which whole-screen parts to build, and when (topology canvas, lanes map, crosshair chart, the incident, recovery and connection-test flows, command palette, wizard, log rows, settings rows); the tones for `RuntimeStatus`, `TunnelStatus` and `EndpointStatus`; whether the component gallery (`src/routes/dev/`) is eventually deleted (it stays for UI work for now).
 - **Network-engine findings:** each item under "Open findings: network engine" needs a decision before any change.
+- **Unchecked `vault-revoke PROFILE_ID`** (J4.C.02): it removes every stage of a profile without naming them. The checked form `vault-revoke PROFILE_ID ROLE=STAGE_ID ...` was added beside it. Keep it, or retire it so that only the checked form remains.
 
 **Go-aheads for real runs:**
 
@@ -527,7 +576,7 @@ An external review list, agy on the controller's `desktop` and `labops` packages
 
 **Profiles, runtimes and import:**
 
-- Deleting a profile leaves its WireGuard stage in the helper's vault on each runtime that has one. No helper operation deletes a stage; a later profile never reuses the ID.
+- Deleting a profile leaves its WireGuard stages (legacy, Entry, Exit) in the helper's vault on each runtime that has one, and no helper IPC operation deletes one. Since J4.C.02 an operator lists them with `vault-inventory` and removes them with a checked `vault-revoke`, with the helper stopped. A later profile never reuses the ID.
 - The lab CLI's `untrust-runtime` drops the runtime's bindings and touches only `runtimes.json`; since J4.B.01–02 it refuses a runtime that the journal holds an address for. Open streams go on until their next lookup.
 - Untrust against `reserve-egress`: fixed in J4.B.01–02 (below).
 - A refused WireGuard config says only `CONFIG_INVALID`; `vault-stage` on the same file in the runtime prints why. Import config is disabled on a helper older than interface 2. An import interrupted by a controller restart is lost, and the file must be picked again.
