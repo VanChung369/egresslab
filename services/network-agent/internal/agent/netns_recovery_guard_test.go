@@ -144,6 +144,7 @@ func TestRecoveryRechecksStaleMarker(t *testing.T) {
 
 func TestRecoveryKeepsOrphanUnderlayTables(t *testing.T) {
 	f := newRecoveryFixture(t)
+	f.tables = append(f.tables, "egresslab_xd_00000000000000a2", "egresslab_xd_00000000000000fe")
 
 	before := append([]string(nil), f.tables...)
 
@@ -162,10 +163,13 @@ func TestRecoveryKeepsOrphanUnderlayTables(t *testing.T) {
 
 	got := states(items)
 
-	for _, table := range []string{"egresslab_ul_00000000000000a1", "egresslab_ul_00000000000000ff"} {
+	for _, table := range []string{"egresslab_ul_00000000000000a1", "egresslab_ul_00000000000000ff", "egresslab_xd_00000000000000fe"} {
 		if got[table] != LabStateOrphanTable {
 			t.Fatalf("expected retained orphan table %s: %s", table, got[table])
 		}
+	}
+	if got["egresslab_xd_00000000000000a2"] != LabStateKeptTable {
+		t.Fatalf("exit drop table of an active lab: %s", got["egresslab_xd_00000000000000a2"])
 	}
 }
 

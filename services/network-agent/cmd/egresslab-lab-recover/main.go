@@ -1,7 +1,8 @@
 // Command egresslab-lab-recover reports lab namespaces, ownership markers and host-side underlay
-// tables left behind by a crashed or killed lab session. It only reports by default; -delete
-// removes orphan namespaces whose owner is provably gone and whose links are safe (only lo and
-// the lab veth ends), plus stale markers. Underlay tables are never removed automatically.
+// tables left behind by a crashed or killed lab session. It only reports by default; -json prints
+// the same inventory as JSON. -delete removes orphan namespaces whose owner is provably gone and
+// whose links are safe (only lo and the lab veth ends), plus stale markers, and fails while any
+// resource remains. Underlay tables are never removed automatically.
 package main
 
 import (
@@ -23,29 +24,37 @@ func main() {
 	remove := flag.Bool("delete", false,
 		"remove verified orphan namespaces and stale markers; preserve underlay tables")
 	requireEmpty := flag.Bool("require-empty", false, "refuse if managed lab resources remain")
+	jsonOutput := flag.Bool("json", false, "print the inventory as JSON; read-only")
 	flag.Parse()
 
 	if flag.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: sudo egresslab-lab-recover [-delete | -require-empty]")
+		fmt.Fprintln(os.Stderr, "usage: sudo egresslab-lab-recover [-delete | [-require-empty] [-json]]")
 		os.Exit(2)
 	}
-	if *remove && *requireEmpty {
-		fmt.Fprintln(os.Stderr, "-delete and -require-empty are mutually exclusive")
+	if err := checkModes(*remove, *requireEmpty, *jsonOutput); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 
-	if err := runWithPolicy(*remove, *requireEmpty); err != nil {
+	if err := runWithOutput(*remove, *requireEmpty, *jsonOutput); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(remove bool) error {
-	return runWithPolicy(remove, false)
+func checkModes(remove, requireEmpty, jsonOutput bool) error {
+	switch {
+	case remove && requireEmpty:
+		return errors.New("-delete and -require-empty are mutually exclusive")
+	case remove && jsonOutput:
+		return errors.New("-json is read-only and cannot be combined with -delete")
+	}
+
+	return nil
 }
 
-func runWithPolicy(remove, requireEmpty bool) error {
-	if remove && requireEmpty {
-		return errors.New("-delete and -require-empty are mutually exclusive")
+func runWithOutput(remove, requireEmpty, jsonOutput bool) error {
+	if err := checkModes(remove, requireEmpty, jsonOutput); err != nil {
+		return err
 	}
 
 	manager, err := agent.NewNetNSLabManager()
@@ -60,6 +69,10 @@ func runWithPolicy(remove, requireEmpty bool) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+
+	if jsonOutput {
+		return scanJSON(ctx, recovery, requireEmpty, os.Stdout)
+	}
 
 	return scanWithPolicy(ctx, recovery, remove, requireEmpty)
 }
@@ -125,6 +138,11 @@ func scanWithPolicy(ctx context.Context, recovery labRecovery, remove, requireEm
 	}
 
 	printUnderlayHint(remaining)
+
+	// What was removed stays removed; anything left, even kept on purpose, is not a recovery.
+	if len(remaining) != 0 {
+		return errors.Join(cleanErr, fmt.Errorf("recovery incomplete: %d managed resources remain", len(remaining)))
+	}
 
 	return cleanErr
 }

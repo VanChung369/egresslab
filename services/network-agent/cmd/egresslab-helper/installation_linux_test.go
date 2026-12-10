@@ -43,22 +43,27 @@ func TestMaintenanceStartupLock(t *testing.T) {
 	}
 }
 
-func TestInterruptedAndMixedInstallationRefuseHelper(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
+// shortTempDir keeps socket paths under the 108-byte limit that long test names exceed.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "egl")
+	if err != nil {
 		t.Fatal(err)
 	}
-	owner := uint32(os.Geteuid())
-	bin := filepath.Join(root, "usr/local/bin")
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func writeInstalledRuntime(t *testing.T) (root, bin string) {
+	t.Helper()
+	root = shortTempDir(t)
+	bin = filepath.Join(root, "usr/local/bin")
 	receiptPath := filepath.Join(root, installationFile)
 	for _, dir := range []string{bin, filepath.Dir(receiptPath), filepath.Join(root, maintenanceDirectory)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write := func(path string, payload []byte, mode os.FileMode) {
-		t.Helper()
-		if err := os.WriteFile(path, payload, mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,14 +71,28 @@ func TestInterruptedAndMixedInstallationRefuseHelper(t *testing.T) {
 		Binaries: map[string]string{}}
 	for _, command := range installedCommands {
 		contents := []byte(command)
-		write(filepath.Join(bin, command), contents, 0o755)
+		writeFile(t, filepath.Join(bin, command), contents, 0o755)
 		receipt.Binaries[command] = fmt.Sprintf("%x", sha256.Sum256(contents))
 	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(receiptPath, encoded, 0o644)
+	writeFile(t, receiptPath, encoded, 0o644)
+	return root, bin
+}
+
+func writeFile(t *testing.T, path string, payload []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, payload, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInterruptedAndMixedInstallationRefuseHelper(t *testing.T) {
+	root, bin := writeInstalledRuntime(t)
+	owner := uint32(os.Geteuid())
+	write := func(path string, payload []byte, mode os.FileMode) { writeFile(t, path, payload, mode) }
 	executable := filepath.Join(bin, "egresslab-helper")
 	if err := verifyRuntimeInstallation(root, executable, owner, false); err != nil {
 		t.Fatal(err)

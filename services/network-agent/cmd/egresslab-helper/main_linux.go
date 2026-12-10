@@ -27,6 +27,8 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperipc"
 )
 
+const helperSocketMode os.FileMode = 0o660
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -53,6 +55,18 @@ func main() {
 				log.Fatal("the staged vault check requires root")
 			}
 			if err := managedStagedCheck.run(os.Args[2:], os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+
+		case socketRecoveryCommand:
+			if os.Geteuid() != 0 {
+				log.Fatal("socket recovery requires root")
+			}
+			if len(os.Args) != 3 || os.Args[2] != socketRecoveryApproval {
+				log.Fatalf("usage: egresslab-helper %s %s", socketRecoveryCommand, socketRecoveryApproval)
+			}
+			if err := runSocketRecovery(); err != nil {
 				log.Fatal(err)
 			}
 			return
@@ -114,7 +128,8 @@ func main() {
 			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel] [-experimental-route-validation [-experimental-route-traffic]]]]]]]\n" +
 			"       [-expected-runtime-id RUNTIME_ID -expected-public-key-sha256 SHA256 (managed activation: full setup)]\n" +
 			"       sudo egresslab-helper vault-init | vault-check | vault-stage PROFILE_ID | vault-revoke PROFILE_ID\n" +
-			"       sudo egresslab-helper check-multi-probe-pin PATH")
+			"       sudo egresslab-helper check-multi-probe-pin PATH\n" +
+			"       sudo egresslab-helper " + socketRecoveryCommand + " " + socketRecoveryApproval)
 	}
 
 	explicitSlots := false
@@ -596,7 +611,7 @@ func prepareSocket(gid int) (*net.UnixListener, func(), error) {
 		return nil, nil, err
 	}
 
-	if err := os.Chmod(helperipc.SocketPath, 0o660); err != nil {
+	if err := os.Chmod(helperipc.SocketPath, helperSocketMode); err != nil {
 		cleanup()
 		return nil, nil, err
 	}
@@ -624,10 +639,9 @@ func checkSocketPath() error {
 	// Never unlink an existing path: it may belong to a live helper. Check before touching the
 	// directory, so a refused start cannot re-group it under a running helper.
 	if _, err := os.Lstat(helperipc.SocketPath); err == nil {
-		return fmt.Errorf(
-			"%s already exists; if no egresslab-helper process is running (pidof egresslab-helper prints nothing), remove it by hand",
-			helperipc.SocketPath,
-		)
+		return fmt.Errorf("%s already exists; if a helper was killed, run sudo egresslab-helper %s %s "+
+			"(if it calls the socket unsafe, remove it by hand once pidof egresslab-helper prints nothing)",
+			helperipc.SocketPath, socketRecoveryCommand, socketRecoveryApproval)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

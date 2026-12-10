@@ -278,10 +278,12 @@ func TestUnderlayTablesFromJSON(t *testing.T) {
 	  {"table": {"family": "inet", "name": "egresslab_ul_00000000000000a1", "handle": 1}},
 	  {"table": {"family": "ip", "name": "egresslab_ul_00000000000000a2", "handle": 2}},
 	  {"table": {"family": "inet", "name": "egresslab_ul_bad", "handle": 3}},
-	  {"table": {"family": "inet", "name": "filter", "handle": 4}}]}`)
+	  {"table": {"family": "inet", "name": "filter", "handle": 4}},
+	  {"table": {"family": "inet", "name": "egresslab_xd_00000000000000a3", "handle": 5}},
+	  {"table": {"family": "inet", "name": "egresslab_xd_bad", "handle": 6}}]}`)
 
 	tables, err := underlayTablesFromJSON(data)
-	if err != nil || !reflect.DeepEqual(tables, []string{"egresslab_ul_00000000000000a1"}) {
+	if err != nil || !reflect.DeepEqual(tables, []string{"egresslab_ul_00000000000000a1", "egresslab_xd_00000000000000a3"}) {
 		t.Fatalf("unexpected tables %v %v", tables, err)
 	}
 

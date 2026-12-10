@@ -149,9 +149,22 @@ provide this procfs access.
 - Lab bootstrap (today): `sudo egresslab-helper -uid <agent UID> -gid <agent GID>`. The socket and
   `/run/egresslab` (`0750`) belong to `root:<agent's primary group>`. The marker directory
   `/run/egresslab/netns` stays `root:root 0700`.
-- The helper never unlinks an existing socket path. After a `SIGKILL` it refuses to start until an
-  operator confirms that no helper runs and removes the stale socket by hand. `SIGINT`, `SIGTERM`
-  and `SIGHUP` remove the socket on exit.
+- The helper never unlinks an existing socket path, and refuses to start while one exists.
+  `SIGINT`, `SIGTERM` and `SIGHUP` remove the socket on exit; a `SIGKILL` leaves it.
+- **`sudo egresslab-helper recover-stale-socket --approve`** removes a socket a killed helper left.
+  - It needs root, a verified installation and the maintenance lock held exclusively.
+    - The installation check is the managed start's: the receipt, every installed digest, the installed helper running it, and no interrupted install or uninstall.
+    - Every helper holds the maintenance lock shared while it runs. So a running helper makes this command refuse, and no helper can start while it runs.
+  - It removes `/run/egresslab/helper.sock` only if all of these hold:
+    - the socket's directories are root-owned and not writable by group or others;
+    - the path is a socket, not a symlink or a file: root-owned, mode `0660`, one link;
+    - no lab resource remains (the `egresslab-lab-recover` scan is empty);
+    - a connection is refused (`ECONNREFUSED`); a timeout or a permission error proves nothing;
+    - it is still the inode first inspected. An `O_PATH` handle holds that inode open, so a replacement cannot reuse its number.
+  - A missing socket is not an error. It changes nothing else: not the epoch ledger, the vault or the journal.
+  - It refuses a socket a helper never gave its mode, for example one killed between `listen` and `chmod`. Check that `pidof egresslab-helper` prints nothing, then remove it by hand. A development build without an installation receipt uses that manual route as well.
+  - It relies on the maintenance lock. A helper that does not take it is not excluded: a legacy build, a root process outside EgressLab, or another mount namespace sharing the path. Check by hand first in those cases.
+  - A removed socket does not let a runtime skip its managed start preflight.
 - Socket path `/run/egresslab/helper.sock`. On every connection the helper reads `SO_PEERCRED` before
   anything else and accepts only the configured agent UID; any other UID, root included, is closed
   without a reply.
@@ -315,7 +328,10 @@ duplicate profile, a full helper (8 labs) or a busy helper leave it unused.
 - **Normal shutdown** (`SIGINT`, `SIGTERM`, `SIGHUP`) waits for a running operation, then deletes every
   lab it safely can. After a `SIGKILL` or crash, labs and markers remain; `egresslab-lab-recover`
   reports them as orphans and `-delete` removes those holding only `lo` (and a lab veth) whose recorded
-  identity still matches. With a tunnel up, the namespace, its underlay
+  identity still matches. `-delete` exits nonzero while anything remains, even what it keeps on
+  purpose, after removing what it safely can. `-json` prints the same read-only inventory for a
+  program: `inventory_empty`, `items`, `recovery_required`, and `activation_allowed` and
+  `reservation_release_allowed`, which are always `false` because a scan proves neither. With a tunnel up, the namespace, its underlay
   table and perhaps the link remain. Keep orphan underlay tables until the kernel restarts.
   A scan only shows the objects it can enumerate. An open file descriptor or a kernel socket can
   still hold a network namespace after its name disappears. On WSL, use `wsl --shutdown` only when

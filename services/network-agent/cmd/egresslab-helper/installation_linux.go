@@ -48,6 +48,12 @@ func withRuntimeInstallation(receiptRequired bool, run func() error) error {
 }
 
 func lockRuntimeInstallation(root, executable string, owner uint32, receiptRequired bool) (*os.File, error) {
+	return lockRuntimeInstallationMode(root, executable, owner, receiptRequired, false)
+}
+
+// Every helper holds the maintenance lock shared for its whole run; the installer and socket
+// recovery hold it exclusively.
+func lockRuntimeInstallationMode(root, executable string, owner uint32, receiptRequired, exclusive bool) (*os.File, error) {
 	dir := root
 	for _, component := range []string{"var", "lib", "egresslab", "maintenance"} {
 		if err := checkDirChain(dir, root, owner); err != nil {
@@ -70,7 +76,11 @@ func lockRuntimeInstallation(root, executable string, owner uint32, receiptRequi
 		_ = lock.Close()
 		return nil, fmt.Errorf("runtime maintenance lock: %w", err)
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+	mode := syscall.LOCK_SH
+	if exclusive {
+		mode = syscall.LOCK_EX
+	}
+	if err := syscall.Flock(int(lock.Fd()), mode|syscall.LOCK_NB); err != nil {
 		_ = lock.Close()
 		return nil, fmt.Errorf("runtime maintenance lock unavailable: %w", err)
 	}

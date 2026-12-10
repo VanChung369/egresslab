@@ -996,6 +996,75 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
   keychains, keys, authorities and the release clone were deleted on 2026-12-10 at the
   owner's request. Logs and the run scripts are kept in `~/egresslab-j4a-20261210`.
 
+#### J4.B.03–04 stale socket and orphan resources on Lima (2026-12-10)
+
+**Setup**
+- Release `v0.3.0-j4b.2`, built from one scratch commit of the working tree on 90ed973 in a
+  clone (never pushed). `verify-release.py` accepted all 12 host and guest pairs.
+- A new guest, `egresslab-j4b` (Ubuntu 24.04, kernel 6.8.0-147, arm64), installed,
+  provisioned and paired with that release. Scratch `HOME`, keychain, data directory,
+  controller key and reservation authority. One profile, the CA-28 config imported through
+  the desktop sidecar, one tunnel.
+- Logs and scripts are in `~/egresslab-j4b-20261210`. A snapshot line records the helper PID,
+  the socket's inode, the epoch ledger (hash and entries), the scanner's `-json` summary and
+  the scratch journal's hash.
+
+**Tests in the guest (Go 1.26.11)**
+- Network-agent `go vet`, `go test` and `go test -race` for the whole module: all passed.
+  - That run was on the tree before `O_PATH` became the constant `openPathOnly`.
+  - The two changed `cmd` packages were then run again on the final tree, with `-race` at `-count=50`.
+- The helper and lab-recover packages at `-count=50`, with and without `-race`.
+- Mutations: 14 of 14 in socket recovery and the lock, and 8 of 8 in lab-recover (the latter
+  on macOS), all caught.
+
+**Socket recovery**
+- With helper 1 running:
+  - `recover-stale-socket --approve` was refused ("runtime maintenance lock unavailable");
+  - the socket's inode was unchanged and `helper-info` still answered;
+  - without root, without `--approve` or with an extra argument it was refused too. For the run without root, only the message was captured; the logged `rc=0` is a capture error.
+- Idle crash, twice. `SIGKILL` of a helper with no lab left only the socket; the `-json`
+  inventory was empty.
+  - The managed start was refused ("…helper.sock already exists; if a helper was killed, run
+    sudo egresslab-helper recover-stale-socket --approve…"). It added no epoch.
+  - `recover-stale-socket --approve` printed "Stale helper socket removed.". Run again, it
+    printed "Helper socket already absent.".
+  - The next managed start committed a new epoch and passed `verify-runtime-authorization`.
+- A root process listening on the path, without the maintenance lock: refused ("helper socket
+  is listening"), and the listener kept running. Once it stopped, the socket was removed.
+- A socket left with mode `0755`, as by a helper killed before its `chmod`: refused as unsafe.
+  It was then removed by hand, which is the documented manual route.
+- My first idle-crash restart ran the start script under `sudo`. That gave the helper UID 0, so
+  it only printed its usage. The second cycle is the evidence.
+
+**Crash with a tunnel**
+- Connect, a probe and `reserve-egress` (prepared lease), then `SIGKILL` of the helper.
+- `-json` listed the namespace as `orphan` and its underlay table as `underlay_kept`, with
+  `recovery_required` true and both grants false.
+- `-require-empty -json` exited 1. `-json -delete` exited 2.
+- `recover-stale-socket` was refused ("recovery required: 2 lab resources remain").
+- The managed start was refused by its preflight ("leftover lab resources must be recovered
+  first"). That preflight runs before the socket check.
+- `-delete` removed nothing. It kept the namespace ("WireGuard interface remains: wg0") and
+  the table, then exited 1 ("recovery incomplete: 2 managed resources remain").
+- With the socket removed by hand, the managed start was still refused by that preflight.
+- Through all of this, the journal hash, the hold and the epoch ledger were unchanged.
+
+**Reboot recovery**
+- `limactl stop` and `start` gave a new boot ID; the runtime ID and the key were unchanged.
+- No socket, namespace or table was left. The hold and the journal were unchanged.
+- Helper 4 started and committed a fourth epoch. The ledger still listed the earlier three.
+- `recover-egress` succeeded:
+  - original epoch and boot differed from the recovering ones;
+  - `generation_retired` true; the hold was released;
+  - a repeated call was refused with `EGRESS_RESERVATION_NOT_FOUND`.
+- `SIGTERM` stopped helper 4 and removed the socket. The guest is stopped.
+
+**Not done**
+- WSL.
+- linux/amd64 was only vetted. CI after the commit will be the first run of `openPathOnly` and the socket tests there.
+- A helper start racing a running `recover-stale-socket` was tested in the unit tests only.
+- A crash with a lab but no tunnel, then `-delete` exiting 0, socket recovery and a restart.
+
 ## Windows and WSL2 quickstart
 
 Use a Windows controller and Linux runtime built from the same release or revision. This guide uses the controller CLI with `-retry-evidence` and a single-hop WireGuard config with `AllowedIPs = 0.0.0.0/0`. Keep the helper running through release and deletion.
@@ -1206,7 +1275,7 @@ Privileged networking exists only as **lab CLIs** run by hand with `sudo` on the
 | `egresslab-wireguard-lab` | WireGuard between two lab namespaces |
 | `egresslab-vpn-lab -file vpn.conf` | Real VPN egress through a sealed namespace (details below) |
 | `egresslab-wg-inspect`, `egresslab-wg-vault-lab` | Config import summary; in-memory or opt-in encrypted staging (never against the helper's managed vault) |
-| `egresslab-lab-recover [-delete]` | Report (default) leftovers of a crashed session; `-delete` removes only orphan namespaces holding nothing but `lo`/lab veth (never one with WireGuard) and stale markers; an orphan hop namespace (`egresslab-hop-*`) only with `lo` alone, once its lab is gone. Underlay and exit drop tables (`egresslab_ul_*`, `egresslab_xd_*`) are never removed automatically |
+| `egresslab-lab-recover [-delete \| [-require-empty] [-json]]` | Report (default) leftovers of a crashed session; `-delete` removes only orphan namespaces holding nothing but `lo`/lab veth (never one with WireGuard) and stale markers; an orphan hop namespace (`egresslab-hop-*`) only with `lo` alone, once its lab is gone. Underlay and exit drop tables (`egresslab_ul_*`, `egresslab_xd_*`) are never removed automatically. `-delete` exits nonzero while anything remains. `-json` prints the inventory as JSON and is refused with `-delete` |
 | `egresslab-helper -uid <UID> -gid <GID>`, `egresslab-helperctl ping\|recover-scan\|helper-info\|list-labs\|stage-info\|create-lab\|verify-lab\|delete-lab\|connect-tunnel\|disconnect\|probe-egress` | Helper IPC over a Unix socket with `SO_PEERCRED`: read-only `Ping`/`RecoverScan`/`HelperInfo`, optional `AuthorizeCheck` dry-run, sealed labs, managed vault, signed tunnel and probe (below) |
 
 `egresslab-vpn-lab` seals the namespace, installs a VM-side underlay table for the tunnel's fwmark, brings up `wg0`, verifies the underlay policy and firewall by readback, probes the egress IP and pins it as an active lease, then simulates tunnel loss. For acceptance evidence, capture the outer interface from before the fault through the post-fault attempts and record the pre-fault workload and any outer TCP or DNS traffic. An unsuccessful probe alone gives no evidence about the path taken by its packets.
@@ -1258,7 +1327,9 @@ egresslab-helperctl helper-info    # {"helper_info": {"authorization_configured"
 ```
 
 - Other UIDs get no reply. `egresslab-helperctl` refuses to run as root and refuses a production socket not served by root. Users outside your primary group cannot reach the socket.
-- Ctrl+C, `SIGTERM` or closing the terminal removes the socket. After a `SIGKILL` the helper refuses to start while `/run/egresslab/helper.sock` exists: check that `pidof egresslab-helper` prints nothing, then remove the socket with `sudo rm`. Do not use `pgrep -x egresslab-helper`: Linux truncates process names to 15 characters, so it never matches.
+- Ctrl+C, `SIGTERM` or closing the terminal removes the socket. After a `SIGKILL` the helper refuses to start while `/run/egresslab/helper.sock` exists.
+  - On an installed runtime, run `sudo egresslab-helper recover-stale-socket --approve`. It refuses while a helper runs, while any lab resource remains (run `egresslab-lab-recover` first), and for any socket it cannot prove stale. [Details](PRIVILEGED-HELPER.md)
+  - A development build has no installation receipt, so the command refuses it. There, and for a socket the command calls unsafe, check that `pidof egresslab-helper` prints nothing, then remove the socket with `sudo rm`. Do not use `pgrep -x egresslab-helper`: Linux truncates process names to 15 characters, so it never matches.
 - Without `-auth-public-key-file` the helper answers `AuthorizeCheck` with `authorization unavailable`. To enable the dry-run:
 
 ```bash

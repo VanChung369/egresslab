@@ -22,7 +22,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - `inspect` reports `activated` for a stopped runtime with a helper epoch ledger. Provisioning refuses it, and `provision-status` reads it. `provision-status` reports `multi_probe_pin`.
     - A managed start runs the managed tunnel's preflight, which also refuses an EgressLab WireGuard link left in the root namespace.
     - Tests: 64 installer tests, and 12 of 14 installer mutants caught (the 2 left are equivalent). Live on a new guest, `egresslab-j3c2`: [J3.C gap fixes validation](DEV-LINUX-VM.md#j3c-gap-fixes-validation-2026-12-09).
-  - Still open by design: after a crash with leftovers, a managed start fails until `egresslab-lab-recover` has run. The L2 supervisor must run it, or report, before restarting the helper.
+  - Still open by design: after a crash with leftovers, a managed start fails until `egresslab-lab-recover` has run. The L2 supervisor must run it, or report, before restarting the helper. Since J4.B.03–04 it can read `egresslab-lab-recover -json`, and an idle crash's socket has `recover-stale-socket`.
   - J3.C.09 and J3.C.10, done in the tree (uncommitted).
     - `install-runtime.py provision-recovery-status --agent-user USER --runtime-id ID --fingerprint SHA256` names the next provisioning step from the committed files only. It takes no lock and writes nothing. `host_authority_checked` is always `false`, and a used runtime (`activated`, `active`) only ever gets `review_used_runtime`. Anomalies are refused for review, never reset.
     - `prepare-provisioning` checks every missing worker's group before it creates any account. `set-multi-probe-pin` removes, under the maintenance lock, a stage a killed run left, and refuses anything else under a stage name.
@@ -104,9 +104,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - P0: helper crash while streaming (J4.01) and recovery after a kernel reboot with a real hold (J4.02). Both are now live on Lima.
     - P1: a controller crash while serving (J4.03), now live on Lima.
     - P1: the race between `untrust-runtime` and `reserve-egress` (J4.04), fixed in J4.B.01–02.
-    - P1, still open:
-      - stale socket and kernel resources after a helper crash (J4.05);
-      - the host maintenance lock lost when the controller is killed (J4.06).
+    - P1: stale socket and kernel resources after a helper crash (J4.05), done in J4.B.03–04. A crash with a tunnel still needs a kernel restart.
+    - P1, still open: the host maintenance lock lost when the controller is killed (J4.06).
   - Crash recovery contract: a gone helper process, socket or name, an empty `ListLabs` or a silent VPN never proves a generation retired. Only the retirement proof or the reboot recovery proof does, and no TTL removes an orphan hold.
   - J4.A.01 (committed as 3742567; its CI run on Linux, Windows and macOS passed): `cmd/egresslab-controller-lab/maintenance_test.go` runs `with-runtime-maintenance` through the CLI with a real journal hold. The child, the test binary itself, must not run, and the hold must stay unchanged. After a normal release, the child runs and gets this runtime and authority.
     - The pasted test compared the whole authority, but the snapshot carries only its ID and key hash. The test compares those two fields.
@@ -146,7 +145,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - J4.B.04: orphan kernel resources;
     - J4.B.05: host maintenance interruption;
     - J4.B.06: lifecycle concurrency regression.
-  - **J4.B.01–02, done in the tree (uncommitted).** Reproduced first at 3742567 by two CLI tests: a `reserve-egress` committed its hold after an `untrust-runtime` that landed after the candidate, and `untrust-runtime` removed a runtime that held an address.
+  - **J4.B.01–02, committed by the owner as 90ed973 (CI passed on Linux, Windows and macOS).** Reproduced first at 3742567 by two CLI tests: a `reserve-egress` committed its hold after an `untrust-runtime` that landed after the candidate, and `untrust-runtime` removed a runtime that held an address.
     - Commit guard:
       - `ReservationContext.RuntimeStateDir` is the controller's data folder, set by the three production call sites (reservations, monitored route preparation, route rebuild).
       - The shared commit, `reserveDurableEgressJournalForRuntime`, takes `runtimes.lock` inside the journal's exclusive lock, waiting at most 2 s.
@@ -184,7 +183,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - controller `go vet` for linux, windows and darwin;
       - `go test` and `go test -race` for the whole module;
       - the new concurrency tests at `-count=50`, with and without `-race`.
-      - The lock tests ran on macOS only; Linux and Windows are left to CI.
+      - The lock tests ran on macOS; CI for 90ed973 then passed on Linux and Windows.
     - Limits:
       - The guard protects trust and binding within one controller data folder, and the holds of the shared per-user authority. Untrusting in one data folder revokes nothing in another.
       - The journal lock never waits. When a reserve and an untrust meet, the second may get `RESERVATION_BUSY` and must be retried.
@@ -198,7 +197,41 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
         - Still open, and the owner's decision: it does not release anything. The IP stays held, and the profile can neither reserve nor be deleted. Releasing without a retirement or reboot proof would break the J4.A crash contract.
         - Older controllers would read a new journal record type as corruption, so nothing is written to the journal or to `runtimes.json` to mark the abandonment.
         - The desktop's `RUNTIME_RESERVATION_HELD` text now names the command. There is no desktop button.
-      - Not covered yet: `CreateLab`, `VerifyLab`, profile recovery, and host maintenance when the parent is killed (J4.B.03–06).
+      - Not covered yet: `CreateLab`, `VerifyLab`, profile recovery, and host maintenance when the parent is killed (J4.B.05–06).
+  - **J4.B.03–04, done in the tree (uncommitted).**
+    - Socket recovery:
+      - `sudo egresslab-helper recover-stale-socket --approve` holds the maintenance lock exclusively. Every helper holds it shared while it runs, so a running helper refuses it and no helper starts during it.
+      - It verifies the installation as a managed start does: the receipt, the digests, the installed helper running it, and no interrupted install or uninstall.
+      - It removes `/run/egresslab/helper.sock` only when the socket is safe (root-owned directories; a root-owned socket, mode `0660`, one link), no lab resource remains, a connection is refused (`ECONNREFUSED` only), and it is still the same inode.
+      - The guide compared inodes with `os.SameFile` alone. On the guest's ext4, a socket deleted and created again got the same inode number, and the test caught it. The inode is now held open with `O_PATH`, so its number cannot be reused.
+      - `syscall` lacks `O_PATH` on linux/amd64. Its value is one named constant, checked against `syscall.O_PATH` by an arm64 test.
+      - The startup refusal names the command and keeps a manual route for a socket the command calls unsafe.
+    - Kernel resources:
+      - `egresslab-lab-recover -json` prints the inventory for a program: `inventory_empty`, `items`, `recovery_required`, and `activation_allowed` and `reservation_release_allowed`, which are always `false`.
+      - It is read-only, refused with `-delete` (exit 2), prints nothing when the scan fails, and still honours `-require-empty`.
+    - **CLI contract change:** `-delete` now exits 1 while any resource remains, even one kept on purpose (a WireGuard namespace, an underlay table, or the active lab of a running helper). It first removes what it safely can and rolls nothing back. The installer only uses `-require-empty`, so it is not affected.
+    - The deletion rules are unchanged. A test was added for `egresslab_xd_*` tables, which the recovery tests had not named.
+    - Checklist, 26 of 26:
+      - Socket recovery, 12 of 12:
+        - unit tests with real Unix sockets and real locks in a temporary root: symlink, regular file, owner, mode, links, directory, changed inode (deleted and recreated, or renamed over), cancellation, lab resources or a failed scan, receipt and installation checks;
+        - permission error, full backlog and timeout are dial errors the tests inject;
+        - stale, listening, absent and locked also live.
+      - Kernel recovery, 8 of 8:
+        - unit tests for JSON (empty, leftovers, failed or expired scan, `-delete` refused) and incomplete cleanup;
+        - the existing recovery tests for unknown and WireGuard namespaces and underlay tables;
+        - JSON, `-delete` and the WireGuard namespace also live.
+      - Live, 6 of 6, on `egresslab-j4b` with CA-28: [J4.B.03–04 run](DEV-LINUX-VM.md#j4b0304-stale-socket-and-orphan-resources-on-lima-2026-12-10).
+    - Suites:
+      - network-agent `go vet` for linux (amd64 and arm64), darwin and windows;
+      - `go test` on macOS;
+      - in the guest: `go test` and `-race` for the whole module, on the tree before `O_PATH` became a constant;
+      - the two changed `cmd` packages again on the final tree, with `-race` at `-count=50`.
+      - Mutations: 14 of 14 helper and 8 of 8 lab-recover, all caught.
+    - Limits:
+      - The command trusts the maintenance lock. A helper that does not take it is not excluded: a legacy build, a root process outside EgressLab, or another mount namespace sharing the path.
+      - A development build has no installation receipt and keeps the manual route.
+      - A crash with a tunnel still needs a kernel restart. Neither the scanner nor socket recovery removes a WireGuard namespace or an underlay table, and the managed preflight refuses them first.
+      - Tested on one arm64 Lima guest. WSL and amd64 kernels are left to the WSL run and CI.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
