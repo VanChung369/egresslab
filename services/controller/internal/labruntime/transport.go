@@ -114,8 +114,14 @@ func (t *commandTransport) run(ctx context.Context, expected string, input []byt
 			return helperResponse{}, refusal
 		}
 
+		// The stderr of a call given input (a config, a capability) is never repeated: it could echo it.
+		detail := ""
+		if len(input) == 0 {
+			detail = stderrDetail(stderr.buf.String())
+		}
+
 		return helperResponse{}, Errorf(CodeRuntimeUnavailable,
-			fmt.Sprintf("%s: helperctl %s failed: %v%s", t.l.name(), args[0], err, stderrDetail(stderr.buf.String())))
+			fmt.Sprintf("%s: helperctl %s failed: %v%s", t.l.name(), args[0], err, detail))
 	}
 
 	return decodeResponse(stdout.buf.Bytes(), expected)

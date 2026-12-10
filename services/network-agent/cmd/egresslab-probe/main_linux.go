@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/procstatus"
 )
 
 func requireProbePrivileges(status string) error {
@@ -31,7 +32,7 @@ func requireProbePrivileges(status string) error {
 		return errors.New("probe must have no supplementary groups")
 	}
 
-	if agent.CheckDroppedWorkerStatus(status) != nil {
+	if procstatus.CheckDroppedWorker(status) != nil {
 		return errors.New("unexpected probe privileges")
 	}
 

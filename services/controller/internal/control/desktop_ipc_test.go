@@ -138,8 +138,9 @@ func TestDesktopCreatesEndpointsWithRandomAndCustomCredentials(t *testing.T) {
 	replies := desktopExchange(t, handler,
 		makeRequest("Random", ProxyProtocolSOCKS5, 1080, `{"mode":"random"}`),
 		makeRequest("Custom", ProxyProtocolHTTPConnect, 8080, fmt.Sprintf(`{"mode":"custom","username":%q,"password":%q}`, custom.Username, custom.Password)),
-		makeRequest("Invalid", ProxyProtocolSOCKS5, 1081, `{"mode":"custom","username":"invalid:user","password":"x"}`))
-	for i, status := range []int{http.StatusCreated, http.StatusCreated, http.StatusBadRequest} {
+		makeRequest("Invalid", ProxyProtocolSOCKS5, 1081, `{"mode":"custom","username":"invalid:user","password":"x"}`),
+		makeRequest("Malformed", ProxyProtocolSOCKS5, 1082, fmt.Sprintf(`{"mode":"custom","username":"u",%q:"x"}`, custom.Password)))
+	for i, status := range []int{http.StatusCreated, http.StatusCreated, http.StatusBadRequest, http.StatusBadRequest} {
 		if replies[i].Status != status {
 			t.Fatalf("creation reply %d: HTTP %d", i, replies[i].Status)
 		}

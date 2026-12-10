@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -74,7 +73,7 @@ type NetNSLabManager struct {
 
 func ipRunner(ipPath string) func(context.Context, ...string) ([]byte, error) {
 	return func(ctx context.Context, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, ipPath, args...)
+		cmd := systemCommand(ctx, ipPath, args...)
 		isolateFromTerminalSignals(cmd)
 
 		var stderr bytes.Buffer

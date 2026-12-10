@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os/exec"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -85,7 +85,13 @@ func NewVPNEgressLab(m *NetNSLabManager, f *LabFirewall, probeBinary string) (*V
 		probeCtx, cancel := context.WithTimeout(ctx, egressProbeTimeout+5*time.Second)
 		defer cancel()
 
-		cmd := exec.CommandContext(probeCtx, command, argv...)
+		cmd := systemCommand(probeCtx, command, argv...)
+		// An operator's own trust roots for a custom probe URL still apply.
+		for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
+			if value, ok := os.LookupEnv(name); ok {
+				cmd.Env = append(cmd.Env, name+"="+value)
+			}
+		}
 		isolateFromTerminalSignals(cmd)
 
 		var stderr bytes.Buffer

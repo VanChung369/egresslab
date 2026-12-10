@@ -99,3 +99,21 @@ func TestTracedWorkerWithoutItsPrivilegesNeverConnects(t *testing.T) {
 		t.Fatalf("stderr %q, err %v", out, err)
 	}
 }
+
+func TestDialRefusesASavedOrFilesystemRootID(t *testing.T) {
+	status := func(uid string) string {
+		return "Uid:\t" + uid + "\nGid:\t65534\t65534\t65534\t65534\nCapInh:\t0000000000000000\n" +
+			"CapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n" +
+			"CapAmb:\t0000000000000000\nNoNewPrivs:\t1\n"
+	}
+
+	if err := checkStatus(status("65534\t65534\t65534\t65534")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, uid := range []string{"65534\t65534\t0\t65534", "65534\t65534\t65534\t0", "65534\t65534\t65534"} {
+		if checkStatus(status(uid)) == nil {
+			t.Fatalf("Uid %q accepted", uid)
+		}
+	}
+}

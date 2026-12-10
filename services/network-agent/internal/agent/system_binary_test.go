@@ -13,6 +13,11 @@ func TestFindExecutableSkipsUnusableCandidates(t *testing.T) {
 		t.Skip("Unix execute permission bits do not exist on Windows")
 	}
 
+	// The temporary files belong to the test's user, not root.
+	previous := systemBinaryOwner
+	systemBinaryOwner = uint32(os.Getuid())
+	t.Cleanup(func() { systemBinaryOwner = previous })
+
 	notExecutable := t.TempDir()
 	directory := t.TempDir()
 	valid := t.TempDir()

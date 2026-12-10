@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -73,7 +72,7 @@ func newSystemWGRunner() (wgLabCommand, error) {
 		commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(commandCtx, command, argv...)
+		cmd := systemCommand(commandCtx, command, argv...)
 		isolateFromTerminalSignals(cmd)
 
 		if len(stdin) != 0 {

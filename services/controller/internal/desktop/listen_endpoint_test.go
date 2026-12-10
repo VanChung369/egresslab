@@ -607,8 +607,11 @@ type listenFixture struct {
 }
 
 // clockRefusals: what the reservation workflow answers to a wall-clock step of over a second, which
-// WSL makes about every minute.
-var clockRefusals = []string{control.ErrReservationCandidateInvalid.Error(), control.ErrReservationCandidateExpired.Error()}
+// WSL makes about every minute, as error text or as the code an operation logs.
+var clockRefusals = []string{
+	control.ErrReservationCandidateInvalid.Error(), control.ErrReservationCandidateExpired.Error(),
+	labops.CodeReservationInvalid, labops.CodeReservationExpired,
+}
 
 // skipIfClockStepped skips a failing test whose failure shows such a refusal, if such a step happened
 // since began.

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
@@ -75,7 +74,7 @@ func NewLabRecovery(m *NetNSLabManager) (*LabRecovery, error) {
 			commandCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 			defer cancel()
 
-			cmd := exec.CommandContext(commandCtx, nftPath, "-j", "list", "tables")
+			cmd := systemCommand(commandCtx, nftPath, "-j", "list", "tables")
 			isolateFromTerminalSignals(cmd)
 			output, err := cmd.Output()
 			if err != nil {

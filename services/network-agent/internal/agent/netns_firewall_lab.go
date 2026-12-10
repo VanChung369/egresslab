@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -78,7 +77,7 @@ func NewLabFirewall(manager *NetNSLabManager) (*LabFirewall, error) {
 		}
 		args = append(args, "-f", "-")
 
-		cmd := exec.CommandContext(ctx, ipPath, args...)
+		cmd := systemCommand(ctx, ipPath, args...)
 		isolateFromTerminalSignals(cmd)
 		cmd.Stdin = strings.NewReader(script)
 
@@ -91,7 +90,7 @@ func NewLabFirewall(manager *NetNSLabManager) (*LabFirewall, error) {
 	}
 
 	list := func(ctx context.Context, namespace string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, ipPath, "netns", "exec", namespace, nftPath, "-j", "list", "ruleset")
+		cmd := systemCommand(ctx, ipPath, "netns", "exec", namespace, nftPath, "-j", "list", "ruleset")
 		isolateFromTerminalSignals(cmd)
 
 		var stderr strings.Builder

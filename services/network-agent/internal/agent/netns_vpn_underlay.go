@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -38,7 +37,7 @@ func newSystemUnderlayNFT() (underlayNFT, error) {
 			args = append([]string{"--check"}, args...)
 		}
 
-		cmd := exec.CommandContext(ctx, nftPath, args...)
+		cmd := systemCommand(ctx, nftPath, args...)
 		isolateFromTerminalSignals(cmd)
 		cmd.Stdin = strings.NewReader(script)
 
@@ -51,7 +50,7 @@ func newSystemUnderlayNFT() (underlayNFT, error) {
 	}
 
 	list := func(ctx context.Context, table string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, nftPath, "-j", "list", "table", "inet", table)
+		cmd := systemCommand(ctx, nftPath, "-j", "list", "table", "inet", table)
 		isolateFromTerminalSignals(cmd)
 
 		var stderr bytes.Buffer

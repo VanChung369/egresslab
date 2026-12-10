@@ -14,7 +14,10 @@ const defaultLimaInstance = "egresslab"
 // WSL distribution and Lima instance names.
 var instancePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
-var errLimaMissing = errors.New("limactl not found in PATH: install Lima")
+var (
+	errLimaMissing   = errors.New("limactl not found in /opt/homebrew/bin or /usr/local/bin: install Lima with Homebrew")
+	errLimaUntrusted = errors.New("limactl is not a trusted executable")
+)
 
 type limaLauncher struct{ instance string }
 
@@ -35,11 +38,8 @@ func (l limaLauncher) target() string { return l.instance }
 func (l limaLauncher) name() string   { return "lima:" + l.instance }
 
 func (l limaLauncher) detect() error {
-	if _, err := exec.LookPath("limactl"); err != nil {
-		return errLimaMissing
-	}
-
-	return nil
+	_, err := resolveLimactl()
+	return err
 }
 
 func (l limaLauncher) args(args ...string) []string {
@@ -47,18 +47,18 @@ func (l limaLauncher) args(args ...string) []string {
 }
 
 func (l limaLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
-	limactl, err := exec.LookPath("limactl")
+	limactl, err := resolveLimactl()
 	if err != nil {
-		return nil, errLimaMissing
+		return nil, err
 	}
 
 	return exec.CommandContext(ctx, limactl, l.args(args...)...), nil
 }
 
 func listLima(ctx context.Context) ([]Target, error) {
-	limactl, err := exec.LookPath("limactl")
+	limactl, err := resolveLimactl()
 	if err != nil {
-		return nil, errLimaMissing
+		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, limactl, "list", "--format", "{{.Name}} {{.Status}}")

@@ -27,7 +27,7 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 	var profiles profileStore
 	if store != nil {
 		profiles = store
-		base = control.DesktopEndpointHandler(store, base, endpointCredentialSigner)
+		base = control.DesktopEndpointHandler(store, base, endpointCredentialSigner(labops.DefaultReservationRoot))
 	}
 
 	gate := &sync.Mutex{}
@@ -63,6 +63,7 @@ func Start(ctx context.Context, dataDir string, store *control.Store, base http.
 	go observer.run(ctx)
 
 	handler := newHandler(manager, observer, endpointAccess{dataDir: dataDir, registry: engine.endpoints, openKeys: keystore.OpenContext,
+		reservationRoot: engine.deps.ReservationRoot,
 		credentialsWait: control.EndpointCredentialRequestTimeout, policies: engine.policies, profiles: profiles}, machineTargets(), obs, base)
 	return handler, func(shutdownCtx context.Context) error {
 		return shutdown(shutdownCtx, cancel, engine, manager)
@@ -75,45 +76,14 @@ func shutdown(ctx context.Context, cancel context.CancelFunc, engine *labEngine,
 	return errors.Join(engine.endpoints.shutdown(ctx), manager.await(ctx))
 }
 
-func endpointCredentialSigner(ctx context.Context, dataDir string) (control.LabSigner, error) {
-	keys, err := keystore.OpenContext(ctx, dataDir)
-	if err != nil {
-		return nil, err
-	}
-	_, err = keys.PublicKey()
-	if errors.Is(err, keystore.ErrNoKey) {
-		err = initializeEndpointKey(dataDir, keys)
-		if errors.Is(err, keystore.ErrKeyExists) {
-			_, err = keys.PublicKey()
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	return keys, nil
-}
-
-var errKeyLost = errors.New("the controller key is missing, but stored endpoints have credentials made with it")
-
-// initializeEndpointKey makes the controller key only while no stored endpoint has credentials: a new
-// key would give those other passwords, or read them as damaged, without an error.
-func initializeEndpointKey(dataDir string, keys keystore.KeyStore) error {
-	made, err := control.StoredEndpointCredentialsExist(dataDir)
-	if err != nil {
-		return err
-	}
-	if made {
-		return errKeyLost
-	}
-
-	return keys.Initialize()
-}
-
 // endpointAccess reads an endpoint's credentials only on its own request.
 type endpointAccess struct {
 	dataDir  string
 	registry *endpointRegistry
 	openKeys func(context.Context, string) (keystore.KeyStore, error)
+
+	// reservationRoot locates the reservation authority, which binds the controller key.
+	reservationRoot func() (string, error)
 
 	// credentialsWait bounds a credentials read well under the supervisor's 15 s per request: a
 	// request it gives up on restarts the controller, and every listener with it.
@@ -204,7 +174,7 @@ func (a endpointAccess) credentials(ctx context.Context, endpointID string) cred
 
 	credentials, err := control.LoadEndpointCredentialsContext(ctx, a.dataDir, keys, endpointID)
 	if errors.Is(err, keystore.ErrNoKey) {
-		if err = initializeEndpointKey(a.dataDir, keys); err == nil || errors.Is(err, keystore.ErrKeyExists) {
+		if err = initializeEndpointKey(a.dataDir, a.reservationRoot, keys); err == nil || errors.Is(err, keystore.ErrKeyExists) {
 			credentials, err = control.LoadEndpointCredentialsContext(ctx, a.dataDir, keys, endpointID)
 		}
 	}

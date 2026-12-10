@@ -546,15 +546,30 @@ default `<user config dir>/EgressLab`), next to `state.json`. The controller sig
 
 - **DPAPI** protects the key against other Windows accounts and disk copies, not against programs of
   the same user. **The Linux file key** is protected by Unix permissions only.
+- **Creation:** the file and DPAPI keys are written to a temporary file, synced, then hard-linked to
+  their name (never over an existing one) and read back: the name never shows a partial key. Windows
+  has no directory sync, and new parent directories are not synced. A damaged key is refused and never
+  replaced. A data directory on a filesystem without hard links (FAT32, exFAT) cannot make a key.
+- **A lost key:** the desktop makes a key only while there is no credential record of a current
+  authenticated endpoint, no trusted runtime, and no authority marker or journal at the default root.
+  Otherwise it answers `KEYS_UNAVAILABLE`. `init-key` makes a new key explicitly; it does not restore
+  what the old one made. A second data directory of the same account shares the default root, so it
+  needs `init-key` first, and that authority still refuses its key.
+- **Loading:** the Unix key file is opened without following a link at its name or blocking, and
+  checked through its handle. A Windows key directory (not its parents) that is a reparse point (link,
+  junction, placeholder) is refused. Its ACL is not checked: DPAPI already binds the key to the account.
 - **The macOS key** is a generic password in the login Keychain (service
   `dev.egresslab.controller-signing`, one account per data directory), written through `security -i` on
   stdin, never argv; only an unlocked Keychain was tested. `/usr/bin/security` creates the item, so its
   access list trusts that tool alone with no password asked: any process of the same user can run
   `security find-generic-password -s dev.egresslab.controller-signing -w` and read the key with no
   dialog. While unlocked this equals a mode 0600 file, except that it is encrypted at rest (checked on a
-  scratch keychain, not the real key).
+  scratch keychain, not the real key). It is not hardware-backed.
 - **Lima:** `limactl shell` forwards stdin; the command line reaches the guest through ssh, so the
-  transport passes only plain tokens.
+  transport passes only plain tokens. `limactl` is looked up only at `/opt/homebrew/bin` and
+  `/usr/local/bin`, never on `PATH`. The resolved file must be owned by root or the user and writable by
+  neither group nor others; its directories must have the same owners and not be world-writable unless
+  sticky. They may be group-writable (Intel Homebrew), which lets a member of that group swap the file.
 - **Clocks:** the Windows controller mints with the Windows clock and the helper checks with the WSL
   clock; a WSL clock up to 4 s behind is allowed (`MaxIssueSkew`).
 

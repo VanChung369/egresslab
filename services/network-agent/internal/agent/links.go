@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -53,7 +52,7 @@ func discoverLinuxLinks(ctx context.Context) ([]ClassifiedLink, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, ip, "-details", "-json", "link", "show")
+	cmd := systemCommand(ctx, ip, "-details", "-json", "link", "show")
 	isolateFromTerminalSignals(cmd)
 	output, err := cmd.Output()
 	if err != nil {

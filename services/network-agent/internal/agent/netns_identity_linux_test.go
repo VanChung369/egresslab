@@ -101,17 +101,20 @@ func TestPinnedIPSeparatesJSONAndStderr(t *testing.T) {
 	}
 	defer fd.Close()
 	script := filepath.Join(t.TempDir(), "nsenter")
-	stub := "#!/bin/sh\nprintf '[]\\n'\nprintf 'warning from ip\\n' >&2\nexit \"$EGRESSLAB_TEST_IP_EXIT\"\n"
-	if err := os.WriteFile(script, []byte(stub), 0o700); err != nil {
-		t.Fatal(err)
+	// System tools get a fixed environment, so the stub's exit status is written into it.
+	stub := func(exit string) {
+		text := "#!/bin/sh\nprintf '[]\\n'\nprintf 'warning from ip\\n' >&2\nexit " + exit + "\n"
+		if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	k := kernelNetNSIdentity{nsenter: script}
-	t.Setenv("EGRESSLAB_TEST_IP_EXIT", "0")
+	stub("0")
 	out, err := k.runIP(context.Background(), fd, "-j", "link", "show")
 	if err != nil || string(out) != "[]\n" {
 		t.Fatalf("JSON output: %q, %v", out, err)
 	}
-	t.Setenv("EGRESSLAB_TEST_IP_EXIT", "1")
+	stub("1")
 	if _, err := k.runIP(context.Background(), fd, "-j", "link", "show"); err == nil || !strings.Contains(err.Error(), "warning from ip") {
 		t.Fatalf("failed ip command lost its stderr: %v", err)
 	}
@@ -129,15 +132,15 @@ func TestNetNSRollbackAfterAttachRealKernel(t *testing.T) {
 	}
 	m.makeName = func() (string, error) { return name, nil }
 	creator := m.identity.(kernelNetNSIdentity)
-	t.Setenv("EGRESSLAB_TEST_REAL_IP", creator.ip)
+	realIP := shellQuote(creator.ip)
 	creator.ip = filepath.Join(t.TempDir(), "ip")
 	script := `#!/bin/sh
 set -eu
 if [ "$1" = netns ] && [ "$2" = attach ]; then
-    "$EGRESSLAB_TEST_REAL_IP" "$@"
+    ` + realIP + ` "$@"
     exit 42
 fi
-exec "$EGRESSLAB_TEST_REAL_IP" "$@"
+exec ` + realIP + ` "$@"
 `
 	if err := os.WriteFile(creator.ip, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -250,23 +253,21 @@ func checkClosingTCPCommand(t *testing.T, ctx context.Context, identity kernelNe
 	t.Helper()
 	dir := t.TempDir()
 	called := filepath.Join(dir, "ss-called")
-	t.Setenv("EGRESSLAB_TEST_REAL_NSENTER", identity.nsenter)
-	t.Setenv("EGRESSLAB_TEST_EXPECTED_INODE", strconv.FormatUint(id.Ino, 10))
-	t.Setenv("EGRESSLAB_TEST_SS_CALLED", called)
+	realNsenter := shellQuote(identity.nsenter)
 	identity.nsenter = filepath.Join(dir, "nsenter")
 	script := `#!/bin/sh
 set -eu
 test "$1" = --net=/proc/self/fd/3
 test "$2" = --
-test "$(stat -Lc %i /proc/self/fd/3)" = "$EGRESSLAB_TEST_EXPECTED_INODE"
+test "$(stat -Lc %i /proc/self/fd/3)" = ` + strconv.FormatUint(id.Ino, 10) + `
 if [ "${3##*/}" = ss ]; then
     shift 3
     test "$#" -eq 5
     test "$*" = '-K4tnH state fin-wait-1 state last-ack'
-    touch "$EGRESSLAB_TEST_SS_CALLED"
+    touch ` + shellQuote(called) + `
     exit
 fi
-exec "$EGRESSLAB_TEST_REAL_NSENTER" "$@"
+exec ` + realNsenter + ` "$@"
 `
 	if err := os.WriteFile(identity.nsenter, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -289,3 +290,6 @@ exec "$EGRESSLAB_TEST_REAL_NSENTER" "$@"
 		t.Fatalf("socket cleanup did not run for the recorded namespace: %v", err)
 	}
 }
+
+// shellQuote: system tools get a fixed environment, so a stub's values are written into its text.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

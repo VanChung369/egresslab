@@ -181,8 +181,45 @@ func (k lostKeys) Sign(message []byte) ([]byte, error) {
 	return k.fakeKeys.Sign(message)
 }
 
-// With the key gone, a credentials read makes no replacement while a stored endpoint has credentials
-// made with the old one; a record left by a deleted endpoint does not count.
+// racedKeys has no key at the first signature, as when a concurrent request makes it meanwhile.
+type racedKeys struct {
+	fakeKeys
+	signed, made *int
+}
+
+func (k racedKeys) Initialize() error {
+	*k.made++
+	return nil
+}
+
+func (k racedKeys) Sign(message []byte) ([]byte, error) {
+	if *k.signed++; *k.signed == 1 {
+		return nil, keystore.ErrNoKey
+	}
+	return k.fakeKeys.Sign(message)
+}
+
+// A request that saw no key, then finds credentials another request made with the new one, reads them.
+func TestACredentialsReadAfterAConcurrentKey(t *testing.T) {
+	f := newEndpointFixture(t)
+	if _, err := control.LoadEndpointCredentials(f.dataDir, fakeKeys{seed: 7}, f.endpointID); err != nil {
+		t.Fatal(err)
+	}
+
+	signed, made := 0, 0
+	access := endpointAccess{dataDir: f.dataDir, registry: f.engine.endpoints, credentialsWait: time.Second,
+		openKeys: func(context.Context, string) (keystore.KeyStore, error) {
+			return racedKeys{fakeKeys{seed: 7}, &signed, &made}, nil
+		}, reservationRoot: f.engine.deps.ReservationRoot}
+
+	if read := access.credentials(t.Context(), f.endpointID); read.err != nil || made != 0 {
+		t.Fatalf("read after a concurrent key: %v, keys made %d", read.err, made)
+	}
+}
+
+// With the key gone, a credentials read makes no replacement while anything made with the old one
+// remains: a stored endpoint's credentials, a trusted runtime, a reservation authority. A
+// record left by a deleted endpoint does not count.
 func TestACredentialsReadMakesNoReplacementKey(t *testing.T) {
 	f := newEndpointFixture(t)
 
@@ -194,7 +231,7 @@ func TestACredentialsReadMakesNoReplacementKey(t *testing.T) {
 	access := endpointAccess{dataDir: f.dataDir, registry: f.engine.endpoints, credentialsWait: time.Second,
 		openKeys: func(context.Context, string) (keystore.KeyStore, error) {
 			return lostKeys{fakeKeys{seed: 9}, &made}, nil
-		}}
+		}, reservationRoot: f.engine.deps.ReservationRoot}
 
 	if read := access.credentials(t.Context(), f.endpointID); code(read.err) != CodeKeysUnavailable || made {
 		t.Fatalf("read with the key lost: %v, key made %v", read.err, made)
@@ -218,7 +255,35 @@ func TestACredentialsReadMakesNoReplacementKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	refused := func(what string) {
+		t.Helper()
+		if read := access.credentials(t.Context(), next.ID); code(read.err) != CodeKeysUnavailable || made {
+			t.Fatalf("read with %s: %v, key made %v", what, read.err, made)
+		}
+	}
+
+	refused("a trusted runtime")
+
+	if _, err := control.UpdateRuntimeState(f.dataDir, func(s *control.RuntimeState) error {
+		s.RemoveBinding(f.profileID)
+		return s.Untrust(testRuntime)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	authority := t.TempDir()
+	if _, err := control.InitializeReservationAuthority(authority, fakeKeys{seed: 7}); err != nil {
+		t.Fatal(err)
+	}
+
+	access.reservationRoot = func() (string, error) { return authority, nil }
+	refused("a reservation authority")
+
+	access.reservationRoot = nil
+	refused("no known reservation root")
+
+	access.reservationRoot = f.engine.deps.ReservationRoot
 	if read := access.credentials(t.Context(), next.ID); read.err != nil || !made {
-		t.Fatalf("read with no stored credentials: %v, key made %v", read.err, made)
+		t.Fatalf("read with nothing made with the old key: %v, key made %v", read.err, made)
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -65,7 +64,7 @@ func (k kernelNetNSIdentity) create(ctx context.Context, name string, record fun
 
 	// Keep the PID and its namespace alive through the attach, independent of cancellation. The
 	// child gets EOF on stdin if the helper exits, and has no input or network work to perform.
-	holder := exec.Command(k.cat)
+	holder := systemCommand(context.Background(), k.cat)
 	holder.Stdin = read
 	isolateFromTerminalSignals(holder)
 	holder.SysProcAttr.Cloneflags = syscall.CLONE_NEWNET
@@ -115,7 +114,7 @@ func (k kernelNetNSIdentity) create(ctx context.Context, name string, record fun
 
 	attachCtx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(attachCtx, k.ip, "netns", "attach", name, fmt.Sprint(holder.Process.Pid))
+	cmd := systemCommand(attachCtx, k.ip, "netns", "attach", name, fmt.Sprint(holder.Process.Pid))
 	isolateFromTerminalSignals(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return id, fmt.Errorf("publish pinned namespace: %w: %s", err, strings.TrimSpace(string(output)))
@@ -312,7 +311,7 @@ func (k kernelNetNSIdentity) runPinnedCommandWithInput(ctx context.Context, file
 	input io.Reader, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, netNSCommandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", command}, args...)...)
+	cmd := systemCommand(ctx, k.nsenter, append([]string{"--net=/proc/self/fd/3", "--", command}, args...)...)
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Stdin = input
 	isolateFromTerminalSignals(cmd)

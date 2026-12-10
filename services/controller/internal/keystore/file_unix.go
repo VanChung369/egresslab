@@ -71,6 +71,17 @@ func (s fileStore) checkDir() error {
 	return nil
 }
 
+const openNoFollow = syscall.O_NOFOLLOW
+
+func syncKeyDir(dir string) error {
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(file.Sync(), file.Close())
+}
+
 func (s fileStore) create(seed []byte) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
@@ -80,41 +91,15 @@ func (s fileStore) create(seed []byte) error {
 		return err
 	}
 
-	file, err := os.OpenFile(s.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return ErrKeyExists
-	}
-	if err != nil {
-		return err
-	}
-
-	success := false
-	defer func() {
-		_ = file.Close()
-		if !success {
-			_ = os.Remove(s.path)
-		}
-	}()
-
 	encoded := hex.AppendEncode(make([]byte, 0, hex.EncodedLen(len(seed))+1), seed)
 	encoded = append(encoded, '\n')
 	defer clear(encoded)
 
-	if _, err := file.Write(encoded); err != nil {
+	if err := publishKeyFile(s.path, encoded); err != nil {
 		return err
 	}
 
-	if err := file.Sync(); err != nil {
-		return err
-	}
-
-	if err := file.Close(); err != nil {
-		return err
-	}
-
-	success = true
-
-	return nil
+	return confirmKey(s, seed)
 }
 
 func (s fileStore) load() ([]byte, error) {
@@ -137,7 +122,8 @@ func (s fileStore) load() ([]byte, error) {
 		return nil, fmt.Errorf("signing key %s: %w", s.path, err)
 	}
 
-	file, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK: a FIFO swapped in after the check must not block the open.
+	file, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +132,10 @@ func (s fileStore) load() ([]byte, error) {
 	opened, err := file.Stat()
 	if err != nil {
 		return nil, err
+	}
+
+	if err := s.checkOwned(opened, false); err != nil {
+		return nil, fmt.Errorf("signing key %s: %w", s.path, err)
 	}
 
 	if !os.SameFile(before, opened) {

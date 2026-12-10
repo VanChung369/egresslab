@@ -26,6 +26,24 @@ A desktop workstation for configuring and observing network routing resources. T
 - No credentials or VPN private keys are stored in control-plane state.
 - A local-only control API is *not* sufficient authorization for privileged network actions; those need authenticated IPC or a mutually authenticated transport.
 
+### Trust boundary (J4.F)
+
+| Threat | Guarantee |
+|---|---|
+| A remote client without credentials | refused |
+| A managed probe or proxy-dial worker | not root, no capabilities or supplementary groups, `no_new_privs`; cannot read the vault or the key |
+| A capability with a bad signature, or expired | refused |
+| A lost runtime | no direct fallback |
+| A corrupt journal | fail-closed |
+| A process of the same host user | not isolated: it can read the user's files, the DPAPI key and an unlocked Keychain |
+| An administrator or root | outside the boundary |
+| A filesystem rolled back to a valid journal prefix | not detected |
+| A controller or installer older than the maintenance fence | not supported: every controller and installer of an authority upgrades together |
+
+- Secret-bearing text is kept out where it starts, not redacted afterwards: an operation logs its metadata, a helper call given input drops the helper's stderr, the endpoint request error is fixed, and the parsers refuse with fixed messages. A helper's own failure text still reaches the error, and recovery logs keep the engine's error text.
+- `limactl` and the guest system tools are found only in fixed locations and checked for ownership; system tools run with an explicit environment list. This guards against a careless filesystem, not against root.
+- The app tries to clear a copied secret after 30 s if unchanged. A clipboard history or another program may keep it before then, a busy clipboard can defeat the clear, and the check-then-clear is not atomic on the native clipboard.
+
 ### Repeated JSON keys
 
 Two checks, one per trust boundary, kept apart on purpose. Change one only with the other in view.

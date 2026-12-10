@@ -62,6 +62,10 @@ func TestFakeHelperctl(t *testing.T) {
 	case "crash":
 		fmt.Fprintln(os.Stderr, "wsl: the distribution is not installed")
 		os.Exit(1)
+	case "echo-crash":
+		input, _ := io.ReadAll(os.Stdin)
+		fmt.Fprintf(os.Stderr, "wsl: refused %s\n", input)
+		os.Exit(1)
 	case "noisy", "noisy-crash":
 		// A launcher that is chatty on stderr: more than the 4 KiB kept.
 		fmt.Fprintln(os.Stderr, "wsl: first line of the runtime's noise")
@@ -732,6 +736,12 @@ func TestCommandTransportFailures(t *testing.T) {
 	if _, err := crash.Transport().HelperInfo(ctx); ErrorCode(err) != CodeRuntimeUnavailable ||
 		!strings.HasSuffix(err.Error(), ": wsl: the distribution is not installed") {
 		t.Fatalf("runtime failure: %v", err)
+	}
+
+	echo := newCommandProvider(&fakeLauncher{mode: "echo-crash"})
+	if _, err := echo.Transport().CreateLab(ctx, testProfile, capabilityFor(testProfile)); ErrorCode(err) != CodeRuntimeUnavailable ||
+		!strings.HasSuffix(err.Error(), "helperctl create-lab failed: exit status 1") {
+		t.Fatalf("a failed call with input: %v", err)
 	}
 
 	unknown := newCommandProvider(&fakeLauncher{mode: "unknown-code"})

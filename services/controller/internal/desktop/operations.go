@@ -583,7 +583,7 @@ func (m *Manager) run(op storedOperation, config []byte) {
 	op.CompletedAt = &completed
 
 	if err != nil && !errors.Is(err, errStoreFailed) {
-		log.Printf("desktop operation %s %s at %s: %v", op.Kind, op.Status, op.Step, err)
+		logOperationFailure(op.Operation)
 	}
 
 	// Reconciliation observes the effects after CompletedAt. Publish the terminal status and
@@ -757,7 +757,7 @@ func (t *trackedOperation) finish(ctx context.Context, err error) {
 	}
 
 	if err != nil {
-		log.Printf("desktop operation %s %s at %s: %v", t.op.Kind, t.op.Status, t.op.Step, err)
+		logOperationFailure(t.op.Operation)
 	}
 
 	_ = t.save()

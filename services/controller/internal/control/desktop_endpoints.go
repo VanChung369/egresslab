@@ -26,8 +26,9 @@ func DesktopEndpointHandler(store *Store, base http.Handler, openSigner func(con
 				EndpointCredentials
 			} `json:"authentication"`
 		}
+		// The decoder's error can quote the request, credentials included.
 		if err := requestJSON(r, &input); err != nil {
-			fail(w, http.StatusBadRequest, CodeBadJSON, err.Error())
+			fail(w, http.StatusBadRequest, CodeBadJSON, "invalid endpoint request")
 			return
 		}
 

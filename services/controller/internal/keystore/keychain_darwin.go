@@ -77,7 +77,7 @@ func (s keychainStore) load() ([]byte, error) {
 			return nil, ErrNoKey
 		}
 
-		return nil, fmt.Errorf("read signing key from Keychain: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("read signing key from Keychain: %w", err)
 	}
 
 	encoded := bytes.TrimSuffix(stdout.Bytes(), []byte("\n"))

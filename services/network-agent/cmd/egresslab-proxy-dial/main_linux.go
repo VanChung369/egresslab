@@ -16,12 +16,12 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/dialtrace"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/procstatus"
 )
 
 const handoffFD = 3
@@ -36,35 +36,13 @@ func checkPrivileges(status string) error {
 		return errors.New("dial must have no supplementary groups")
 	}
 
-	required := map[string]string{
-		"CapInh":     "0000000000000000",
-		"CapPrm":     "0000000000000000",
-		"CapEff":     "0000000000000000",
-		"CapBnd":     "0000000000000000",
-		"CapAmb":     "0000000000000000",
-		"NoNewPrivs": "1",
-	}
+	return checkStatus(status)
+}
 
-	for _, line := range strings.Split(status, "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-
-		expected, exists := required[key]
-		if !exists {
-			continue
-		}
-
-		if strings.TrimSpace(value) != expected {
-			return errors.New("unexpected dial privileges")
-		}
-
-		delete(required, key)
-	}
-
-	if len(required) != 0 {
-		return errors.New("incomplete dial privilege information")
+// checkStatus reads all four IDs of each kind, the five capability sets and no_new_privs.
+func checkStatus(status string) error {
+	if procstatus.CheckDroppedWorker(status) != nil {
+		return errors.New("unexpected dial privileges")
 	}
 
 	return nil

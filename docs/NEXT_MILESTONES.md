@@ -100,7 +100,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 committed by the owner as e0112e2, below.
   - J4.D: journal integrity and persistence. No guide received; not started.
   - J4.E: IPC, capability and traffic-window safety. Committed by the owner as 284a060, below; Windows CI not checked. At 284a060 both Go modules and the desktop checks passed on Windows locally, and both Go modules with `-race` and the Python suite on linux/amd64 ([J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10)).
-  - J4.F: secret management and privilege boundaries.
+  - J4.F: secret management and privilege boundaries. Implemented in the tree, not committed; live acceptance open. Below.
   - J4.G: an independent security review and the final regression. Carried from J4.B:
     - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it.
     - Controllers and installers older than J4.B.05 do not know the fence. Upgrades must go through a release compatibility gate, so every controller and installer of an authority moves together.
@@ -425,6 +425,58 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - The desktop IPC reader is joined only on Unix FIFOs.
       - After a helper crash, the endpoint read `listening` with no error code 31 s later. New requests still failed closed.
 
+  - **J4.F, implemented in the tree (not committed); live acceptance open.** Secret management and privilege boundaries. Cryptography, vault, IPC and the privilege split are unchanged. Trust boundary: [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f).
+    - J4.F.01, secrets in logs and errors:
+      - A failed desktop operation, submitted or recovery, logs only its ID, kind, status, step and code (`desktop/operation_log.go`).
+      - A helper call that sent input (a config, a capability) drops helperctl's stderr from its error. Keychain read errors drop `security`'s stderr. The endpoint-create JSON error is a fixed message: the decoder quoted the request, a password included.
+      - Read and left as they are: helperctl's input refusals, the helper's staging log and refusals (fixed messages, line numbers only), desktop diagnostics, operation and event records.
+    - J4.F.02, the controller key:
+      - The desktop makes a missing key only while there is no credential record of a current authenticated endpoint, no trusted runtime, and no authority marker or journal at the default root (`desktop/endpoint_key.go`). Otherwise it answers `KEYS_UNAVAILABLE`. `init-key` makes a new key explicitly; it does not restore what the old one made. A request that finds the key made meanwhile reads it.
+      - File and DPAPI keys are hard-linked to their name only after a temporary file is synced, then read back (`keystore/publish.go`). An existing or damaged key is never replaced. A filesystem without hard links (FAT32, exFAT) cannot make a key.
+      - The Keychain backend is unchanged.
+    - J4.F.03: the Unix key opens with `O_NOFOLLOW|O_NONBLOCK` and is checked through its handle. A Windows key directory (not its parents) that is a reparse point is refused by its attribute. The real data directory's attributes show a plain directory; the real key was not opened. No Windows ACL check: DPAPI binds the key to the account.
+    - J4.F.04: `egresslab-proxy-dial` and `egresslab-probe` use the agent's worker check, moved to the small package `internal/procstatus`. Proxy-dial's own parser ignored the saved and filesystem IDs, and accepted a saved UID 0 in the new test. Linking all of `internal/agent` instead grew proxy-dial from 2.8 to 3.8 MB and each start, one per CONNECT, by 0.3–0.8 ms (log 15); with `procstatus` it is 4 KB larger than before and starts within noise (log 17).
+    - J4.F.05:
+      - `limactl` is looked up only at `/opt/homebrew/bin` and `/usr/local/bin`, never on `PATH`. The resolved file must be a regular executable owned by root or the user, writable by neither group nor others. Its directories must have the same owners and must not be world-writable unless sticky. A group-writable directory is allowed (Intel Homebrew), so a member of that group can swap the file between the check and the exec. Off Unix, Lima is unavailable.
+      - A guest system tool is checked entry by entry along its path, links and `..` resolved as the kernel does: root-owned, nothing writable by group or others (sticky excepted). One refused is an error, not a reason to look further. The path is returned as found. On egresslab-kernel, `ip`, `nft`, `wg`, `nsenter`, `setpriv`, `cat`, `ss` and `sysctl` are all present and pass, as root and as uid 65534 (`TestSystemToolsHereAreTrusted`, logs 14 and 20).
+      - Every system tool the helper runs gets only `PATH`, `LANG=C` and `LC_ALL=C` (`systemCommand`). The VPN lab's probe also keeps `SSL_CERT_FILE` and `SSL_CERT_DIR`. The probe and dial workers keep their own fixed lists. Test stubs that read values from the environment now carry them in their text.
+    - J4.F.06, audits (2026-12-10):
+      - Go: `go mod verify` and govulncheck 1.10.0 (DB 2026-12-04), both modules, windows, linux and darwin. No dependency besides the standard library; no vulnerability at go1.26.11.
+      - Rust: cargo-audit 0.23.0 (DB 2026-12-10, 482 lock entries). `serde_json` 1.0.154 had RUSTSEC-2026-0649, -0650 and -0659; bumped to 1.0.157, the only lockfile change, and the audit then finds no vulnerability. fmt, clippy `-D warnings` and the 43 Rust tests pass against a rebuilt sidecar (log 19). Warnings: `chrono` and `proc-macro-error` unmaintained, `glib` 0.18.5 unsound (Linux, through Tauri), five yanked versions.
+      - Frontend: yarn 1.22.22 `audit`. No advisory in the 5 runtime packages. Dev: 5 in `@sveltejs/kit` 2.70.4 and `cookie` 0.6.0 (1 high, 1 moderate, 3 low), all in server features the static build lacks (form actions, remote functions, prerendered headers, cookies); not upgraded.
+    - J4.F.07, acceptance, 26 of 33:
+      - Secrets, 4 of 5: a private key in an error and a submitted config (`TestFailedOperationsLogNoErrorText`), a capability (`TestCommandTransportFailures` "echo-crash"), a password (`TestDesktopCreatesEndpointsWithRandomAndCustomCredentials`). Open: a token.
+      - Key safety, 5 of 6: missing, damaged, concurrent, interrupted (leftover temporaries and links), never overwritten (`publish_test.go`, `TestACredentialsReadMakesNoReplacementKey`, `TestACredentialsReadAfterAConcurrentKey`). Open: a locked Keychain. No kill mid-write is injected.
+      - Filesystem, 4 of 5: links and junctions, ownership, permissions, oversized files. Open: a FIFO swapped in after the check (no test).
+      - Privilege, 5 of 5, for the managed probe and proxy-dial workers: root and capability sets and `no_new_privs` (`TestCheckDroppedWorker`), supplementary groups (the probe runner tests), saved and filesystem IDs (`TestDialRefusesASavedOrFilesystemRootID`).
+      - Executables, 4 of 4: `TestResolveLimactl*`, `TestFindExecutable*`, the real tools on egresslab-kernel. Homebrew's layout was not run.
+      - Trust and dependencies, 4 of 4: the Go, Rust and frontend audits run (findings above), and the trust boundary written.
+      - Live, 0 of 4: no Lima host here, and a tunnel on WSL is not approved.
+    - Suites: both Go modules, vet on three OSes and tests on Windows; on linux/amd64 vet, tests and `-race`, the new checks also as uid 65534 with no groups. The real-kernel tests stay gated off there (egresslab-kernel shares its kernel with Ubuntu-22.04), so the fixed environment has unit evidence only, and the two rewritten real-kernel stubs have not run. `limactl` lookup is vetted for darwin, not run on a Mac. `labops`, unchanged here, failed twice on Linux (a candidate refusal and a timing bound, with clock steps meanwhile), then passed two plain runs and one with `-race`. Logs: `C:\EgressLabAcceptance\j4f-20261210`.
+    - Mutants: 13 of 13, the Linux-only two in logs 03 and 09. The real `%APPDATA%\EgressLab` holds the same 48 files and hashes as before.
+    - Codex, three passes. Fixed: the endpoint JSON error, the concurrent key read, the reparse attribute, the link walk and `..`, a group-writable `limactl`, the VPN lab's environment and roots, and an existing test the new lookup broke. Left:
+      - A token in an operator's own `--probe-url` can reach the VPN lab's stderr.
+      - A helper's free-form failure text reaches the error; the stock helper's are fixed.
+      - An agent could reflect its own token into a discovery error.
+      - A key published before a failed directory sync or read-back stays, and the error is returned.
+      - A new data directory's parents are not synced (as before).
+      - Per call site, nothing tests that a tool runs through `systemCommand`.
+      - Recovery and endpoint-lifecycle logs keep the engine's error text: labops' fixed messages, and helper stderr only from calls given no input. As codes alone they would read `INTERNAL` for a wrong recovered address.
+    - For the owner to test:
+      - Live acceptance, the 4 open items, on a disposable Lima guest or a WSL distro made for it. Isolate the host: a scratch `EGRESSLAB_DATA_DIR` and user config root (`APPDATA` on Windows, `XDG_CONFIG_HOME` on Linux, a disposable account on macOS), so the real authority is never used. Install this tree's helper and workers there first. Then:
+        1. Provision and start the helper, trust the runtime, initialize the scratch authority, and set a disposable `EGRESSLAB_AGENT_TOKEN`.
+        2. Import a config of an authorized test peer; its private key is the scan marker. Never print it.
+        3. Run one tunnel and start an endpoint. While both are up, run a probe, an authenticated CONNECT and agent discovery.
+        4. Stop the endpoint, rotate its credentials, and record the endpoint and its new credentials. Disconnect and restart the controller.
+      - What to check:
+        - Guest permissions: in `services/network-agent`, `go test -count=1 -run '^TestSystemToolsHereAreTrusted$' ./internal/agent` passes with all 8 tools present in `/usr/sbin`, `/usr/bin`, `/sbin` or `/bin`. The helper starts.
+        - Worker privileges: the probe and the CONNECT succeed, with no `WORKER_PRIVILEGE_CHECK_FAILED`. Each worker runs only if its own check passes.
+        - Secret scan: the private key, the endpoint password and the agent token appear nowhere in the controller log, the helper journal and staging log, diagnostics or operation history. None appears in the arguments or environments of processes not meant to hold them, such as the helper's and workers' children.
+        - Restart: the same key loads, its fingerprint matching the authority marker. The endpoint and its rotated credentials are as recorded.
+      - Real-kernel tests, as root, in a disposable Linux VM with no other lab on its kernel (not a WSL distro beside Ubuntu-22.04), with `ip`, `nft`, `wg`, `nsenter`, `setpriv` and `ss` installed. In `services/network-agent`: `EGRESSLAB_TEST_REAL_KERNEL=1 go test -count=1 ./internal/agent`. Both rewritten stubs, in `TestNetNSRollbackAfterAttachRealKernel` and `TestNetNSRetirementRealKernel`, run through `systemCommand`.
+      - On a Mac with Homebrew: in `services/controller`, `go test -count=1 -run Limactl ./internal/labruntime`. Then a known Lima instance appears in the desktop's runtime list.
+      - Locked storage, in a disposable macOS account: open **Credentials** for an authenticated test endpoint, lock the login Keychain, and open it again. Expect `KEYS_UNAVAILABLE` and no `security` output.
+
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
   strict churn and the 24-hour runs remain acceptance gates. [J2 procedure](DEV-LINUX-VM.md#j2-performance-capacity-churn-and-soak)
@@ -603,10 +655,10 @@ An external review list, agy on the controller's `desktop` and `labops` packages
 - Controller:
   - Operation outcomes: fixed in J4.E.06. A lost step record after a mutating step is `uncertain`/`STATE_UNCERTAIN` for every kind (the monitored-connect special case is gone), so a lost record before `confirm_retirement` or `confirm_lease` is `uncertain`; `verify_egress` is mutating. Still open: `LockBinding` reports a cancelled or expired wait as `LAB_BUSY` (message only).
   - The desktop IPC reader is joined only when its input takes read deadlines (a FIFO stdin on Unix, J4.E.06); on Windows it is still left to the process's exit.
-  - `limactl` is found through `PATH`, so a `PATH` entry earlier than Homebrew's decides which binary runs.
+  - `limactl` lookup: fixed in J4.F.05; it comes only from `/opt/homebrew/bin` or `/usr/local/bin`.
   - Endpoint client refusals (bad credentials, refused destination, unsupported command) are logged as `client: INTERNAL` (`desktop/endpoints.go:221`, new, nit).
   - JSON read from other processes (DoH answers, helper replies, proxy-stream acks, agent replies, the maintenance receipt) is checked for repeated keys since J4.E.01.
-  - A failed desktop operation logs its error text verbatim (`desktop/operations.go:582`, also `:752`); a test engine whose error carried an import's config put it in the log. The real engine's errors were not seen to carry one (the live secret scan found none), but nothing enforces it.
+  - Operation logs: fixed in J4.F.01; a failed operation logs its ID, kind, status, step and code.
 - Network engine:
   - A Double-hop cleanup's wait for the write lock holds every profile off (low, read from the code). Each route cleanup goes through `lockTopology`, which raises `cleanups`, and `tryLockTrafficNamespace` then refuses every new guard; another profile's route probe holds the read lock for up to 60 s plus a 20 s window close. The cleanup gives up after 40 s (`ErrManagedTunnelUncertain`, retried). Meanwhile a third profile's traffic windows get `ErrTrafficGateBusy` and its monitor read can wait past its health, which then tears it down. The hold-off itself is by design (`ROUTE-TOPOLOGY.md`).
   - A route cleanup whose exit `link add` failed retires the route without having seen the link (fail-closed: the link was never configured and a failed connect has no candidate generation).
@@ -734,7 +786,7 @@ Each needs a decision before any change. Details are in `docs/DEV-LINUX-VM.md` u
 - **A failed connect blocks the other profiles.** The rollback cannot finish when the nft apply failed or the link was never created, so the tunnel stays faulted for good. Another profile's `create-lab` then gets `RECOVERY_REQUIRED`, and its `connect-tunnel` into a sealed lab gets `STATE_UNCERTAIN` and faults that lab too: `adaptConnectError` does not count `ErrRecoveryRequired` as touching nothing. The `PRIVILEGED-HELPER.md` text on this predates Step 40.3B.
 - **Leftovers after a helper crash.** A stale socket refuses the start. `lab-recover -delete` keeps a namespace that still holds WireGuard and never removes underlay tables, so the preflight refuses every new lab. `PRIVILEGED-HELPER.md` has no step for an orphan `wg0` beyond a kernel restart.
 - **A lost controller key.** No rotation (recorded). The key-replacement steps in `PRIVILEGED-HELPER.md` do not warn that the authority and every hold become unusable.
-- **A crash while creating a key file.** The controller's key on Linux and Windows and the helper's vault key are written into their final path, so a crash in between leaves a file that every later create refuses. This hits a first run. The macOS Keychain is not affected.
+- **A crash while creating a key file.** The controller's key: fixed in J4.F.02 (published by hard link). The helper's vault key is still written into its final path, so a crash in between leaves a file that every later create refuses. This hits a first run.
 - **Directory syncs.** `Store.saveLocked` (`state.json`) replaces the file and then syncs its directory. An error after replacement returns `STATE_UNSYNCED`. The visible file and in-memory store retain the new state, with crash durability unconfirmed. Windows skips directory fsync. The vault's directory-sync failure is tracked separately.
 - **A cleanup or verification that only timed out on its namespace guard.** The cleanup answers `ErrManagedTunnelUncertain` although it touched nothing (Step 40.2.6C, as specified); the verification checks nothing (Step 40.2.6D), but helperipc faults the lab on any error from `Verify` or `VerifyConfigured` and clears a tunnel. Neither can happen while the profile guard serializes a profile's operations; decide when that changes.
 - **Proxy admission while creation is blocked** (Step 40.2.7B, as specified). A request on an existing plane is refused while creation is blocked, for example after another profile's lease mismatch; stream admission is one more source of that block (Step 43). Releases are unaffected. Decide whether one profile's mismatch should stop the other profiles' new streams.

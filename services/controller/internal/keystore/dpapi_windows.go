@@ -18,7 +18,7 @@ import (
 const (
 	backendName = "Windows DPAPI (current user)"
 
-	dpapiFileName           = "controller-signing.dpapi"
+	keyFileName             = "controller-signing.dpapi"
 	maxProtectedBytes       = 64 * 1024
 	cryptProtectUIForbidden = 0x1 // never CRYPTPROTECT_LOCAL_MACHINE: other accounts could decrypt
 )
@@ -35,7 +35,34 @@ func platformStore(_ context.Context, dataDir string) (seedStore, error) {
 		return nil, errors.New("data directory must be absolute")
 	}
 
-	return dpapiStore{path: filepath.Join(dataDir, dpapiFileName)}, nil
+	return dpapiStore{path: filepath.Join(dataDir, keyFileName)}, nil
+}
+
+// openNoFollow: CREATE_NEW already fails on any existing name, a reparse point included.
+const openNoFollow = 0
+
+// syncKeyDir: Windows has no directory fsync.
+func syncKeyDir(string) error { return nil }
+
+// checkDir refuses a key directory that is a reparse point (a symlink, a junction, a cloud placeholder).
+func (s dpapiStore) checkDir() error {
+	info, err := os.Lstat(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+
+	if !plainDirectory(info) {
+		return errors.New("signing key directory must be a plain directory")
+	}
+
+	return nil
+}
+
+// plainDirectory reads the attribute, not the mode: Go reports a directory reparse point that is not a
+// link (a cloud placeholder) as a directory.
+func plainDirectory(info os.FileInfo) bool {
+	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	return ok && info.IsDir() && data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
 func system32Dir() (string, error) {
@@ -114,46 +141,30 @@ func (s dpapiStore) create(seed []byte) error {
 		return err
 	}
 
+	if err := s.checkDir(); err != nil {
+		return err
+	}
+
 	protected, err := dpapi(seed, true)
 	if err != nil {
 		return err
 	}
 	defer clear(protected)
 
-	file, err := os.OpenFile(s.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return ErrKeyExists
-	}
-	if err != nil {
+	if err := publishKeyFile(s.path, protected); err != nil {
 		return err
 	}
 
-	success := false
-	defer func() {
-		_ = file.Close()
-		if !success {
-			_ = os.Remove(s.path)
-		}
-	}()
-
-	if _, err := file.Write(protected); err != nil {
-		return err
-	}
-
-	if err := file.Sync(); err != nil {
-		return err
-	}
-
-	if err := file.Close(); err != nil {
-		return err
-	}
-
-	success = true
-
-	return nil
+	return confirmKey(s, seed)
 }
 
 func (s dpapiStore) load() ([]byte, error) {
+	if err := s.checkDir(); errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNoKey
+	} else if err != nil {
+		return nil, err
+	}
+
 	before, err := os.Lstat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNoKey
