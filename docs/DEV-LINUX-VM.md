@@ -127,6 +127,10 @@ the result has `cleanup_pending: true` and the next install retries the cleanup.
 Every staging cleanup (before an install, after a commit or a rollback) first checks that
 staging holds only root-owned `txn-*` directories and no mount. Anything else is kept and
 refused, before the transaction or, after a commit, as `cleanup_pending`; remove it by hand.
+The same cleanup removes the `.egresslab-XXXXXXXX` temporaries a killed write left in
+`/usr/local/bin`, `/etc/egresslab`, `/var/lib/egresslab` and `maintenance/`. An unsafe one
+(a link, another owner or mode, or too large) refuses every install before its transaction,
+and after a commit it leaves `cleanup_pending` with staging kept; remove it by hand.
 `install` also sets `/var/lib/egresslab` to 0755 before the transaction, so the agent can look
 for the uninstall marker. The vault and `maintenance/` stay 0700.
 
@@ -873,20 +877,117 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 
 **Findings**
 - An `.egresslab-*` temporary that a killed `install` leaves in `/usr/local/bin` stays after
-  `rollback` and `resume`. Only `uninstall` removes it.
+  `rollback` and `resume`. Only `uninstall` removes it. Fixed afterwards: see "J4.A crash
+  safety on Lima".
 - `test_resume_refuses_states_the_order_cannot_produce` failed under umask 0002, also at
   df54b2a. The test now sets the receipt's mode.
 
 **Not done**
 - J3.E.03, fresh WSL.
 - The network-agent suite with `-race` on Linux: the only guest with a race toolchain is
-  `egresslab`, which stayed off.
-- A hold in the real journal behind `with-runtime-maintenance`, and a resume under another
-  authority through the host command. Both were shown on the guest side only.
+  `egresslab`, which stayed off. Run afterwards on `egresslab-j3e-lima`: see "J4.A crash
+  safety on Lima".
+- A hold in the real journal behind `with-runtime-maintenance` (done in J4.A, cohort A), and a
+  resume under another authority through the host command (shown on the guest side only).
 
 **Kept**
 - Both guests are stopped, not deleted. The scratch keychains, keys and data they are paired
   with, and the release clones, are in `~/egresslab-j3e-20261210`.
+
+#### J4.A crash safety on Lima (2026-12-10)
+
+**Setup**
+- Release `v0.3.0-j4a.1`, built from a clean clone of 6916010 (`services` 794c6e0, `scripts`
+  e64f710). `verify-release.py` accepted all 12 host and guest pairs.
+- A new guest, `egresslab-j4a` (Ubuntu 24.04, kernel 6.8.0-147, arm64), installed and
+  provisioned with that release's installer.
+- A scratch `HOME`, keychain, data directory, controller key and reservation authority.
+  Helper scripts, IDs and the pin were kept in `/opt/j4a`, which survives a reboot.
+- One profile (single-hop), one SOCKS5 endpoint on port 1095, and the CA-28 config imported
+  through the desktop sidecar's `import_wireguard`. One tunnel at a time.
+- No controlled origin (it needs the owner's VPS): streams came from
+  `proof.ovh.net`, egress checks from `api4.ipify.org`. A check compares the answer with the
+  reserved address in the script and prints only matched, MISMATCH or refused.
+- Logs are in `~/egresslab-j4a-20261210/logs`.
+
+**J3 follow-ups**
+- Temporaries: on `egresslab-j3e-lima`, an install of `v0.3.0-j4a.1` was killed with `strace`
+  at the helper's `rename`, leaving `/usr/local/bin/.egresslab-XXXXXXXX`. The fixed installer's
+  `rollback` removed it. A second killed install left another, and `resume` removed it too.
+- Network-agent `go vet` and `go test -race ./...` on Linux (Go 1.26.11 in
+  `egresslab-j3e-lima`): 12 packages passed. The opt-in real-kernel tests were not enabled.
+
+**J4.A.03, controller crash (desktop sidecar)**
+- `connect_profile` and `start_endpoint` through desktop IPC; the egress check matched and a
+  download was running.
+- SIGKILL of the sidecar with its stdin still open (a closed stdin is a clean shutdown):
+  - the listener was gone at once;
+  - the stream's TCP connection closed at the kill. curl read what was already buffered
+    (it was throttled to 50 kB/s), then exited 18 after 16 s; nothing arrived afterwards;
+  - in the guest, the helper logged the stream's end ("broken pipe") 1 s after the kill;
+  - the hold, the lab and the helper stayed.
+- The next sidecar reported the endpoint `faulted` with `LISTENER_LOST` and an event for it.
+  The port stayed closed for 10 s, no operation was started, and the hold was unchanged.
+  Its operation list had no `start_endpoint`: listener operations are kept in memory only, by
+  design.
+- `disconnect_profile` then released the hold and deleted the lab.
+
+**Cohort A, helper crash while streaming**
+- Connect, `reserve-egress` (prepared lease), `serve-endpoint` without `-recover`, a matched
+  egress check and a running download. Then SIGKILL of the helper's PID only.
+- First run, client throttled to 50 kB/s: curl kept receiving at that rate for the 60 s
+  watched; its end was not observed. With several MB buffered between the origin and a
+  throttled client, this shows nothing about the upstream.
+- Second run, unthrottled (about 4 MB/s): curl ended (exit 18) within 0.25 s of the kill, with
+  no byte afterwards. No `egresslab-*` process was left.
+- New requests through the endpoint failed at the SOCKS step (curl exit 97); none got an
+  answer, so nothing fell back to the direct network. The endpoint logged
+  `helper unreachable`. No packet capture was taken.
+- The hold stayed. `with-runtime-maintenance RUNTIME echo "maintenance started"` was refused
+  ("runtime still has active egress reservations"); the child did not run, and the hold and
+  the journal bytes were unchanged.
+- Inventory (installed scanner and root-namespace reads only): the scanner listed the lab
+  namespace as `orphan` ("owner pid is gone") and its underlay table as kept; `ip netns`
+  showed the namespace and `nft` the `egresslab_ul_*` table; the stale `helper.sock` was left
+  in `/run/egresslab`. Nothing was cleaned by hand.
+
+**Cohort B, same-boot restart**
+- With a hold, SIGTERM stopped the helper in about 0.2 s (exit 0). It removed its namespace,
+  table and socket; the scanner found nothing. The hold stayed.
+- The restarted helper (new epoch, same boot) started at once. `release-egress` was refused
+  (`INVALID_EGRESS_RELEASE`: "the original helper epoch is required") and `recover-egress`
+  too (`EGRESS_REVOCATION_UNCONFIRMED`: "recovery requires the original epoch witness and a
+  confirmed guest kernel reboot: AUTHORIZATION_DENIED"). The hold was unchanged.
+- The epoch ledger still held the original epoch.
+
+**Cohort C, confirmed kernel reboot**
+- A fresh hold with the tunnel up; the guest rebooted with the helper running.
+- The boot ID changed; the runtime ID and the controller key did not.
+- After the new helper started, `recover-egress` succeeded with `generation_retired: true`:
+  - the reservation's epoch differs from the recovering one;
+  - the signed intent's `original_helper_id` is the reservation's epoch;
+  - the original and current boot IDs differ;
+  - the runtime and key are this runtime's.
+- The journal grew by the commit (8147 to 9203 bytes) and still reads back. The hold is gone,
+  and a second `recover-egress` was refused (`EGRESS_RESERVATION_NOT_FOUND`).
+- The holds of cohorts A, A's second run and B were recovered the same way, each after its
+  own reboot, with the same results.
+
+**Suites**
+- macOS: controller `go vet` (windows, linux, darwin) for the CLI package; `go test -race` for
+  it and `internal/control`; the installer tests (108; the 3 Linux-only errors as before).
+  `maintenance_test.go` has run on macOS only; Linux and Windows wait for CI.
+- Guest: the Python suite, 123 tests, as the user (umask 0002), root and uid 65534.
+- Mutations, 7 of 7 caught: four in the installer cleanup, and three in maintenance (no hold
+  check, the child skipped, another runtime in the snapshot).
+
+**Not done**
+- A controlled origin, so A04 and A09 rest on public sites, and a packet capture for A09.
+- The same cohorts on WSL.
+
+**Kept**
+- `egresslab-j4a` is stopped with its scratch key and authority; `egresslab-j3e-lima` is
+  stopped with the `v0.3.0-j4a.1` runtime now installed.
 
 ## Windows and WSL2 quickstart
 

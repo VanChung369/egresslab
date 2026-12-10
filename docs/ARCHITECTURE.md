@@ -755,6 +755,7 @@ Step 4 is the candidate helper's `staged-vault-check`, run by the installer unde
 - The installed helper's `vault-check` is never used instead: it proves nothing about the candidate.
 - A rollback skips the check, so a candidate that cannot read the vault cannot block it. With no previous receipt it still runs the candidate's preflight scanner, as before J3.D.
 - The commit is the removal of `transaction.json`. A staging cleanup failure after it is reported as `cleanup_pending: true`, never rolled back; the next install retries it.
+- Every install, resume and rollback also removes the `.egresslab-XXXXXXXX` temporaries a killed `atomic_write` left in the runtime directories. An unsafe one (not a single-link, root-owned regular file of an installer mode) refuses the install before its transaction, or leaves `cleanup_pending` after a commit.
 - Rollback (J3.D.05) exists only for an interrupted transaction. `install` refuses a lower release version, and the same version with other binaries. The reservation journal, the vault key and the runtime identity are never rolled back.
 
 Uninstall (J3.D.06) removes the runtime binaries, the receipt, staging and the temporaries a killed `atomic_write` left, and keeps all user data. Removing configuration and purging data stay separate, manual steps.

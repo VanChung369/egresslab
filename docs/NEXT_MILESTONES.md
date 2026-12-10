@@ -47,7 +47,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - With no previous receipt (first install or an unmanaged release), a rollback still runs the candidate's preflight scanner; it was so before J3.D.
   - J3.D.06 (committed as df54b2a): `install-runtime.py uninstall --approve --reservations -` removes the runtime binaries, the receipt, staging and leftover `.egresslab-*` files, and keeps all user data. `/var/lib/egresslab/uninstall.pending`, written first and removed last, makes it resumable and stops the helper and the agent from starting meanwhile. Procedure: [Runtime uninstall](DEV-LINUX-VM.md#runtime-uninstall)
     - Acceptance (J3.D.07 checklist): 30 of 35 items by tests, Python on a temporary root and Go for both startup guards; 40 mutations each made a test fail. Open: the host signing key and journal (the installer only reads the snapshot), and the candidate controller's secure key, trust and bindings and signed authorization after a restart. [J3.D.06–07 validation](DEV-LINUX-VM.md#j3d06-and-j3d07-validation-2026-12-10)
-  - J3.D.08, done in the tree (uncommitted):
+  - J3.D.08 (committed as 6916010):
     - `scripts/soak/wsl-root.sh` refuses `install`, `start-helper` and `stage` over the uninstall marker, a dangling link included.
     - The agent refuses to start when it cannot look for the marker, not only when it is present.
     - `install` sets `/var/lib/egresslab` to 0755 before its transaction, so the agent can look; the vault and `maintenance/` stay 0700. A runtime whose helper made that directory 0700 without the installer keeps its agent refused until its next managed install.
@@ -82,11 +82,63 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - a held reservation and another authority on resume were refused only with hand-made snapshots on the guest side, so they are not a host-side PASS;
       - "no re-pair with another key" on the reinstalled runtime was refused by its activated state; the key itself was refused live on the fresh candidate guest.
     - Remaining limitations:
-      - No hold in a real journal was exercised behind `with-runtime-maintenance`.
-      - The network-agent `-race` suite was not run on Linux, because `egresslab` stayed off.
-      - A killed `install` leaves an `.egresslab-*` temporary in `/usr/local/bin` that only `uninstall` removes.
       - Entry and Exit were throwaway configs, and no tunnel connected.
+      - Closed afterwards (2026-12-10): a hold in a real journal behind `with-runtime-maintenance` (J4.A cohort A); the network-agent `-race` suite on Linux (12 packages passed); the temporaries a killed `install` leaves (fixed, below).
   - **WSL record:** not run (J3.E.03). It needs a Windows host with a new disposable distro, `egresslab-j3e-wsl`.
+  - **J3 closure (owner decision, 2026-12-10).** J3's implementation scope and the Lima acceptance are done; cross-platform acceptance is not.
+    - Fresh WSL installation: accepted once a Windows host is available.
+    - Network-agent race tests on Linux: run (above).
+    - A real journal hold behind `with-runtime-maintenance`: tested in J4.A.
+    - Desktop authorization integration: moved to L.
+    - Temporaries after an interrupted install: done in the tree (uncommitted). Every install, resume and rollback removes them, after the same safety checks as uninstall. An unsafe one now refuses every install, and after a commit leaves `cleanup_pending`. Tests: 4 new, 4 mutations caught; live on Lima, `rollback` and `resume` each removed the temporary a killed install left.
+
+- **J4, crash safety and security hardening (started 2026-12-10).** No mechanism that exists is rewritten. Batches:
+  - J4.A: helper crash, controller crash, orphan reservations.
+  - J4.B: runtime lifecycle races and ownership.
+  - J4.C: profile, endpoint and credential lifecycle.
+  - J4.D: journal integrity and persistence.
+  - J4.E: IPC, capability and traffic-window safety.
+  - J4.F: secret management and privilege boundaries.
+  - J4.G: an independent security review and the final regression.
+  - Risks to address first:
+    - P0: helper crash while streaming (J4.01) and recovery after a kernel reboot with a real hold (J4.02). Both are now live on Lima.
+    - P1: a controller crash while serving (J4.03), now live on Lima.
+    - P1, still open:
+      - the race between `untrust-runtime` and `reserve-egress` (J4.04);
+      - stale socket and kernel resources after a helper crash (J4.05);
+      - the host maintenance lock lost when the controller is killed (J4.06).
+  - Crash recovery contract: a gone helper process, socket or name, an empty `ListLabs` or a silent VPN never proves a generation retired. Only the retirement proof or the reboot recovery proof does, and no TTL removes an orphan hold.
+  - J4.A.01, done in the tree (uncommitted; run on macOS, with Linux and Windows left to CI): `cmd/egresslab-controller-lab/maintenance_test.go` runs `with-runtime-maintenance` through the CLI with a real journal hold. The child, the test binary itself, must not run, and the hold must stay unchanged. After a normal release, the child runs and gets this runtime and authority.
+    - The pasted test compared the whole authority, but the snapshot carries only its ID and key hash. The test compares those two fields.
+    - The helper transport is fake.
+  - **J4.A Lima record (2026-12-10).** Release `v0.3.0-j4a.1` from 6916010 on the new guest `egresslab-j4a`, with a scratch controller context, one CA-28 tunnel and public origins. Details: [J4.A crash safety on Lima](DEV-LINUX-VM.md#j4a-crash-safety-on-lima-2026-12-10).
+    - Helper crash:
+      - Established stream closed: PASS, live. curl ended within 0.25 s of the kill on an unthrottled stream. A throttled client still reads what was buffered before the kill.
+      - New stream refused: PASS, live (SOCKS failure).
+      - No direct-network fallback: PASS, live, against public origins only and without a packet capture. No request got an answer.
+      - Durable hold kept: PASS, live.
+      - Host maintenance refuses a real hold: PASS, live. The child did not run, and the journal was unchanged.
+      - Recovery inventory confirmed: PASS, live. An orphan namespace, the underlay table and a stale socket were left. The scanner reports them and changes nothing.
+    - Orphan reservation:
+      - Same-boot restart does not release the hold: PASS, live (`INVALID_EGRESS_RELEASE`, `EGRESS_REVOCATION_UNCONFIRMED`).
+      - Original epoch witness kept: PASS, live (ledger, and the signed intent's `original_helper_id`).
+      - New kernel boot verified: PASS, live (four reboots, each with a new boot ID).
+      - Signed `recover-egress`: PASS, live, four times.
+      - Recovery journal commit valid: PASS, live. The journal grew and reads back, and the hold is gone.
+      - Repeated recovery refused: PASS, live (`EGRESS_RESERVATION_NOT_FOUND`).
+    - Controller crash (desktop sidecar):
+      - Old listener gone: PASS, live.
+      - Existing stream ended: PASS, live.
+      - Hold unchanged: PASS, live.
+      - `LISTENER_LOST` after reconcile: PASS, live.
+      - No automatic release: PASS, live.
+      - No automatic endpoint start: PASS, live.
+    - 18 of 18 live. Qualified: no controlled origin, so A04 and A09 rest on public sites, and no packet capture for A09.
+    - Findings:
+      - A SIGKILLed helper leaves its namespace, underlay table and `helper.sock`. A graceful SIGTERM removes all three, even with a hold. This is the J4.05 evidence.
+      - After a helper or controller crash, a slow client keeps receiving what was buffered in the relay chain. A client throttled to 50 kB/s was still receiving at the end of the 60 s watched. That no new upstream byte arrives is inferred from the unthrottled run (end within 0.25 s) and from the helper's log, which closed the stream 1 s after a controller kill.
+      - The desktop keeps listener operations (`start_endpoint` and the like) in memory only, so a restarted sidecar lists none. That is by design, and nothing restarts from them.
+    - Open: the same cohorts on WSL; a controlled origin.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,

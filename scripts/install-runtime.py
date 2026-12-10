@@ -538,6 +538,13 @@ class Installer:
             shutil.rmtree(entry)
         fsync_directory(self.staging)
 
+    # Staging and what a killed atomic_write left, both checked before anything is removed.
+    def clean_leftovers(self):
+        temporaries = self.atomic_temporaries()
+        self.clean_staging()
+        for path in temporaries:
+            self.remove(path)
+
     def stage(self, path, contents):
         path.mkdir(mode=PRIVATE_DIRECTORY)
         fsync_directory(path.parent)
@@ -662,11 +669,11 @@ class Installer:
         # Committed: a cleanup failure is reported, never undone. The next install retries it.
         result = self.inspect()
         try:
-            self.clean_staging()
+            self.clean_leftovers()
         except (OSError, REFUSED) as exc:
             result["cleanup_pending"] = True
             print(
-                f"WARNING: installation committed; staging cleanup pending: {exc}",
+                f"WARNING: installation committed; cleanup pending: {exc}",
                 file=sys.stderr,
             )
         return result
@@ -689,7 +696,7 @@ class Installer:
                 "Previous runtime fingerprints do not match its receipt",
             )
             if previous == candidate:
-                self.clean_staging()
+                self.clean_leftovers()
                 return self.inspect()
             require(
                 version_key(previous["version"]) < version_key(candidate["version"]),
@@ -702,7 +709,7 @@ class Installer:
             or os.path.lexists(self.state / "vault")
         ):
             self.check_reservations(snapshot)
-        self.clean_staging()
+        self.clean_leftovers()
         self.directory(self.staging, create=True)
         stage = Path(tempfile.mkdtemp(prefix="txn-", dir=self.staging))
         try:

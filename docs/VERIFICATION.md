@@ -99,7 +99,7 @@ Exclusivity refers to durable holds within one authority. A provider-side egress
 
 Automatic command approval rejected the scripted live desktop session, including a second attempt with graceful closure, with the reason `blocked by policy`. It produced no evidence for desktop activation, live `check_connection`, live desktop rotation, or forced controller restart.
 
-On 2026-12-09 at `8fd8b93`, the native Windows app provided Double-hop evidence for desktop activation, live `check_connection` and the refusal of rotation while serving ([J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)). A forced controller restart has evidence only from the Lima fix run, with no stream active at the kill ([fix run](DEV-LINUX-VM.md#fix-run-of-2026-12-09-macos-and-a-disposable-lima-guest)).
+On 2026-12-09 at `8fd8b93`, the native Windows app provided Double-hop evidence for desktop activation, live `check_connection` and the refusal of rotation while serving ([J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)). A forced controller restart has evidence only from the Lima fix run, with no stream active at the kill ([fix run](DEV-LINUX-VM.md#fix-run-of-2026-12-09-macos-and-a-disposable-lima-guest)). On 2026-12-10 the J4.A run killed the desktop sidecar with a live stream on Lima: the listener and stream ended, the hold stayed, and the next sidecar reported `LISTENER_LOST` and started nothing ([J4.A](DEV-LINUX-VM.md#j4a-crash-safety-on-lima-2026-12-10)).
 
 ## Independent review and documentation issues
 
@@ -117,6 +117,19 @@ An independent reviewer examined the helper's default-drop policy, namespace and
 | DOC-06 | State the pin-based condition for probe-target refusal and the separate listener and helper limits. Name the real process test group in acceptance instructions. |
 | DOC-07 | The README's blanket WSL runtime-flag note conflicts with `serve-endpoint`, which rejects the runtime selector and uses the stored binding. Specify which commands take `-wsl-distro`. |
 | RUN-01 | After the peer firewall fault, `release-egress` removed the hold and the namespace inventory was empty, but the subsequent `delete-lab` returned `LAB_FAULTED`. Clarify the expected post-fault teardown result and document what a clean retirement looks like. |
+
+## Crash safety (J4.A, 2026-12-10, Lima)
+
+Revision 6916010, release `v0.3.0-j4a.1`, disposable guest `egresslab-j4a`, one real tunnel, public origins. [Run details](DEV-LINUX-VM.md#j4a-crash-safety-on-lima-2026-12-10).
+
+| Check | Result |
+|---|---|
+| Helper SIGKILL while streaming | **PASS**, live. The unthrottled stream ended within 0.25 s, new SOCKS requests failed with no answer, and the hold and journal were unchanged. |
+| Host maintenance with a real hold | **PASS**, live. `with-runtime-maintenance` was refused and its child did not run. |
+| Same-boot helper restart | **PASS**, live. `release-egress` and `recover-egress` were refused, and the hold stayed. |
+| Recovery after a guest kernel reboot | **PASS**, live, four times. The boot ID changed, recovery was signed with the original epoch witness, the journal committed, and a repeat was refused. |
+| Controller (sidecar) SIGKILL while serving | **PASS**, live. The listener and stream ended, the hold stayed, and the next sidecar reported `LISTENER_LOST` and started nothing. |
+| Controlled origin | **OPEN**. Public sites only. |
 
 ## Outstanding acceptance from the roadmap
 

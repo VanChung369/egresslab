@@ -450,6 +450,89 @@ class InstallTests(RuntimeFixture):
         self.assert_installed(2)
         self.assertEqual(list(self.installer.staging.iterdir()), [])
 
+    def temporaries(self, mode_of=None):
+        installer = self.installer
+        paths = []
+        for directory, mode, tag in (
+            (installer.bin, 0o755, "tmp_bin1"),
+            (installer.config, 0o644, "tmp_cfg1"),
+            (installer.maintenance, 0o600, "tmp_mnt1"),
+            (installer.state, 0o600, "tmp_var1"),
+        ):
+            path = directory / f".egresslab-{tag}"
+            path.write_bytes(b"partial")
+            path.chmod((mode_of or {}).get(tag, mode))
+            paths.append(path)
+        return paths
+
+    # Names atomic_write never gives; they are not the installer's to remove.
+    def foreign_files(self):
+        paths = [
+            self.installer.bin / ".egresslab-backup",
+            self.installer.config / ".egresslab-tmp-bin1",
+            self.installer.state / ".egresslab-1234.tmp",
+        ]
+        for path in paths:
+            path.write_bytes(b"kept")
+        return paths
+
+    def assert_cleaned(self, temporaries, foreign):
+        self.assertFalse(any(os.path.lexists(p) for p in temporaries))
+        self.assertTrue(all(p.read_bytes() == b"kept" for p in foreign))
+        self.assertEqual(list(self.installer.staging.iterdir()), [])
+
+    def test_resume_removes_what_killed_writes_left(self):
+        self.install(1)
+        transaction = self.interrupt_second_install()
+        foreign, temporaries = self.foreign_files(), self.temporaries()
+        self.assertNotIn("cleanup_pending", self.finish(transaction, rollback=False))
+        self.assert_installed(2)
+        self.assert_cleaned(temporaries, foreign)
+
+    def test_rollback_removes_what_killed_writes_left(self):
+        self.install(1)
+        transaction = self.interrupt_second_install()
+        foreign, temporaries = self.foreign_files(), self.temporaries()
+        self.assertNotIn("cleanup_pending", self.finish(transaction, rollback=True))
+        self.assert_installed(1)
+        self.assert_cleaned(temporaries, foreign)
+
+    def test_install_removes_what_killed_writes_left(self):
+        self.install(1)
+        foreign, temporaries = self.foreign_files(), self.temporaries()
+        self.install(1)
+        self.assert_cleaned(temporaries, foreign)
+        temporaries = self.temporaries()
+        self.install(2, json.dumps(self.snapshot))
+        self.assert_installed(2)
+        self.assert_cleaned(temporaries, foreign)
+
+    def test_unsafe_temporary_refuses_install_and_is_kept_after_commit(self):
+        self.install(1)
+        unsafe = {"tmp_cfg1": 0o640}
+        paths = self.temporaries(unsafe)
+        with self.assertRaisesRegex(REFUSED, "Unsafe installer temporary"):
+            self.install(2, json.dumps(self.snapshot))
+        self.assert_installed(1)
+        self.assertTrue(all(os.path.lexists(p) for p in paths))
+        self.assertEqual(list(self.installer.staging.iterdir()), [])
+        for path in paths:
+            path.unlink()
+        transaction = self.interrupt_second_install()
+        paths = self.temporaries(unsafe)
+        result = self.finish(transaction, rollback=False)
+        self.assertTrue(result.pop("cleanup_pending"))
+        self.assertEqual(
+            result, {"state": "activation_pending", "installation": self.package(2)[0]}
+        )
+        self.assertTrue(all(os.path.lexists(p) for p in paths))
+        self.assertEqual(len(list(self.installer.staging.iterdir())), 1)
+        paths[1].chmod(0o644)
+        self.install(2, json.dumps(self.snapshot))
+        self.assert_installed(2)
+        self.assertFalse(any(os.path.lexists(p) for p in paths))
+        self.assertEqual(list(self.installer.staging.iterdir()), [])
+
     def test_inspect_reports_real_state(self):
         self.assertEqual(
             self.installer.inspect(), {"architecture": "arm64", "state": "absent"}
