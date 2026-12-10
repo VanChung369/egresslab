@@ -109,6 +109,11 @@ func TestPreparedTrafficWindow(t *testing.T) {
 }
 
 func TestPreparedTrafficWindowRefusals(t *testing.T) {
+	// The kernel's 10 s, the 2 s close budget and the backend's checks.
+	if trafficWindowMinHealth != 14*time.Second {
+		t.Fatalf("minimum health %s", trafficWindowMinHealth)
+	}
+
 	run := func(context.Context) error {
 		t.Fatal("worker ran without a window")
 		return nil

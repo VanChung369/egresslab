@@ -149,7 +149,12 @@ type trafficGateKernel struct {
 	failDel bool
 }
 
-func (k *trafficGateKernel) list(context.Context, string) ([]byte, error) {
+// As the real commands, a call with an ended context fails.
+func (k *trafficGateKernel) list(ctx context.Context, _ string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	if k.open {
 		return k.gate, nil
 	}
@@ -157,7 +162,11 @@ func (k *trafficGateKernel) list(context.Context, string) ([]byte, error) {
 	return k.sealed, nil
 }
 
-func (k *trafficGateKernel) run(_ context.Context, _ string, script string, checkOnly bool) error {
+func (k *trafficGateKernel) run(ctx context.Context, _ string, script string, checkOnly bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	switch {
 	case strings.HasPrefix(script, "add set"):
 		expected, _ := managedTrafficRules(trafficCaptureUID)
@@ -241,6 +250,41 @@ func TestManagedTrafficGateWindow(t *testing.T) {
 		if err != nil || kernel.open || kernel.opened != 1 || len(kernel.closed) != 1 || kernel.closed[0] != want ||
 			f.drifted[firewallTestName] {
 			t.Fatalf("gate not opened and closed: %v %q", err, kernel.closed)
+		}
+	})
+
+	t.Run("timings of the element and the worker", func(t *testing.T) {
+		f, _ := trafficGateFirewall(t)
+		startedAt := time.Now()
+		var deadline time.Time
+
+		err := runTrafficGate(f, healthy, func(ctx context.Context) error {
+			deadline, _ = ctx.Deadline()
+			return nil
+		})
+
+		if worker := deadline.Sub(startedAt); err != nil || trafficGateTTL != 10*time.Second ||
+			worker < 9*time.Second || worker > 9*time.Second+time.Second/2 {
+			t.Fatalf("element %s, worker %s: %v", trafficGateTTL, worker, err)
+		}
+	})
+
+	t.Run("a caller cancelled in the window still closes it", func(t *testing.T) {
+		f, kernel := trafficGateFirewall(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		f.manager.mu.Lock()
+		err := f.withTrafficGateLocked(ctx, firewallTestName, trafficCaptureUID, healthy, func(runCtx context.Context) error {
+			cancel()
+			<-runCtx.Done()
+			return runCtx.Err()
+		})
+		f.manager.mu.Unlock()
+
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrTrafficGate) || kernel.open || len(kernel.closed) != 1 ||
+			f.drifted[firewallTestName] {
+			t.Fatalf("cancelled window: %v, open %v, closes %d", err, kernel.open, len(kernel.closed))
 		}
 	})
 

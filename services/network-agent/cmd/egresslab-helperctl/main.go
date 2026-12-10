@@ -17,6 +17,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperipc"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 const (
@@ -361,6 +362,10 @@ func readCapability(r io.Reader) (helperauth.SignedCapability, error) {
 		return capability, invalid("trailing capability data")
 	}
 
+	if strictjson.RejectRepeatedKeys(data) != nil {
+		return helperauth.SignedCapability{}, invalid("invalid capability JSON")
+	}
+
 	return capability, nil
 }
 
@@ -379,7 +384,7 @@ func readStageInput(r io.Reader) (stageInput, error) {
 	decoder.DisallowUnknownFields()
 
 	var extra any
-	if decoder.Decode(&input) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+	if decoder.Decode(&input) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) || strictjson.RejectRepeatedKeys(data) != nil {
 		clear(input.Config)
 		return stageInput{}, invalid("invalid stage input JSON")
 	}

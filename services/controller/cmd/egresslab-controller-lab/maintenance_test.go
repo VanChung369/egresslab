@@ -73,6 +73,17 @@ func TestMaintenanceChild(t *testing.T) {
 		printReceipt(t, receipt, "")
 	case "extra":
 		printReceipt(t, receipt, "{}")
+	case "repeated state":
+		data, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed := fmt.Sprintf(`"state":%q`, receipt.State)
+		if !strings.Contains(string(data), sealed) {
+			t.Fatal("no state in the receipt")
+		}
+		fmt.Fprintf(os.Stdout, `{"maintenance":%s}`+"\n", strings.Replace(string(data), sealed, `"state":"open",`+sealed, 1))
+		os.Exit(0)
 	case "unknown field":
 		data, err := json.Marshal(map[string]any{"maintenance": map[string]any{"version": receipt.Version,
 			"maintenance_id": receipt.ID, "runtime_id": receipt.RuntimeID, "authority_id": receipt.AuthorityID,
@@ -207,7 +218,7 @@ func TestMaintenanceFenceNeedsTheGuestReceipt(t *testing.T) {
 	h.requireCode(labops.CodeRuntimeMaintenanceNotPending,
 		maintenanceCommand(t, "resume-runtime-maintenance", "runtime_"+strings.Repeat("f", 32))...)
 
-	for _, reply := range []string{"fail", "silent", "forged", "unsealed", "extra", "unknown field"} {
+	for _, reply := range []string{"fail", "silent", "forged", "unsealed", "extra", "unknown field", "repeated state"} {
 		t.Setenv(maintenanceReplyEnv, reply)
 		h.requireCode(labops.CodeRuntimeMaintenancePending, maintenanceCommand(t, "resume-runtime-maintenance", runtimeID)...)
 

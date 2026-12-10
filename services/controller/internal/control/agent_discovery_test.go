@@ -121,6 +121,19 @@ func TestAgentDiscoverySectionsFailIndependently(t *testing.T) {
 	}
 }
 
+func TestAgentDiscoveryRefusesRepeatedKeys(t *testing.T) {
+	routes := fullDiscoveryRoutes()
+	routes["/network/namespaces"] = `{"scope": "named", "Scope": "all", "namespaces": []}`
+	routes["/network/links"] = `!{"error": {"code": "LINUX_REQUIRED", "code": "OTHER"}}`
+
+	d := discoveryAgent(t, routes).Snapshot(context.Background()).Discovery
+
+	wantErrors := []string{"links: invalid response", "namespaces: invalid response"}
+	if d == nil || !reflect.DeepEqual(d.Errors, wantErrors) {
+		t.Fatalf("unexpected discovery: %+v", d)
+	}
+}
+
 func TestTunnelsAPIListsDiscoveredWireGuardOnly(t *testing.T) {
 	api := &API{Store: newTestStore(t), Started: time.Now(), Agent: discoveryAgent(t, fullDiscoveryRoutes())}
 

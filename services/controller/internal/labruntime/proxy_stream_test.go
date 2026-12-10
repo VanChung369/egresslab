@@ -54,6 +54,9 @@ func TestFakeProxyHelperctl(t *testing.T) {
 	case "garbage":
 		writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":true,"bound_ipv4":"not-an-ip","bound_port":1}`)
 		os.Exit(0)
+	case "repeated-ok":
+		writeAck(`{"version":1,"operation":"OpenProxyStreamV1","ok":false,"ok":true,"bound_ipv4":"10.0.0.2","bound_port":40000}`)
+		os.Exit(0)
 	case "silent":
 		time.Sleep(time.Minute)
 		os.Exit(0)
@@ -251,9 +254,11 @@ func TestProxyStreamTransportRefusals(t *testing.T) {
 
 	// Only the helper's own answer counts as its refusal.
 	t.Run("invalid acknowledgement", func(t *testing.T) {
-		if _, err := (&commandTransport{l: &fakeProxyLauncher{mode: "garbage"}}).OpenProxyStream(context.Background(),
-			proxyCapability()); err == nil || errors.Is(err, ErrHelperRefusedStream) {
-			t.Fatalf("invalid acknowledgement: %v", err)
+		for _, mode := range []string{"garbage", "repeated-ok"} {
+			if _, err := (&commandTransport{l: &fakeProxyLauncher{mode: mode}}).OpenProxyStream(context.Background(),
+				proxyCapability()); err == nil || errors.Is(err, ErrHelperRefusedStream) {
+				t.Fatalf("%s acknowledgement: %v", mode, err)
+			}
 		}
 	})
 

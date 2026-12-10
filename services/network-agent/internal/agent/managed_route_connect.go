@@ -19,8 +19,11 @@ func (b *ManagedTunnelBackend) ConnectRouteStage(ctx context.Context, profileID,
 	}
 
 	return b.vault.useRouteStages(profileID, entryStageID, exitStageID, func(entry, exit *ImportedWireGuardConfig) error {
-		b.sealed.manager.mu.Lock()
-		defer b.sealed.manager.mu.Unlock()
+		unlock, err := b.lockTopology(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 
 		if err := b.preflightLocked(ctx); err != nil {
 			return err

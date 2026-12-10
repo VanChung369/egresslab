@@ -30,8 +30,8 @@ A desktop workstation for configuring and observing network routing resources. T
 
 Two checks, one per trust boundary, kept apart on purpose. Change one only with the other in view.
 
-- Controller (`control/strict_json.go`): the state file and profile and endpoint request bodies. Keys compared as `encoding/json` matches field names (ASCII case and Unicode simple folding), at any depth.
-- Helper (`agent/json_unique_keys.go`): JSON from `ip` and `nft`, and the vault file. ASCII case-insensitive; refuses non-ASCII keys, nesting deeper than 64 and trailing data.
+- Controller (`control/strict_json.go`): the state file and profile and endpoint request bodies; since J4.E also every helper reply (`labruntime` responses and proxy-stream acknowledgements), the agent's health and discovery replies, DoH answers and the maintenance receipt. Keys compared as `encoding/json` matches field names (ASCII case and Unicode simple folding), at any depth. A repeated key in a helper reply is `INTERNAL` ("ambiguous helper response"), never a success.
+- Helper (`strictjson`): JSON from `ip` and `nft`, the vault file and, since J4.E, every helper IPC frame and helperctl's stdin (capability, stage input, proxy capability frame). ASCII case-insensitive; refuses non-ASCII keys and nesting deeper than 64. It scans keys only, so no copy of a value (a config) is made. A refused request frame gets the same `INVALID_REQUEST` as any malformed frame.
 
 ### Data model (v0.1)
 
@@ -75,7 +75,7 @@ The desktop app starts and owns its controller; nothing listens on 127.0.0.1:878
   - The macOS bundle requires macOS 15.0 (the Go 1.26 sidecar alone needs 12.0).
   - The supervisor starts only that binary, with `-desktop`, on the main window's first request.
 - **Pipe protocol** (version 2). One JSON object per line: `{version, id, method, path, body}` on stdin, `{version, id, status, body}` on stdout; logs on stderr.
-  - At most 32 KiB a request. Replies come back as they finish, each with its request's `id`. Up to 8 requests at once: GETs side by side; changes (every other method, and the credentials read, which writes the endpoint's nonce on first use) one at a time, in no set order.
+  - At most 32 KiB a request. Replies come back as they finish, each with its request's `id`. Up to 8 requests at once: GETs side by side; changes (every other method, and the credentials read, which writes the endpoint's nonce on first use) one at a time, in the order they were read.
   - A reply over 1 MiB becomes `500 IPC_REPLY_TOO_LARGE`; the session goes on. Profiles and endpoints are read in pages of 200; `/runtime-config` (one entry per trusted runtime and bound profile) is not paged.
   - A malformed request (not JSON, unknown field, trailing data, other version, no `id`, oversized line) ends the controller without a reply, once the requests already running are answered.
   - The desktop is the only writer. Paged reads run in turn through `inTurn` (`src/lib/api/queue.ts`, used by `listAll`), so two reads of one list do not interleave their pages; writes do not use it, so one can land between two pages.
@@ -88,6 +88,8 @@ The desktop app starts and owns its controller; nothing listens on 127.0.0.1:878
   - A request that failed or timed out after being sent discards the controller and is never replayed. The other requests on it fail at once (a change among them may or may not have run), and nothing more is written to it. The next request waits until it is stopped, then starts a new one. Only the controller that failed is discarded, not one that replaced it meanwhile. A reply with an unknown `id` ends the session.
   - JavaScript gets no shell permission.
 - **Lifetime.** The app's exit kills the controller at once, even mid-request; one still starting is stopped before any work. If the app dies, the controller sees EOF on stdin and exits.
+  - At EOF the requests' context is cancelled and those running are answered. A change read while another change had not finished, and whose turn comes after EOF, never starts and gets no reply; the supervisor has already failed its waiters (J4.E.06). A reader waiting for a slot stops at EOF too.
+  - On Unix a FIFO stdin is made non-blocking, so when the session ends on a failed reply the reader is stopped by a read deadline and waited for (up to 2 s). Any other input is left to the process's exit.
 - **Dev modes.**
   - `yarn tauri:dev` embeds the built frontend in the dev binary (`--no-dev-server`, `src-tauri/tauri.embedded-dev.conf.json` without `devUrl`). No port serves the window, so no other process can serve the page that gets `controller_request`; a frontend change needs a restart.
   - `yarn tauri:dev:hmr` keeps Vite hot reload, so it trusts whatever serves `127.0.0.1:5173`. It refuses to start while that port accepts connections and Vite uses `--strictPort`, but a process taking the port during the sidecar build would still serve the page. Plain `yarn tauri dev` lacks the port check.
@@ -251,7 +253,8 @@ The desktop controller runs the lab CLI's code to trust and untrust runtimes and
   - Endpoint operations (any with an endpoint ID, plus the profile-wide start and stop) stay in memory: their effects end with the controller, and older controllers decode the file strictly and would refuse `endpoint_id`. They are capped at 100 separately.
   - An unreadable history refuses new operations and is reconciled once.
 - **One at a time**, else `409 OPERATION_ACTIVE`. Handlers never wait for the engine.
-- **Steps** are written before they run; an unwritable step stops the operation, `failed` with `OPERATION_STORE_UNAVAILABLE`.
+- **Steps** are written before they run; an unwritable step stops the operation before it runs. With no mutating step before it, that is `failed` with `OPERATION_STORE_UNAVAILABLE`; after one, `uncertain` with `STATE_UNCERTAIN` ("the previous step may have changed state"), for every kind and for a tracked recovery alike (J4.E.06).
+  - `verify_egress` is a mutating step: the probe opens a window in the lab, and a failed one faults it.
 - **Outcome.**
   - On a mutating step only a definite coded refusal is `failed`.
   - `RUNTIME_UNAVAILABLE` (also a killed `helperctl`), `INTERNAL`, uncoded errors, `STATE_UNCERTAIN`, `*_UNCONFIRMED`, a corrupt or unavailable journal and a deadline are `uncertain`.
@@ -441,7 +444,7 @@ Profile delete, credential rotation, per-profile recovery, restart reporting, pr
   - **Locking.** The release and each attempt hold the operation gate; the backoff (30 s, doubling to 5 min) and the drain do not. A user's operation is still admitted and waits on the gate. Connect is refused while the profile is served.
   - **Record.**
     - A tracked `recover_profile` operation with steps `release`, `attempt`, `publish_routes`; each attempt records its number before it runs (a `recover_profile.running` event); a restart reads it as interrupted.
-    - The release and each attempt run only once their step is written; an unwritable step ends the recovery before any change (`OPERATION_STORE_UNAVAILABLE`, `failed`) and ends the profile's endpoints with that code.
+    - The release and each attempt run only once their step is written; an unwritable step ends the recovery before that step and ends the profile's endpoints with its code: `failed` with `OPERATION_STORE_UNAVAILABLE` before any change, else `uncertain` with `STATE_UNCERTAIN`.
     - A lost write of `publish_routes` or the outcome is only logged.
   - **Stopping.**
     - Stopping the profile's last endpoint ends the supervisor; the stop waits for it (`STATE_UNCERTAIN` after 10 s).

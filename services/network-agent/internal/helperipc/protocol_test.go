@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,6 +38,10 @@ func TestFrameRejectsBadInput(t *testing.T) {
 		{"unknown field", []byte(`{"version":1,"operation":"Ping","command":"rm"}`)},
 		{"invalid json", []byte(`{"version":`)},
 		{"trailing json", []byte(`{"version":1,"operation":"Ping"}{}`)},
+		{"repeated key", []byte(`{"version":1,"operation":"Ping","operation":"RecoverScan"}`)},
+		{"key in two cases", []byte(`{"version":1,"operation":"Ping","OPERATION":"RecoverScan"}`)},
+		{"repeated nested key", []byte(`{"version":1,"operation":"Ping","intent":{"profile_id":"a","profile_id":"b"}}`)},
+		{"non-ASCII key", []byte(`{"version":1,"operation":"Ping","op\u00e9ration":"x"}`)},
 	}
 
 	for _, tt := range tests {
@@ -93,6 +98,32 @@ func TestCallRefusesUnlistedOperations(t *testing.T) {
 		if _, err := Call(context.Background(), "/nonexistent/helper.sock", op); err == nil ||
 			!strings.Contains(err.Error(), "not available") {
 			t.Fatalf("%q: %v", op, err)
+		}
+	}
+}
+
+type shortWriter struct{ bytes.Buffer }
+
+func (w *shortWriter) Write(p []byte) (int, error) { return w.Buffer.Write(p[:len(p)-1]) }
+
+func TestWriteFrameReportsAShortWrite(t *testing.T) {
+	if err := WriteFrame(&shortWriter{}, Request{Version: Version, Operation: OpPing}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("a short write reported %v", err)
+	}
+}
+
+func TestAmbiguousResponseIsNeverSuccess(t *testing.T) {
+	for _, payload := range []string{
+		`{"version":1,"operation":"Ping","ok":false,"ok":true}`,
+		`{"version":1,"operation":"Ping","ok":false,"OK":true}`,
+	} {
+		var buffer bytes.Buffer
+		_ = binary.Write(&buffer, binary.BigEndian, uint32(len(payload)))
+		buffer.WriteString(payload)
+
+		var resp Response
+		if err := ReadFrame(&buffer, &resp); !errors.Is(err, ErrInvalidFrame) || resp.OK {
+			t.Fatalf("%s: %+v %v", payload, resp, err)
 		}
 	}
 }

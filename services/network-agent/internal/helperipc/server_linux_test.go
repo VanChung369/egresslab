@@ -191,6 +191,8 @@ func TestMalformedRequestsAreRefusedWithoutEcho(t *testing.T) {
 	}{
 		{"unknown field", `{"version":1,"operation":"RecoverScan","command":"rm -rf /"}`, "invalid request frame"},
 		{"trailing content", `{"version":1,"operation":"RecoverScan"}{}`, "invalid request frame"},
+		{"repeated operation", `{"version":1,"operation":"Ping","operation":"RecoverScan"}`, "invalid request frame"},
+		{"operation in two cases", `{"version":1,"operation":"Ping","Operation":"RecoverScan"}`, "invalid request frame"},
 		{"wrong version", `{"version":2,"operation":"RecoverScan"}`, "unsupported protocol version"},
 		{"long operation", `{"version":1,"operation":"` + strings.Repeat("A", 4000) + `"}`, "operation not enabled"},
 		{"shell-like operation", `{"version":1,"operation":"ip netns add x"}`, "operation not enabled"},

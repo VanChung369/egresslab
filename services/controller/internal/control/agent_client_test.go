@@ -123,6 +123,12 @@ func TestAgentClientFailureModes(t *testing.T) {
 			expected:   "invalid_response",
 		},
 		{
+			name:       "repeated status",
+			httpStatus: http.StatusOK,
+			body:       `{"status":"stopped","status":"running","mode":"read-only","network_ready":false}`,
+			expected:   "invalid_response",
+		},
+		{
 			name:       "unexpected mode",
 			httpStatus: http.StatusOK,
 			body:       `{"status":"running","mode":"enforcing"}`,

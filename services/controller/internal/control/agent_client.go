@@ -130,6 +130,11 @@ func (c *AgentClient) Snapshot(ctx context.Context) AgentStatus {
 	}
 
 	var health agentHealth
+	if err := RejectRepeatedKeys(body); err != nil {
+		result.Status = "invalid_response"
+		return result
+	}
+
 	if err := json.Unmarshal(body, &health); err != nil || !health.supported() {
 		result.Status = "invalid_response"
 		return result

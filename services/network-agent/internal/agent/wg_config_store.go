@@ -17,6 +17,7 @@ import (
 	"strconv"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 // SealedWireGuardStore encrypts each staged config with AES-256-GCM under a 32-byte key from a separate
@@ -149,7 +150,7 @@ func (s *SealedWireGuardStore) load() (map[wireGuardStageKey]wireGuardStage, err
 	}
 
 	// A repeated "entries" would replace the first and merge into its elements.
-	if err := requireUniqueKeys(data); err != nil {
+	if err := strictjson.RejectRepeatedKeys(data); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSealedStoreCorrupt, err)
 	}
 

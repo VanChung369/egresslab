@@ -148,7 +148,7 @@ Committed as 160d5bd, releases `v0.3.0-j4b5.1` to `.5`, disposable guest `egress
 
 ## Profile deletion and stage residue (J4.C.01–02, 2026-12-10, Lima)
 
-Working tree on 160d5bd (uncommitted), release `v0.3.0-j4c.1`, disposable guest `egresslab-j4c`, scratch authority, test configs only. [Run details](DEV-LINUX-VM.md#j4c0102-profile-deletion-and-stage-residue-on-lima-2026-12-10).
+Working tree on 160d5bd, committed by the owner as c5c275d; release `v0.3.0-j4c.1`, disposable guest `egresslab-j4c`, scratch authority, test configs only. [Run details](DEV-LINUX-VM.md#j4c0102-profile-deletion-and-stage-residue-on-lima-2026-12-10).
 
 | Check | Result |
 |---|---|
@@ -162,7 +162,7 @@ Working tree on 160d5bd (uncommitted), release `v0.3.0-j4c.1`, disposable guest 
 
 ## Profile, endpoint and credential lifecycle (J4.C.03–07, 2026-12-10, Lima)
 
-Working tree on c5c275d (uncommitted), release `v0.3.0-j4c.2`, disposable guest `egresslab-j4c`, scratch authority, one real tunnel (CA-28) and two SOCKS5 endpoints on one profile. [Run details](DEV-LINUX-VM.md#j4c0307-full-lifecycle-on-lima-2026-12-10). Checklist and test names: `docs/NEXT_MILESTONES.md`, J4.C.03–07.
+Working tree on c5c275d, committed by the owner as e0112e2; release `v0.3.0-j4c.2`, disposable guest `egresslab-j4c`, scratch authority, one real tunnel (CA-28) and two SOCKS5 endpoints on one profile. [Run details](DEV-LINUX-VM.md#j4c0307-full-lifecycle-on-lima-2026-12-10). Checklist and test names: `docs/NEXT_MILESTONES.md`, J4.C.03–07.
 
 | Check | Result |
 |---|---|
@@ -177,6 +177,23 @@ Working tree on c5c275d (uncommitted), release `v0.3.0-j4c.2`, disposable guest 
 | Full restart | **PASS**, live: no listener, profile, credential record, hold, lab or binding came back. |
 | Endpoint races across processes | **PASS** in tests: Start, Rotate, Delete, Update Port, a stop past its wait, a killed listener. |
 | Credential durability | **PASS** in tests: a failure before the replacement keeps the old credentials, one after it is `STATE_UNCERTAIN`; a missing key is never replaced while stored credentials exist. |
+
+## IPC, capability and traffic-window safety (J4.E, 2026-12-10, Lima)
+
+Working tree on e0112e2 (uncommitted), release `v0.3.0-j4e.2`, disposable guest `egresslab-j4c`, scratch authority, one real tunnel (CA-28). [Run details](DEV-LINUX-VM.md#j4e-ipc-capability-and-traffic-window-safety-on-lima-2026-12-10). Checklist and test names: `docs/NEXT_MILESTONES.md`, J4.E. J4.D was never received.
+
+| Check | Result |
+|---|---|
+| Repeated or ambiguous JSON keys | **PASS** in tests: helper frames, helperctl stdin and every reply the controller reads from another process; a repeated key in a reply is never a success. |
+| Stage authorization commit | **PASS** in tests and live: an expired, replayed, wrong-role or older-epoch capability is refused; a shutdown, creation block or lost ownership seen at the commit leaves the nonce unused. |
+| Generation contradiction | **PASS** in tests, Single-hop and Double-hop: remembered through backend errors and cleanup; no window opens; no retirement proof. |
+| Gate after a helper crash | **PASS**, real kernel: the element was gone 9.08 s after the opener's SIGKILL (timeout 10 s). |
+| Helper crash while streaming | **PASS**, live: the stream cut 0.25 s after the kill, new requests failed closed, the hold stayed until a reboot-bound recovery released it. |
+| Window errors | **PASS** in tests: busy and too late never fault; an unconfirmed close always faults; a caller cancelled in the window still closes the gate. |
+| Context-bounded connect wait | **PASS** in tests: a connect gives up with its context having changed nothing. |
+| Desktop IPC end of session | **PASS** in tests: changes run in the order read; a queued change never starts after EOF; the reader stops. |
+| Operation outcomes | **PASS** in tests: a failed probe after the tunnel and a lost record after a mutating step are `uncertain`. |
+| Windows CI | **OPEN**: vetted only; runs once the owner pushes. |
 
 ## Outstanding acceptance from the roadmap
 

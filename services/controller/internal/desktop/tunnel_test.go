@@ -338,7 +338,7 @@ func TestConnectBuildsTheRouteInOrder(t *testing.T) {
 		t.Fatalf("connect: %q %v", stage, err)
 	}
 
-	want := []string{"validate", "read_stage", "create_lab!", "connect_tunnel!", "verify_egress", "reserve_ip!",
+	want := []string{"validate", "read_stage", "create_lab!", "connect_tunnel!", "verify_egress!", "reserve_ip!",
 		"confirm_lease", "confirm_health", "route_ready"}
 	if !slices.Equal(f.steps, want) {
 		t.Fatalf("steps %v", f.steps)

@@ -201,6 +201,11 @@ func (s *ProxyStream) readAck(ctx context.Context) (proxyStreamAck, error) {
 			return
 		}
 
+		if control.RejectRepeatedKeys(payload) != nil {
+			done <- result{err: errors.New("invalid proxy stream acknowledgement")}
+			return
+		}
+
 		var ack proxyStreamAck
 
 		decoder := json.NewDecoder(bytes.NewReader(payload))

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 // rootTableRules reads a VM-namespace table: exactly the named inet table and one output chain, a
@@ -13,7 +15,7 @@ func rootTableRules(data []byte, table string) ([][]any, error) {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
 	}
 
-	if err := requireUniqueKeys(data); err != nil {
+	if err := strictjson.RejectRepeatedKeys(data); err != nil {
 		return nil, err
 	}
 

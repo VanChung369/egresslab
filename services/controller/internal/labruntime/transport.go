@@ -143,6 +143,14 @@ func stderrDetail(stderr string) string {
 }
 
 func decodeStrict(data []byte) (helperResponse, error) {
+	if !json.Valid(data) {
+		return helperResponse{}, Errorf(CodeInternal, "invalid helper response")
+	}
+
+	if err := control.RejectRepeatedKeys(data); err != nil {
+		return helperResponse{}, Errorf(CodeInternal, "ambiguous helper response")
+	}
+
 	var resp helperResponse
 
 	decoder := json.NewDecoder(bytes.NewReader(data))

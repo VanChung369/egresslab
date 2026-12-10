@@ -68,8 +68,14 @@ func (l *LabLifecycle) stageConfig(req Request, v *helperauth.Verifier, stage Co
 		return StageInfo{}, errLabExists
 	}
 
-	if err := v.VerifyAndConsume(*req.Capability, *req.Intent); err != nil {
-		return StageInfo{}, fmt.Errorf("%w: %w", errLabAuthorization, err)
+	if err := l.safety.commitAuthorization(func() error {
+		if err := v.VerifyAndConsume(*req.Capability, *req.Intent); err != nil {
+			return fmt.Errorf("%w: %w", errLabAuthorization, err)
+		}
+
+		return nil
+	}); err != nil {
+		return StageInfo{}, err
 	}
 
 	info, err := stage(profileID, req.Config)

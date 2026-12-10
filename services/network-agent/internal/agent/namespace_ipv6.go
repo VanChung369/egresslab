@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 var ErrIPv6Isolation = errors.New("namespace IPv6 isolation not verified")
@@ -138,7 +140,7 @@ func ipv6ConfigHasOnlyLoopback(data []byte) bool {
 		Family    string `json:"family"`
 		Interface string `json:"interface"`
 	}
-	if requireUniqueKeys(data) != nil {
+	if strictjson.RejectRepeatedKeys(data) != nil {
 		return false
 	}
 	if err := json.Unmarshal(data, &entries); err != nil || len(entries) != 3 {

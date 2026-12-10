@@ -207,6 +207,8 @@ var (
 	errInvalidRequest  = labruntime.Errorf(CodeInvalidRequest, "invalid operation request")
 	errOperationActive = labruntime.Errorf(CodeOperationActive, "another operation is queued or running")
 	errStoreFailed     = labruntime.Errorf(CodeOperationStore, "the operation could not be recorded")
+
+	errPreviousStepUnrecorded = labruntime.Errorf(labruntime.CodeStateUncertain, "the previous step may have changed state")
 )
 
 // definite: refusals that leave nothing changed, or a known state. Any other error of a mutating
@@ -488,10 +490,9 @@ func (m *Manager) run(op storedOperation, config []byte) {
 			op.Step = name
 
 			if m.save(op) != nil {
-				if op.Kind == OpConnectMonitoredRoute && mutating {
-					return labruntime.Errorf(labruntime.CodeStateUncertain, "the route may have changed before progress could be recorded")
+				if mutating {
+					return errPreviousStepUnrecorded
 				}
-				mutating = false
 				return errStoreFailed
 			}
 
@@ -702,15 +703,19 @@ func (t *trackedOperation) save() error {
 	return nil
 }
 
-// step records the next step; a mutating one counts as such only once recorded, as for Submit's.
+// step records the next step; a mutating one counts as such only once recorded, as for Submit's. A
+// record lost after a mutating step leaves that step's outcome unknown.
 func (t *trackedOperation) step(name string, mutating bool) error {
 	if t == nil {
 		return nil
 	}
 
-	t.op.Step, t.mutating = name, false
+	t.op.Step = name
 
 	if err := t.save(); err != nil {
+		if t.mutating {
+			return errPreviousStepUnrecorded
+		}
 		return err
 	}
 

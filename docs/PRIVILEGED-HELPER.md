@@ -510,7 +510,7 @@ Every refusal carries a `code`. Clients act on it; the message is for people. On
 | `AUTHORIZATION_DENIED` | capability refused; the failed check is not disclosed |
 | `OPERATION_DISABLED` | not enabled on this helper (no key; no lifecycle, vault, tunnel, probe, multi-probe or proxy flag) |
 | `RUNTIME_UNAVAILABLE` | helper unreachable, shutting down, or not served by root |
-| `INVALID_REQUEST` | malformed frame, version, fields or arguments |
+| `INVALID_REQUEST` | malformed frame, version, fields or arguments; a frame with a repeated key (also one repeated in another ASCII case, at any depth) or a non-ASCII key is malformed (J4.E) |
 | `LAB_BUSY` | another lab operation runs, or every managed tunnel slot is held (until `Disconnect` or `DeleteLab`; not worth retrying). With several slots, create, connect, disconnect and delete answer it only after a bounded wait |
 | `LAB_NOT_FOUND` / `LAB_EXISTS` / `LAB_LIMIT` | no lab for the profile / one already / 8 reached (also: 1024 retirement records reached) |
 | `OWNERSHIP_MISMATCH` | the profile's lab is another namespace |
@@ -777,7 +777,9 @@ them through `with-runtime-maintenance`, which waits for a sealed installer rece
     stage metadata.
   - The helper checks the shape and that the bytes hash to the signed digest, takes the profile's
     guard (`LAB_BUSY`) and refuses a profile that owns a lab (`LAB_EXISTS`). Only then is the
-    capability consumed, so a refusal leaves it usable once the lab is gone.
+    capability consumed, so a refusal leaves it usable once the lab is gone. Since J4.E the consume
+    runs inside the lifecycle's authorization commit: a shutdown, a creation block or a lost
+    ownership seen there refuses the request with the nonce unused.
   - It parses and checks the config as `vault-stage` does and saves it as a new stage. A refused
     config answers `CONFIG_INVALID` with a fixed message: no reason, line or value crosses the socket
     or reaches the helper log. Other failures are logged as `config staging` and answer `INTERNAL`.
@@ -993,7 +995,14 @@ The backend keeps its tunnels in a map keyed by lab namespace (Step 39.1).
   tunnel cleanup (`Disconnect`, `CleanupStage`, a failed probe), verification (`VerifyConfigured`,
   the sealed `Verify`) and the generation read hold the read lock and a namespace guard. Topology
   changes and global operations (connect, create, seal, delete, recovery, preflight), and a cleanup
-  whose link is left in the root namespace, take the write lock. Tunnel and underlay records, root
+  whose link is left in the root namespace, take the write lock. A connect (`ConnectStage`,
+  `ConnectRouteStage`) and a cleanup wait for it within their context (J4.E.05): new guards are held
+  off meanwhile, and a connect whose context ends first answers uncertain having changed nothing.
+- **Traffic window errors.** Busy (another window of the namespace) and too late (not enough health
+  left) are reported before the firewall is touched, as `LAB_BUSY` with no fault. A gate whose close
+  was not confirmed is never reported as busy or too late, even when joined with one of them: it
+  faults the lab (`cmd/egresslab-helper`, `adaptTrafficWindowError`). Killed with its gate open, a
+  helper leaves the permits, and the kernel expires the gate within its 10 s timeout. Tunnel and underlay records, root
   nftables readbacks and table deletions have their own locks.
 - **Monitor scheduling.** Each profile's check runs on its own goroutine, at most one per profile and
   at most the slot limit at once, under its profile's guard then the shared lifecycle lock; a slow

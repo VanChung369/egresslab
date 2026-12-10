@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -23,6 +24,9 @@ const (
 
 	// maxDesktopInFlight is the supervisor's cap too: past it the reader waits instead of reading on.
 	maxDesktopInFlight = 8
+
+	// desktopReaderWait bounds the wait for a reader whose input was told to stop.
+	desktopReaderWait = 2 * time.Second
 )
 
 var ErrControllerRunning = errors.New("another EgressLab controller is using this data directory")
@@ -169,15 +173,17 @@ func desktopDispatch(ctx context.Context, handler http.Handler, request DesktopR
 }
 
 // ServeDesktopIPC answers one request per line with one line each. Reads run side by side; changes run
-// one at a time, in no set order, as all requests did before IDs. EOF means the desktop parent closed
+// one at a time, in the order they were read. EOF means the desktop parent closed
 // its pipe. A malformed request, or a reply that cannot be sent, ends the session once the requests
-// still running are answered; the malformed request gets no reply.
+// still running are answered; the malformed request gets no reply, and neither does a change still
+// waiting for another one when the session ends.
 func ServeDesktopIPC(input io.Reader, output io.Writer, handler http.Handler) error {
 	return ServeDesktopIPCWithShutdown(input, output, handler, nil)
 }
 
-// ServeDesktopIPCWithShutdown cancels the requests and starts shutdown when the pipe ends,
-// before waiting for in-flight replies.
+// ServeDesktopIPCWithShutdown cancels the requests and starts shutdown when the pipe ends, before
+// waiting for in-flight replies. An input with read deadlines, as a pollable pipe, is then stopped and
+// its reader waited for, within desktopReaderWait; any other reader is left to the process's exit.
 func ServeDesktopIPCWithShutdown(input io.Reader, output io.Writer, handler http.Handler, shutdown func()) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &desktopSession{ctx: ctx, handler: handler, encoder: json.NewEncoder(output),
@@ -187,8 +193,10 @@ func ServeDesktopIPCWithShutdown(input io.Reader, output io.Writer, handler http
 	go func() { read <- session.read(input) }()
 
 	var err error
+	readerDone := false
 	select {
 	case err = <-read:
+		readerDone = true
 	case err = <-session.failed:
 	}
 
@@ -198,6 +206,10 @@ func ServeDesktopIPCWithShutdown(input io.Reader, output io.Writer, handler http
 		shutdown()
 	}
 	session.running.Wait()
+
+	if !readerDone {
+		stopDesktopReader(input, read)
+	}
 
 	if err == nil {
 		select {
@@ -209,18 +221,41 @@ func ServeDesktopIPCWithShutdown(input io.Reader, output io.Writer, handler http
 	return err
 }
 
+func stopDesktopReader(input io.Reader, read <-chan error) {
+	deadlined, ok := input.(interface{ SetReadDeadline(time.Time) error })
+	if !ok || deadlined.SetReadDeadline(time.Now()) != nil {
+		return
+	}
+
+	timer := time.NewTimer(desktopReaderWait)
+	defer timer.Stop()
+
+	select {
+	case <-read:
+	case <-timer.C:
+	}
+}
+
 type desktopSession struct {
-	ctx      context.Context
-	handler  http.Handler
-	encoder  *json.Encoder
-	writing  sync.Mutex
-	changing sync.Mutex
-	slots    chan struct{}
-	failed   chan error
+	ctx     context.Context
+	handler http.Handler
+	encoder *json.Encoder
+	writing sync.Mutex
+	slots   chan struct{}
+	failed  chan error
 
 	mu      sync.Mutex
 	closed  bool
 	running sync.WaitGroup
+	// lastChange is closed when the last change read so far has ended.
+	lastChange chan struct{}
+}
+
+// desktopTurn is a change's place in line: it runs once after is closed and closes done when it ends.
+type desktopTurn struct {
+	after  <-chan struct{}
+	done   chan struct{}
+	queued bool
 }
 
 func (s *desktopSession) read(input io.Reader) error {
@@ -234,32 +269,54 @@ func (s *desktopSession) read(input io.Reader) error {
 			return err
 		}
 
-		s.slots <- struct{}{}
+		select {
+		case s.slots <- struct{}{}:
+		case <-s.ctx.Done():
+			clear(request.Body)
+			return nil
+		}
 
-		if !s.start() {
+		turn, started := s.start(desktopChanges(request.Method, request.Path))
+		if !started {
 			<-s.slots
 			clear(request.Body)
 			return nil
 		}
 
-		go s.serve(request)
+		go s.serve(request, turn)
 	}
 
 	return scanner.Err()
 }
 
-// start is false once the session is closing; ServeDesktopIPC then waits for what already started.
-func (s *desktopSession) start() bool {
+// start is false once the session is closing; ServeDesktopIPC then waits for what already started. A
+// change gets its turn after the one read before it, and is queued if that one has not ended yet.
+func (s *desktopSession) start(change bool) (*desktopTurn, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return false
+		return nil, false
 	}
 
 	s.running.Add(1)
 
-	return true
+	if !change {
+		return nil, true
+	}
+
+	turn := &desktopTurn{after: s.lastChange, done: make(chan struct{})}
+	if turn.after != nil {
+		select {
+		case <-turn.after:
+		default:
+			turn.queued = true
+		}
+	}
+
+	s.lastChange = turn.done
+
+	return turn, true
 }
 
 func (s *desktopSession) close() {
@@ -268,17 +325,32 @@ func (s *desktopSession) close() {
 	s.mu.Unlock()
 }
 
-func (s *desktopSession) serve(request DesktopRequest) {
+func (s *desktopSession) serve(request DesktopRequest, turn *desktopTurn) {
 	defer s.running.Done()
 	defer func() { <-s.slots }()
 	defer clear(request.Body)
 
-	if desktopChanges(request.Method, request.Path) {
-		s.changing.Lock()
-		defer s.changing.Unlock()
+	endTurn := func() {}
+
+	if turn != nil {
+		endTurn = sync.OnceFunc(func() { close(turn.done) })
+		defer endTurn()
+
+		if turn.after != nil {
+			<-turn.after
+		}
+
+		// Queued behind another change while the session ended: it never starts, and gets no reply.
+		if turn.queued && s.ctx.Err() != nil {
+			return
+		}
 	}
 
 	response, err := desktopDispatch(s.ctx, s.handler, request)
+
+	// Before the reply: a change sent once this one is answered is never queued.
+	endTurn()
+
 	if err == nil {
 		response.ID = request.ID
 

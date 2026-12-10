@@ -134,6 +134,10 @@ func parseMaintenanceReceipt(output *boundedOutput) (control.MaintenanceReceipt,
 		return control.MaintenanceReceipt{}, errMaintenanceReceipt
 	}
 
+	if control.RejectRepeatedKeys(output.data) != nil {
+		return control.MaintenanceReceipt{}, errMaintenanceReceipt
+	}
+
 	var result struct {
 		Maintenance json.RawMessage `json:"maintenance"`
 	}

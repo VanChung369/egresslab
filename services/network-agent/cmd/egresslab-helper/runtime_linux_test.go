@@ -139,6 +139,37 @@ func TestAdaptConnectError(t *testing.T) {
 	}
 }
 
+func TestAdaptTrafficWindowError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want error
+	}{
+		{agent.ErrTrafficGateBusy, helperipc.ErrTrafficWindowBusy},
+		{agent.ErrTrafficGateTooLate, helperipc.ErrTrafficWindowTooLate},
+	} {
+		if err := adaptTrafficWindowError(tc.err); !errors.Is(err, tc.want) || !errors.Is(err, tc.err) {
+			t.Fatalf("%v adapted as %v", tc.err, err)
+		}
+	}
+
+	closeFailed := errors.New("delete rule failed")
+	for _, err := range []error{
+		errors.Join(agent.ErrTrafficGate, closeFailed),
+		errors.Join(agent.ErrTrafficGateBusy, agent.ErrTrafficGate, closeFailed),
+		errors.Join(agent.ErrTrafficGateTooLate, agent.ErrTrafficGate, closeFailed),
+		agent.ErrManagedTunnelUncertain,
+	} {
+		if adapted := adaptTrafficWindowError(err); errors.Is(adapted, helperipc.ErrTrafficWindowBusy) ||
+			errors.Is(adapted, helperipc.ErrTrafficWindowTooLate) || !errors.Is(adapted, err) {
+			t.Fatalf("%v adapted as a refusal before opening: %v", err, adapted)
+		}
+	}
+
+	if adaptTrafficWindowError(nil) != nil {
+		t.Fatal("nil became an error")
+	}
+}
+
 // Only the agent's source without an answer, with the tunnel unchanged, reaches the helper as one.
 func TestAdaptProbeError(t *testing.T) {
 	soft := fmt.Errorf("source ident_me: %w", agent.ErrManagedProbeSourceUnavailable)

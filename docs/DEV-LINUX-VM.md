@@ -1360,7 +1360,8 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
 
 **Setup**
 - Release `v0.3.0-j4c.2` was built from a scratch commit (`38876ce`, never pushed) of the working
-  tree on c5c275d. `verify-release.py` accepted all 12 pairs. The controller binaries come from it.
+  tree on c5c275d, which the owner then committed as e0112e2. `verify-release.py` accepted all 12
+  pairs. The controller binaries come from it.
 - The guest `egresslab-j4c` kept its `v0.3.0-j4c.1` runtime: since that release, only two
   network-agent test files and no script changed.
 - The scratch `HOME`, keychain, data directory, key and authority of the J4.C.01–02 run were reused.
@@ -1419,11 +1420,109 @@ no `/var/lib/egresslab` or `/etc/egresslab`:
   free disk blocks until the guest is deleted.
 
 **Tests in the guest**
-- GUEST_SUITES
+- Go 1.26.11, the final tree (`38876ce`) in a new folder with a scratch `HOME`.
+- controller and network-agent: `go vet`, `go test -count=1` and `go test -race -count=1`, all
+  passed.
+- The cross-process endpoint tests and the lock-order tests, 20 times each with `-race`: passed.
+- On macOS: the controller's `go vet` for darwin, linux and windows, its `go test` with and without
+  `-race`, and the same 20-round loops passed.
+- Mutants: 6 of 6 for J4.C.03 (CLI, labops and desktop tests); 15 of 15 for J4.C.04–06 (three
+  compiled only on a second try), and 2 of 2 for the key guard.
 
 **Guest**
 - `egresslab-j4c` is stopped and kept, with the scratch key, authority and data, until the owner
   decides on cleanup.
+
+#### J4.E IPC, capability and traffic-window safety on Lima (2026-12-10)
+
+**Setup**
+- Release `v0.3.0-j4e.2` was built from a scratch commit (`092f31b`, never pushed) of the working
+  tree on e0112e2. `verify-release.py` accepted all 12 pairs. An earlier build, `v0.3.0-j4e.1`
+  (`4f37290`), was not installed: the desktop IPC changed after it.
+- Guest `egresslab-j4c`, with the scratch `HOME`, keychain, data directory, key and authority of
+  the J4.C runs. Before the upgrade the new CLI's `inspect-state-compatibility` and `runtimes`
+  succeeded, its public key matched the old CLI's, and the journal had no hold.
+- The upgrade from `v0.3.0-j4c.1` went through `with-runtime-maintenance`: the installation read
+  `activated` at `v0.3.0-j4e.2`, the receipt was `sealed`, the fence was cleared and the journal was
+  unchanged.
+- One real tunnel: CA-28, staged through `import_wireguard`; the config and addresses were never
+  printed. Logs and scripts are in `~/egresslab-j4e-20261210` (`tools/crash.py`, `recover.py`,
+  `cleanup.py`, `guest-suites*.sh`, `mutate-linux.py`).
+
+**Kernel gate after a crash (real kernel, before the upgrade, no helper or lab in the guest)**
+- `TestTrafficGateExpiresAfterItsOpenerIsKilledRealKernel` (new; opt-in like the other real-kernel
+  tests). A child process seals a lab, opens its gate for UID 1001 and is SIGKILLed with the gate
+  open. Right after the kill the ruleset held the permits with a live element. The element was gone
+  9.08 s after the kill (timeout 10 s; it was added about 0.9 s before the kill) and nothing else
+  had changed. Recovery's clean-up then removed the orphan lab, and the scanner found nothing.
+- `TestManagedTunnelRegistryRealKernel` passed: two gates open together after 48 ms, and A's
+  cleanup beside B's open window.
+- Never run them with a live lab: their cleanup deletes orphan labs.
+
+**Helper crash while streaming (new runtime)**
+1. The CA-28 import succeeded. Staging now consumes its capability inside the authorization commit.
+2. `connect_profile` succeeded (last step `route_ready`) with one hold. The endpoint started, and
+   its egress matched the hold.
+3. An unthrottled download ran at about 0.86 MB/s through the endpoint. Then SIGKILL of the
+   helper's PID only: curl ended 0.25 s later (exit 18), with no byte afterwards (0 in 0–1 s,
+   1–10 s and 10–30 s). No `egresslab-*` process was left.
+4. A new request through the endpoint failed at the SOCKS step (curl exit 97): nothing fell back to
+   the direct network. The hold stayed, and `with-runtime-maintenance RUNTIME echo` was refused
+   ("runtime still has active egress reservations"). The endpoint still read `listening`, with no
+   error code, 31 s after the kill.
+5. Read from the root namespace only, the scanner listed the lab namespace as `orphan` and its
+   underlay table as kept; the stale socket was left.
+6. The guest was rebooted (new boot ID, no namespace). A new helper started with a new epoch.
+   `recover-egress` returned `generation_retired: true`, with the epoch and the boot both differing
+   from the hold's, and the journal released the hold. A repeated `recover-egress` was refused
+   (`EGRESS_RESERVATION_NOT_FOUND`); no lab was left.
+7. The endpoint was deleted, and the profile unbound and deleted. With the helper stopped, the
+   checked `vault-revoke` removed the CA-28 stage; the J4.C control profile's two test stages stay.
+
+**What the live run shows**
+- The download ended because the helper's relay died with it, as in J4.A. It would look the same
+  if the gate never expired. The gate's expiry after a crash is the real-kernel test above. Nothing
+  ran inside the crashed lab's namespace, so its gate was not read.
+
+**Tests in the guest**
+- Go 1.26.11, four copies of the tree with a scratch `HOME`:
+  - copy 1, the first J4.E tree: network-agent `go vet`, `go test` and `go test -race` passed, and
+    the new Linux tests with `-v`. With `-race`, 20 rounds each passed: the agent's window, gate and
+    topology-wait tests, and helperipc's stage, generation, queued-expiry and window tests. The
+    controller's `go vet` and `go test` passed; `go test -race` failed one clock-step test (below).
+  - copy 2, after a first desktop IPC fix that counted pending changes in the reader: the
+    controller's `go test` failed `TestDesktopIPCDropsAChangeQueuedAtTheEnd` ("2 changes ran"). The
+    second change could take the lock first, so the first one ran after EOF. That fix was replaced
+    by the turn chain. `go test -race` of the whole controller passed on this copy.
+  - copy 3, the final controller tree: `control` and `desktop` passed `go vet`, `go test` and
+    `go test -race`; the desktop IPC tests passed 50 times, and 20 times with `-race`. No other
+    controller package changed after copy 2.
+  - copy 4, the final network-agent tree: `go vet`, and `agent` and `helperipc` with and without
+    `-race`, passed. The new Double-hop contradiction test was first written with the Single-hop
+    test's expectations; it reads the state before the window now, and passed 20 times with
+    `-race`.
+- Two tests failed once each, in packages J4.E did not change:
+  - `TestDeleteProfileWaitsForTheRouteToBeGone`, with `-race`;
+  - `TestRouteRebuildControlledAttempt`, without it.
+  Both compare a stored `TrustedAt` with the wall clock. The guest's clock was stepped 73 times
+  since boot (systemd-resolved logged "Clock change detected" about every 10 s). Rerun 20 and
+  10 times in the guest, and on macOS, both passed.
+- Mutants: 3 of 3 Linux-only (the window error adapter, the queued proxy capability's expiry, the
+  Double-hop contradiction).
+
+**On macOS**
+- Both modules: `go vet` for darwin, linux and windows, `go test` and `go test -race` passed, on
+  the final tree.
+- 33 of 33 mutants were caught (`~/egresslab-j4e-20261210/tools/mutants-mac.json`), on the final
+  tree.
+- Desktop: `yarn run check` (svelte-check 0 errors, i18n 1049 keys), `yarn run test` (546 tests),
+  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` (43) passed. No
+  Rust or TypeScript changed.
+- The real data's four files and the real keychain list were unchanged.
+
+**Guest**
+- `egresslab-j4c` is stopped again, now with `v0.3.0-j4e.2`, the scratch authority and no hold. The
+  test trees under `/var/tmp/j4e-tests*` and `/opt/j4e` stay with it.
 
 ## Windows and WSL2 quickstart
 

@@ -301,22 +301,7 @@ func TestUnderlayTablesFromJSON(t *testing.T) {
 	}
 }
 
-func TestRequireUniqueKeys(t *testing.T) {
-	for _, good := range []string{`{"a": {"b": [1, {"b": 2}]}, "c": "a"}`, `[]`, `"x"`} {
-		if err := requireUniqueKeys([]byte(good)); err != nil {
-			t.Errorf("%s: %v", good, err)
-		}
-	}
-
-	for _, bad := range []string{
-		`{"a": 1, "a": 2}`, `[{"x": {"k": 1, "K": 2}}]`, `{"kK": 1}`, `{"a": 1} {}`, `{"a": `,
-		strings.Repeat("[", maxJSONDepth+2) + strings.Repeat("]", maxJSONDepth+2),
-	} {
-		if err := requireUniqueKeys([]byte(bad)); err == nil {
-			t.Errorf("%s accepted", bad)
-		}
-	}
-
+func TestRulesetWithARepeatedKeyIsRefused(t *testing.T) {
 	f := &LabFirewall{list: func(context.Context, string) ([]byte, error) {
 		return []byte(`{"nftables": [], "nftables": [{"table": {"family": "inet", "name": "egresslab_lab"}}]}`), nil
 	}}

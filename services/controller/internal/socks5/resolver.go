@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/control"
 )
 
 // ResolveFunc resolves a host name to one IPv4 address for a CONNECT. The address authorizes
@@ -363,6 +365,10 @@ func pickDNSAddress(addresses []netip.Addr, accept func(netip.Addr) bool) (netip
 // address record of either family, well formed or not.
 func parseDNSAddresses(data []byte, name string) ([]netip.Addr, time.Duration, error) {
 	var response dnsResponse
+
+	if control.RejectRepeatedKeys(data) != nil {
+		return nil, 0, errDNSResponse
+	}
 
 	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, 0, errDNSResponse

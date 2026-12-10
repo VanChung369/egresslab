@@ -754,7 +754,7 @@ func TestOutcomes(t *testing.T) {
 	}
 }
 
-// Whatever ran before an unrecorded step is then known.
+// An unrecorded step never runs; the mutating one before it leaves the outcome uncertain.
 func TestUnrecordedStepStopsBeforeItRuns(t *testing.T) {
 	dir := t.TempDir()
 	ran := false
@@ -783,7 +783,7 @@ func TestUnrecordedStepStopsBeforeItRuns(t *testing.T) {
 	m.Wait()
 
 	got, _, _ := m.Operation(op.ID)
-	if ran || got.Status != OpFailed || got.ErrorCode != CodeOperationStore {
+	if ran || got.Status != OpUncertain || got.ErrorCode != labruntime.CodeStateUncertain || got.Step != "connect_tunnel" {
 		t.Fatalf("ran %v, got %+v", ran, got)
 	}
 }

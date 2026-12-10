@@ -13,6 +13,7 @@ import (
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperipc"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 // Stream frames in both directions after the capability and the ack: a type byte and a big-endian
@@ -157,7 +158,8 @@ func readCapabilityFrame(r io.Reader) (helperauth.SignedCapability, error) {
 	// More() misses trailing data that starts with } or ]; only io.EOF proves there is none.
 	var extra any
 
-	if err := decoder.Decode(&capability); err != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+	if err := decoder.Decode(&capability); err != nil || !errors.Is(decoder.Decode(&extra), io.EOF) ||
+		strictjson.RejectRepeatedKeys(payload) != nil {
 		return helperauth.SignedCapability{}, invalid("invalid capability JSON")
 	}
 

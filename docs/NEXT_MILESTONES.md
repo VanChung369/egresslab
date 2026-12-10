@@ -95,9 +95,9 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
 - **J4, crash safety and security hardening (started 2026-12-10).** No mechanism that exists is rewritten. Batches:
   - J4.A: helper crash, controller crash, orphan reservations.
   - J4.B: runtime lifecycle races and ownership.
-  - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 in the tree (uncommitted), acceptance in progress, below.
-  - J4.D: journal integrity and persistence.
-  - J4.E: IPC, capability and traffic-window safety.
+  - J4.C: profile, endpoint and credential lifecycle. J4.C.01–02 committed by the owner as c5c275d; J4.C.03–07 committed by the owner as e0112e2, below.
+  - J4.D: journal integrity and persistence. No guide received; not started.
+  - J4.E: IPC, capability and traffic-window safety. Done in the tree on e0112e2 (uncommitted), below; Windows CI open.
   - J4.F: secret management and privilege boundaries.
   - J4.G: an independent security review and the final regression. Carried from J4.B:
     - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it.
@@ -327,7 +327,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - The binding, hold and supervisor refusals are tested in unit and CLI tests only.
       - WSL and linux/amd64 were not run.
 
-  - **J4.C.03–07, in the tree on c5c275d (uncommitted); acceptance in progress.** Stop, disconnect and release; endpoint races; credential rotation and cleanup; the full lifecycle acceptance.
+  - **J4.C.03–07, done (committed by the owner as e0112e2).** Stop, disconnect and release; endpoint races; credential rotation and cleanup; the full lifecycle acceptance.
     - J4.C.03: each lifecycle operation acts only on its own resource (table in `docs/ARCHITECTURE.md`, "Stop, disconnect and release").
       - A reservation takes the profile's binding lock before it reads anything and keeps it through the commit. Recovery, which holds that lock already, commits without taking it again.
       - `DeleteLabWithoutHold` reads the journal and deletes the lab under the same lock, refusing with `EGRESS_RESERVATION_HELD`. Desktop Disconnect and recovery's leftover cleanup use it; the lab CLI's `delete-lab` stays the administrator's raw delete.
@@ -335,7 +335,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - J4.C.05: an unsynced credential write maps to `STATE_UNCERTAIN` ("read them again") in a rotation and in a credentials read. Nothing rotates again on its own; the crypto is unchanged.
     - J4.C.06: `removeEndpointCredentialsRecord` removes a deleted endpoint's record under the credentials lock and syncs its folder. Its wrapper logs a failure (endpoint ID and kind, no path) and the delete stands. No automatic collection.
       - The desktop made a new controller key whenever none existed (older than J4.C). It now makes one only while no stored endpoint has a credential record, and otherwise refuses with `KEYS_UNAVAILABLE` (`TestACredentialsReadMakesNoReplacementKey`). A record left by a deleted endpoint does not count.
-    - Checklist, 28 items (the three J4.C.01–02 items as above); the evidence of each, pending the live run and the suites:
+    - Checklist, 28 of 28 (the three J4.C.01–02 items as above):
       - Lifecycle, 6 of 6:
         - Stop Endpoint keeps the reservation (`TestListenEndpointServesItsHold`; live step 7);
         - Stop Profile releases nothing (`TestStartAndStopEveryEndpointOfAProfile`);
@@ -357,7 +357,68 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
         - a corrupt record fails closed (`TestADamagedRecordIsNeverReplacedByUse`);
         - a failed cleanup restores no endpoint (`TestARecordLeftByACrashRestoresNothing`, `TestDeletionLogsAnIncompleteCleanup`);
         - the credentials folder is synced after a removal (`TestCredentialRecordRemoval`).
-    - Live run on `egresslab-j4c` and the final suites: pending.
+    - Live on `egresslab-j4c`, one real tunnel (CA-28) and two SOCKS5 endpoints on one profile: [J4.C.03–07 run](DEV-LINUX-VM.md#j4c0307-full-lifecycle-on-lima-2026-12-10). All 12 steps passed on the second attempt; the first was stopped by a wrong check in the script, and its bail-out left no hold.
+    - Suites: controller and network-agent `go vet`, `go test` and `go test -race` in the guest; the controller's on macOS too, with `go vet` for darwin, linux and windows. The cross-process and lock-order tests passed 20 times with `-race` on both. Mutants: 6 of 6 (J4.C.03), 15 of 15 (J4.C.04–06), 2 of 2 (the key guard).
+    - Limits:
+      - Windows was only vetted; CI will be the first Windows run of the cross-process tests.
+      - Revoking a stage is not a secure erase: the CA-28 config's ciphertext may remain on the guest's disk until the guest is deleted.
+      - `endpoint-serving/` keeps an empty lock file per endpoint ever served, by design.
+
+  - **J4.E, done in the tree on e0112e2 (uncommitted).** IPC, capability and traffic-window safety. J4.D was never received and is not in the tree, so no combined J4.D/E acceptance was run.
+    - J4.E.01: one key scanner, `network-agent/internal/strictjson` (replaces `agent/json_unique_keys.go`; it scans keys only and copies no value, checked against the old walker on 20,000 random documents and 1.2 M fuzz inputs). It now also checks every helper IPC frame and helperctl's stdin. The controller's `RejectRepeatedKeys` now also checks helper replies, proxy-stream acks, agent replies, DoH answers and the maintenance receipt. `WriteFrame` reports a short write. No error carries the raw request, response or config.
+    - J4.E.02: `StageWireGuardConfigV1` consumes its capability inside `commitAuthorization`. Consumes elsewhere were not moved (CreateLab, ConnectTunnel, the recovered generation, the proxy stream, the `AuthorizeCheck` dry run).
+    - J4.E.03–04: regressions only, plus one fix. `adaptTrafficWindowError` (`cmd/egresslab-helper`) never reports an unconfirmed gate close as busy or too late, even when joined with one of them.
+    - J4.E.05: `ConnectStage` and `ConnectRouteStage` wait for the topology lock within their context (`lockTopology`).
+    - J4.E.06: desktop IPC and operation outcomes.
+      - Changes run one at a time in the order read. One read while another had not ended is queued; if the session ends before its turn, it never starts and gets no reply. The supervisor fails its waiters when it closes stdin. A change ends its turn before its reply, so one sent after the last reply runs even at EOF.
+      - The reader stops at EOF while waiting for a slot. A FIFO stdin is made non-blocking on Unix, so the reader can be stopped and joined.
+      - `verify_egress` is mutating. A lost step record after a mutating step is `uncertain`/`STATE_UNCERTAIN` for every kind.
+      - Departures from the guide: its unconditional context check after the mutation lock would drop a change read just before EOF (it broke `TestDesktopIPCAnswersWhatRunsAtEOF`), so only queued changes are dropped. `TestDesktopIPCRequestsTogether` now keeps its pipe open until every reply is in. Two older tests expected `failed` for a lost record after a mutating step and now expect `uncertain`: `TestUnrecordedStepStopsBeforeItRuns`, and `TestDoubleHopRecoveryCheckpointFailure`, whose new hold exists.
+    - Checklist, 29 of 30:
+      - IPC, 5 of 5:
+        - repeated and case-folded keys (`strictjson` `TestRejectRepeatedKeys`, its differential and fuzz tests; `TestFrameRejectsBadInput`; the server's "repeated operation" and "operation in two cases"; helperctl `TestReadCapability`, `TestReadStageInput`, `TestProxyStreamModeRefusesBadCapability`; controller `TestAmbiguousHelperResponseIsNeverSuccess`, `TestProxyStreamTransport`, `TestAgentClientFailureModes`, `TestAgentDiscoveryRefusesRepeatedKeys`, `TestIsolatedResolver`, the maintenance receipt tests);
+        - nested repeated keys (the same tests' nested cases);
+        - oversized and malformed frames (`TestFrameRejectsBadInput`);
+        - short write (`TestWriteFrameReportsAShortWrite`);
+        - an invalid reply never becomes success (`TestAmbiguousResponseIsNeverSuccess`, `TestAmbiguousHelperResponseIsNeverSuccess`).
+      - Authorization, 5 of 5:
+        - expired and replayed capabilities (`TestStageConfigRefusesAnExpiredCapability`, `TestStageConfigCommitSeesTheSafetyState`, `TestVerifierConcurrentReplay`);
+        - wrong intent, role and epoch (`TestStageConfigBindsTheRole`, `TestStageConfigRefusesACapabilityFromBeforeARestart`, `TestStageConfigRefusals`);
+        - clock rollback (`TestClockRollbackCannotRestoreConsumedNonce`, `TestClockRollbackLiveNonceAndExpiry`);
+        - nonce capacity (`TestVerifierCapacityAndExpiryPruning`);
+        - stage authorization commit (`TestStageConfigCommitSeesTheSafetyState`; live import).
+      - Generation, 4 of 4:
+        - Single-hop contradiction (`TestGenerationChangeBeforeTheCandidateReservation`, `...TheLeasePreparation`, `...TheTrafficWindow`);
+        - Double-hop contradiction (`TestRouteProbeGenerationInvalidatesEvidence`, `TestRouteGenerationChangeBeforeTheTrafficWindow`: no window, the lab faulted, one cleanup, `STATE_UNCERTAIN`);
+        - a contradiction outlives backend errors and cleanup (`TestContradictionOutlivesBackendErrors`);
+        - no false retirement proof (`requireNoRetirementProof` in every test after a lease preparation, Single-hop and Double-hop; before it, no retirement record exists).
+      - Traffic window, 5 of 5:
+        - expired health and a queued capability (`TestPreparedTrafficWindowRefusals` "renewal too close", `TestRouteProxyStreamHealthExpired`, `TestQueuedProxyRequestExpires`);
+        - the 10 s element, the 9 s worker deadline and the 14 s minimum health (`TestManagedTrafficGateWindow` "timings of the element and the worker", `TestPreparedTrafficWindowRefusals`);
+        - client cancellation (`TestManagedTrafficGateWindow` "a caller cancelled in the window still closes it": the gate is closed with its own context, no drift; `TestGlobalBlockCancelsAllWindows`, `TestProfileContainmentCancelsWindows`);
+        - kernel gate timeout after a crash (`TestTrafficGateExpiresAfterItsOpenerIsKilledRealKernel`: gone 9.08 s after the kill, real kernel);
+        - a failed cleanup fails closed (`TestPreparedTrafficWindowFaults`, `TestAdaptTrafficWindowError`);
+        - profile isolation (`TestMultiProfileConcurrentWindowsAndRelease`, `TestManagedTunnelRegistryRealKernel`).
+      - Locking, 3 of 3:
+        - a context-bounded topology wait (`TestConnectStageGivesUpTheTopologyWaitWithItsContext`, `TestConnectRouteStageGivesUpTheTopologyWaitWithItsContext`);
+        - no change after a cancelled admission (the same tests: no `ip` command, tables unchanged; `TestDesktopIPCDropsAChangeQueuedAtTheEnd`);
+        - no new deadlock or starvation (`TestCancelledCleanupReopensGuards`; 20 `-race` rounds of the window, gate and lock tests in the guest). The lock order is unchanged: cleanup already took the same wait.
+      - Desktop IPC, 4 of 4:
+        - reader shutdown (`TestDesktopReaderLeavesAFullQueueWhenTheSessionEnds`, `TestDesktopIPCStopsAReaderItCanInterrupt`, `TestDesktopInputStopsAnInheritedPipe`);
+        - queued change cancellation (`TestDesktopIPCDropsAChangeQueuedAtTheEnd`, `TestADesktopChangeIsQueuedOnlyBehindOneNotEnded`, `TestDesktopIPCAnswersAChangeSentAfterTheLastReplyAtEOF`, `TestDesktopIPCRunsChangesInTheOrderRead`);
+        - a probe fault is `uncertain` (`TestAProbeFailureAfterTheTunnelIsClassifiedByItsCode`);
+        - a lost step record is `uncertain` (`TestALostRecordAfterAMutatingStepIsUncertain`, `TestALostRecoveryRecordAfterAMutatingStepIsUncertain`).
+      - Final suites, 3 of 4:
+        - macOS and Linux suites, and the race detector: passed on the final tree, package by package in the guest (two wall-clock tests failed once there, see the run);
+        - live kernel fault acceptance: [J4.E run](DEV-LINUX-VM.md#j4e-ipc-capability-and-traffic-window-safety-on-lima-2026-12-10);
+        - **open: Windows CI.** Windows was only vetted; CI runs once the owner pushes.
+    - Mutants: 33 of 33 on macOS and 3 of 3 Linux-only, each against the tests named for it.
+    - Limits:
+      - The live crash run shows the stream cut and the fail-closed endpoint. The relay dies with the helper, so it does not show the gate's expiry: the real-kernel test does.
+      - The public `Preflight` still waits for the topology lock without a context.
+      - `GenerationRetired == false` in labops (`route_rebuild.go:233`, `recovery.go:334`) has no direct test.
+      - The desktop IPC reader is joined only on Unix FIFOs.
+      - After a helper crash, the endpoint read `listening` with no error code 31 s later. New requests still failed closed.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
@@ -535,19 +596,19 @@ An external review list, agy on the controller's `desktop` and `labops` packages
 **Still open:**
 
 - Controller:
-  - Operation outcome edge cases are not written down. The monitored connect answers `STATE_UNCERTAIN` on a lost step record (`desktop/operations.go:489`), which departs from the documented rule; after a complete connect a lost `route_monitored` record reads `uncertain`. A lost record before a confirmation step (`confirm_retirement`, `confirm_lease`) reads `failed`/`OPERATION_STORE_UNAVAILABLE` instead of the confirmation's `uncertain` code. `verify_egress` is a read step while `labops` reports a failed probe as uncertain, so a probe that faults the lab reads `failed`. `LockBinding` reports a cancelled or expired wait as `LAB_BUSY` (message only).
-  - The desktop IPC reader goroutine is not joined; the process exits after it.
+  - Operation outcomes: fixed in J4.E.06. A lost step record after a mutating step is `uncertain`/`STATE_UNCERTAIN` for every kind (the monitored-connect special case is gone), so a lost record before `confirm_retirement` or `confirm_lease` is `uncertain`; `verify_egress` is mutating. Still open: `LockBinding` reports a cancelled or expired wait as `LAB_BUSY` (message only).
+  - The desktop IPC reader is joined only when its input takes read deadlines (a FIFO stdin on Unix, J4.E.06); on Windows it is still left to the process's exit.
   - `limactl` is found through `PATH`, so a `PATH` entry earlier than Homebrew's decides which binary runs.
   - Endpoint client refusals (bad credentials, refused destination, unsupported command) are logged as `client: INTERNAL` (`desktop/endpoints.go:221`, new, nit).
-  - JSON read from other processes (DoH answers, helper replies, proxy-stream acks, agent replies) is not checked for repeated keys (checklist 2.1).
+  - JSON read from other processes (DoH answers, helper replies, proxy-stream acks, agent replies, the maintenance receipt) is checked for repeated keys since J4.E.01.
   - A failed desktop operation logs its error text verbatim (`desktop/operations.go:582`, also `:752`); a test engine whose error carried an import's config put it in the log. The real engine's errors were not seen to carry one (the live secret scan found none), but nothing enforces it.
 - Network engine:
   - A Double-hop cleanup's wait for the write lock holds every profile off (low, read from the code). Each route cleanup goes through `lockTopology`, which raises `cleanups`, and `tryLockTrafficNamespace` then refuses every new guard; another profile's route probe holds the read lock for up to 60 s plus a 20 s window close. The cleanup gives up after 40 s (`ErrManagedTunnelUncertain`, retried). Meanwhile a third profile's traffic windows get `ErrTrafficGateBusy` and its monitor read can wait past its health, which then tears it down. The hold-off itself is by design (`ROUTE-TOPOLOGY.md`).
   - A route cleanup whose exit `link add` failed retires the route without having seen the link (fail-closed: the link was never configured and a failed connect has no candidate generation).
   - Revoke shows a lab `sealed` before its verification, and a safety stop during it leaves that state (connect is refused under the block).
-  - The generation-contradiction paths have no test; one needs a backend that changes generations.
-  - Staging (`helperipc/stage_config.go:42`) consumes its capability outside `commitAuthorization`.
-  - `ConnectStage` and `ConnectRouteStage` (`agent/managed_tunnel_backend.go:74`, `agent/managed_route_connect.go:16`) wait for the manager lock without the context and resolve the endpoint (up to 5 s) while holding it.
+  - The generation-contradiction paths are tested since J4.E.03 (`helperipc/generation_contradiction_test.go`); labops' `GenerationRetired == false` branches still have no direct test.
+  - Staging consumes its capability inside `commitAuthorization` since J4.E.02.
+  - `ConnectStage` and `ConnectRouteStage` wait for the manager lock within their context since J4.E.05. They still resolve the endpoint (up to 5 s) while holding it, and the public `Preflight` still waits without a context.
   - `VPNEgressLab` (`agent/netns_vpn_egress_lab.go`, used by the `egresslab-vpn-lab` CLI only) deletes the underlay table when `wg0` is renamed.
   - `runIP` (`agent/netns_identity_linux.go:297`) runs with `requireQuiet=false`, so a link inventory accepts output that `ip` also wrote a diagnostic for.
   - The privilege self-check, `logDetached` (`helperipc/egress_monitor.go:32`, `helperauth/epoch.go:26`) and the reserved-range list are duplicated.

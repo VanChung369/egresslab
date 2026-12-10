@@ -76,10 +76,14 @@ func (b *ManagedTunnelBackend) ConnectStage(ctx context.Context, profileID, name
 		return errors.New("invalid lab namespace")
 	}
 
-	// One hold of manager.mu from the recovery scan to the connect: no cleanup comes between.
+	// One hold of manager.mu from the recovery scan to the connect: no cleanup comes between. The wait
+	// for it ends with ctx, before any change.
 	return b.vault.useVPNStage(profileID, stageID, func(cfg *ImportedWireGuardConfig) error {
-		b.sealed.manager.mu.Lock()
-		defer b.sealed.manager.mu.Unlock()
+		unlock, err := b.lockTopology(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 
 		if err := b.preflightLocked(ctx); err != nil {
 			return err

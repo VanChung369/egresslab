@@ -245,6 +245,7 @@ func TestProxyStreamModeRefusesBadCapability(t *testing.T) {
 		"truncated": {0, 0, 0, 10, '{'},
 		"not JSON":  append([]byte{0, 0, 0, 3}, "abc"...),
 		"trailing":  trailingCapabilityFrame(t),
+		"repeated":  repeatedKeyCapabilityFrame(t),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout bytes.Buffer
@@ -275,4 +276,19 @@ func trailingCapabilityFrame(t *testing.T) []byte {
 	binary.BigEndian.PutUint32(trailing, uint32(len(payload)))
 
 	return append(trailing, payload...)
+}
+
+func repeatedKeyCapabilityFrame(t *testing.T) []byte {
+	t.Helper()
+
+	frame := proxyCapabilityFrame(t)
+	payload := bytes.Replace(frame[4:], []byte(`"nonce"`), []byte(`"nonce":"n","nonce"`), 1)
+	if bytes.Equal(payload, frame[4:]) {
+		t.Fatal("no nonce in the capability")
+	}
+
+	repeated := make([]byte, 4, 4+len(payload))
+	binary.BigEndian.PutUint32(repeated, uint32(len(payload)))
+
+	return append(repeated, payload...)
 }

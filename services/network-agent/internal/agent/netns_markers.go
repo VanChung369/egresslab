@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 // Markers live in /run like /run/netns, so both vanish on reboot. A marker records which process created
@@ -171,7 +173,7 @@ func (m *labMarkers) read(name string) (labMarker, bool, error) {
 	if err != nil {
 		return labMarker{}, false, err
 	}
-	if err := requireUniqueKeys(data); err != nil {
+	if err := strictjson.RejectRepeatedKeys(data); err != nil {
 		return labMarker{}, false, fmt.Errorf("parse marker for %s: %w", name, err)
 	}
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 const (
@@ -26,7 +28,7 @@ func (f *LabFirewall) readRulesetLocked(ctx context.Context, namespace string) (
 
 	data, err := f.list(commandCtx, namespace)
 	if err == nil {
-		err = requireUniqueKeys(data)
+		err = strictjson.RejectRepeatedKeys(data)
 	}
 
 	return data, err

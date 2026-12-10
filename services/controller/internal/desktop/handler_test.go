@@ -423,16 +423,16 @@ func TestDesktopIPCRequestsTogether(t *testing.T) {
 	input, send := io.Pipe()
 	answers, output := io.Pipe()
 	served := make(chan error, 1)
+	t.Cleanup(func() { send.Close() })
 
 	go func() {
 		served <- control.ServeDesktopIPC(input, output, h)
 		output.Close()
 	}()
 
-	// Unanswered: the reader stops reading at its cap until a request ends.
+	// Unanswered: the reader stops reading at its cap until a request ends. The pipe stays open until
+	// every reply is in: a change still queued at EOF would not run.
 	go func() {
-		defer send.Close()
-
 		for i, c := range calls {
 			body := cmp.Or(c.body, "null")
 			line, _ := json.Marshal(control.DesktopRequest{Version: 2, ID: uint64(i + 1), Method: c.method, Path: c.path,
@@ -463,6 +463,8 @@ func TestDesktopIPCRequestsTogether(t *testing.T) {
 			t.Errorf("%s %s: %d %s", c.method, c.path, reply.Status, reply.Body)
 		}
 	}
+
+	send.Close()
 
 	if err := <-served; err != nil {
 		t.Fatal(err)

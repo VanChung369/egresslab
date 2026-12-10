@@ -33,6 +33,8 @@ func TestReadCapability(t *testing.T) {
 		"nested field":  strings.Replace(validCapability, `"nonce"`, `"scope":"all","nonce"`, 1),
 		"trailing data": validCapability + validCapability,
 		"not JSON":      "capability",
+		"repeated key":  strings.Replace(validCapability, `"nonce"`, `"nonce":"n","nonce"`, 1),
+		"key two cases": strings.Replace(validCapability, `"nonce"`, `"Nonce":"n","nonce"`, 1),
 	} {
 		if _, err := readCapability(strings.NewReader(input)); err == nil {
 			t.Errorf("%s accepted", name)
@@ -565,6 +567,8 @@ func TestReadStageInput(t *testing.T) {
 		"unknown field": `{"capability":` + validCapability + `,"config":"` + config + `","path":"/tmp/x"}`,
 		"trailing":      stage(config) + `{}`,
 		"oversized":     stage(config) + strings.Repeat(" ", maxStageInputBytes),
+		"repeated":      `{"capability":` + validCapability + `,"config":"` + config + `","config":"` + config + `"}`,
+		"two cases":     `{"capability":` + validCapability + `,"Config":"` + config + `","config":"` + config + `"}`,
 	} {
 		_, err := readStageInput(strings.NewReader(raw))
 		if helperipc.ErrorCode(err) != helperipc.CodeInvalidRequest {

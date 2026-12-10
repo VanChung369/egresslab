@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 func testRouteSocketRecord() routeSocketRecord {
@@ -216,7 +218,7 @@ func TestRouteSocketMarkerDuplicateKeys(t *testing.T) {
 			if err := writePrivateFile(markers.path(record.Lab), []byte(duplicate)); err != nil {
 				t.Fatal(err)
 			}
-			if _, found, err := markers.read(record.Lab); !errors.Is(err, errJSONMembers) || found {
+			if _, found, err := markers.read(record.Lab); !errors.Is(err, strictjson.ErrMembers) || found {
 				t.Fatalf("duplicate JSON keys were not rejected as such: %v", err)
 			}
 		})

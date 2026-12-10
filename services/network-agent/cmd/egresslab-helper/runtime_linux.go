@@ -274,12 +274,18 @@ func (b tunnelBackend) WithTrafficWindow(
 	healthUntil time.Time,
 	run func(context.Context) error,
 ) error {
-	err := b.ManagedTunnelBackend.WithTrafficWindow(ctx, namespace, generation, expectedIP, uid, healthUntil, run)
-	if errors.Is(err, agent.ErrTrafficGateTooLate) {
-		return fmt.Errorf("%w: %w", helperipc.ErrTrafficWindowTooLate, err)
-	}
+	return adaptTrafficWindowError(b.ManagedTunnelBackend.WithTrafficWindow(ctx, namespace, generation, expectedIP, uid,
+		healthUntil, run))
+}
 
-	if errors.Is(err, agent.ErrTrafficGateBusy) {
+// adaptTrafficWindowError never reports a gate that may have opened as refused before opening.
+func adaptTrafficWindowError(err error) error {
+	switch {
+	case errors.Is(err, agent.ErrTrafficGate):
+		return err
+	case errors.Is(err, agent.ErrTrafficGateTooLate):
+		return fmt.Errorf("%w: %w", helperipc.ErrTrafficWindowTooLate, err)
+	case errors.Is(err, agent.ErrTrafficGateBusy):
 		return fmt.Errorf("%w: %w", helperipc.ErrTrafficWindowBusy, err)
 	}
 

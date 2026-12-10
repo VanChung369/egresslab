@@ -125,6 +125,13 @@ func TestFakeHelperctl(t *testing.T) {
 			fmt.Print("not json")
 			os.Exit(0)
 		}
+		if mode == "repeated-ok" {
+			fmt.Printf("{\"version\": 1, \"operation\": \"CreateLab\", \"ok\": false, \"network_ready\": false, \"ok\": true%s}\n", lab("sealed"))
+			os.Exit(0)
+		}
+		if mode == "repeated-failure" {
+			respond("CreateLab", ",\n  \"OK\": false, \"code\": \"LAB_FAULTED\", \"error\": \"x\""+lab("sealed"))
+		}
 		respond("CreateLab", lab("sealed"))
 	case "verify-lab":
 		if mode == "tunnel" {
@@ -1874,5 +1881,22 @@ func TestHelperInfoRemembersAnInterimHelperctl(t *testing.T) {
 		if !slices.Equal(ran, step.processes) {
 			t.Fatalf("%q: ran %v, want %v", step.mode, ran, step.processes)
 		}
+	}
+}
+
+func TestAmbiguousHelperResponseIsNeverSuccess(t *testing.T) {
+	ctx := context.Background()
+
+	for _, mode := range []string{"repeated-ok", "repeated-failure"} {
+		_, err := newCommandProvider(&fakeLauncher{mode: mode}).Transport().CreateLab(ctx, testProfile, capabilityFor(testProfile))
+		if ErrorCode(err) != CodeInternal || !strings.Contains(err.Error(), "ambiguous helper response") {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+
+	nested := `{"version":1,"operation":"CreateLab","ok":true,"network_ready":false,` +
+		`"lab":{"profile_id":"a","Profile_ID":"b","namespace":"n","state":"sealed"}}`
+	if _, err := decodeStrict([]byte(nested)); ErrorCode(err) != CodeInternal {
+		t.Fatalf("a nested repeated key decoded: %v", err)
 	}
 }

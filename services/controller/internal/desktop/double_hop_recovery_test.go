@@ -220,7 +220,8 @@ func TestDoubleHopRecoveryCheckpointFailure(t *testing.T) {
 		t.Fatalf("checkpoint failure lost the new hold: %+v", holds)
 	}
 	ops, err := m.Operations()
-	if err != nil || len(ops) != 1 || ops[0].Step != "publish_routes" || ops[0].ErrorCode != CodeOperationStore ||
+	if err != nil || len(ops) != 1 || ops[0].Step != "publish_routes" || ops[0].Status != OpUncertain ||
+		ops[0].ErrorCode != labruntime.CodeStateUncertain ||
 		ops[0].Attempt != 1 || ops[0].AttemptLimit != labops.DefaultRecoveryPolicy().MaxAttempts {
 		t.Fatalf("recovery operation: %+v, %v", ops, err)
 	}

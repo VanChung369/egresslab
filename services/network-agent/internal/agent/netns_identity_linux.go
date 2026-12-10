@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 const (
@@ -380,7 +382,7 @@ func (k kernelNetNSIdentity) loopbackAlias(ctx context.Context, file *os.File) (
 		Alias string `json:"ifalias"`
 	}
 
-	if err := requireUniqueKeys(output); err != nil {
+	if err := strictjson.RejectRepeatedKeys(output); err != nil {
 		return "", err
 	}
 

@@ -93,7 +93,7 @@ func main() {
 			labops.ProfileConfigurationGuard(deps, root))
 		handler, shutdown := desktop.Start(context.Background(), root, store, profiles)
 
-		err := control.ServeDesktopIPCWithShutdown(os.Stdin, os.Stdout, handler, func() {
+		err := control.ServeDesktopIPCWithShutdown(desktopInput(), os.Stdout, handler, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 			defer cancel()
 			if stopErr := shutdown(ctx); stopErr != nil {

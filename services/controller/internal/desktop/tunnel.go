@@ -670,7 +670,8 @@ func (e *labEngine) Connect(ctx context.Context, profileID, runtimeID, stageID s
 		return stageID, err
 	}
 
-	if err := step("verify_egress", false); err != nil {
+	// The probe opens a window in the lab, and a failed one faults it.
+	if err := step("verify_egress", true); err != nil {
 		return stageID, err
 	}
 

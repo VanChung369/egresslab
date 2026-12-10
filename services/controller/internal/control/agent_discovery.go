@@ -74,6 +74,10 @@ func (c *AgentClient) getJSON(ctx context.Context, path string, into any) error 
 		return fmt.Errorf("response too large or unreadable")
 	}
 
+	if RejectRepeatedKeys(body) != nil {
+		return fmt.Errorf("invalid response")
+	}
+
 	if response.StatusCode != http.StatusOK {
 		var failure struct {
 			Error struct {

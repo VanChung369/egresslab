@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 const (
@@ -70,7 +71,8 @@ type Response struct {
 
 var ErrInvalidFrame = errors.New("invalid helper IPC frame")
 
-// ReadFrame rejects empty or oversized frames, unknown fields and trailing content.
+// ReadFrame rejects empty or oversized frames, repeated or non-ASCII member names, unknown fields and
+// trailing content.
 func ReadFrame(r io.Reader, dest any) error {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -83,8 +85,14 @@ func ReadFrame(r io.Reader, dest any) error {
 	}
 
 	payload := make([]byte, size)
+	defer clear(payload)
+
 	if _, err := io.ReadFull(r, payload); err != nil {
-		return fmt.Errorf("%w: body: %w", ErrInvalidFrame, err)
+		return fmt.Errorf("%w: body", ErrInvalidFrame)
+	}
+
+	if err := strictjson.RejectRepeatedKeys(payload); err != nil {
+		return fmt.Errorf("%w: ambiguous JSON", ErrInvalidFrame)
 	}
 
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -116,7 +124,11 @@ func WriteFrame(w io.Writer, value any) error {
 	binary.BigEndian.PutUint32(frame, uint32(len(payload)))
 	frame = append(frame, payload...)
 
-	_, err = w.Write(frame)
+	n, err := w.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+
 	return err
 }
 

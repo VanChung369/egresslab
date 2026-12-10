@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 const (
@@ -117,7 +119,7 @@ func underlayTablesFromJSON(data []byte) ([]string, error) {
 		} `json:"nftables"`
 	}
 
-	if err := requireUniqueKeys(data); err != nil {
+	if err := strictjson.RejectRepeatedKeys(data); err != nil {
 		return nil, fmt.Errorf("parse nft tables: %w", err)
 	}
 

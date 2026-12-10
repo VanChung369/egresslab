@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 var ErrHopProbePolicy = errors.New("entry probe firewall policy not verified")
@@ -58,7 +60,7 @@ func verifyHopProbePolicy(data []byte, permits hopPermits, destination netip.Add
 }
 
 func validateHopProbeRulesetDocument(data []byte) error {
-	if err := requireUniqueKeys(data); err != nil {
+	if err := strictjson.RejectRepeatedKeys(data); err != nil {
 		return errors.Join(ErrHopProbePolicy, err)
 	}
 	var doc struct {
