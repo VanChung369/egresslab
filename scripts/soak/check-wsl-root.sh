@@ -14,13 +14,15 @@ sed -e "s#/usr/local/bin/egresslab-helper#$T/egresslab-helper#g" \
     -e "s#^MARKERS=.*#MARKERS=$T/netns#" \
     -e "s#^BIN=.*#BIN=$T/bin#" \
     -e "s#^RECEIPT=.*#RECEIPT=$T/installation.json#" \
+    -e "s#^UNINSTALL_MARKER=.*#UNINSTALL_MARKER=$T/uninstall.pending#" \
     -e "s#^MAINTENANCE=.*#MAINTENANCE=$T/maintenance#" "$src" > "$T/wsl-root.sh"
 for want in "$T/egresslab-helper" "^LOCK=$T/runner.lock\$" "^SOCK=$T/helper.sock\$" "^IMPORT=$T/import.conf\$" "^MARKERS=$T/netns\$" \
-    "^BIN=$T/bin\$" "^RECEIPT=$T/installation.json\$" "^MAINTENANCE=$T/maintenance\$" '^RUNNER_PID=\$LOCK/helper.pid$'; do
+    "^BIN=$T/bin\$" "^RECEIPT=$T/installation.json\$" "^MAINTENANCE=$T/maintenance\$" \
+    "^UNINSTALL_MARKER=$T/uninstall.pending\$" '^RUNNER_PID=\$LOCK/helper.pid$'; do
   grep -q "$want" "$T/wsl-root.sh" || { echo "sed failed: $want"; exit 1; }
 done
 grep -q '/var/lib/egresslab/runner' "$T/wsl-root.sh" && { echo "the real runner lock path left"; exit 1; }
-grep -qE '/usr/local/bin/\$|/etc/egresslab/installation|/var/lib/egresslab/maintenance' "$T/wsl-root.sh" &&
+grep -qE '/usr/local/bin/\$|/etc/egresslab/installation|/var/lib/egresslab/maintenance|/var/lib/egresslab/uninstall' "$T/wsl-root.sh" &&
   { echo "a real install path left"; exit 1; }
 PIDFILE=$T/runner.lock/helper.pid
 BOOT=$(cat /proc/sys/kernel/random/boot_id)
@@ -86,6 +88,14 @@ for ids in x:1000 1000:-1 1000:; do
   out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" "${ids%%:*}" "${ids#*:}" 2>&1); code=$?
   check "start-helper, UID:GID $ids: exit 2, no helper, no pidfile ($out)" \
     $([ $code = 2 ] && ! pidof egresslab-helper >/dev/null && [ ! -e "$PIDFILE" ] && echo 1)
+done
+for marker in file dangling; do
+  if [ $marker = file ]; then touch "$T/uninstall.pending"; else ln -s "$T/absent" "$T/uninstall.pending"; fi
+  out=$(timeout 5 bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2>&1); code=$?
+  check "start-helper over an interrupted uninstall ($marker): refused, no helper, no pidfile ($out)" \
+    $([ $code = 1 ] && [[ "$out" == *"uninstall is interrupted"* ]] && ! pidof egresslab-helper >/dev/null &&
+      [ ! -e "$PIDFILE" ] && echo 1)
+  rm "$T/uninstall.pending"
 done
 
 setsid bash "$T/wsl-root.sh" start-helper $RUN "$T/log" 1000 1000 2 trace < /dev/null > /dev/null 2>&1 &
@@ -206,6 +216,13 @@ check "stop-helper with no lock: refused ($out)" $([ $code = 1 ] && echo 1)
 
 out=$(R precheck); code=$?
 check "precheck, nothing left: clean ($out)" $([ $code = 0 ] && [ "$out" = "precheck clean" ] && echo 1)
+for marker in file dangling; do
+  if [ $marker = file ]; then touch "$T/uninstall.pending"; else ln -s "$T/absent" "$T/uninstall.pending"; fi
+  out=$(R stage profile_0123456789abcdef "$T/vpn.conf"); code=$?
+  check "stage over an interrupted uninstall ($marker): refused, no import.conf ($out)" \
+    $([ $code = 1 ] && [[ "$out" == *"uninstall is interrupted"* ]] && [ ! -e "$T/import.conf" ] && echo 1)
+  rm "$T/uninstall.pending"
+done
 touch "$T/import.conf"
 out=$(R precheck); code=$?
 check "precheck, import.conf: refused ($out)" $([ $code = 1 ] && echo 1)
@@ -318,6 +335,13 @@ out=$(R install "$T/src" "$T/backup"); code=$?
 check "install over an interrupted install-runtime.py transaction: refused, nothing copied ($out)" \
   $([ $code = 1 ] && [ "${out#*install-runtime.py}" != "$out" ] && [ ! -e "$T/backup" ] && echo 1)
 rm "$T/maintenance/transaction.json"
+for marker in file dangling; do
+  if [ $marker = file ]; then touch "$T/uninstall.pending"; else ln -s "$T/absent" "$T/uninstall.pending"; fi
+  out=$(R install "$T/src" "$T/backup"); code=$?
+  check "install over an interrupted uninstall ($marker): refused, nothing copied ($out)" \
+    $([ $code = 1 ] && [[ "$out" == *"uninstall is interrupted"* ]] && [ ! -e "$T/backup" ] && [ ! -e "$T/bin" ] && echo 1)
+  rm "$T/uninstall.pending"
+done
 exec 8< "$T/maintenance/maintenance.lock"
 flock -s 8
 out=$(R install "$T/src" "$T/backup"); code=$?

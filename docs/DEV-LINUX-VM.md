@@ -124,6 +124,11 @@ old release; one at resume leaves the transaction interrupted, for a rollback. W
 vault key and no vault data the check is skipped, unless the epoch ledger shows a used
 runtime; vault data without its key is refused. A rollback skips the check. If staging cleanup fails after the commit,
 the result has `cleanup_pending: true` and the next install retries the cleanup.
+Every staging cleanup (before an install, after a commit or a rollback) first checks that
+staging holds only root-owned `txn-*` directories and no mount. Anything else is kept and
+refused, before the transaction or, after a commit, as `cleanup_pending`; remove it by hand.
+`install` also sets `/var/lib/egresslab` to 0755 before the transaction, so the agent can look
+for the uninstall marker. The vault and `maintenance/` stay 0700.
 
 On the host, check the candidate controller CLI against the existing data first:
 1. Its `inspect-state-compatibility` and `runtimes` must succeed.
@@ -679,9 +684,13 @@ stopped. On a runtime already absent it still refuses a running runtime process.
 
 While the marker exists:
 - `inspect` reports `uninstall_interrupted`; `install`, `resume`, `rollback` and provisioning refuse.
-- The helper refuses to start, and so does the agent when it can see `/var/lib/egresslab`.
-  Helpers before J3.D.06 ignore the marker, so a resume checks the processes again and, while
+- The helper and the agent refuse to start. The agent also refuses when it cannot look for the
+  marker: a `/var/lib/egresslab` that a helper created without the installer is 0700, and the
+  agent then refuses until the next managed `install` sets it to 0755.
+- Helpers before J3.D.06 ignore the marker, so a resume checks the processes again and, while
   the scanner remains, scans for labs again.
+- `scripts/soak/wsl-root.sh` refuses `install`, `start-helper` and `stage` while the marker,
+  or a link in its place, exists.
 - Run the same command to resume. It goes on only with the same authority, runtime and
   receipt, and checks each remaining binary against the receipt. It first syncs every directory
   the killed run changed, and checks processes and the socket again just before removing.
@@ -722,8 +731,8 @@ reservation remains. Never delete the reservation authority or the signing key.
   made a test fail.
 - Two Codex reviews: their findings on durability, staging mounts, temporary names,
   inconsistent resumes, late process and socket checks and `inspect` were fixed. Left: the
-  agent clear on `EACCES`, approval checked after the maintenance lock is created, and
-  matching runtime processes by name.
+  agent clear on `EACCES` (fixed in J3.D.08), approval checked after the maintenance lock is
+  created, and matching runtime processes by name.
 
 **Suites**
 - `egresslab-kernel`: network-agent `go vet` and tests with and without `-race`; controller
@@ -735,6 +744,149 @@ reservation remains. Never delete the reservation authority or the signing key.
 - The live J3.D.07 run: a guest with a running helper, Entry and Exit staged through
   `StageRouteConfig`, the host procedure with a candidate controller CLI, the signed
   authorization after a restart, and an uninstall and reinstall on a real guest.
+
+#### J3.D.08 and J3.E validation on Lima (2026-12-10)
+
+**Setup**
+- Releases, all from fixed revisions:
+  - baseline `v0.3.0-j3e.1`, from d09c2a9;
+  - candidate `v0.3.0-j3e.2` and `v0.3.0-j3e.3`, both from one scratch commit (a9acc7c), which
+    is df54b2a plus the uncommitted J3.D.08 fixes. Its code trees are `services` 794c6e0 and
+    `scripts` e64f710; a commit of the same code has the same trees.
+  - The second candidate label exists only so a resume has a newer version to go to.
+- Host: macOS (Darwin 24.3.0, arm64).
+- Guests: two new Lima guests (Ubuntu 24.04, kernel 6.8.0-147, arm64):
+  - `egresslab-j3e-lima`, for the baseline install, the upgrade and the faults;
+  - `egresslab-j3e-lima2`, for a fresh install of the candidate.
+- Controller: for each guest, its own scratch `HOME`, keychain, data directory and
+  reservation authority. Every controller command ran through a wrapper that sets them.
+- The profiles were made through the baseline controller's HTTP API on a private port. The
+  Entry and Exit configs were throwaway WireGuard configs with random keys; nothing connected.
+- Interruptions were SIGKILLs that `strace` delivered on the installer's `rename` or `unlink` of
+  one path (`-P`), checked first on a scratch directory: the call never took effect. Children
+  were not traced, and the release has no hook.
+- Logs are in `~/egresslab-j3e-20261210/logs`.
+
+**J3.E.01, releases**
+- `verify-release.py` accepted all three releases for each of the 12 host and guest pairs.
+- A wrong version, a wrong commit and a flipped byte were refused.
+
+**J3.E.02 and J3.E.04, fresh install and provisioning**
+
+Baseline, on `egresslab-j3e-lima`:
+- The baseline installer installed the baseline: `activation_pending`, with the receipt's
+  version, commit, architecture and six binaries; `/var/lib/egresslab` 0755.
+- `prepare-provisioning`, `vault-init`, the scratch `init-key`, `pair` and the pin followed.
+  `provision-recovery-status` then named `start_managed_helper`.
+- The managed helper started in about 50 ms. `verify-runtime-authorization 6` reported
+  `capability_verified: true`, this runtime and fingerprint, interface 6 and an empty
+  inventory, and `trust-ready-runtime` trusted it.
+- After SIGTERM (exit 0) and a restart, a new helper epoch passed the check again.
+
+Candidate (`v0.3.0-j3e.3` with the candidate installer), on `egresslab-j3e-lima2`, which had
+no `/var/lib/egresslab` or `/etc/egresslab`:
+- `install` ended `activation_pending`, with the receipt's version, commit, architecture and
+  six binaries. The receipt was 0644 root, `/var/lib/egresslab` 0755 and `maintenance/` 0700.
+- `prepare-provisioning` created both worker accounts. `vault-init` made the vault (0700); a
+  second `vault-init` refused and left the key unchanged.
+- `pair` took the new scratch controller key. Another key was refused ("Runtime is paired
+  with another controller key"), and the same key again reported `unchanged`.
+- After the pin, `provision-recovery-status` named `start_managed_helper`.
+- The managed helper started, and the agent started as the normal user.
+  `verify-runtime-readiness` and `verify-runtime-authorization 6` passed (identity, policy,
+  capability, empty inventory). A second `trust-ready-runtime` left `runtimes.json` unchanged.
+- After SIGTERM (exit 0) and a restart, a new helper epoch passed the check again, and
+  `inspect` reported `activated`.
+
+**J3.E.05, upgrade**
+- With the baseline helper running, both profiles were bound by `create-lab` and
+  `create-route-lab` and their labs deleted. Entry and Exit were then staged with
+  `route-stage-config`.
+  - An Exit endpoint in a documentation range was refused: the exit endpoint must be a public
+    IPv4 address.
+- The candidate CLI read the baseline data: `inspect-state-compatibility` (version 2,
+  compatible), `runtimes`, `list-reservations` (none), and the same public key.
+- `with-runtime-maintenance` with the candidate installer upgraded to `v0.3.0-j3e.2`.
+- These were unchanged byte for byte: `state.json`, `runtimes.json`, the journal, the
+  authority, the controller key, the vault key and data, `helper-auth.pub`, the pin, the
+  machine ID and the worker accounts. The receipt named the candidate.
+- The candidate helper read Entry and Exit with the same stage IDs. A new helper epoch passed
+  `verify-runtime-authorization`, and `trust-ready-runtime` left `runtimes.json` unchanged.
+
+**J3.E.06, interrupted upgrade**
+- Killed at the helper's rename, after `transaction.json`: `interrupted`, all six binaries
+  the baseline's. `rollback` restored the baseline capture exactly.
+- Killed at the agent's rename, after the helper: `interrupted` with the candidate helper.
+  - With a staged candidate binary corrupted by hand, `resume` was refused ("Staged runtime
+    fingerprint mismatch") and changed nothing; `rollback` restored the baseline.
+  - The same kill on `v0.3.0-j3e.2` to `.3` was resumed to `.3` with all data unchanged.
+- A modified installed binary was refused ("Previous runtime fingerprints do not match its
+  receipt"), and so were both downgrades.
+- A snapshot with a hold for this runtime was refused by `install` and `uninstall`. The
+  snapshot was made by hand, so this shows only the guest side.
+
+**J3.E.07, interrupted uninstall**
+- `uninstall` was refused while the helper ran ("Runtime is busy") and while a process ran a
+  runtime executable's name.
+- Killed at the `unlink` of:
+  1. the agent (after the marker);
+  2. `egresslab-helperctl` (one binary gone);
+  3. the receipt (the scanner gone);
+  4. the marker (the receipt gone).
+- Each left `uninstall_interrupted`, with exactly the files the removal order allows.
+- After the first:
+  - the helper refused to start ("runtime uninstall is incomplete; resume uninstall"), with
+    no socket, and so did the agent;
+  - `install` was refused;
+  - a resume was refused under another authority ID or key (hand-made snapshots, guest side)
+    and while a runtime-named process ran.
+- Each resume under the same authority ended `absent`, with all data unchanged.
+
+**J3.E.08, reinstall**
+- From `absent` with the data kept, `install` ended `activated`.
+- `vault-init` refused, with the key unchanged.
+- `pair` refused both another key and the same key with the same message ("Expected a
+  stopped, verified runtime, not activated"): pairing is closed on an activated runtime, so
+  the key was not compared here. The key comparison was shown on the fresh guest.
+- `provision-recovery-status` named `review_used_runtime`.
+- The helper started, Entry and Exit kept their stage IDs, and the signed check passed.
+- Nine uninstalls (four of them interrupted) and nine reinstalls left every user file byte for
+  byte the same.
+
+**J3.D.08 fixes, live**
+- As the normal user, the installed agent started with `/var/lib/egresslab` 0755. It refused
+  with the marker, and with the directory set to 0700 by hand ("cannot verify runtime
+  maintenance state"). The next managed install set it back to 0755, and the agent started.
+- `check-wsl-root.sh`, as root on the guest once the worker accounts existed: 97 of 97, with
+  the six new marker cases. On a guest without them, its `start-helper` cases fail first, as
+  before.
+
+**Suites**
+- macOS: network-agent and controller `go vet` (darwin, linux, windows) and `go test`, both
+  with and without `-race`; network-agent `gofmt`.
+- Guest: the 12 network-agent test binaries (linux/arm64, without `-race`), each run from its
+  package directory; the 119 Python tests under `scripts` as the user (umask 0002), as root
+  and as uid 65534.
+- Mutations: 10 of 10 caught. Two were in the agent guard, four in the installer (staging
+  validation and the state directory) and four in `wsl-root.sh`'s guards.
+- CI at df54b2a passed. The candidate has no CI run until it is committed.
+
+**Findings**
+- An `.egresslab-*` temporary that a killed `install` leaves in `/usr/local/bin` stays after
+  `rollback` and `resume`. Only `uninstall` removes it.
+- `test_resume_refuses_states_the_order_cannot_produce` failed under umask 0002, also at
+  df54b2a. The test now sets the receipt's mode.
+
+**Not done**
+- J3.E.03, fresh WSL.
+- The network-agent suite with `-race` on Linux: the only guest with a race toolchain is
+  `egresslab`, which stayed off.
+- A hold in the real journal behind `with-runtime-maintenance`, and a resume under another
+  authority through the host command. Both were shown on the guest side only.
+
+**Kept**
+- Both guests are stopped, not deleted. The scratch keychains, keys and data they are paired
+  with, and the release clones, are in `~/egresslab-j3e-20261210`.
 
 ## Windows and WSL2 quickstart
 

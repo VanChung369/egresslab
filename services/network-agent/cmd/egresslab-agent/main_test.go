@@ -31,14 +31,28 @@ func TestIncompleteUninstallRefusesAgent(t *testing.T) {
 	if err := requireNoUninstall(marker); err == nil || !strings.Contains(err.Error(), "resume uninstall") {
 		t.Fatalf("marker did not block startup: %v", err)
 	}
-	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(filepath.Join(state, "absent"), marker); err != nil {
+			t.Fatal(err)
+		}
+		if err := requireNoUninstall(marker); err == nil || !strings.Contains(err.Error(), "resume uninstall") {
+			t.Fatalf("a dangling marker link did not block startup: %v", err)
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		return
 	}
 	if err := os.Chmod(state, 0); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(state, 0o700) })
-	if err := requireNoUninstall(marker); err != nil {
-		t.Fatalf("a state directory private to root blocked the agent: %v", err)
+	if err := requireNoUninstall(marker); err == nil || !strings.Contains(err.Error(), "cannot verify runtime maintenance state") {
+		t.Fatalf("an unreadable state directory let the agent start: %v", err)
 	}
 }

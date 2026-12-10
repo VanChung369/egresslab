@@ -13,6 +13,8 @@ MAINTENANCE=/var/lib/egresslab/maintenance
 MAINTENANCE_LOCK=$MAINTENANCE/maintenance.lock
 TRANSACTION=$MAINTENANCE/transaction.json
 IMPORT=/var/lib/egresslab/vault/import.conf
+# install-runtime.py's uninstall marker: written before it removes anything, removed last.
+UNINSTALL_MARKER=/var/lib/egresslab/uninstall.pending
 # Ownership markers: one left may stand for a namespace without a name that still lives.
 MARKERS=/run/egresslab/netns
 # One run at a time: lock RUN_ID makes this directory, and only unlock RUN_ID removes it. A run that
@@ -43,6 +45,14 @@ lock_maintenance() {
   umask 077
   exec 9<> "$MAINTENANCE_LOCK" || return 1
   flock -n -x 9 || { echo "refused: runtime maintenance in progress ($MAINTENANCE_LOCK)"; return 1; }
+}
+
+require_no_uninstall() {
+  if [ -e "$UNINSTALL_MARKER" ] || [ -L "$UNINSTALL_MARKER" ]; then
+    echo "refused: runtime uninstall is interrupted; resume it with install-runtime.py"
+    return 1
+  fi
+  return 0
 }
 
 require_lock() {
@@ -189,6 +199,7 @@ start-helper)
   require_number GID "$gid"
   if pidof egresslab-helper >/dev/null; then echo "refused: a helper is running" >&2; exit 1; fi
   if [ -e "$RUNNER_PID" ]; then echo "refused: run $2 already started a helper" >&2; exit 1; fi
+  require_no_uninstall >&2 || exit 1
   extra=()
   case "${6:-}" in
     "") ;;
@@ -218,6 +229,7 @@ install)
   src=${2:?SRC} backup=${3:?BACKUP}
   for b in $BINS; do [ -f "$src/$b" ] || { echo "missing $src/$b"; exit 1; }; done
   lock_maintenance || exit 1
+  require_no_uninstall || exit 1
   if [ -e "$RECEIPT" ] || [ -L "$RECEIPT" ]; then
     echo "refused: $RECEIPT exists: install-runtime.py manages this runtime; upgrade it with install-runtime.py"
     exit 1
@@ -250,6 +262,7 @@ stage)
   if [ -d "$LOCK" ]; then echo "refused: run $(lock_holder) holds the runner lock"; exit 1; fi
   if pidof egresslab-helper >/dev/null; then echo "refused: helper running"; exit 1; fi
   if [ -e "$IMPORT" ]; then echo "refused: import.conf exists"; exit 1; fi
+  require_no_uninstall || exit 1
   install -o root -g root -m 0600 "$file" "$IMPORT" || exit 1
   trap 'rm -f "$IMPORT"' EXIT
   trap 'exit 1' INT TERM HUP

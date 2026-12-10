@@ -67,6 +67,9 @@ class RuntimeFixture(unittest.TestCase):
         self.installer.check_processes = mock.Mock()
         self.installer.helper_process = mock.Mock(return_value=False)
         self.installer.scan = mock.Mock()
+        self.mountinfo = self.root / "proc/self/mountinfo"
+        self.mountinfo.parent.mkdir(parents=True)
+        self.mountinfo.write_bytes(b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
         self.installer.directory(self.installer.maintenance, create=True)
         self.installer.prepare()
         machine = "b" * 32
@@ -360,6 +363,76 @@ class InstallTests(RuntimeFixture):
         self.install(2, json.dumps(self.snapshot))
         self.assert_installed(2)
         self.assertEqual(list(self.installer.staging.iterdir()), [])
+
+    def test_staging_cleanup_refuses_what_the_installer_did_not_create(self):
+        self.install(1)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "kept").write_bytes(b"kept")
+        entries = {
+            "txn-abcdefgh": lambda path: path.symlink_to(outside),
+            "txn-12345678": lambda path: path.write_bytes(b"file"),
+            "other": lambda path: path.mkdir(),
+        }
+        for name, make in entries.items():
+            entry = self.installer.staging / name
+            make(entry)
+            with self.subTest(entry=name), self.assertRaisesRegex(
+                REFUSED, "Unexpected staging entry"
+            ):
+                self.install(2, json.dumps(self.snapshot))
+            self.assertTrue(os.path.lexists(entry))
+            self.assert_installed(1)
+            if entry.is_dir() and not entry.is_symlink():
+                entry.rmdir()
+            else:
+                entry.unlink()
+        self.assertEqual((outside / "kept").read_bytes(), b"kept")
+        mounted = self.installer.staging / "txn-mounted1"
+        mounted.mkdir()
+        with self.mountinfo.open("ab") as stream:
+            stream.write(
+                b"40 22 8:1 / " + os.fsencode(mounted) + b" rw - ext4 /dev/sda1 rw\n"
+            )
+        with self.assertRaisesRegex(REFUSED, "mounted in the installer staging"):
+            self.install(2, json.dumps(self.snapshot))
+        self.assertTrue(mounted.exists())
+        self.assert_installed(1)
+
+    def test_rollback_keeps_an_unexpected_staging_entry(self):
+        self.install(1)
+        transaction = self.interrupt_second_install()
+        foreign = self.installer.staging / "other"
+        foreign.mkdir()
+        result = self.finish(transaction, rollback=True)
+        self.assertTrue(result.pop("cleanup_pending"))
+        self.assert_installed(1)
+        self.assertTrue(foreign.exists())
+        self.assertTrue((self.installer.staging / transaction["stage"]).exists())
+        with self.assertRaisesRegex(REFUSED, "Unexpected staging entry"):
+            self.install(2, json.dumps(self.snapshot))
+        foreign.rmdir()
+        self.install(2, json.dumps(self.snapshot))
+        self.assert_installed(2)
+        self.assertEqual(list(self.installer.staging.iterdir()), [])
+
+    def test_install_makes_the_state_directory_searchable(self):
+        self.install(2)
+        self.installer.state.chmod(0o700)
+        vault = self.installer.state / "vault"
+        vault.mkdir(mode=0o700)
+        with self.assertRaisesRegex(REFUSED, "downgrade"):
+            self.install(1, json.dumps(self.snapshot))
+        self.assertEqual(self.installer.state.stat().st_mode & 0o7777, 0o700)
+        self.install(3, json.dumps(self.snapshot))
+        modes = {
+            self.installer.state: 0o755,
+            vault: 0o700,
+            self.installer.maintenance: 0o700,
+        }
+        for path, mode in modes.items():
+            with self.subTest(path=path):
+                self.assertEqual(path.stat().st_mode & 0o7777, mode)
 
     def test_cleanup_failure_after_commit_is_reported_and_retried(self):
         self.install(1)

@@ -21,9 +21,6 @@ class UninstallTests(RuntimeFixture):
         self.installer.socket.parent.mkdir(parents=True)
         self.process(1, "/usr/lib/systemd/systemd")
         (self.root / "proc/2").mkdir()
-        self.mountinfo = self.root / "proc/self/mountinfo"
-        self.mountinfo.parent.mkdir()
-        self.mountinfo.write_bytes(b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
         self.data = self.user_data()
         self.removed = {f"usr/local/bin/{name}" for name in BINARIES}
         self.removed.add("etc/egresslab/installation.json")
@@ -354,6 +351,7 @@ class UninstallTests(RuntimeFixture):
         self.installer.receipt.unlink()
         self.assert_refused("inconsistent")
         self.installer.receipt.write_bytes(receipt)
+        self.installer.receipt.chmod(0o644)
         self.assert_absent(self.uninstall())
 
     def recorded_run(self):

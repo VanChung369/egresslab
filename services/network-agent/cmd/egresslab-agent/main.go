@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -41,14 +42,16 @@ func main() {
 	log.Fatal(newServer(handler).ListenAndServe())
 }
 
-// The state directory may be private to root; the installer then refuses while the agent runs.
+// A marker the agent cannot look for counts as present: the installer keeps its directory searchable.
 func requireNoUninstall(marker string) error {
 	_, err := os.Lstat(marker)
 	switch {
 	case err == nil:
 		return errors.New("runtime uninstall is incomplete; resume uninstall")
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+	case errors.Is(err, fs.ErrNotExist):
 		return nil
+	case errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("cannot verify runtime maintenance state: %w", err)
 	}
 	return err
 }

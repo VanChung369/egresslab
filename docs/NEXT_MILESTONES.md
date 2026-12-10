@@ -45,9 +45,48 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Live, offline only, on a disposable distro: release builds of d09c2a9 and of this tree. A version 2 vault with legacy, Entry and Exit stages survived the upgrade byte for byte; a candidate without the command and a downgrade were refused. Entry and Exit were written by d09c2a9's vault code, not a running helper. [J3.D.04–05 validation](DEV-LINUX-VM.md#j3d04-and-j3d05-validation-2026-12-09)
   - The vault reader now refuses repeated JSON keys (review of J3.D.02), as the helper does for `ip` and `nft` JSON.
   - With no previous receipt (first install or an unmanaged release), a rollback still runs the candidate's preflight scanner; it was so before J3.D.
-  - J3.D.06, done in the tree (uncommitted): `install-runtime.py uninstall --approve --reservations -` removes the runtime binaries, the receipt, staging and leftover `.egresslab-*` files, and keeps all user data. `/var/lib/egresslab/uninstall.pending`, written first and removed last, makes it resumable and stops the helper and the agent from starting meanwhile. Procedure: [Runtime uninstall](DEV-LINUX-VM.md#runtime-uninstall)
+  - J3.D.06 (committed as df54b2a): `install-runtime.py uninstall --approve --reservations -` removes the runtime binaries, the receipt, staging and leftover `.egresslab-*` files, and keeps all user data. `/var/lib/egresslab/uninstall.pending`, written first and removed last, makes it resumable and stops the helper and the agent from starting meanwhile. Procedure: [Runtime uninstall](DEV-LINUX-VM.md#runtime-uninstall)
     - Acceptance (J3.D.07 checklist): 30 of 35 items by tests, Python on a temporary root and Go for both startup guards; 40 mutations each made a test fail. Open: the host signing key and journal (the installer only reads the snapshot), and the candidate controller's secure key, trust and bindings and signed authorization after a restart. [J3.D.06–07 validation](DEV-LINUX-VM.md#j3d06-and-j3d07-validation-2026-12-10)
-  - Open: on a guest with a running helper, Entry and Exit staged through `StageRouteConfig`, the controller key and bindings across the upgrade, and the signed authorization after the restart; the host-side procedure with a candidate CLI; an uninstall and reinstall on a real guest; J3.D.07's live run. `scripts/soak/wsl-root.sh install` does not know the uninstall marker: after a crash that removed the receipt it would install over an interrupted uninstall.
+  - J3.D.08, done in the tree (uncommitted):
+    - `scripts/soak/wsl-root.sh` refuses `install`, `start-helper` and `stage` over the uninstall marker, a dangling link included.
+    - The agent refuses to start when it cannot look for the marker, not only when it is present.
+    - `install` sets `/var/lib/egresslab` to 0755 before its transaction, so the agent can look; the vault and `maintenance/` stay 0700. A runtime whose helper made that directory 0700 without the installer keeps its agent refused until its next managed install.
+    - Every staging cleanup, on install, commit and rollback, runs the uninstall's staging check: only root-owned `txn-*` directories and no mount. Anything else is kept and refused.
+    - Tests: 119 Python tests, and `check-wsl-root.sh` 97 of 97. Mutations: 10 of 10 caught.
+  - The live J3.D.07 run is J3.E's Lima record below.
+
+- **J3.E, final installation acceptance (started 2026-12-10).** Steps J3.E.01 to J3.E.10. No new subsystem: release verification, fresh install, provisioning and signed authorization, a real cross-version upgrade, interrupted install, rollback and uninstall, reinstall over kept data, the full regression and CI. Details: [J3.D.08 and J3.E validation on Lima](DEV-LINUX-VM.md#j3d08-and-j3e-validation-on-lima-2026-12-10).
+  - **Lima record (2026-12-10).**
+    - Revisions:
+      - baseline d09c2a9;
+      - candidate a9acc7c, a scratch commit of df54b2a plus the J3.D.08 fixes. Its code trees are `services` 794c6e0 and `scripts` e64f710, and a commit of the same code has the same trees.
+    - Releases: `v0.3.0-j3e.1` (baseline), `v0.3.0-j3e.2` and `v0.3.0-j3e.3` (both from the candidate commit).
+    - Host: macOS, Darwin 24.3.0, arm64.
+    - Runtime provider: Lima (vz), Ubuntu 24.04.
+    - Guests: `egresslab-j3e-lima` (baseline install, upgrade, faults) and `egresslab-j3e-lima2` (fresh candidate install), each with its own scratch controller context. Kernel 6.8.0-147-generic, arm64.
+    - Release SHA-256: verified for all three releases and all 12 host and guest pairs. A wrong version, a wrong commit and a flipped byte were refused.
+    - Results:
+      - Fresh install: PASS, live, for both the baseline and the candidate, each with its own installer on a new guest.
+      - Provisioning: PASS, live, for both. On the candidate guest, another controller key was refused and the same key reported `unchanged`.
+      - Signed authorization: PASS, live. It was checked at first start, after a restart, after the upgrade, after the resume and after the reinstall, and on the candidate guest at first start and after a restart.
+      - Cross-version upgrade: PASS, live. The runtime ID, controller key, vault key and data, stage IDs, trust and bindings, and journal were all unchanged. Each start had a new helper epoch, and the receipt named the candidate.
+      - Interrupted installation: PASS, live. Kills after the transaction and after the helper; a resume.
+      - Rollback: PASS, live. Twice, once with a broken candidate that `resume` refused.
+      - Safe uninstall: PASS, live. Refused with the helper running and with a runtime process.
+      - Interrupted uninstall: PASS, live. Kills after the marker, after one binary, after the scanner and after the receipt, each resumed.
+      - Reinstallation: PASS, live. The vault was not initialized again, and the stage IDs were kept. `pair` was refused because the runtime was already activated, not by comparing keys; the key comparison was shown on the fresh candidate guest.
+      - Data preservation: PASS, live. Byte for byte across nine uninstalls and nine reinstalls.
+      - Regression suite: PASS, except the network-agent `-race` suite on Linux, which was not run. Both Go modules on macOS, with and without `-race`. The network-agent test binaries ran on the guest without `-race`. The Python suite ran as the user, root and uid 65534.
+      - CI: df54b2a passed. The candidate has no CI run until it is committed.
+    - Checklist (fault recovery): 18 of 21 PASS, live. Three are qualified:
+      - a held reservation and another authority on resume were refused only with hand-made snapshots on the guest side, so they are not a host-side PASS;
+      - "no re-pair with another key" on the reinstalled runtime was refused by its activated state; the key itself was refused live on the fresh candidate guest.
+    - Remaining limitations:
+      - No hold in a real journal was exercised behind `with-runtime-maintenance`.
+      - The network-agent `-race` suite was not run on Linux, because `egresslab` stayed off.
+      - A killed `install` leaves an `.egresslab-*` temporary in `/usr/local/bin` that only `uninstall` removes.
+      - Entry and Exit were throwaway configs, and no tunnel connected.
+  - **WSL record:** not run (J3.E.03). It needs a Windows host with a new disposable distro, `egresslab-j3e-wsl`.
 
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,

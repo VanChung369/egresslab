@@ -362,6 +362,12 @@ class Installer:
         self.directory(self.bin, create=True, mode=PUBLIC_DIRECTORY)
         self.directory(self.config, create=True, mode=PUBLIC_DIRECTORY)
 
+    # The unprivileged agent must be able to look for the uninstall marker; vault and maintenance stay private.
+    def keep_state_searchable(self):
+        if stat.S_IMODE(self.state.lstat().st_mode) != PUBLIC_DIRECTORY:
+            os.chmod(self.state, PUBLIC_DIRECTORY)
+            fsync_directory(self.state.parent)
+
     def helper_process(self):
         for process in Path("/proc").iterdir():
             if not process.name.isdigit():
@@ -525,15 +531,11 @@ class Installer:
         return digests
 
     def clean_staging(self):
-        try:
-            self.directory(self.staging)
-        except FileNotFoundError:
+        if not os.path.lexists(self.staging):
             return
+        self.check_staging()
         for entry in self.staging.iterdir():
-            if stat.S_ISDIR(entry.lstat().st_mode):
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
+            shutil.rmtree(entry)
         fsync_directory(self.staging)
 
     def stage(self, path, contents):
@@ -720,6 +722,7 @@ class Installer:
                 stage / "candidate" / "egresslab-helper", lock_fds
             )
             self.check_processes()
+            self.keep_state_searchable()
             transaction = {
                 "state": "installing",
                 "stage": stage.name,
