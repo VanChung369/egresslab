@@ -11,7 +11,7 @@ are distinct from the implementation batches D1 through K.
 - One route per profile, of one or two WireGuard hops. Single-hop supports SOCKS5 and HTTP
   CONNECT for IPv4 TCP traffic. Double-hop supports both Desktop endpoint protocols when its
   runtime has experimental application traffic enabled.
-- Topology and transport are separate settings. This document covers topology; a transport other than direct WireGuard gets its own document (`docs/TRANSPORT-EXTENSIONS.md`) after the multi-hop backend is stable.
+- Topology and transport are separate settings. This document covers topology; a transport other than direct WireGuard is Batch K (`docs/TRANSPORT-EXTENSIONS.md`).
 - Out of scope: three or more hops, dynamic hop choice, automatic transport switching, custom cryptography or VPN protocols, UDP and IPv6 application traffic.
 
 ## Terms
@@ -680,7 +680,7 @@ Constraints a non-direct transport must meet, recorded now so the topology does 
 | G3 / J1 | At `c5bd831`, Lima passed 10/10 idle after correcting the disposable guest's clock setup and 10/10 under controlled CPU load. At `8fd8b93`, WSL 6.6 passed 10/10 under load and failed idle at 8/10 on wall-clock steps. The WSL 6.6 idle rerun and WSL 5.15 compatibility remain open. [WSL results](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93), [J1 kernel matrix](DEV-LINUX-VM.md#2026-12-08-j1-results-at-c5bd831) |
 | H / J1 | Single-hop Desktop fault and recovery cases on the acceptance revision, and the full `yarn tauri build` with installer bundles. The native Windows Double-hop checklist passed 21/21 at `8fd8b93`. [Native results](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93) |
 | J | Public mixed-topology load, production workload measurements and soak. One Double-hop route has [public Lima evidence](DEV-LINUX-VM.md#2026-12-08-lima-application-evidence). |
-| K | Evaluate transports once the direct multi-hop backend passes acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
+| K | Transport extensions and obfuscation, K.A to K.I (planned 2026-12-10). The first version adds a transport on the entry hop only; nothing reaches a real runtime before the direct engine's J acceptance. See [transport design](TRANSPORT-EXTENSIONS.md). |
 
 ## D1 helper review
 
