@@ -21,6 +21,9 @@ type lifecycleFake struct {
 	verifyObservation *Observation
 	verifyInspectErr  error
 	onStart           func()
+	onHealth          func()
+	onInspect         func()
+	healthErr         error
 
 	state ResourceState
 
@@ -28,6 +31,7 @@ type lifecycleFake struct {
 	startCalls   int
 	verifyCalls  int
 	stopCalls    int
+	healthCalls  int
 	inspectCalls int
 
 	keepResources bool
@@ -57,7 +61,11 @@ func (f *lifecycleFake) Verify(context.Context) error {
 }
 
 func (f *lifecycleFake) Health(context.Context) error {
-	return nil
+	f.healthCalls++
+	if f.onHealth != nil {
+		f.onHealth()
+	}
+	return f.healthErr
 }
 
 func (f *lifecycleFake) Stop(context.Context) error {
@@ -73,6 +81,9 @@ func (f *lifecycleFake) Stop(context.Context) error {
 
 func (f *lifecycleFake) Inspect(context.Context) (Observation, error) {
 	f.inspectCalls++
+	if f.onInspect != nil {
+		f.onInspect()
+	}
 	if f.inspectCalls == 1 && f.stopCalls == 0 {
 		if f.verifyInspectErr != nil {
 			return Observation{}, f.verifyInspectErr

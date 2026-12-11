@@ -66,10 +66,7 @@ func TestRequireDirect(t *testing.T) {
 }
 
 func TestDirectBackendRefusesRegisteredRelay(t *testing.T) {
-	registry := NewRegistry()
-	registry.adapters[AdapterWSTunnel] = fakeAdapter{descriptor: Descriptor{
-		ID: AdapterWSTunnel, Kind: KindRelay, SingleHop: true, EntryHop: true, ManagedResources: true,
-	}}
+	registry := testManagedRegistry()
 
 	for name, tc := range map[string]struct {
 		plan     RoutePlan
@@ -104,10 +101,7 @@ func TestRoutePlanWithoutRegistry(t *testing.T) {
 }
 
 func TestDirectBackendRefusesRegisteredExitRelay(t *testing.T) {
-	registry := NewRegistry()
-	registry.adapters[AdapterWSTunnel] = fakeAdapter{descriptor: Descriptor{
-		ID: AdapterWSTunnel, Kind: KindRelay, ExitHop: true, ManagedResources: true,
-	}}
+	registry := testExitRelayRegistry()
 
 	plan := RoutePlan{Topology: TopologyDoubleHop, Entry: DirectConfig(), Exit: testRelay}
 	if err := plan.Validate(registry); err != nil {

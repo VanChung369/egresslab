@@ -1,10 +1,11 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E and K.F started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
 - K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Its first caller is K.E's admission gate.
 - K.D adds the process supervisor, identity, executable and environment checks and the lifecycle coordinator to that package (see "Runtime lifecycle and security (K.D)"). Nothing calls them yet.
 - K.E adds the per-hop route plan and gates both direct connect paths with it (see "Multi-hop transport integration (K.E)"). Every relay plan is refused.
+- K.F adds a managed health check and a route's resource demand (see "Monitoring, recovery and capacity (K.F)"). Nothing calls them yet.
 - K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
@@ -134,7 +135,7 @@ Conditions before acceptance:
 | Supervised, bounded lifecycle; stop proven by inventory | Invariants 4 and 7 |
 | A pinned release, its checksum and attestation verified, the binary checked like `verifyProbeBinary` | Supply chain |
 | A dependency audit of the pinned release | A security policy is not an independent audit |
-| A refused tunnel stops or backs off in the candidate itself; a supervisor bound does not count | K.C: 11.1.0 retries without backoff, not fixed on upstream `main` |
+| A refused tunnel stops or backs off in the candidate itself; a supervisor bound does not count. One attempt per datagram from a refused peer meets it, since the sender then sets the rate (owner, 2026-12-11) | K.C: 11.1.0 retries without backoff, not fixed on upstream `main` |
 | No path-prefix secret; mTLS (`--tls-certificate`, server `--tls-client-ca-certs`) evaluated further in its place | K.C: the relay logs the path prefix; mTLS passed and refused as expected |
 | An environment built from nothing: `SSL_CERT_FILE` holds only the relay's CA, `SSL_CERT_DIR` unset; `SSLKEYLOGFILE` and `HTTP_PROXY` never inherited | K.C: they set trust, key logging and the proxy |
 
@@ -142,7 +143,7 @@ UDP carried over TCP suffers head-of-line blocking under loss; its cost is measu
 
 ## Architecture
 
-Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only); K.D adds `lifecycle.go`, `environment.go`, `process.go` and, for Linux, `child_linux.go`, `command_linux.go`, `executable_linux.go` and `process_linux.go`; K.E adds `route.go`. Health and each adapter's lifecycle arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
+Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only); K.D adds `lifecycle.go`, `environment.go`, `process.go` and, for Linux, `child_linux.go`, `command_linux.go`, `executable_linux.go` and `process_linux.go`; K.E adds `route.go`; K.F adds `health.go` and `resources.go`. Each adapter's lifecycle arrives with the batch that builds it. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
 
 Responsibilities: the controller holds the desired route config; helper IPC the signed authorization; the network agent the actual route lifecycle; the registry adapter discovery; an adapter backend operations; the supervisor the process lifecycle; the route monitor combined health; the reservation authority the unique egress IP.
 
@@ -324,6 +325,17 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
 
 - No commit is pinned: a commit has no release archive, checksum or attestation. Building from source would reverse K.A's pinned-release decision.
 - The owner's options (K.E guide, 2026-12-11): 11.1.0 as it is, refused; waiting for an upstream release with the fixes, preferred; a patched fork with its own audit, to evaluate if upstream does not fix it. Meanwhile the transport-independent work continues and the managed adapter stays disabled.
+- The owner's decision (2026-12-11): wait for an upstream release.
+  - No fork is pursued. The manifest still pins 11.1.0, and the adapter stays out of the registry.
+  - What is awaited is a release cut from a `main` that has:
+    - the dependency fixes and the silent-client fix (already there);
+    - a fix for the retry storm. That fix is on no upstream branch and has not been reported upstream.
+- Re-acceptance of that release, with no new step:
+  - re-pin, verify, and rerun K.C.01's audit and the 15-case matrix;
+  - run the three storm cases. A case passes when the failed handshakes do not exceed the datagrams sent (1, 10 and 6), and the later windows are silent;
+  - count handshakes per cause for an mTLS refusal, a missing secret and a dead relay as well.
+
+  The cases measure behaviour, so an upstream backoff passes too. The matrix and storm scripts are `kc_harness.py` and `kcp_storm.py` in `third_party/wstunnel/evaluation/`.
 - The retry storm, from the source and the kept log:
   - The client's UDP listener finds a datagram's sender with `peek_sender`, which does not consume the datagram.
   - When that sender's tunnel is refused, its stream is dropped unread and the sender forgotten. The next peek finds the same datagram, and a new tunnel starts at once.
@@ -331,8 +343,8 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
   - So one datagram keeps it going. Upstream attributed a similar loop to new data arriving (#452).
   - Read from the code, this path does not depend on `timeout_sec`; the default was not tested.
 - mTLS removes the logged secret but not the storm: the mTLS refusals looped too.
-- A patch was evaluated on 2026-12-11, at the owner's request. It is not pinned, not accepted and not reported upstream. The records are in the K.C workspace (`patch/PROVENANCE.md`).
-  - The fix: on `5824834`, a UDP stream dropped before its first read discards the head datagram if that datagram is from its own peer. One datagram then gives one tunnel attempt, not a backoff. The patch with its tests is `udp-unread-drop.patch`, sha256 `e520520f6fd60579fcf624d0d7772ba31c45bd34ffad92f23e9e7f10d494e4e4`.
+- A patch was evaluated on 2026-12-11, at the owner's request. It is not pinned, not accepted and not reported upstream. The patch, the report draft and the scripts are in `third_party/wstunnel/evaluation/`; the binaries and logs stay on the build machine.
+  - The fix: on `5824834`, a UDP stream dropped before its first read discards the head datagram if that datagram is from its own peer. One datagram then gives one tunnel attempt, not a backoff. The patch with its tests is `udp-unread-drop.patch`, sha256 `cbfd0b55a1afa29652a5bc5a6417a4347961c07484dada74d1989469fc2c23b2`, rustfmt-ordered; the build used the same change with one `use` line placed differently.
   - Rust tests: two new tests fail without the fix and pass with it; the module's 6 tests pass.
   - The build: arm64 musl with jemalloc, built natively in a deleted guest rather than with upstream's `cross`, so it is not release-equivalent. `Cargo.lock` is unchanged and audits as above.
 
@@ -346,7 +358,7 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
   - The counts cover one cause, a destination the relay refuses. On the other causes K.C saw loop (mTLS refusals, a missing secret, dead relays), the only evidence is the matrix logs: 116 MB unpatched against 556 kB patched. Per-case counts were not kept.
   - Only Linux arm64 was built and tested.
   - The logged secret is unchanged by the patch.
-  - Whether one attempt per datagram meets "stops or backs off" is the owner's decision.
+  - The owner ruled that one attempt per datagram meets "stops or backs off". 11.1.0 and unpatched `main` still fail it, and the patched build is not a candidate.
 
 **The adapter (K.C.02)**
 - Single and entry hops, no exit; it owns resources.
@@ -544,7 +556,7 @@ Transport retirement becomes one more condition of `retireRouteLocked` in manage
 | Single-hop relay | 1 | 1 |
 | Double-hop relay | 2 | 1 |
 
-The relay rows are the expected resource model, not an accepted capacity policy. K.F sets the limit on transport processes from benchmarks; no subprocess counts as a tunnel slot before then.
+The relay rows are the expected resource model, not an accepted capacity policy. K.F replaces the managed-process column with relay hops, which are not processes. The limit on transport instances waits for benchmarks of a working candidate; no subprocess counts as a tunnel slot before then.
 
 | Item | After K.E's code |
 |---|---|
@@ -585,6 +597,180 @@ Checks: no live run (the guide needs none).
   - a single-hop plan with an exit accepted.
 - While no relay is registered, the agent tests cannot reach the gate's `IsDirect` checks; the transport tests cover them with a registered fake.
 
+## Monitoring, recovery and capacity (K.F)
+
+Started on 2026-12-11 on `6b14bf2`, from the owner's K.F guide.
+- The existing route monitor, controller recovery and proxy stream capacity are reused, not duplicated: no transport monitor goroutine, recovery manager, capacity manager, semaphore or limit.
+- The reservation journal, the monitor, controller recovery and stream capacity are unchanged.
+- K.F is not closed.
+
+| Step | Implemented | Status |
+|---|---|---|
+| K.F.01 Health model | `health.go`: `CheckManagedHealth` | Implemented, unwired |
+| K.F.02 Monitor contract | Recorded below; no code | Pending a managed instance |
+| K.F.03 Failure classification | Recorded below, from existing errors; no IPC codes (K.G) | Recorded |
+| K.F.04 Full-route recovery | Recorded below; no controller change | Pending K.G's signed transport configuration |
+| K.F.05 Resource accounting | `resources.go`: `RoutePlan.ResourceDemand` | Implemented, unwired |
+| K.F.06 Regression | Unit tests and mutations | Unit level only; the acceptance matrix below is pending |
+
+**Health (K.F.01)**
+
+`CheckManagedHealth` checks the resources of one instance against the binding the caller expects.
+- It holds no state, grants no traffic authorization and never restarts anything. Health is re-checked against the right generation each time, never stored as a flag.
+- The caller holds the route's existing lifecycle guard.
+- An adapter's own error never comes back, since it may carry a credential or configuration.
+
+| Observation | Result |
+|---|---|
+| The expected binding has an invalid owner, is direct, or has an invalid relay config | `ErrInvalidConfig` |
+| No instance | `ErrTransportUnavailable` |
+| The instance's binding differs (generation, role, adapter) | `ErrOwnershipMismatch`; Health and Inspect are not called |
+| Health fails | `ErrTransportUnhealthy`; Inspect is not called |
+| Inventory unreadable or state unknown | `ErrTransportInventoryUnknown` |
+| Resources absent | `ErrTransportUnavailable` |
+| The observed owner or the binding changes during inspection | `ErrOwnershipMismatch` |
+| Context canceled or expired at any point | The context's error, never a transport failure |
+| Present, with the expected owner and binding | `nil`, for the transport part only |
+
+**Monitor contract (K.F.02)**
+
+The existing monitors stay the only ones:
+- `agent/managed_route_monitor.go`. Its `ProbeMonitoredRouteExit` checks that both hops are tracked and complete, that the route generation matches on the route and both hops, and that neither hop is unusable. It then observes the exit's sticky IPv4.
+- `helperipc/route_monitor.go` and `egress_monitor*.go`.
+
+Transport health is one more check inside them. It replaces neither WireGuard nor egress verification.
+
+| Route | Added check |
+|---|---|
+| Direct single-hop, direct double-hop | None |
+| Managed single-hop | Transport health |
+| Managed double-hop | Entry transport health |
+
+The integration point waits for a managed instance and its inventory. No `transportHealthy` field stands in for a verification that has not happened.
+
+**Failure classification (K.F.03)**
+
+| Error | Class | Handling |
+|---|---|---|
+| `ErrUnsupportedAdapter` | Unsupported | Refuse the connect |
+| `ErrUnsupportedRole`, `ErrInvalidConfig` | Configuration | Refuse; the configuration needs fixing |
+| `ErrTransportPrepare`, `ErrTransportStart` | Startup failure | Roll back |
+| `ErrTransportVerify` | Verification failure | Roll back |
+| `ErrTransportUnavailable` | Resources gone | Fault the route |
+| `ErrTransportUnhealthy` | Health failure | Fault the route |
+| `ErrOwnershipMismatch` | Ownership contradiction | Stop ordinary recovery |
+| `ErrTransportInventoryUnknown` | Uncertain state | Quarantine |
+| `ErrTransportRetirementUnconfirmed` | Uncertain retirement | Keep the hold |
+| `context.Canceled`, `context.DeadlineExceeded` | Not a transport failure | An intended stop or a deadline |
+| `ErrInvalidOwner` | Not in the guide's table | Unclassified. `Bind` returns it; `CheckManagedHealth`, as the guide wrote it, reports an invalid expected owner as `ErrInvalidConfig` |
+
+- `PrepareAndStart` can return a startup or context error joined with `ErrTransportRetirementUnconfirmed`. That matches two rows: keeping the hold wins.
+- Public IPC codes are K.G's.
+
+**Full-route recovery (K.F.04)**
+
+`controller/internal/labops/route_rebuild.go` already does what recovery needs; no transport recovery manager is added. Read from the source, its checks are:
+- the approved stages are still valid, compatible and the same;
+- the previous reservation, runtime, helper epoch and binding are unchanged;
+- the lab is the faulted double-hop route;
+- it releases the previous hold. Unless the release reports that hold's generation retired, it stops with `ErrRouteRebuildRetirementUnconfirmed`, and the stop says the hold was released;
+- it checks that the profile holds nothing else and deletes the old lab;
+- it reserves again under the same-IP policy.
+
+With managed transport, a recovery keeps the route as approved:
+
+| Attribute | Requirement |
+|---|---|
+| Profile, topology, adapter, hop role, authorized configuration | Unchanged |
+| Stage identity | Verified again |
+| Generation | New |
+| Egress IP | The current same-IP policy |
+| Reservation | The current authority contract |
+
+K.G binds the sensitive transport settings and their digest into the authorization; an equal `AdapterID` alone does not show an unchanged configuration. The controller is unchanged in K.F: there is no stored transport configuration or signed contract yet.
+
+Forbidden:
+- a failed transport switching to direct;
+- a restart without route verification;
+- unknown resources releasing the reservation;
+- a replacement route published before the old generation is retired.
+
+**Resources (K.F.05)**
+
+`ResourceDemand` is a plan's logical requirement, not acquired capacity or measured use. Relay hops are not processes: an implementation may own more than one subprocess.
+
+| Route | WireGuard slots | Relay hops |
+|---|---|---|
+| Single-hop direct | 1 | 0 |
+| Double-hop direct | 2 | 0 |
+| Single-hop relay | 1 | 1 |
+| Double-hop, entry relay | 2 | 1 |
+
+The relay rows are tested only with a test registry. The tests also check the arithmetic for an exit relay (2 and 1) and two relays (2 and 2); neither route is supported.
+
+Proxy streams (`helperipc/proxy_capacity.go`, 32 in all) are unchanged; checked against `proxyCapacityShares`:
+
+| Tunnel slots | Reserved per profile | Shared burst | Max per profile |
+|---|---|---|---|
+| 1 | 32 | 0 | 32 |
+| 2 | 8 | 16 | 24 |
+| 4 | 4 | 16 | 20 |
+| 8 | 2 | 16 | 18 |
+
+| Resource | Accounting |
+|---|---|
+| WireGuard tunnel slots, lab and hop namespaces, proxy streams | Existing |
+| Transport instances, managed processes | New, pending |
+| File descriptors, memory, CPU | Measured |
+
+The limit on transport instances comes from benchmarks once a candidate runs safely. No limit is chosen and no semaphore is added without a production caller.
+
+**Acceptance matrix (pending a managed instance)**
+
+| Test | Required result |
+|---|---|
+| Health concurrent with Stop | A retired instance is not used |
+| Health concurrent with recovery | No observation of an old generation is applied |
+| Health context timeout | No healthy state published |
+| Process dies after a health check | The route's authorization is still checked |
+| Recovery changing the transport, or its configuration | Refused |
+| Retirement unconfirmed | The reservation is kept |
+| Concurrent resource admission | Capacity not exceeded |
+| Cleanup fails | Capacity not released early |
+| Recovery while old streams remain | Current stream accounting preserved |
+| Direct regression | Unchanged behaviour |
+
+`go test -race` alone does not pass these. They need deterministic interleavings that force each operation onto the lifecycle boundary in question. Only the direct regression runs now.
+
+Deviations from the guide:
+- No comments in new code.
+- `lifecycleFake` gains a health error, hooks inside Health and Inspect and a Health count, in place of a wrapping `healthFake`.
+- `testManagedRegistry` is shared with K.E's route tests, plus an exit-capable test registry.
+- Two existing test files changed (`lifecycle_test.go`, `route_test.go`); the guide names four new files only.
+- The guide's tests are folded into tables:
+  - `TestManagedHealthWrongBinding` is now `TestManagedHealthRefusesExpectedBinding`;
+  - `TestManagedHealthCanceled` is now `TestManagedHealthContextDone`;
+  - the two refusal tests are now `TestResourceDemandRefusals`.
+- Added tests:
+  - cancellation before the call and during Health, failing Health and Inspect;
+  - a binding changed during Inspect;
+  - the expected-binding refusals: invalid owner, direct, a relay without an adapter or named direct, another adapter or role;
+  - no instance;
+  - call ordering: no Inspect after a failed Health, no Health for a wrong binding;
+  - an empty plan and a missing registry.
+
+Checks, on macOS with Go 1.26.11 and no guest, since nothing runs a transport:
+- `gofmt`; `go vet` for the six CI targets;
+- the transport tests with `-v`: 124 subtests and tests pass on macOS, where the Linux-only files are not built;
+- `-race` 50 times;
+- `helperipc` and `agent`;
+- the network agent's `go test` and `-race`;
+- the controller's `go vet` and `go test`, with a scratch `EGRESSLAB_DATA_DIR`.
+
+Mutations: 20 of 20 fail a test.
+- In `health.go`, each removed check or guard, each raw error returned, and absent or unknown accepted.
+- In `resources.go`, the validation and each count.
+
 ## Placement
 
 | Option | Where it runs | Cost |
@@ -617,7 +803,7 @@ K.A chooses A, on the entry hop. It keeps lab and hop namespaces process-free. O
 
 - Route health needs WireGuard, the transport, ownership and egress verification together.
 - A dead transport faults the route. Recovery rebuilds the whole route under a new generation with the configured transport, if the runtime still supports it. It never reconnects a hop without its transport and never switches to `direct`.
-- MTU: measured per transport, not taken as a constant to subtract. wstunnel carries datagrams over a byte stream, with segmentation, buffering and head-of-line blocking. K.C.05 measures; K.E and K.F set the limits.
+- MTU: measured per transport, not taken as a constant to subtract. wstunnel carries datagrams over a byte stream, with segmentation, buffering and head-of-line blocking. K.C.05 measures; the limits wait for benchmarks of a working candidate (K.F).
 - Capacity: a transport process counts against the helper's limits with its hop. A double hop with a transport uses more than two tunnels' worth. Proxy stream limits stay until a benchmark shows a need.
 
 ## Controller, IPC and vault

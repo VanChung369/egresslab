@@ -1,0 +1,32 @@
+# wstunnel retry-storm evaluation
+
+These files are kept here so that every machine has the same copy. Nothing in them is applied, built or pinned: the manifest still pins 11.1.0, and the owner waits for an upstream release (`docs/TRANSPORT-EXTENSIONS.md`, "Disposition at 11.1.0").
+
+| File | Contents |
+|---|---|
+| `udp-unread-drop.patch` | Fix and its three Rust tests. Applies cleanly to upstream `5824834c0227e7f911206e7614799eb61b8f0ebf` and passes upstream's `rustfmt --check` |
+| `upstream-issue-udp-retry-loop.md` | Draft report for erebe/wstunnel. Not posted |
+| `kc_harness.py` | The K.C matrix: 15 loopback cases, plus measurements |
+| `kcp_storm.py` | The three storm cases: one datagram, a burst of 10, and one datagram every 5 s |
+
+Run the scripts only in a disposable Linux guest. They need:
+- `openssl`;
+- `/proc`;
+- `relay.test` and `other.test` mapped to 127.0.0.1 in `/etc/hosts`;
+- free loopback ports 8443–8445, 41820, 51820 and 51821.
+
+```
+python3 -I -B kc_harness.py <wstunnel binary> <new run dir>
+python3 -I -B kcp_storm.py <wstunnel binary> <new run dir>
+```
+
+Evaluated on 2026-12-11. The binary was an arm64 musl build with jemalloc from upstream `main` `5824834`, built natively with `musl-gcc` and `CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics`. It was not built with upstream's `cross`, so it is not release-equivalent.
+
+| Binary | sha256 |
+|---|---|
+| unpatched control | `268a642cae8f19238620982afaa500cf565a5f34e409c46f9b46a66456e62472` |
+| patched | `9230cfdc64df7ad4c65efc04e3388d98611a31121e41ba1a23c21b801761222c` |
+
+- The patch that was built differs from `udp-unread-drop.patch` only in where `use std::mem::MaybeUninit;` sits.
+- The binaries and logs stay on the build machine.
+- Results are in `docs/TRANSPORT-EXTENSIONS.md`.

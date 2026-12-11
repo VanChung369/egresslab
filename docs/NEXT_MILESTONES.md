@@ -583,6 +583,20 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Blocked or pending: the managed adapter (no accepted candidate), resource inventory, the ownership marker, combined live verification, relay MTU, mixed-topology live tests. K.E is not closed.
 
       [Multi-hop transport integration](TRANSPORT-EXTENSIONS.md#multi-hop-transport-integration-ke).
+  - wstunnel retry storm (2026-12-11):
+    - A local patch to upstream `main` gives one attempt per datagram. The owner ruled that this meets "stops or backs off".
+    - The owner chose to wait for an upstream release; no fork.
+    - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
+    - Upstream has not been told of the storm yet.
+
+      [Disposition at 11.1.0](TRANSPORT-EXTENSIONS.md#obfuscation-candidate-kc).
+  - K.F started (2026-12-11), from the owner's guide.
+    - Done: `CheckManagedHealth` and `RoutePlan.ResourceDemand`, both unwired, with unit tests and mutations.
+    - Recorded: the monitor contract, the failure classification, the full-route recovery contract and the capacity model.
+    - Pending a managed instance: the acceptance matrix, which needs deterministic interleavings.
+    - No change to the monitor, recovery, capacity or journal. K.F is not closed.
+
+      [Monitoring, recovery and capacity](TRANSPORT-EXTENSIONS.md#monitoring-recovery-and-capacity-kf).
   - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
   - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.
