@@ -373,7 +373,7 @@ The owner's K.C fork guide changed the disposition from waiting for upstream to 
   | Branch | Purpose |
   |---|---|
   | `main` | Tracks upstream |
-  | `egresslab/candidate-1` | Candidate under evaluation. Local only so far, not pushed |
+  | `egresslab/candidate-1` | Candidate under evaluation. Pushed to the fork on 2026-12-11 at the owner's request: `858686cf5dffda054241772f1de3f36f1e3c4029`, the baseline plus `udp-unread-drop.patch` |
   | `egresslab/stable` | Accepted candidates only. Not created |
 
 - Baseline: `5824834c0227e7f911206e7614799eb61b8f0ebf`, not 11.1.0.
@@ -403,7 +403,22 @@ The owner's K.C fork guide changed the disposition from waiting for upstream to 
 
 - Provenance: upstream's releases carry only GitHub's release attestation, which is not build provenance (see K.C.01 above). `release.yaml` at the baseline has no attestation or `id-token` step. Provenance (gate 10) therefore needs the fork's own pipeline.
 - Fork Actions, read through the API on 2026-12-11: the repository allows Actions (`enabled`, all actions), no workflow is registered yet and no run exists. The inherited `release.yaml` runs on pushes to `main` and `draft` and on every tag, so the fork's workflows are reviewed before any tag is pushed.
-- Evidence: `~/egresslab-kcf-20261211` on the owner's Mac. The clone is `~/Downloads/code/wstunnel`.
+- Candidate commit `858686c`, checked in the same guest before the push, with a separate target directory:
+
+  | Check | Result |
+  |---|---|
+  | `cargo fmt --all -- --check` | Pass |
+  | Upstream's CI lint, `cargo clippy --all --all-features --locked -- -D warnings` | Pass. Default features pass too |
+  | `cargo clippy --all-targets` | 6 errors (`single_range_in_vec_init`), all in test code in `tunnel/server/utils.rs`, the same on the baseline. Upstream's CI does not lint tests |
+  | UDP server tests | 6 of 6, the three new ones included |
+  | `cargo test --workspace --locked` | 62 pass, 1 fails: the same Docker test. Host target only |
+
+  - The committed diff is byte-identical to the tested one.
+  - Only the branch was pushed: the fork has no tags and no Actions run.
+  - The commit uses the owner's personal identity, the one on EgressLab's commits.
+  - The fix is now public on the fork. The upstream report is still not posted.
+  - This is not gate 03: the review of the patch and the matrix and storm reruns are still to come.
+- Evidence: `~/egresslab-kcf-20261211` on the owner's Mac. The clone is `~/Downloads/code/wstunnel`; its push URL is the `github-personal` SSH alias, and pushing to `upstream` is disabled.
 
 Fork acceptance, 0 of 9:
 - [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)

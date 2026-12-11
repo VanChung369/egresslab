@@ -588,7 +588,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - A local patch to upstream `main` gives one attempt per datagram. The owner ruled that this meets "stops or backs off".
     - The owner chose to wait for an upstream release; no fork. Later that day the owner switched to a fork evaluation (K.C fork guide):
       - fork `VanChung369/wstunnel` created;
-      - local branch `egresslab/candidate-1` at upstream `5824834`, not pushed;
+      - branch `egresslab/candidate-1` = upstream `5824834` plus `udp-unread-drop.patch`, pushed to the fork as `858686c` at the owner's request (fmt, upstream's clippy and 62 of 63 tests pass; the patch review, gate 03, is still open);
       - baseline checks in a disposable guest: fmt and metadata pass, `cargo audit` finds 0 vulnerabilities, and 59 of 60 tests pass on the arm64 gnu host target (the one left needs Docker);
       - fork acceptance 0 of 9; manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
