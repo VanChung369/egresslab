@@ -546,7 +546,7 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
   | `aarch64-unknown-linux-musl` | `f95dd14c06fcaa1531afe42f1fee1b75c2d09bf3444d88d9b1ca5f99a804e65e` |
 
   - These are not release archives. `release.yaml` builds with the same flags and packs the binary into the manifest's `tar.gz`; whether it reproduces these hashes is unverified.
-- Release hardening, in the owner's clone, not committed:
+- Release hardening, merged as PR #3 (`f655967`):
   - Rust pinned to 1.100.1 in `ci.yaml` and `release.yaml`.
   - The guard releases only the head of `egresslab/stable`, and refuses while that branch is missing. The release job checks that head again before it creates the draft, since a re-run of failed jobs reuses the guard.
   - Version `X.Y.Z-egresslab.N`, with `X.Y.Z` equal to `wstunnel-cli`'s version, checked before it names the archives.
@@ -558,6 +558,7 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
   - no `egresslab/stable`, no tags, no releases;
   - workflow token read-only by default; all actions allowed, SHA pinning not enforced by the repository.
 - WebTransport: EgressLab uses WebSocket over TLS. WebTransport is not accepted, and the WebSocket and HTTP/2 scans say nothing about it.
+- CI run 48796517172 on `f655967`: 5 of 5 jobs, 68 of 68 tests in all four, and both binaries bit-identical to `f02c7e6`'s (`5e001e7f…`, `f95dd14c…`). The Rust source did not change, so the regressions below hold for `f655967`.
 - Release levels: source approved (on `egresslab/stable`) allows a draft release; artifact accepted (the draft's archives pass the gates) allows the manifest. A draft is not production acceptance.
 
 **Regressions on the amd64 CI binary (2026-12-11)**

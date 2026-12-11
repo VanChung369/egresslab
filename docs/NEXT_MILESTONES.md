@@ -597,7 +597,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
         - dependency graphs of both musl release targets hold none of the four flagged crates; `cargo audit` 0 vulnerabilities;
         - fork CI split into read-only CI and a tag-gated release with pinned actions and build provenance;
       - PR #2 merged the credential fix and the fork CI (`f02c7e6`). Its CI passed 5 of 5 jobs with Rust 1.100.1, 272 of 272 tests across both architectures and crypto providers, the Docker test included; amd64 and arm64 musl binaries recorded;
-      - release hardening, not committed: Rust 1.100.1 pinned, release only at the head of `egresslab/stable`, version `X.Y.Z-egresslab.N`; the manifest verifier accepts that version and requires exact archive names;
+      - release hardening merged as PR #3 (`f655967`, CI 5 of 5, binaries bit-identical to `f02c7e6`'s): Rust 1.100.1 pinned, release only at the head of `egresslab/stable`, version `X.Y.Z-egresslab.N`; the manifest verifier accepts that version and requires exact archive names;
       - amd64 CI binary: matrix 15 of 15, leak scan PASS at all four levels, storm 1, 10 and 6 handshakes, concurrent peers unaffected with no descriptor growth; TLS stays open, since upstream's client verifies nothing by default;
       - independent review: no high finding; the medium one, a tag push releasing with its own workflow, needs the owner's tag ruleset, branch protection and `release` reviewers; the release job now rechecks the stable head;
       - open: arm64 and 64 KiB pages, provenance from a release, a dependency audit on the final revision, the owner's settings and acceptance;
