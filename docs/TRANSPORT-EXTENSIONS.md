@@ -375,7 +375,7 @@ The owner's K.C fork guide changed the disposition from waiting for upstream to 
   | `main` | `f02c7e62e53c4fd29b48274325e79f3d7036d09e`: the retry-storm patch (PR #1, merged as `77927c4`) and the credential-logging fix with the fork CI (PR #2). Upstream changes arrive by merge |
   | `egresslab/candidate-1` | `858686cf5dffda054241772f1de3f36f1e3c4029`, the baseline plus `udp-unread-drop.patch`; merged as PR #1, branch deleted |
   | `egresslab/credential-logging` | Merged as PR #2 |
-  | `egresslab/stable` | Accepted candidates only. Not created |
+  | `egresslab/stable` | Source approved: reviewed, CI green. A release builds a draft from its head; accepting the draft's archives is a separate step, and only that changes the manifest. Not created |
 
 - Baseline: `5824834c0227e7f911206e7614799eb61b8f0ebf`, not 11.1.0.
   - It is on upstream `main`, nine commits after `v11.1.0`, and upstream `main` has not moved since.
@@ -548,9 +548,9 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
   - These are not release archives. `release.yaml` builds with the same flags and packs the binary into the manifest's `tar.gz`; whether it reproduces these hashes is unverified.
 - Release hardening, in the owner's clone, not committed:
   - Rust pinned to 1.100.1 in `ci.yaml` and `release.yaml`.
-  - The guard releases only the head of `egresslab/stable`, and refuses while that branch is missing.
+  - The guard releases only the head of `egresslab/stable`, and refuses while that branch is missing. The release job checks that head again before it creates the draft, since a re-run of failed jobs reuses the guard.
   - Version `X.Y.Z-egresslab.N`, with `X.Y.Z` equal to `wstunnel-cli`'s version, checked before it names the archives.
-  - Both guard steps run against a scratch repository: refused with the branch missing and on an ancestor; refused for `11.1.0`, `-egresslab.0`, another crate version, `-rc.1`, a slash, a space or a `v` prefix. Both YAML files parse. No actionlint, no run.
+  - The guard steps and the recheck run against a scratch repository: refused with the branch missing, on an ancestor and after the branch moved; refused for `11.1.0`, `-egresslab.0`, another crate version, `-rc.1`, a slash, a space or a `v` prefix. Both YAML files parse and `git diff --check` is clean. actionlint is not installed here; no run.
 - `verify-transport-artifact.py` accepts `X.Y.Z` and `X.Y.Z-egresslab.N`. An archive must be named `NAME_<version>_<platform>.tar.gz`, so `11.1.0` no longer matches inside an `11.1.0-egresslab.1` name. 14 tests (2 skipped on Windows); each loosened check fails at least one of them. `release.json` is unchanged.
 - Repository settings, read on 2026-12-11. All of these are the owner's to change:
   - public fork; `main` unprotected; no rulesets, so no required checks and no tag rule;
@@ -558,7 +558,33 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
   - no `egresslab/stable`, no tags, no releases;
   - workflow token read-only by default; all actions allowed, SHA pinning not enforced by the repository.
 - WebTransport: EgressLab uses WebSocket over TLS. WebTransport is not accepted, and the WebSocket and HTTP/2 scans say nothing about it.
-- Open: the credential, TLS and resource regressions on the artifacts; 64 KiB pages on arm64; provenance from a real release; the independent review; the owner's acceptance.
+- Release levels: source approved (on `egresslab/stable`) allows a draft release; artifact accepted (the draft's archives pass the gates) allows the manifest. A draft is not production acceptance.
+
+**Regressions on the amd64 CI binary (2026-12-11)**
+
+- Binary: the `x86_64-unknown-linux-musl` CI artifact above, `5e001e7f…cbf9c`.
+- Run in `egresslab-kernel` (WSL 6.6, Ubuntu 22.04, Python 3.10, OpenSSL 3.0.2), in private network and mount namespaces as uid 1000, with `relay.test` and `other.test` in a hosts file bound in that mount namespace. Not a disposable guest; no process was left.
+- The first pass inherited an ignored SIGTERM from `unshare --fork`, so every stop was a SIGKILL. The rerun restored the default and every stop was by SIGTERM; the results below are the rerun's, and the first pass gave the same outcomes.
+
+| Script | Result |
+|---|---|
+| `kc_harness.py` | 15 of 15 as expected; no secret in the logs |
+| `kc_leak.py` | PASS at WARN, INFO, DEBUG and TRACE (207, 526, 3,019 and 12,138 lines); no expected event missing |
+| `kcp_storm.py` | 1, 10 and 6 handshakes; client descriptors 10 throughout, RSS at most 12.7 MiB, CPU at most 1% |
+| `kcp_concurrent.py` | Every allowed echo returned; 150 refused datagrams, 150 failed handshakes, nothing at the refused port; descriptors 16 before and after, 13 threads, RSS 12.2 to 13.4 MiB |
+
+- TLS stays open: the matrix refuses an untrusted CA, an expired certificate, a wrong name, no trust anchor and both mTLS failures only with verification on. Upstream's client verifies nothing by default, so EgressLab's adapter must turn verification on, and that has no test yet.
+- Not covered: arm64, 64 KiB pages, the release archives (this is the CI binary), and a dependency audit on the final revision.
+
+**Independent review (gate 11, 2026-12-11)** of `5824834..f02c7e6`, the local workflow edits and the verifier, by a separate agent. No high finding.
+- Medium, introduced: a tag push runs the workflow file of the tagged commit, so anyone who can push a tag can release with a workflow that drops the guard. Closing it needs the owner's settings: a tag ruleset for `egresslab-v*`, a protected `egresslab/stable` with the five CI checks required, and a `release` environment with a reviewer and a tag rule.
+- Low, introduced: the guard ran once (fixed above); a release does not check CI itself, which the required checks on `egresslab/stable` cover; the UDP fix now also drops the first datagram when a tunnel fails for a reason other than a refusal.
+- Low, pre-existing upstream:
+  - clap prints the raw value of an invalid argument. Reproduced on the CI binary: `-H` without a colon, and a malformed `-L` with `login` and `password`, print the marker to stderr (exit 2). EgressLab starts the child with no stdio, so it does not reach EgressLab's logs.
+  - A path prefix that cannot form a request is quoted in an ERROR (`websocket.rs`, `http2.rs`); not reproduced with a prefix containing a space.
+  - An invalid regex in the restrictions file is logged with its pattern; the JWT's routing claims sit in a span; WebTransport logs the Host header at DEBUG.
+- Checked clean: action pins match their tags; no `${{ }}` inside `run`; annotated tags; the release job holds the only write token, without checkout or cache; the verifier has no bypass (a deeply nested manifest ends in `RecursionError` instead of `REFUSED`, still exit 1).
+- Open: 64 KiB pages on arm64; arm64 runtime; provenance from a real release; a dependency audit on the final revision; the owner's settings and acceptance.
 
 Fork acceptance, 0 of 9:
 - [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)
