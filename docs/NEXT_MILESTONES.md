@@ -577,6 +577,12 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Open for K.E: the dedicated system user and helper flag, the namespace and underlay pin, the on-disk marker and helper-crash recovery, socket and firewall evidence, no-fallback checks on the route.
 
       [Runtime lifecycle and security](TRANSPORT-EXTENSIONS.md#runtime-lifecycle-and-security-kd).
+  - K.E started (2026-12-11), the transport-independent part only, from the owner's guide.
+    - Done: the per-hop `RoutePlan`; `ConnectStage` and `ConnectRouteStage` gated by `RequireDirect`, so every relay plan is refused before the vault or the kernel; direct regression.
+    - Recorded: the combined verification evidence, the relay MTU rule and the expected resource model.
+    - Blocked or pending: the managed adapter (no accepted candidate), resource inventory, the ownership marker, combined live verification, relay MTU, mixed-topology live tests. K.E is not closed.
+
+      [Multi-hop transport integration](TRANSPORT-EXTENSIONS.md#multi-hop-transport-integration-ke).
   - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
   - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.

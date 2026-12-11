@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
 // routeDraft is what a route connect decides from the vault configs before its first kernel change.
@@ -14,6 +16,13 @@ type routeDraft struct {
 
 // ConnectRouteStage configures the authorized profile's exact pair of staged hop configs.
 func (b *ManagedTunnelBackend) ConnectRouteStage(ctx context.Context, profileID, namespace, entryStageID, exitStageID string) error {
+	return b.connectRouteStageWithPlan(ctx, profileID, namespace, entryStageID, exitStageID, transport.DirectDoubleHopPlan())
+}
+
+func (b *ManagedTunnelBackend) connectRouteStageWithPlan(ctx context.Context, profileID, namespace, entryStageID, exitStageID string, plan transport.RoutePlan) error {
+	if err := plan.RequireDirect(managedTransportRegistry, transport.TopologyDoubleHop); err != nil {
+		return err
+	}
 	if !labNamePattern.MatchString(namespace) {
 		return errors.New("invalid lab namespace")
 	}

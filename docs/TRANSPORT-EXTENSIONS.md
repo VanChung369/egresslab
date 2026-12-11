@@ -1,9 +1,10 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented, K.C run, K.D implemented (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
-- K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Nothing calls it yet.
+- K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Its first caller is K.E's admission gate.
 - K.D adds the process supervisor, identity, executable and environment checks and the lifecycle coordinator to that package (see "Runtime lifecycle and security (K.D)"). Nothing calls them yet.
+- K.E adds the per-hop route plan and gates both direct connect paths with it (see "Multi-hop transport integration (K.E)"). Every relay plan is refused.
 - K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
@@ -141,7 +142,7 @@ UDP carried over TCP suffers head-of-line blocking under loss; its cost is measu
 
 ## Architecture
 
-Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only); K.D adds `lifecycle.go`, `environment.go`, `process.go` and, for Linux, `child_linux.go`, `command_linux.go`, `executable_linux.go` and `process_linux.go`. Health and each adapter's lifecycle arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
+Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only); K.D adds `lifecycle.go`, `environment.go`, `process.go` and, for Linux, `child_linux.go`, `command_linux.go`, `executable_linux.go` and `process_linux.go`; K.E adds `route.go`. Health and each adapter's lifecycle arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
 
 Responsibilities: the controller holds the desired route config; helper IPC the signed authorization; the network agent the actual route lifecycle; the registry adapter discovery; an adapter backend operations; the supervisor the process lifecycle; the route monitor combined health; the reservation authority the unique egress IP.
 
@@ -322,6 +323,7 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
 | Retry storm (finding 1) | Not fixed: `client.rs` and `protocols/udp/server.rs` are identical to 11.1.0 | Blocking. The supervisor must not mask it: the candidate is updated or patched, then accepted again. Report drafted, not filed |
 
 - No commit is pinned: a commit has no release archive, checksum or attestation. Building from source would reverse K.A's pinned-release decision.
+- The owner's options (K.E guide, 2026-12-11): 11.1.0 as it is, refused; waiting for an upstream release with the fixes, preferred; a patched fork with its own audit, to evaluate if upstream does not fix it. Meanwhile the transport-independent work continues and the managed adapter stays disabled.
 - The retry storm, from the source and the kept log:
   - The client's UDP listener finds a datagram's sender with `peek_sender`, which does not consume the datagram.
   - When that sender's tunnel is refused, its stream is dropped unread and the sender forgotten. The next peek finds the same datagram, and a new tunnel starts at once.
@@ -329,6 +331,22 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
   - So one datagram keeps it going. Upstream attributed a similar loop to new data arriving (#452).
   - Read from the code, this path does not depend on `timeout_sec`; the default was not tested.
 - mTLS removes the logged secret but not the storm: the mTLS refusals looped too.
+- A patch was evaluated on 2026-12-11, at the owner's request. It is not pinned, not accepted and not reported upstream. The records are in the K.C workspace (`patch/PROVENANCE.md`).
+  - The fix: on `5824834`, a UDP stream dropped before its first read discards the head datagram if that datagram is from its own peer. One datagram then gives one tunnel attempt, not a backoff. The patch with its tests is `udp-unread-drop.patch`, sha256 `e520520f6fd60579fcf624d0d7772ba31c45bd34ffad92f23e9e7f10d494e4e4`.
+  - Rust tests: two new tests fail without the fix and pass with it; the module's 6 tests pass.
+  - The build: arm64 musl with jemalloc, built natively in a deleted guest rather than with upstream's `cross`, so it is not release-equivalent. `Cargo.lock` is unchanged and audits as above.
+
+  | Case | Unpatched `5824834` | Patched |
+  |---|---|---|
+  | One refused datagram | 59,039 handshakes in 30 s, client CPU about 63 % | 1 handshake |
+  | Burst of 10 | 33,479 handshakes in 15 s | 10 |
+  | One datagram every 5 s | 55,345 handshakes in 30 s | 6, one per datagram |
+  | K.C matrix | 15 of 15 | 15 of 15 |
+
+  - The counts cover one cause, a destination the relay refuses. On the other causes K.C saw loop (mTLS refusals, a missing secret, dead relays), the only evidence is the matrix logs: 116 MB unpatched against 556 kB patched. Per-case counts were not kept.
+  - Only Linux arm64 was built and tested.
+  - The logged secret is unchanged by the patch.
+  - Whether one attempt per datagram meets "stops or backs off" is the owner's decision.
 
 **The adapter (K.C.02)**
 - Single and entry hops, no exit; it owns resources.
@@ -470,6 +488,102 @@ Open for K.E:
 - socket and firewall evidence in Verify and Inspect;
 - fail-closed and no-fallback checks on the route;
 - a `ManagedInstance` for wstunnel, once a candidate is accepted.
+
+## Multi-hop transport integration (K.E)
+
+Started on 2026-12-11 on `336d9fb`, from the owner's K.E guide: the transport-independent part only. The managed wstunnel adapter stays disabled until a candidate meets the conditions (see "Disposition at 11.1.0"), so K.E is not closed and no step is added.
+
+| Step | Implemented | Status |
+|---|---|---|
+| K.E.01 Per-hop model | `route.go`: `RoutePlan` holds a topology (`single_hop`, `double_hop`) and the entry and exit `Config`. `Validate` resolves each hop under its role; `RequireDirect` is the gate for the direct-only backend | Implemented |
+| K.E.02 Single hop | `ConnectStage` keeps its signature and passes `DirectSingleHopPlan()` to an unexported `connectStageWithPlan`, which checks the gate before the namespace, the vault or the kernel | Admission only |
+| K.E.03 Double-hop entry | `ConnectRouteStage` likewise, with `DirectDoubleHopPlan()` | Admission only |
+| K.E.04 Combined verification | Recorded below; no code | Pending |
+| K.E.05 MTU and resources | Recorded below; no code | Pending |
+| K.E.06 Mixed-topology regression | The direct paths' tests and the refusals below | Direct regression passes; live mixed tests pending |
+
+- `RequireDirect` exists because a registered adapter is not one the backend can run. Should wstunnel be registered before its integration, `Validate` would pass and the direct backend would still refuse it, rather than build a relay route as a direct one.
+- The registry the backend uses is `NewRegistry()`, `direct` only. Nothing else changed:
+  - `connectKernelLocked`, `planManagedVPNTunnel`;
+  - endpoint validation, firewall rules, the direct MTU (`managedUnderlayOverhead` 80, `managedMinimumMTU` 576);
+  - helper IPC signatures, the controller's stored configuration (K.G).
+
+| Entry | Exit | Result |
+|---|---|---|
+| direct | — | Supported |
+| direct | direct | Supported |
+| wstunnel | — | Refused (`ErrUnsupportedAdapter`) |
+| wstunnel | direct | Refused |
+| direct | wstunnel | Refused |
+| wstunnel | wstunnel | Refused |
+
+A direct plan under the other topology is refused with `ErrInvalidRoutePlan`.
+
+**Combined verification (K.E.04)**
+
+`verifyRouteLocked` remains the direct double-hop contract: the entry tunnel, the exit path, then the exit tunnel. A managed transport adds evidence, never booleans a function is handed:
+- transport ownership (profile, lab, generation, role);
+- process identity (the instance and its executable);
+- a resource inventory with nothing unknown;
+- each WireGuard hop verified;
+- the route's entry and exit as configured;
+- egress from several sources;
+- a valid reservation hold;
+- a lease still authorized.
+
+Transport retirement becomes one more condition of `retireRouteLocked` in managed mode. Without its evidence, the route stays faulted and the reservation held. This waits for a managed adapter and its real inventory.
+
+**MTU and resources (K.E.05)**
+- The direct MTU is derived from the real path and unchanged.
+- A relay's WireGuard MTU is never taken from a loopback device or from K.C's loopback echo.
+
+| Route | WireGuard slots | Managed processes |
+|---|---|---|
+| Single-hop direct | 1 | 0 |
+| Double-hop direct | 2 | 0 |
+| Single-hop relay | 1 | 1 |
+| Double-hop relay | 2 | 1 |
+
+The relay rows are the expected resource model, not an accepted capacity policy. K.F sets the limit on transport processes from benchmarks; no subprocess counts as a tunnel slot before then.
+
+| Item | After K.E's code |
+|---|---|
+| Per-hop model | Implemented |
+| Single-hop admission | Implemented |
+| Double-hop admission | Implemented |
+| Direct regression | Passes |
+| Managed adapter integration | Blocked: no accepted candidate |
+| Transport resource inventory | Pending |
+| Persistent ownership marker | Pending |
+| Combined live verification | Pending |
+| Relay MTU | Pending |
+| Mixed-topology live tests | Pending |
+
+Deviations from the guide:
+- No comments in new code.
+- `ConnectStage` keeps its existing lock comment.
+- The tests reuse `transport_test.go`'s `fakeAdapter` instead of a second fake.
+- Added tests:
+  - a direct plan under the other topology;
+  - a direct plan reaching the existing namespace check;
+  - both relays;
+  - a registered relay that declares the exit hop;
+  - a nil registry.
+
+Checks: no live run (the guide needs none).
+- macOS with Go 1.26.11:
+  - `gofmt`; `go vet` for the six CI targets;
+  - the transport tests, also with `-race` 50 times;
+  - the agent package;
+  - the network agent's `go test` and `-race`.
+- The Linux-only agent tests first run in CI.
+- Mutations: 10 of 10 fail a test:
+  - either gate removed, or moved after the vault call;
+  - `RequireDirect` replaced by `Validate` at either call;
+  - the topology swapped at either call;
+  - either `IsDirect` check removed;
+  - a single-hop plan with an exit accepted.
+- While no relay is registered, the agent tests cannot reach the gate's `IsDirect` checks; the transport tests cover them with a registered fake.
 
 ## Placement
 

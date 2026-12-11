@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
 var (
@@ -69,9 +71,18 @@ func NewManagedTunnelBackend(sealed *SealedLabBackend, vault *WireGuardConfigVau
 	return backend, nil
 }
 
+var managedTransportRegistry = transport.NewRegistry()
+
 // ConnectStage configures the profile's current vault stage in namespace. It does not check any
 // capability: the caller must already have authorized the profile, namespace and stage together.
 func (b *ManagedTunnelBackend) ConnectStage(ctx context.Context, profileID, namespace, stageID string) error {
+	return b.connectStageWithPlan(ctx, profileID, namespace, stageID, transport.DirectSingleHopPlan())
+}
+
+func (b *ManagedTunnelBackend) connectStageWithPlan(ctx context.Context, profileID, namespace, stageID string, plan transport.RoutePlan) error {
+	if err := plan.RequireDirect(managedTransportRegistry, transport.TopologySingleHop); err != nil {
+		return err
+	}
 	if !labNamePattern.MatchString(namespace) {
 		return errors.New("invalid lab namespace")
 	}
