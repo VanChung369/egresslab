@@ -109,6 +109,10 @@ func (t *commandTransport) openProxyStream(ctx context.Context, capability contr
 		cancel()
 		return nil, err
 	}
+	if cmd.Env == nil {
+		cancel()
+		return nil, errInheritedEnvironment
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

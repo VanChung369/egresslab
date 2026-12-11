@@ -15,6 +15,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/desktop"
 	"github.com/VanChung369/egresslab/services/controller/internal/keystore"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 func main() {
@@ -29,7 +30,7 @@ func main() {
 	if host == "localhost" {
 		*address = net.JoinHostPort("127.0.0.1", port)
 	}
-	controlToken := os.Getenv("EGRESSLAB_CONTROL_TOKEN")
+	controlToken := os.Getenv(secretenv.ControlToken)
 	if !*desktopIPC {
 		if err := control.CheckControlToken(controlToken); err != nil {
 			log.Fatal(err)
@@ -69,7 +70,7 @@ func main() {
 	}
 
 	var agent *control.AgentClient
-	if token := os.Getenv("EGRESSLAB_AGENT_TOKEN"); token != "" {
+	if token := os.Getenv(secretenv.AgentToken); token != "" {
 		agent, err = control.NewAgentClient(token)
 		if err != nil {
 			log.Fatal("agent client configuration: ", err)

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 const (
@@ -53,14 +55,14 @@ func validSecretToken(token string) bool {
 // CheckControlToken: the loopback HTTP control API starts only with a token as strong as the agent's.
 func CheckControlToken(token string) error {
 	if !validSecretToken(token) {
-		return errors.New("set EGRESSLAB_CONTROL_TOKEN to 64 hex characters to use the loopback HTTP control API")
+		return errors.New("set " + secretenv.ControlToken + " to 64 hex characters to use the loopback HTTP control API")
 	}
 	return nil
 }
 
 func newAgentClient(baseURL, token string) (*AgentClient, error) {
 	if !validSecretToken(token) {
-		return nil, errors.New("invalid EGRESSLAB_AGENT_TOKEN: expected 64 hex characters")
+		return nil, errors.New("invalid " + secretenv.AgentToken + ": expected 64 hex characters")
 	}
 
 	parsed, err := url.Parse(baseURL)

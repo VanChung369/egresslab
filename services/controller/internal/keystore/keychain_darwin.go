@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 // Verified on macOS 15.3.2 with an unlocked login Keychain; a locked Keychain has not been tested.
@@ -59,6 +61,12 @@ func newSecretBuffer() *limitedBuffer {
 	return b
 }
 
+func securityCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, securityPath, args...)
+	cmd.Env = secretenv.Inherited()
+	return cmd
+}
+
 func (s keychainStore) load() ([]byte, error) {
 	stdout, stderr := newSecretBuffer(), &limitedBuffer{}
 	defer func() { clear(stdout.Bytes()) }()
@@ -67,7 +75,7 @@ func (s keychainStore) load() ([]byte, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, securityTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, securityPath, "find-generic-password", "-a", s.account, "-s", keychainService, "-w")
+	cmd := securityCommand(ctx, "find-generic-password", "-a", s.account, "-s", keychainService, "-w")
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
@@ -116,7 +124,7 @@ func (s keychainStore) create(seed []byte) error {
 	ctx, cancel := context.WithTimeout(s.ctx, securityTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, securityPath, "-i")
+	cmd := securityCommand(ctx, "-i")
 	cmd.Stdin = bytes.NewReader(command)
 	cmd.Stdout = output
 	cmd.Stderr = output

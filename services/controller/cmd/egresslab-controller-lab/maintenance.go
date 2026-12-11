@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 const maintenanceOutputLimit = 1 << 20
@@ -129,6 +130,7 @@ func (s *session) runMaintenance(authority *control.ReservationAuthority, ticket
 // overlapped stdout or stderr on its I/O completion port, and the child's own I/O on it can then crash this process.
 func maintenanceProcess(command []string, input []byte, stdout, receipt io.Writer) *exec.Cmd {
 	child := exec.Command(command[0], command[1:]...)
+	child.Env = secretenv.Inherited()
 	child.Stdin = bytes.NewReader(input)
 	child.Stdout = io.MultiWriter(stdout, receipt)
 	child.Stderr = struct{ io.Writer }{os.Stderr}

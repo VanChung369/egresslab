@@ -99,6 +99,9 @@ func (t *commandTransport) run(ctx context.Context, expected string, input []byt
 	if err != nil {
 		return helperResponse{}, err
 	}
+	if cmd.Env == nil {
+		return helperResponse{}, errInheritedEnvironment
+	}
 
 	stdout := &limitedBuffer{limit: maxResponseBytes}
 	stderr := &truncatingBuffer{limit: maxStderrBytes}

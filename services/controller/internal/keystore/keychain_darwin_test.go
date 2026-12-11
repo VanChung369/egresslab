@@ -7,7 +7,10 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 // Opt-in: CI keychains can be locked and prompt. Run with EGRESSLAB_TEST_KEYCHAIN=1.
@@ -54,5 +57,20 @@ func TestKeychainKeyStore(t *testing.T) {
 
 	if again, err := keys.PublicKey(); err != nil || string(again) != string(public) {
 		t.Fatalf("key changed: %v", err)
+	}
+}
+
+func TestSecurityCommandDropsControllerSecrets(t *testing.T) {
+	t.Setenv(secretenv.AgentToken, "agent-secret")
+	t.Setenv(secretenv.ControlToken, "control-secret")
+
+	cmd := securityCommand(t.Context(), "help")
+	if cmd.Env == nil {
+		t.Fatal("security inherits the controller's environment")
+	}
+	for _, entry := range cmd.Env {
+		if strings.HasPrefix(entry, secretenv.AgentToken+"=") || strings.HasPrefix(entry, secretenv.ControlToken+"=") {
+			t.Fatal("security receives a controller secret")
+		}
 	}
 }

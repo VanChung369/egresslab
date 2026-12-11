@@ -222,7 +222,7 @@ Working tree on d5737c7, committed by the owner as bca243c. No live run and no i
 | Release compatibility gate | **PASS** in tests for the three upgrade directions; documented. An older controller run outside the procedure is not stopped. |
 | Final regression | **PASS**: both Go modules on Windows (tests) and linux/amd64 (`-race`), 147 Python tests, the desktop checks. Two clock-sensitive tests failed once each on WSL while its clock stepped, and passed on rerun. |
 | Mutants | **PASS**: 4 of 5 Go and the Linux FIFO mutant fail their tests; the fifth is the rebuild check that cannot be reached. |
-| Owner checks (2026-12-11, [run](DEV-LINUX-VM.md#2026-12-11-lima-68-cohorts-and-j4-owner-checks-on-macos-at-6f4cb08)) | **PASS**: the J4.D macOS suite; CI at 6f4cb08, 12 of 12; the J4.F real-kernel tests, guest permissions, worker privileges and restart. **FAIL**: the J4.F secret scan, because the agent token is in the environment of the controller's `limactl` and `ssh` on the Mac (nothing in logs, replies, data or the guest). **OPEN**: the locked Keychain; an independent review. |
+| Owner checks (2026-12-11, [run](DEV-LINUX-VM.md#2026-12-11-lima-68-cohorts-and-j4-owner-checks-on-macos-at-6f4cb08)) | **PASS**: the J4.D macOS suite; CI at 6f4cb08, 12 of 12; the J4.F real-kernel tests, guest permissions, worker privileges and restart. **FAIL**: the J4.F secret scan, because the agent token is in the environment of the controller's `limactl` and `ssh` on the Mac (nothing in logs, replies, data or the guest); fixed in code on 2026-12-11 in K.I.01: every controller child gets an explicit environment without the controller's tokens; live recheck pending. **OPEN**: the locked Keychain; an independent review. |
 
 ## Outstanding acceptance from the roadmap
 

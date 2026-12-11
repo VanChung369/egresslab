@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 type wslLauncher struct {
@@ -69,7 +71,20 @@ func (l wslLauncher) args(args ...string) []string {
 }
 
 func (l wslLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
-	return exec.CommandContext(ctx, l.wsl, l.args(args...)...), nil
+	return wslCommand(ctx, l.wsl, l.args(args...)...), nil
+}
+
+func wslCommand(ctx context.Context, wsl string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, wsl, args...)
+	cmd.Env = secretenv.Inherited()
+	return cmd
+}
+
+func wslListCommand(ctx context.Context, wsl string, args ...string) *exec.Cmd {
+	cmd := wslCommand(ctx, wsl, args...)
+	cmd.Env = append(cmd.Env, "WSL_UTF8=1")
+	cmd.WaitDelay = time.Second
+	return cmd
 }
 
 func listWSL(ctx context.Context) ([]Target, error) {
@@ -79,9 +94,7 @@ func listWSL(ctx context.Context) ([]Target, error) {
 	}
 
 	return wslList(func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, wsl, args...)
-		cmd.Env = append(os.Environ(), "WSL_UTF8=1")
-		cmd.WaitDelay = time.Second
+		cmd := wslListCommand(ctx, wsl, args...)
 
 		out, err := cmd.Output()
 		if ctx.Err() != nil {

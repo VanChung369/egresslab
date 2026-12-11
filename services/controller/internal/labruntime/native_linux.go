@@ -7,7 +7,10 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 )
+
+var nativeEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
 
 type nativeLauncher struct{ path string }
 
@@ -27,5 +30,7 @@ func (l nativeLauncher) detect() error {
 }
 
 func (l nativeLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
-	return exec.CommandContext(ctx, l.path, args...), nil
+	cmd := exec.CommandContext(ctx, l.path, args...)
+	cmd.Env = slices.Clone(nativeEnv)
+	return cmd, nil
 }

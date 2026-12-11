@@ -3839,6 +3839,7 @@ authority. Logs and scripts: `~/egresslab-mac-20261211`.
   their environment. `labruntime` starts them with the controller's whole environment; Lima's
   ssh configuration sends none of it on, so it stops there. `wsl.exe` (the environment plus
   `WSL_UTF8`) and a native Linux `helperctl` start the same way. Not fixed.
+  - Follow-up: fixed in code on 2026-12-11 in K.I.01: every controller child gets an explicit environment without the controller's tokens; live recheck pending ([K.I](TRANSPORT-EXTENSIONS.md#final-acceptance-ki)).
 - Cleanup: endpoint deleted, profile unbound and deleted, agent and helper stopped, the CA-28
   stage revoked with the checked `vault-revoke`. `egresslab-lab-recover` found nothing, with no
   namespace, table or hold left. The token and markers were deleted.

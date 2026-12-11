@@ -19,6 +19,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
 	"github.com/VanChung369/egresslab/services/controller/internal/labops"
 	"github.com/VanChung369/egresslab/services/controller/internal/labruntime"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 const (
@@ -212,6 +213,21 @@ func TestMaintenanceChildGetsOnlyPipes(t *testing.T) {
 	for name, stream := range map[string]any{"stdin": child.Stdin, "stdout": child.Stdout, "stderr": child.Stderr} {
 		if _, ok := stream.(*os.File); ok || stream == nil {
 			t.Errorf("the child's %s is not a pipe to this process: %T", name, stream)
+		}
+	}
+}
+
+func TestMaintenanceChildDropsControllerSecrets(t *testing.T) {
+	t.Setenv(secretenv.AgentToken, "agent-secret")
+	t.Setenv(secretenv.ControlToken, "control-secret")
+
+	child := maintenanceProcess([]string{os.Args[0]}, nil, os.Stdout, &boundedOutput{})
+	if child.Env == nil {
+		t.Fatal("the maintenance child inherits this process's environment")
+	}
+	for _, entry := range child.Env {
+		if strings.HasPrefix(entry, secretenv.AgentToken+"=") || strings.HasPrefix(entry, secretenv.ControlToken+"=") {
+			t.Fatal("the maintenance child receives a controller secret")
 		}
 	}
 }

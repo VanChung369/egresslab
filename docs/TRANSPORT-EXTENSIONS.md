@@ -1,6 +1,6 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F, K.G and K.H started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F, K.G and K.H started, K.I started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
 - K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Its first caller is K.E's admission gate.
 - K.D adds the process supervisor, identity, executable and environment checks and the lifecycle coordinator to that package (see "Runtime lifecycle and security (K.D)"). Nothing calls them yet.
@@ -8,6 +8,7 @@ Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F, K.G a
 - K.F adds a managed health check and a route's resource demand (see "Monitoring, recovery and capacity (K.F)"). Nothing calls them yet.
 - K.G adds the controller's per-hop transport plan and a regression that every direct signer refuses another transport (see "Controller, configuration, IPC and vault (K.G)"). The plan is unwired and nothing is stored.
 - K.H shows each hop's transport in the desktop app; only `direct` can be chosen (see "Desktop transport integration (K.H)"). No request, field or decoder key changes.
+- K.I runs the direct regression and fixes the token leak to the controller's children (see "Final acceptance (K.I)"). Batch K is not complete: the app still runs direct WireGuard only.
 - K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
@@ -1032,6 +1033,206 @@ Deviations from the guide:
   - unsupported routes: `wstunnel` on each route kind, a route without a transport, and an unknown topology. Each is checked against all four support helpers.
 - A single hop shows one Transport field, with the "not enabled" note as its hint, instead of a group whose legend repeated the field's label (owner, 2026-12-11). A double hop keeps the group, and both selects point to the note. Checked again in the browser in both layouts; switching layouts sent no request.
 
+## Final acceptance (K.I)
+
+Started on 2026-12-11 on `bfe004c`, from the owner's K.I guide.
+- Batch K is not complete: the app runs direct WireGuard only.
+- The groundwork for a managed transport exists, but no obfuscated route runs from the desktop to a runtime.
+- No new batch and no new abstraction.
+
+Batch status, as the owner assessed it:
+
+| Batch | Status |
+|---|---|
+| K.A Architecture | Design recorded |
+| K.B Transport core | Implemented |
+| K.C Obfuscation | Blocked upstream |
+| K.D Runtime security | Core implemented, integration pending |
+| K.E Multi-hop | Admission implemented, managed integration pending |
+| K.F Monitoring and recovery | Core implemented, unwired |
+| K.G Controller, IPC and vault | Model implemented, managed operations pending |
+| K.H Desktop | Direct-only UI implemented |
+| K.I Acceptance | Started |
+
+**K.I.01 Direct regression**
+
+Run on the clean `bfe004c` checkout on macOS, with a scratch `EGRESSLAB_DATA_DIR` and the Keychain test left off. The real authority files' times did not change.
+Logs, the run script and the live-check script are in `~/egresslab-ki-20261211` on the owner's Mac.
+
+Versions:
+- Go 1.26.11 (the modules' toolchain);
+- Node 24.19.0, Yarn 1.22.22;
+- rustc 1.92.0.
+
+| Step | Result |
+|---|---|
+| Both Go modules: `go mod verify`, vet, tests, `-race` | Pass |
+| `internal/transport/...` with `-v` | 124 passes |
+| `internal/transport/...` with `-race -count=50` | Pass |
+| `scripts` Python tests | 157 of 160. Three errors: the fake helper in `test_install_runtime.py` reads `/proc/self/fd`, which macOS lacks. They pass on CI's Linux job; a portability defect of the tests, not fixed |
+| `scripts/soak` Python tests | 208 pass |
+| Desktop: install, format, check, 555 tests, build, sidecar | Pass |
+| `src-tauri`: `cargo fmt --check`, clippy, `cargo test` | Pass, 43 tests |
+
+- A Mac run covers only the portable code; the Linux and Windows tests ran on CI.
+- CI run `48745297988` at `bfe004c`: 12 of 12 jobs, including Go on Linux, Windows and macOS, both race jobs, the desktop, the Rust supervisor on macOS and Windows, and the soak scripts.
+
+**The token leak to child processes (J4.F)**
+
+The finding: the controller's `limactl` and `ssh` children inherited `EGRESSLAB_AGENT_TOKEN`. `wsl.exe` and a native `helperctl` started the same way.
+
+Fixed in code:
+- `internal/secretenv` names the controller's two secrets once: `EGRESSLAB_AGENT_TOKEN` and `EGRESSLAB_CONTROL_TOKEN`.
+  - `Inherited()` returns the environment without them. Names compare case-insensitively, since Windows names do.
+  - `main.go` and the token errors in `agent_client.go` use these names.
+- Every child the controller starts now has an explicit environment:
+
+| Child | Environment |
+|---|---|
+| `limactl` (`shell` and `list`); `ssh` is its child | Inherited, without the secrets |
+| `wsl.exe` (helperctl and the distribution list) | Inherited, without the secrets; the list adds `WSL_UTF8=1` |
+| Native Linux `helperctl` | Fixed: `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `LANG=C`, `LC_ALL=C`. helperctl's own build reads no variable it needs |
+| `security` (Keychain) | Inherited, without the secrets |
+| The lab tool's maintenance command | Inherited, without the secrets |
+
+- Fail closed: `helperctl` and `proxy-stream` refuse a command without an explicit environment, so a new launcher cannot bring the old behaviour back.
+- An allowlist per executable would be tighter. It waits until a real helper call passes through it on each platform, since `wsl.exe` cannot be run here.
+
+Regression tests:
+- the filter, by name and case;
+- a real child process that reports its environment;
+- the Lima commands and the Lima launcher;
+- the refusal of an inherited environment, for both `run` and `proxy-stream`;
+- `security`;
+- the maintenance child;
+- WSL (Windows only) and native helperctl (Linux only). Here they were only compiled by `go vet`; they first run on CI after the commit, as do the tagged tests that now meet the refusal.
+
+Mutations: 11 of 11 fail a test, among them dropping the environment at each macOS site, a filter that removes nothing, an exact-case compare and dropping either refusal. The WSL and native sites have not run yet.
+
+After the fix:
+- controller tests and `-race` pass (10 packages);
+- the sidecar rebuilds, and `cargo test` passes 43 tests.
+
+Live check on the Mac:
+- `/runtime-targets` over desktop IPC makes the controller run the real `limactl list`, here with fake tokens, 200 calls per binary.
+- The old binary's `limactl` held both tokens in the one sample where `ps -E` could read its environment.
+- The fixed binary showed none, but `ps -E` read no sample. That is not proof.
+- The live recheck during a helper call on a disposable guest is pending.
+
+**Batch J acceptance still open** (the guide's list; each item matches [NEXT_MILESTONES](NEXT_MILESTONES.md)):
+- Lima 6.8 idle and loaded (8/10 each);
+- WSL 6.6 idle; WSL 5.15 (environment blocked);
+- the native Windows final candidate and native macOS;
+- the controlled-origin benchmark;
+- the 24-hour single- and double-hop soaks;
+- real 4 and 8 tunnels (configs missing);
+- the J4 locked Keychain;
+- the J4.F live recheck above;
+- an independent review.
+
+All need a real runtime and the owner's OK. None ran in K.I.01.
+
+**K.I.02 Obfuscation function**
+
+- Upstream's latest release is still v11.1.0, published 2026-10-19. It was checked on GitHub on 2026-12-11 and matches `third_party/wstunnel/release.json`. No candidate exists, and the project waits for upstream without a fork.
+- A new candidate must pass:
+  - release provenance;
+  - checksums for amd64 and arm64;
+  - a dependency audit with nothing unresolved;
+  - no retry storm;
+  - positive and negative TLS verification;
+  - no credentials in logs;
+  - the architecture;
+  - resource limits.
+- Then the two existing harnesses run again in a disposable Linux guest, as `evaluation/README.md` says, and the manifest is updated.
+- The retry-storm report in `evaluation/upstream-issue-udp-retry-loop.md` is not posted. The owner said not to on 2026-12-11; the K.I guide recommends posting it. That is open for the owner.
+
+**K.I.03 Integration**
+
+The implementation still missing from K.C to K.H:
+
+| Batch | Work |
+|---|---|
+| K.C | An accepted upstream candidate |
+| K.D | A real `ManagedInstance`, dedicated runtime identity, persistent ownership inventory |
+| K.E | Lifecycle in single- and double-hop, resource verification, cleanup |
+| K.F | Health monitor, generation-safe recovery, capacity enforcement |
+| K.G | Profile schema V3, vault, signed operations, interface compatibility |
+| K.H | Import settings, dynamic capabilities, actual transport diagnostics |
+
+Order: accepted candidate → `ManagedInstance` and verified resources → single hop → double hop → monitoring, recovery and capacity → controller, vault and signed IPC → desktop → end-to-end acceptance.
+
+| Route | Functional | Isolation | Recovery | Retirement |
+|---|---|---|---|---|
+| Single-hop direct | Regression | Regression | Regression | Regression |
+| Double-hop direct | Regression | Regression | Regression | Regression |
+| Single-hop managed | Pending | Pending | Pending | Pending |
+| Double-hop managed | Pending | Pending | Pending | Pending |
+
+- Each route is verified from configuration through runtime resources, WireGuard state, egress evidence and reservation to application traffic.
+- A mock adapter, a loopback echo or a running transport process is no evidence for a whole route.
+
+**K.I.05 Crash, security, recovery and soak**
+
+| Fault | Required outcome | Status |
+|---|---|---|
+| Transport process crash | Route faulted | Pending |
+| Relay unavailable | No direct fallback | Pending |
+| TLS authentication failure | No traffic granted | Pending |
+| Helper crash | Reservation not released by itself | Pending |
+| Controller crash | Ownership contract kept | Pending |
+| Runtime reboot | Recovery from current evidence | Pending |
+| PID reused | No wrong process claimed | Pending |
+| Ownership marker corrupted | Quarantine | Pending |
+| Unexpected resource inventory | Retirement unconfirmed | Pending |
+| Firewall policy drift | Fail closed | Pending |
+| Old generation observation | Refused | Pending |
+| Recovery configuration changed | Refused | Pending |
+| Cleanup timeout | Resources stay accounted | Pending |
+| Concurrent admission | Capacity not exceeded | Pending |
+| Egress IP changed | Sticky-IP policy applied | Pending |
+| Reservation collision | Strict uniqueness | Pending |
+| Secret leakage | Nothing outside the trust boundary | Pending; the child-process leak is fixed in code |
+| Long-run resource growth | Measured and assessed | Pending |
+
+- Soaks: 24 hours each for single- and double-hop, direct and managed. All pending.
+- Environment limits:
+  - two ProtonVPN WireGuard configs;
+  - a real mixed topology needs at least three;
+  - real 4 and 8 tunnels need more;
+  - a managed test needs a compatible server the owner controls or may use, and ProtonVPN compatibility is not confirmed.
+- Simulated tunnels never replace live acceptance.
+
+**K.I.06 Review, CI and closing**
+
+The independent review follows configuration and lifecycle end to end. Its areas:
+- supply chain;
+- privilege separation;
+- configuration;
+- authorization and replay;
+- ownership;
+- lifecycle;
+- network safety;
+- recovery;
+- concurrency;
+- secrets;
+- desktop;
+- Windows, macOS and Linux compatibility.
+
+Closing checklist, 0 of 12 (the owner's proposal; it does not replace the 54 steps):
+- [ ] Upstream candidate accepted
+- [ ] Direct engine regression and Batch J acceptance pass
+- [ ] Managed runtime lifecycle complete
+- [ ] Single-hop managed works
+- [ ] Double-hop managed works
+- [ ] Health monitor and recovery integrated
+- [ ] Capacity verified
+- [ ] Vault and signed IPC complete
+- [ ] Desktop import and capability discovery work
+- [ ] Native WebView acceptance passes
+- [ ] Performance, fault and soak acceptance pass
+- [ ] Independent review and all CI pass
+
 ## Placement
 
 | Option | Where it runs | Cost |
@@ -1103,7 +1304,32 @@ Nine batches, 54 steps: the proposed fixed scope.
 
 ## Benchmarks (K.I.04)
 
-`direct` and the transport are compared on the same server, workload and network where possible: connect latency and handshake time; CONNECT latency p50, p95 and p99; throughput, CPU, memory and MTU overhead; recovery time and long-run stability. No target is set before the baseline exists.
+`direct` and the transport are compared on the same server, workload and network where possible.
+
+Metrics:
+- connect latency and handshake time;
+- CONNECT latency p50, p95 and p99;
+- throughput, CPU, RSS, file descriptors and effective MTU;
+- recovery time and long-run stability.
+
+No target is set before the baseline exists.
+
+| Workload | Purpose |
+|---|---|
+| One client | Baseline latency |
+| Concurrent clients | Capacity |
+| Churn | Lifecycle stability |
+| Large transfer | Throughput |
+| Slow reader | Buffering |
+| Idle connection | Resource retention |
+| Repeated connect and disconnect | Cleanup |
+| Mixed topology | Fairness and isolation |
+| 24-hour soak | Long-run stability |
+
+- The tools are the existing ones in `scripts/soak` (`controlled-origin`, `dual-tunnel-load.py`, `dual-tunnel-soak.py`, `multi-tunnel-smoke.py`, `verify-controlled-origin.py`).
+- The current proxy stream limits stay. A limit on managed instances is set only from measurements.
+- K.C's loopback runs say nothing about performance on a real network.
+- Status (2026-12-11): the `direct` baseline is not measured yet (it needs a real runtime and the owner's OK); every managed column is pending.
 
 ## Decisions
 

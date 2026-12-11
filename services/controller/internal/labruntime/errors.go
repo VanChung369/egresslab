@@ -50,6 +50,8 @@ func (e *Error) Unwrap() error { return e.cause }
 // before its answer. With CodeRuntimeUnavailable, the destination's dial failed.
 var ErrHelperRefusedStream = errors.New("helper refused the proxy stream")
 
+var errInheritedEnvironment = errors.New("helperctl command would inherit the controller's environment")
+
 func Errorf(code, message string) error { return &Error{Code: code, Message: message} }
 
 // ErrorCode returns the code of err, or CodeInternal.

@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"regexp"
 	"time"
+
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 const defaultLimaInstance = "egresslab"
@@ -52,7 +54,13 @@ func (l limaLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, e
 		return nil, err
 	}
 
-	return exec.CommandContext(ctx, limactl, l.args(args...)...), nil
+	return limaCommand(ctx, limactl, l.args(args...)...), nil
+}
+
+func limaCommand(ctx context.Context, limactl string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, limactl, args...)
+	cmd.Env = secretenv.Inherited()
+	return cmd
 }
 
 func listLima(ctx context.Context) ([]Target, error) {
@@ -61,7 +69,7 @@ func listLima(ctx context.Context) ([]Target, error) {
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, limactl, "list", "--format", "{{.Name}} {{.Status}}")
+	cmd := limaCommand(ctx, limactl, "list", "--format", "{{.Name}} {{.Status}}")
 	cmd.WaitDelay = time.Second
 
 	out, err := cmd.Output()
