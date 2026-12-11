@@ -1,0 +1,177 @@
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPT = runpy.run_path(str(Path(__file__).with_name("verify-transport-artifact.py")))
+verify = SCRIPT["verify"]
+load_manifest = SCRIPT["load_manifest"]
+sha256 = SCRIPT["sha256"]
+VerificationError = SCRIPT["VerificationError"]
+PLATFORMS = SCRIPT["PLATFORMS"]
+PINNED = Path(__file__).resolve().parents[1] / "third_party" / "wstunnel" / "release.json"
+VERSION = "1.2.3"
+PLATFORM = "linux_arm64"
+PAYLOAD = b"transport archive bytes"
+
+
+def artifact_name(platform):
+    return f"relay_{VERSION}_{platform}.tar.gz"
+
+
+def manifest_for(payload):
+    digests = {p: hashlib.sha256(payload + p.encode()).hexdigest() for p in PLATFORMS}
+    digests[PLATFORM] = hashlib.sha256(payload).hexdigest()
+    return {
+        "repository": "owner/relay",
+        "version": VERSION,
+        "commit": "b" * 40,
+        "license": "BSD-3-Clause",
+        "artifacts": {
+            p: {"filename": artifact_name(p), "sha256": digests[p]} for p in PLATFORMS
+        },
+    }
+
+
+class VerifyTransportArtifactTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.manifest = self.write_manifest(manifest_for(PAYLOAD))
+        self.artifact = self.directory / artifact_name(PLATFORM)
+        self.artifact.write_bytes(PAYLOAD)
+
+    def write_manifest(self, manifest, raw=None):
+        path = self.directory / "release.json"
+        path.write_text(raw if raw is not None else json.dumps(manifest), encoding="utf-8")
+        return path
+
+    def refuses(self, artifact=None, platform=PLATFORM):
+        with self.assertRaises(VerificationError):
+            verify(self.manifest, artifact or self.artifact, platform)
+
+    def test_accepts_the_pinned_artifact(self):
+        report = verify(self.manifest, self.artifact, PLATFORM)
+        self.assertEqual(report["sha256"], hashlib.sha256(PAYLOAD).hexdigest())
+        self.assertEqual(report["filename"], artifact_name(PLATFORM))
+        self.assertEqual(report["platform"], PLATFORM)
+
+    def test_refuses_changed_bytes(self):
+        self.artifact.write_bytes(PAYLOAD + b"\0")
+        self.refuses()
+
+    def test_refuses_another_platform_entry(self):
+        other = self.directory / artifact_name("linux_amd64")
+        other.write_bytes(PAYLOAD)
+        self.refuses(other, "linux_amd64")
+        self.refuses(self.artifact, "linux_amd64")
+
+    def test_refuses_a_renamed_artifact(self):
+        renamed = self.directory / ("renamed-" + artifact_name(PLATFORM))
+        renamed.write_bytes(PAYLOAD)
+        self.refuses(renamed)
+
+    def test_refuses_unknown_platform(self):
+        self.refuses(platform="linux_riscv64")
+
+    def test_refuses_missing_and_non_regular_files(self):
+        self.artifact.unlink()
+        self.refuses()
+        self.artifact.mkdir()
+        try:
+            self.refuses()
+        finally:
+            self.artifact.rmdir()
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+    def test_refuses_a_symlink(self):
+        target = self.directory / "target"
+        target.write_bytes(PAYLOAD)
+        self.artifact.unlink()
+        try:
+            self.artifact.symlink_to(target)
+        except OSError:
+            self.skipTest("symlinks need privileges here")
+        self.refuses()
+
+    def test_refuses_an_oversized_artifact(self):
+        with mock.patch.dict(verify.__globals__, {"MAX_ARTIFACT": len(PAYLOAD) - 1}):
+            self.refuses()
+
+    def test_refuses_an_artifact_that_grows_while_read(self):
+        with self.assertRaises(VerificationError):
+            sha256(io.BytesIO(PAYLOAD), len(PAYLOAD) - 1)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs")
+    def test_refuses_a_fifo_even_when_its_empty_read_would_match(self):
+        self.write_manifest(manifest_for(b""))
+        self.artifact.unlink()
+        os.mkfifo(self.artifact)
+        self.refuses()
+
+    def test_refuses_a_malformed_manifest(self):
+        good = manifest_for(PAYLOAD)
+        cases = {
+            "not json": "{",
+            "duplicate key": json.dumps(good)[:-1] + ', "license": "MIT"}',
+            "a list": "[]",
+        }
+        for name, raw in cases.items():
+            with self.subTest(name):
+                self.write_manifest(None, raw)
+                self.refuses()
+
+        def changed(edit):
+            manifest = json.loads(json.dumps(good))
+            edit(manifest)
+            return manifest
+
+        edits = {
+            "extra field": lambda m: m.update(url="https://example.invalid"),
+            "missing commit": lambda m: m.pop("commit"),
+            "short commit": lambda m: m.update(commit="d1bc22c"),
+            "uppercase digest": lambda m: m["artifacts"][PLATFORM].update(
+                sha256=m["artifacts"][PLATFORM]["sha256"].upper()
+            ),
+            "path in filename": lambda m: m["artifacts"][PLATFORM].update(
+                filename="../" + artifact_name(PLATFORM)
+            ),
+            "filename without version": lambda m: m["artifacts"][PLATFORM].update(
+                filename="relay_linux_arm64.tar.gz"
+            ),
+            "unknown platform": lambda m: m["artifacts"].update(
+                windows_amd64={"filename": artifact_name("windows"), "sha256": "c" * 64}
+            ),
+            "artifact field": lambda m: m["artifacts"][PLATFORM].update(url="x"),
+            "shared filename": lambda m: m["artifacts"]["linux_amd64"].update(
+                filename=artifact_name(PLATFORM)
+            ),
+            "no artifact": lambda m: m.update(artifacts={}),
+            "bad version": lambda m: m.update(version="latest"),
+            "empty license": lambda m: m.update(license=""),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name):
+                path = self.write_manifest(changed(edit))
+                with self.assertRaises(VerificationError):
+                    load_manifest(path)
+
+    def test_refuses_an_oversized_manifest(self):
+        with mock.patch.dict(verify.__globals__, {"MAX_MANIFEST": 16}):
+            self.refuses()
+
+    def test_pinned_manifest_is_well_formed(self):
+        manifest = load_manifest(PINNED)
+        self.assertEqual(set(manifest["artifacts"]), set(PLATFORMS))
+        for platform, artifact in manifest["artifacts"].items():
+            self.assertTrue(artifact["filename"].endswith(f"_{manifest['version']}_{platform}.tar.gz"))
+
+
+if __name__ == "__main__":
+    unittest.main()

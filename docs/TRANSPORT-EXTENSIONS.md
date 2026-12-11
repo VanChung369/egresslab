@@ -1,9 +1,10 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
-- K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Nothing calls it yet. Beyond its unit tests, nothing is implemented, run, tested or accepted.
-- wstunnel is the first candidate, under conditions (see "wstunnel decision"). No release tag is chosen, no upstream binary was run and no benchmark exists. ProtonVPN compatibility is unconfirmed.
+- K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Nothing calls it yet.
+- K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted.
+- wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
 - Status words as in `docs/ROUTE-TOPOLOGY.md`. The multi-hop backend is not rewritten.
 
@@ -131,12 +132,15 @@ Conditions before acceptance:
 | Supervised, bounded lifecycle; stop proven by inventory | Invariants 4 and 7 |
 | A pinned release, its checksum and attestation verified, the binary checked like `verifyProbeBinary` | Supply chain |
 | A dependency audit of the pinned release | A security policy is not an independent audit |
+| A refused tunnel stops or backs off | K.C: 11.1.0 retries without backoff |
+| No client secret in the relay's log: mTLS, or a log kept as secret | K.C: the path prefix is logged |
+| An environment built from nothing: `SSL_CERT_FILE` holds only the relay's CA, `SSL_CERT_DIR` unset; `SSLKEYLOGFILE` and `HTTP_PROXY` never inherited | K.C: they set trust, key logging and the proxy |
 
 UDP carried over TCP suffers head-of-line blocking under loss; its cost is measured in K.I.
 
 ## Architecture
 
-Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests. The supervisor, health and each managed adapter (`wstunnel`) arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
+Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only). The supervisor, health and each adapter's lifecycle arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
 
 Responsibilities: the controller holds the desired route config; helper IPC the signed authorization; the network agent the actual route lifecycle; the registry adapter discovery; an adapter backend operations; the supervisor the process lifecycle; the route monitor combined health; the reservation authority the unique egress IP.
 
@@ -177,7 +181,7 @@ Implemented on 2026-12-11 on `27888ad`, in the network agent only, with unit tes
 | Configuration | Result |
 |---|---|
 | `direct` + `direct` | Supported, every role |
-| `relay` + `wstunnel` | `ErrUnsupportedAdapter`: named, not built |
+| `relay` + `wstunnel` | `ErrUnsupportedAdapter`: its adapter exists since K.C but is not registered |
 | `relay` + an unknown adapter | `ErrUnsupportedAdapter` |
 | `direct` + `wstunnel`, `relay` + `direct`, `relay` without an adapter, an unknown kind, the zero config | `ErrInvalidConfig` |
 | An unknown or empty role | `ErrUnsupportedRole` |
@@ -192,6 +196,151 @@ Implemented on 2026-12-11 on `27888ad`, in the network agent only, with unit tes
   - `gofmt`; `go vet` for six targets; the package's tests, also with `-race` 50 times;
   - both modules' `go test` and the network agent's `-race`;
   - nine mutations of the package's checks, each failing a test.
+
+## Obfuscation candidate (K.C)
+
+Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, which was deleted afterwards, on a matching checksum; its attestation was not verified. Evidence and harness (`tools/kc_harness.py`, `tools/kc_storm.py`): `~/egresslab-kc-20261211` on the owner's Mac. wstunnel stays disabled. Whether the candidate is accepted is the owner's decision; four findings below stand against it as it is.
+
+| Step | Status |
+|---|---|
+| K.C.01 Pin and verify | Pinned in `third_party/wstunnel/release.json`; both archives checksummed. `cargo audit` ran on the lockfile, and its matches were placed in the release build's dependency graph. The attestation's signature is not verified |
+| K.C.02 Configuration | `transport/wstunnel.Adapter`: metadata and validation, not registered |
+| K.C.03 Client and server compatibility | 15 of 15 cases as expected, on loopback |
+| K.C.04 Readiness contract | Recorded below |
+| K.C.05 MTU and resources | Loopback baseline measured; WireGuard MTU not (K.E). MTU, tunnel slots and stream limits unchanged |
+| K.C.06 Acceptance | Matrix below |
+
+**The pin (K.C.01)**
+- wstunnel 11.1.0, published 2026-10-19:
+  - its signed tag (`v11.1.0`, GitHub-verified) points to `d1bc22c48a26f29d87d2c8de1d09a018e602b7fa`;
+  - BSD-3-Clause;
+  - Linux amd64 and arm64.
+- Both SHA-256 values equal GitHub's asset digests and the release's `checksums.txt`.
+- `scripts/verify-transport-artifact.py MANIFEST ARCHIVE PLATFORM` accepted both downloads on the Mac and the arm64 one again in the guest, and refused one under the other's platform. It:
+  - opens without following links;
+  - requires a regular file within a size cap;
+  - checks the manifest's exact shape and the archive's name and digest;
+  - never extracts.
+
+  It is a check for a download the owner holds, not an installer.
+- The arm64 archive holds `LICENSE`, `README.md` and `wstunnel`: a static aarch64 ELF that reports `wstunnel-cli 11.1.0`. Its SHA-256 is `a2e4e02bf63a7608ae82625b1a0a16dc00d562e0a0326c26f22b26e84a857459`.
+- Attestation: one per archive, a GitHub release attestation (in-toto `release/v0.2`) naming the repository, the tag and the archive's digest.
+  - It is signed by GitHub's own release signer (`https://dotcom.releases.github.com`), not a workflow. It is therefore not build provenance and says nothing of the commit that built the binary.
+  - Not verified:
+    - `gh` 2.106.1 is now installed, but `gh release verify` and `gh release verify-asset` need a GitHub login;
+    - `gh attestation verify --bundle` cannot check this kind, because it expects a workflow identity.
+- Dependencies: `cargo audit` 0.23.0 ran on the pinned `Cargo.lock` (474 crates), with the RustSec database at `b6bd079` (2026-12-10). The OSV lookup agrees.
+  - Matched: 10 vulnerabilities, 6 unmaintained crates, 1 unsound and 5 yanked versions.
+  - `cargo tree` placed each one in the release build's dependency graph (`--features jemalloc`, both musl targets), with the same result on arm64 and amd64.
+    - This shows the crate is compiled in, not that its vulnerable code is reached.
+    - The binary carries no dependency data (no `cargo auditable` section), so this audits the lockfile.
+    - In the build:
+      - vulnerabilities: `rustls-webpki` RUSTSEC-2026-0382 (distrusted intermediates; fixed in 0.103.16), `tokio` RUSTSEC-2026-0384, `url` RUSTSEC-2026-0592, `serde_json` RUSTSEC-2026-0649, -0650 and -0659;
+      - unmaintained: `rustls-pemfile`, `unsafe-libyaml`;
+      - yanked: `serde`, `serde_core`, `serde_derive`, `pin-project-lite`, `tokio`;
+    - not in the build: `rsa` (Marvin), `crypto-bigint`, `curve25519-dalek`, `webpki-root-certs`, `rustix`, and the other four unmaintained crates.
+  - Each fixed version exists, and is newer than the pin.
+  - The lockfile still names the workspace crates 11.0.0 while their manifests say 11.1.0, and the release builds without `--locked`. Resolving afterwards changed only those two entries.
+
+**Results on Lima (K.C.03)**
+
+The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages, 2 vCPUs, no host mount and no port forwarding; nothing was listening on the Mac. Everything ran on loopback, as the guest's normal user, in an environment built from nothing. The CAs, certificates and secrets were made in the guest for the run. Each case differs from the control by one setting. Every client ran with `timeout_sec=0`. A refusal means no echo within 8 s, with a passing control before and after.
+
+| Case | Expected | Result | What showed it |
+|---|---|---|---|
+| Control (trusted CA in `SSL_CERT_FILE`, path secret, allowed destination), first and last | Pass | Pass, echo in 0.06 s | — |
+| Certificate from another CA | Refused | Refused | Server: `UnknownCA`; client: nothing |
+| The same without `--tls-verify-certificate` | Pass (the default) | Pass | — |
+| Expired certificate | Refused | Refused | Server: `CertificateExpired`; client: nothing |
+| Certificate for another name | Refused | Refused | Server: `BadCertificate`; client: nothing |
+| No `SSL_CERT_FILE` (the CA only in that file) | Refused | Refused | Server: `UnknownCA`; client: nothing |
+| No path secret; a wrong one | Refused | Refused | Both: about 3,800 rejected upgrades a second |
+| Destination outside `--restrict-to`, with a live echo there | Refused | Refused, 0 datagrams at the echo | Both, as above |
+| mTLS: a client certificate from the allowed CA | Pass | Pass | — |
+| mTLS: no certificate; one from another CA | Refused | Refused | Server: no certificate / `UnknownIssuer`; client: about 3,000 failures a second |
+| Relay port closed | Refused in time | Refused | Client: INFO reconnects at 0.4, 0.8, 1.6 and 3.2 s; no warning in 12 s |
+| Relay accepts TCP and never answers | Refused in time | Refused | Client: `Timed out after 10s doing the TLS handshake` |
+
+**Findings**
+1. **Retry storm.** When the upgrade is refused (secret, destination or mTLS), the client reconnects without backoff. This was seen with `timeout_sec=0`; the default was not tried.
+   - One datagram kept it going for the whole 30 s measured, at 3,000 to 3,900 attempts a second.
+   - That cost about 54% of a CPU on the client and 42% on the relay.
+   - Each side wrote about 86 MB of log, roughly 10 GB an hour.
+   - A failed TCP connect does back off.
+2. **The relay logs the client's secret.** Every accepted tunnel logs `Tunnel accepted due to matched restriction: Allow path prefix <secret>` at INFO, so with path-prefix authentication the relay's log holds the credential. mTLS logs no secret.
+3. **The client is silent when it rejects the server's certificate.** Each such refusal showed only as a tunnel that never opened, as #562 reports, and a closed relay port left only INFO lines. Refusals by the relay (mTLS, secret, destination) and a silent relay were logged. So neither readiness nor a fault can rest on the client's log.
+4. **The environment controls trust and secrets.**
+   - The client trusts the system store through `rustls-native-certs` 0.8.5. Its source loads only `SSL_CERT_FILE` and `SSL_CERT_DIR` when either is set, instead of the store; the run showed the file suffices, not that public roots then fail. The client has no flag to pin a CA or a certificate.
+   - Both sides honour `SSLKEYLOGFILE`: with it set, each wrote every TLS secret, application traffic included (90 and 107 lines).
+   - With `HTTP_PROXY` and the path secret also read from the environment, the supervisor must build it from nothing. Secrets passed that way stayed off both command lines.
+5. On SIGTERM both exit within 8 ms (status: the signal) and their ports are free; no handler runs.
+
+**Measurements (K.C.05), loopback baseline, not a network path**
+- Start: the relay listened 5 to 20 ms after exec, the client 0 to 5 ms. The first echo, after the TLS and WebSocket handshakes, took 59 to 84 ms.
+- Integrity:
+  - 20 datagrams each of 1, 64, 512, 1,024, 1,280, 1,400, 1,472, 1,500, 2,048, 4,096, 8,192, 16,384, 32,768, 65,000 and 65,507 bytes came back intact;
+  - so did 2,000 random sizes of 1 to 1,500 bytes, none lost.
+  - The relay adds no datagram limit below UDP's own.
+- Latency: through the tunnel p50, p95 and p99 were 0.033, 0.043 and 0.059 ms; direct to the same echo 0.009, 0.011 and 0.020 ms.
+- Idle, one process each:
+  - client: 6.9 MiB RSS, 3 threads, 11 descriptors;
+  - relay: 8.8 MiB, 5 threads, 14 descriptors.
+- After one tunnel: 9.2 and 10.6 MiB.
+- An unpaced burst of 5,000 datagrams of 1,400 bytes in 11 ms:
+  - 426 came back; where the rest were lost was not established;
+  - peak RSS was 11.0 and 12.4 MiB; whether a queue builds under sustained load was not established;
+  - descriptors went from 12 to 29 and from 16 to 50, and stayed there 3 s later (`timeout_sec=0`).
+- Not measured: WireGuard's effective MTU and handshake through the relay, keepalive against `timeout_sec`, throughput, a real path, the amd64 binary, 64 KiB pages.
+
+**Upstream facts for K.D and K.E** (README, source and issues at the pin)
+- The client checks the server's certificate only with `--tls-verify-certificate`; EgressLab always sets it, with the relay's CA alone in `SSL_CERT_FILE`.
+- #562 (the silent client) is confirmed above. Its fix, #565, was merged on 2026-11-24, after 11.1.0.
+- #568 is open: the 11.1.0 arm64 binary aborts before parsing arguments on 64 KiB-page kernels, because its jemalloc was built for 4 KiB pages. Check the page size before starting.
+- The server authorizes with:
+  - `--restrict-to` (destinations);
+  - `--restrict-http-upgrade-path-prefix` or `--restrict-config`;
+  - mTLS (`--tls-client-ca-certs`).
+- A UDP tunnel closes after 30 s idle unless `timeout_sec` is set.
+
+**The adapter (K.C.02)**
+- Single and entry hops, no exit; it owns resources.
+- It is not a `ManagedInstance` yet and `NewRegistry()` does not hold it.
+- `Config` gains no executable path, raw arguments or switch that turns certificate verification off.
+
+**Readiness (K.C.04)**
+
+Transport ready, then the WireGuard hop ready, then a verified route, then reservation and lease admission, then application traffic.
+- None of these is transport readiness: a binary present, a process running, a local socket open, a TLS handshake. Above, the client listened at once even with no relay or a refused one.
+- Datagrams passing through are not enough.
+- A WireGuard handshake verified through the transport is part of readiness.
+- An adapter never sets `network_ready`.
+- Evidence comes from the backend and the runtime, never from booleans a client sends over IPC or from the client's log.
+- K.D builds the process and resource checks; K.E joins them with WireGuard's.
+
+| Acceptance group | Status |
+|---|---|
+| Artifact integrity, amd64 and arm64 | Done |
+| Release attestation, both | Present; signature not verified (needs a `gh` login) |
+| Dependency audit at the pin | `cargo audit` on the lockfile and the build graph done; 6 vulnerabilities in the build; decision open |
+| Configuration validation | Unit tests |
+| TLS authentication, positive and negative | Done, 15 of 15 (Lima arm64, loopback) |
+| Datagram integrity | Done (loopback) |
+| Bounded start and stop | Start and SIGTERM within 20 ms. A closed relay port: the client retries with backoff and logs no warning in 12 s. A silent relay: a warning after the 10 s handshake timeout |
+| Resource baseline | Done (loopback) |
+| Direct regression | Unit suites pass; no behaviour changed |
+| Production registry | wstunnel disabled (`TestCandidateIsNotEnabled`) |
+
+**Code checks**
+- On macOS with Go 1.26.11:
+  - `gofmt`; `go vet` for six targets;
+  - the transport tests, also with `-race` 50 times; the network agent's tests and `-race`.
+- Python:
+  - the verifier's tests passed on Python 3.14 and 3.9;
+  - two of the four existing installer suites passed. `test_install_runtime.py` and `test_uninstall_runtime.py` need Linux `/proc` and fail on macOS at `cc0b4b1` too; CI runs them on Ubuntu.
+- Mutations:
+  - 6 of 6 on the adapter fail a test;
+  - 10 of 12 on the verifier fail a test. The other two are backstops: the link check that `O_NOFOLLOW` already covers on POSIX, and the manifest's re-check after reading.
+- Release archives are unchanged: `build-release.sh` copies named files only.
 
 ## Placement
 
@@ -225,7 +374,7 @@ K.A chooses A, on the entry hop. It keeps lab and hop namespaces process-free. O
 
 - Route health needs WireGuard, the transport, ownership and egress verification together.
 - A dead transport faults the route. Recovery rebuilds the whole route under a new generation with the configured transport, if the runtime still supports it. It never reconnects a hop without its transport and never switches to `direct`.
-- MTU: the transport's overhead comes off its hop's MTU, and the route's derived MTU includes it.
+- MTU: measured per transport, not taken as a constant to subtract. wstunnel carries datagrams over a byte stream, with segmentation, buffering and head-of-line blocking. K.C.05 measures; K.E and K.F set the limits.
 - Capacity: a transport process counts against the helper's limits with its hop. A double hop with a transport uses more than two tunnels' worth. Proxy stream limits stay until a benchmark shows a need.
 
 ## Controller, IPC and vault
@@ -275,14 +424,15 @@ Proposed by the owner, checked in K.A (2026-12-11):
 | K.A.01 Extension points | Reviewed; paths confirmed, collisions listed |
 | K.A.02 Requirements and threat model | Fixed |
 | K.A.03 Open-source transports | Evaluated |
-| K.A.04 Compatibility, license, dependencies | Licenses checked; live relay server and dependency audit pending |
+| K.A.04 Compatibility, license, dependencies | Licenses checked; 11.1.0 pinned in K.C.01; live relay server and dependency audit pending |
 | K.A.05 Placement, isolation, trust boundary | Placement A chosen; process isolation detailed in K.D |
 | K.A.06 First implementation and architecture | wstunnel chosen conditionally; entry hop first, one implementation, at most two hops |
 
 Open:
 - which network conditions matter (UDP blocked, throttled, some ports only);
 - the exit-transport evaluation;
-- the wstunnel release tag, its artifact check and dependency audit (K.C);
+- the attestation's signature check (a `gh` login) and a decision on the dependency findings (K.C.01);
+- the retry storm, the secret in the relay's log and the silent client (K.C findings 1 to 3);
 - the relay server for public acceptance, and ProtonVPN compatibility behind it;
 - the relay's start point in the connect and its own pin, dedicated UID or mark (K.D);
 - benchmarks against `direct` (K.I).

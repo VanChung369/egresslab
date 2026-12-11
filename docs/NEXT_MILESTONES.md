@@ -544,6 +544,24 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - A local relay collides with the endpoint policy (loopback refused), MTU derivation, the entry and exit server check and peer pinning; K.B to K.E settle these.
     - Open: the release tag and dependency audit, the relay server, ProtonVPN behind a relay, which network conditions matter, the exit transport, the relay's own pin (UID or mark), benchmarks.
   - K.B implemented (2026-12-11): the network agent's internal `transport` package. It holds the model, the `Adapter` and `ManagedInstance` contracts, `direct`, owner and generation binding, and refusal of an unsupported transport. The registry offers `direct` only; wstunnel is named, not supported. Nothing calls the package, and no format, IPC, helper interface or runtime changed. Unit, race and mutation checks pass. It settles none of the relay collisions above. [Transport core](TRANSPORT-EXTENSIONS.md#transport-core-kb).
+  - K.C run (2026-12-11).
+    - Done:
+      - wstunnel 11.1.0 pinned and checksummed;
+      - the adapter's metadata and validation, not registered;
+      - the readiness contract;
+      - `cargo audit` on the lockfile and the release build's graph: 6 vulnerabilities in the build, each fixed in a newer version;
+      - on a disposable Lima guest, on loopback: 15 of 15 TLS and authorization cases as expected, datagrams intact up to 65,507 bytes, and a resource baseline.
+    - Findings against acceptance:
+      - a refused tunnel retries without backoff (about 3,500 a second, half a CPU each side, 86 MB of log in 30 s, with `timeout_sec=0`);
+      - the relay logs the path secret;
+      - the client is silent when it rejects the relay's certificate;
+      - trust and key logging follow `SSL_CERT_FILE` and `SSLKEYLOGFILE`.
+    - Open:
+      - the attestation's signature (a `gh` login);
+      - the dependency decision;
+      - WireGuard through the relay (K.E).
+
+      Acceptance is the owner's call. [Obfuscation candidate](TRANSPORT-EXTENSIONS.md#obfuscation-candidate-kc).
   - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
   - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.
