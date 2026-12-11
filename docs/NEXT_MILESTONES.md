@@ -525,13 +525,13 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J1:
     - Lima 6.8 rerun on 2026-12-11 at `73908a1` plus the J1 step trace, on the fresh guest `egresslab-kj`: idle 10/10 and loaded 10/10, both passed, no clock change ([J4 closing checks and J1 diagnostics](DEV-LINUX-VM.md#2026-12-11-j4-closing-checks-and-j1-diagnostics-at-73908a1)). The owner decides whether this closes the item.
     - Lima 6.8 at 6f4cb08 (the RC's code), 2026-12-11: idle 8/10 and loaded 8/10, both failed, after the guest clock setup and with no clock step during them ([macOS and Lima run](DEV-LINUX-VM.md#2026-12-11-lima-68-cohorts-and-j4-owner-checks-on-macos-at-6f4cb08)). All four failures are in the mixed-traffic subtest: a route-selection readback, the namespace process inventory twice, an `ip` `sysctl` past its 5 s. A control with c5bd831's binaries in the same guest failed that subtest twice in idle (two other readbacks) and passed loaded: the guest is the first suspect, and 16/20 against 18/20 does not show a regression. The item stays open.
-    - WSL 6.6: loaded passed 10/10 at the RC (2026-12-11, [results](DEV-LINUX-VM.md#2026-12-11-wsl-66-loaded-cohort-at-bca243c)). Idle not run: the procedure wants a journal without clock steps first, and the WSL clock stepped +1.1 s every 33 s. The item closes with idle at 10/10.
+    - WSL 6.6: loaded and idle passed 10/10 at the RC (2026-12-11, [results](DEV-LINUX-VM.md#2026-12-11-wsl-66-cohorts-at-bca243c)), but the clock stepped during idle; the item closes with an idle rerun under a still clock.
     - WSL 5.15: `BLOCKED_ENVIRONMENT`. WSL 2.6.3 ships 6.6 only, and a kernel swap needs `wsl --shutdown`. WSL 6.6 does not stand in for it.
-    - Native Windows walkthrough: needs the RC runtime in egresslab-kernel and the two VPN configs with a scratch authority; waiting for the owner's go-ahead. Native macOS: the owner. Installer bundles and signing stay in N.
+    - Native Windows walkthrough: checks 1–20 passed at the RC, cleanup after the soaks (2026-12-11, [results](DEV-LINUX-VM.md#2026-12-11-native-windows-walkthrough-at-bca243c)). Native macOS: the owner. Installer bundles and signing stay in N.
   - J2, all four items blocked here: the controlled origin is the owner's VPS, no `EGRESSLAB_BENCH_*` is set in this environment, and whether the origin still runs is unknown.
   - J5:
-    - Single-hop and Double-hop 24-hour soaks, run one after the other with the two configs: waiting for the go-ahead and a WSL clock that holds still.
-    - Final isolation and fault regression: needs the RC runtime.
+    - Single-hop and Double-hop 24-hour soaks, one after the other with the two configs: Single-hop running since 2026-12-11 09:14.
+    - Final isolation and fault regression: 8 of 13 passed and 1 partial at the RC ([results](DEV-LINUX-VM.md#2026-12-11-j5-at-bca243c)); egress IP change by fixtures only; helper crash waits for the owner; kernel reboot `BLOCKED_ENVIRONMENT`; final cleanup after the soaks.
     - Live mixed topology, 4 and 8 tunnels: `BLOCKED_ENVIRONMENT`, with three, four and eight configs needed and two available.
     - Final cleanup and evidence: open.
 

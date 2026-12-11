@@ -3718,7 +3718,7 @@ Deviations from the procedure:
 Not run: the full `yarn tauri build` with installer bundles, Windows `-race` (no C
 toolchain), WSL 5.15, recovery budget exhaustion and the Single-hop Desktop fault cases.
 
-#### 2026-12-11 WSL 6.6 loaded cohort at `bca243c`
+#### 2026-12-11 WSL 6.6 cohorts at `bca243c`
 
 The race `agent.test` and probe were built once from a clean `bca243c` clone in
 `egresslab-kernel` (WSL2 `6.6.87.2`, 12 CPUs) with Go 1.26.11. Both Go modules passed
@@ -3729,13 +3729,15 @@ recorded `go version` matches the build.
 | Kernel cohort | Passing attempts | Cohort result |
 | --- | ---: | --- |
 | WSL `6.6.87.2`, one worker pinned to CPU 0 | 10/10 | Passed |
-| WSL `6.6.87.2`, idle | — | Not run |
+| WSL `6.6.87.2`, idle | 10/10 | Rerun due: the clock stepped during the run |
 | WSL 5.15 compatibility | — | `BLOCKED_ENVIRONMENT` |
 
 - `cohort.exit` was 0, and every namespace inventory was empty. The collector's hashes matched the build's; its record shows `bca243c` with a clean tree. `TestManagedRouteRealKernel` took at most 32.74 s.
 - The clock stepped 14 times during the run. Sampled in the three minutes before it, the steps were +0.83 to +1.17 s, every 33.5 s. Between steps the clock ran 3.55% slow, with ticks 9604–9672.
 - The steps began at 23:51, 5 s after `systemd-timesyncd` was stopped in `egresslab-kernel`, and went on after it restarted. What started them is not established.
-- Idle waits for a journal without steps, as above.
+- Idle, 08:23–08:29: `cohort.exit` 0, inventories empty; `TestManagedRouteRealKernel` at most 34.9 s, median 32.14 s.
+- The journal had no step at the gate (08:19), then counted 10 steps to the end of the run.
+- To hold the clock: `systemd-timesyncd` stopped in both running distros, and an open `wsl.exe` session so `egresslab-kernel` does not restart it. No step from 08:32:40 on, logged every 10 minutes in `soak\clock.log`.
 - Deviations from the procedure:
   - loaded ran before idle;
   - the distro is root-only, so the namespaces were entered as root;
@@ -4004,6 +4006,16 @@ not the default. It ran three times against a throwaway keychain, the default of
 - The throwaway keychain was deleted; the scratch authority, with one pending maintenance
   ticket, is in the session's scratch space only.
 
+#### 2026-12-11 native Windows walkthrough at `bca243c`
+
+- Build: `yarn tauri build` with MSI and NSIS from the RC clone; check, 546 vitest tests and `cargo test` passed; the sidecar rebuilt to the same hash.
+- Runtime: the RC binaries in `egresslab-kernel`, helper in a private mount namespace. The app used a scratch store, authority and WebView2 data; the real `%APPDATA%` authority hashed before and during the run, 0 differences.
+- Profile: Double-hop CA-FREE-29 to JP-FREE-20, imported through the native Open dialog; SOCKS5 and HTTP CONNECT endpoints.
+- Checks 1–20 passed: listener IPs, wrong passwords, three SameIP recoveries, attempts, Stop during recovery, uncertain retirement, restart replay, Disconnect. Check 21, cleanup, after the soaks.
+- Interface 5 refuses Start before binding: `RUNTIME_UNTRUSTED` with recovery on (its approval expects interface 6), `OPERATION_DISABLED` with recovery off.
+- Deviations: CDP port 9333 for automation; runtime installed by hand; default WSL underlay; the distro's default user set to the helper's client UID, restored at the end.
+- Evidence: `C:\EgressLabAcceptance\rc-bca243c\evidence` (notes, screenshots) and `logs`.
+
 ### J2 Performance, capacity, churn and soak
 
 Record the controller, helper and probe binary hashes, runtime startup flags, available
@@ -4131,6 +4143,29 @@ Test egress collisions with controlled fixtures and authorized test peers; a pro
 NAT is not under test control. Live mixed topology needs three VPN configs, and four or
 eight tunnels need four or eight (`scripts/soak/multi-tunnel-smoke.py`). Fake backends
 and local peers regress capacity but never replace live VPN acceptance.
+
+#### 2026-12-11 J5 at `bca243c`
+
+Desktop app and lab CLI on the walkthrough's runtime; the journal and maintenance cases used throwaway authorities.
+
+| Scenario | Result |
+| --- | --- |
+| Concurrent reserve | Partial: two reserves on one profile started together; one hold, the other `EGRESS_RESERVATION_HELD` 0.32 s later. Two profiles on one IP needs a third tunnel slot |
+| Egress IP changes | Fixtures only: the drift tests passed three times at the RC |
+| Helper crash | Not run: waits for the owner, as its orphaned hold is released only after a new kernel boot (`wsl --shutdown`) |
+| Controller crash | Passed: listeners gone at once, hold kept, the new sidecar reported both `LISTENER_LOST` and started nothing |
+| Kernel reboot | `BLOCKED_ENVIRONMENT`: `wsl --terminate` keeps the boot ID; a new boot needs `wsl --shutdown` |
+| Entry fault | Passed: clients cut 2.44 s after `wg0 down`, then recovered |
+| Exit fault | Passed: clients cut 5.13 s after; probes once a second saw only the reserved IP or a failure |
+| Retirement uncertain | Passed: hold kept, `EGRESS_REVOCATION_UNCONFIRMED` |
+| Journal corruption | Passed: `RESERVATION_JOURNAL_CORRUPT` on list and reserve |
+| Maintenance pending | Passed: `create-lab` and `connect-tunnel` allowed, reserve refused with `RUNTIME_MAINTENANCE_PENDING` |
+| Recovery budget exhausted | Passed: no fourth recovery, endpoints Faulted, hold kept |
+| Release during a download | Passed: Disconnect refused while serving (`ENDPOINT_ACTIVE`); after Stop, Disconnect succeeded (not `uncertain`), 0 holds |
+| Final cleanup | After the soaks |
+
+- A copy of an existing authority returns `RESERVATION_AUTHORITY_MISMATCH`; a fresh one is needed for maintenance tests.
+- Soak scripts are frozen from the RC clone with hashes, and the same copy sits in the runtime. A three-round wiring run passed before the 24-hour runs.
 
 #### 2026-12-08 J2 validation at `14a04e5`
 
