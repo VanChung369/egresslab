@@ -20,20 +20,20 @@ PLATFORM = "linux_arm64"
 PAYLOAD = b"transport archive bytes"
 
 
-def artifact_name(platform):
-    return f"relay_{VERSION}_{platform}.tar.gz"
+def artifact_name(platform, version=VERSION):
+    return f"relay_{version}_{platform}.tar.gz"
 
 
-def manifest_for(payload):
+def manifest_for(payload, version=VERSION):
     digests = {p: hashlib.sha256(payload + p.encode()).hexdigest() for p in PLATFORMS}
     digests[PLATFORM] = hashlib.sha256(payload).hexdigest()
     return {
         "repository": "owner/relay",
-        "version": VERSION,
+        "version": version,
         "commit": "b" * 40,
         "license": "BSD-3-Clause",
         "artifacts": {
-            p: {"filename": artifact_name(p), "sha256": digests[p]} for p in PLATFORMS
+            p: {"filename": artifact_name(p, version), "sha256": digests[p]} for p in PLATFORMS
         },
     }
 
@@ -61,6 +61,13 @@ class VerifyTransportArtifactTest(unittest.TestCase):
         self.assertEqual(report["sha256"], hashlib.sha256(PAYLOAD).hexdigest())
         self.assertEqual(report["filename"], artifact_name(PLATFORM))
         self.assertEqual(report["platform"], PLATFORM)
+
+    def test_accepts_a_fork_version(self):
+        version = "1.2.3-egresslab.1"
+        self.manifest = self.write_manifest(manifest_for(PAYLOAD, version))
+        artifact = self.directory / artifact_name(PLATFORM, version)
+        artifact.write_bytes(PAYLOAD)
+        self.assertEqual(verify(self.manifest, artifact, PLATFORM)["version"], version)
 
     def test_refuses_changed_bytes(self):
         self.artifact.write_bytes(PAYLOAD + b"\0")
@@ -154,6 +161,19 @@ class VerifyTransportArtifactTest(unittest.TestCase):
             ),
             "no artifact": lambda m: m.update(artifacts={}),
             "bad version": lambda m: m.update(version="latest"),
+            "fork version without number": lambda m: m.update(manifest_for(PAYLOAD, "1.2.3-egresslab")),
+            "fork version zero": lambda m: m.update(manifest_for(PAYLOAD, "1.2.3-egresslab.0")),
+            "other prerelease": lambda m: m.update(manifest_for(PAYLOAD, "1.2.3-rc.1")),
+            "prefixed version": lambda m: m.update(manifest_for(PAYLOAD, "v1.2.3")),
+            "filename with another version": lambda m: m["artifacts"][PLATFORM].update(
+                filename=artifact_name(PLATFORM, "1.2.3-egresslab.1")
+            ),
+            "filename for another platform": lambda m: m["artifacts"][PLATFORM].update(
+                filename="other_1.2.3_linux_amd64.tar.gz"
+            ),
+            "filename with a dotted name": lambda m: m["artifacts"][PLATFORM].update(
+                filename="re.lay_1.2.3_linux_arm64.tar.gz"
+            ),
             "empty license": lambda m: m.update(license=""),
         }
         for name, edit in edits.items():

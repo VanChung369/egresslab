@@ -1,6 +1,6 @@
 # wstunnel retry-storm evaluation
 
-These files are kept here so that every machine has the same copy. Nothing in them is pinned: the manifest still pins 11.1.0. Since 2026-12-11 the owner evaluates a fork, `VanChung369/wstunnel`, instead of waiting for an upstream release. `udp-unread-drop.patch` is applied there on branch `egresslab/candidate-1` (`858686c`), which is not yet accepted (`docs/TRANSPORT-EXTENSIONS.md`, "Fork evaluation (K.C, from 2026-12-11)").
+These files are kept here so that every machine has the same copy. Nothing in them is pinned: the manifest still pins 11.1.0. Since 2026-12-11 the owner evaluates a fork, `VanChung369/wstunnel`, instead of waiting for an upstream release. Its `main` (`f02c7e6`) holds `udp-unread-drop.patch` (PR #1) and the credential-logging fix (PR #2); no candidate is accepted yet (`docs/TRANSPORT-EXTENSIONS.md`, "Fork evaluation (K.C, from 2026-12-11)"). Rerun these scripts on the CI or release binaries of the candidate, not on local builds.
 
 | File | Contents |
 |---|---|

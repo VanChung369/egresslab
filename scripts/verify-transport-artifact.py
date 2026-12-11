@@ -14,10 +14,11 @@ MAX_MANIFEST = 64 * 1024
 MAX_ARTIFACT = 64 * 1024 * 1024
 CHUNK = 1024 * 1024
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Upstream releases are X.Y.Z; the fork's are X.Y.Z-egresslab.N.
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-egresslab\.[1-9][0-9]*)?")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
-FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 PLATFORMS = ("linux_amd64", "linux_arm64")
 MANIFEST_FIELDS = {"repository", "version", "commit", "license", "artifacts"}
 ARTIFACT_FIELDS = {"filename", "sha256"}
@@ -89,7 +90,8 @@ def check_manifest(manifest):
         if not isinstance(artifact, dict) or set(artifact) != ARTIFACT_FIELDS:
             raise VerificationError(f"Malformed artifact entry: {platform}")
         filename = artifact["filename"]
-        if not text(filename, FILENAME) or manifest["version"] not in filename:
+        suffix = f"_{manifest['version']}_{platform}.tar.gz"
+        if not text(filename) or not filename.endswith(suffix) or not NAME.fullmatch(filename[: -len(suffix)]):
             raise VerificationError(f"Malformed artifact filename: {platform}")
         if not text(artifact["sha256"], DIGEST):
             raise VerificationError(f"Malformed artifact digest: {platform}")

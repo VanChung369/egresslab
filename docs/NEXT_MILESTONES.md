@@ -595,7 +595,10 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
         - retry storm: matrix 15 of 15; storm 1, 10 and 6 handshakes against 60,039, 22,715 and 56,457 unpatched; one attempt per datagram for each refusal cause; concurrent peers unaffected and no descriptor growth;
         - credential logging fixed on a local branch, not committed: no secret at WARN, INFO, DEBUG or TRACE, where `77927c4` leaks at every level; 67 tests pass, the Docker test not run;
         - dependency graphs of both musl release targets hold none of the four flagged crates; `cargo audit` 0 vulnerabilities;
-        - fork CI split into read-only CI and a tag-gated release with pinned actions and build provenance; written, not run;
+        - fork CI split into read-only CI and a tag-gated release with pinned actions and build provenance;
+      - PR #2 merged the credential fix and the fork CI (`f02c7e6`). Its CI passed 5 of 5 jobs with Rust 1.100.1, 272 of 272 tests across both architectures and crypto providers, the Docker test included; amd64 and arm64 musl binaries recorded;
+      - release hardening, not committed: Rust 1.100.1 pinned, release only at the head of `egresslab/stable`, version `X.Y.Z-egresslab.N`; the manifest verifier accepts that version and requires exact archive names;
+      - open: regressions on the artifacts, 64 KiB pages, provenance from a release, the independent review, the owner's settings (no protection, rulesets or `release` reviewers yet);
       - fork acceptance 0 of 9 (acceptance is the owner's); manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
     - Upstream has not been told of the storm yet.

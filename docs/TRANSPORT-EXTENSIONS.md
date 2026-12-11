@@ -372,8 +372,9 @@ The owner's K.C fork guide changed the disposition from waiting for upstream to 
 
   | Branch | Purpose |
   |---|---|
-  | `main` | Holds the retry-storm patch: `77927c43f796e64e01dbcab49e4971c0ee7b56a0`, upstream `5824834` plus `858686c`, with the same tree as `858686c`. Upstream changes now arrive by merge |
-  | `egresslab/candidate-1` | Candidate under evaluation. Pushed to the fork on 2026-12-11 at the owner's request: `858686cf5dffda054241772f1de3f36f1e3c4029`, the baseline plus `udp-unread-drop.patch` |
+  | `main` | `f02c7e62e53c4fd29b48274325e79f3d7036d09e`: the retry-storm patch (PR #1, merged as `77927c4`) and the credential-logging fix with the fork CI (PR #2). Upstream changes arrive by merge |
+  | `egresslab/candidate-1` | `858686cf5dffda054241772f1de3f36f1e3c4029`, the baseline plus `udp-unread-drop.patch`; merged as PR #1, branch deleted |
+  | `egresslab/credential-logging` | Merged as PR #2 |
   | `egresslab/stable` | Accepted candidates only. Not created |
 
 - Baseline: `5824834c0227e7f911206e7614799eb61b8f0ebf`, not 11.1.0.
@@ -515,7 +516,7 @@ Dependency audit (gate 02):
   - The two arm64 build directories hold no artifact of any of the four.
 - `Cargo.lock` was not updated.
 
-Fork CI (gate 10, written, not run); the diff is `fork-ci.diff`:
+Fork CI (gate 10); written here, merged with PR #2 and run since, see the next part. The diff is `fork-ci.diff`:
 - `ci.yaml` runs on pushes and pull requests to `main` and `egresslab/**`, with `contents: read` only:
   - lint: `fmt`, taplo, upstream's clippy;
   - tests on x86_64 and arm64 runners, with both crypto providers. GitHub's Ubuntu runners include Docker, so `test_proxy_connection` is expected to run there; not verified;
@@ -532,6 +533,32 @@ Fork CI (gate 10, written, not run); the diff is `fork-ci.diff`:
   - enabling the fork's workflows;
   - reviewers on the `release` environment, without which it gates nothing;
   - the tag and version scheme, which `verify-transport-artifact.py` must accept.
+
+**Fork CI and release hardening at `f02c7e6` (2026-12-11)**
+
+- CI run 48786162704 on `f02c7e6`, read on 2026-12-11: 5 of 5 jobs; rustc 1.100.1.
+  - Tests on x86_64 and arm64, each with `aws-lc-rs` and `ring`: 68 of 68 in all four, 272 in all; `test_proxy_connection` passed in all four (Docker on the runners).
+- CI artifacts, raw binaries kept one day, `wstunnel-cli 11.1.0`. The downloaded copies match the hashes printed in the build jobs:
+
+  | Target | sha256 |
+  |---|---|
+  | `x86_64-unknown-linux-musl` | `5e001e7f677448385be0d65b38fc19b85dea06058d51c768dff308bfd80cbf9c` |
+  | `aarch64-unknown-linux-musl` | `f95dd14c06fcaa1531afe42f1fee1b75c2d09bf3444d88d9b1ca5f99a804e65e` |
+
+  - These are not release archives. `release.yaml` builds with the same flags and packs the binary into the manifest's `tar.gz`; whether it reproduces these hashes is unverified.
+- Release hardening, in the owner's clone, not committed:
+  - Rust pinned to 1.100.1 in `ci.yaml` and `release.yaml`.
+  - The guard releases only the head of `egresslab/stable`, and refuses while that branch is missing.
+  - Version `X.Y.Z-egresslab.N`, with `X.Y.Z` equal to `wstunnel-cli`'s version, checked before it names the archives.
+  - Both guard steps run against a scratch repository: refused with the branch missing and on an ancestor; refused for `11.1.0`, `-egresslab.0`, another crate version, `-rc.1`, a slash, a space or a `v` prefix. Both YAML files parse. No actionlint, no run.
+- `verify-transport-artifact.py` accepts `X.Y.Z` and `X.Y.Z-egresslab.N`. An archive must be named `NAME_<version>_<platform>.tar.gz`, so `11.1.0` no longer matches inside an `11.1.0-egresslab.1` name. 14 tests (2 skipped on Windows); each loosened check fails at least one of them. `release.json` is unchanged.
+- Repository settings, read on 2026-12-11. All of these are the owner's to change:
+  - public fork; `main` unprotected; no rulesets, so no required checks and no tag rule;
+  - no environments: `release` would be created on first use, without reviewers;
+  - no `egresslab/stable`, no tags, no releases;
+  - workflow token read-only by default; all actions allowed, SHA pinning not enforced by the repository.
+- WebTransport: EgressLab uses WebSocket over TLS. WebTransport is not accepted, and the WebSocket and HTTP/2 scans say nothing about it.
+- Open: the credential, TLS and resource regressions on the artifacts; 64 KiB pages on arm64; provenance from a real release; the independent review; the owner's acceptance.
 
 Fork acceptance, 0 of 9:
 - [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)
