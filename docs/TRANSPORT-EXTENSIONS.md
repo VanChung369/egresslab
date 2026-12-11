@@ -552,14 +552,29 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
   - Version `X.Y.Z-egresslab.N`, with `X.Y.Z` equal to `wstunnel-cli`'s version, checked before it names the archives.
   - The guard steps and the recheck run against a scratch repository: refused with the branch missing, on an ancestor and after the branch moved; refused for `11.1.0`, `-egresslab.0`, another crate version, `-rc.1`, a slash, a space or a `v` prefix. Both YAML files parse and `git diff --check` is clean. actionlint is not installed here; no run.
 - `verify-transport-artifact.py` accepts `X.Y.Z` and `X.Y.Z-egresslab.N`. An archive must be named `NAME_<version>_<platform>.tar.gz`, so `11.1.0` no longer matches inside an `11.1.0-egresslab.1` name. 14 tests (2 skipped on Windows); each loosened check fails at least one of them. `release.json` is unchanged.
-- Repository settings, read on 2026-12-11. All of these are the owner's to change:
-  - public fork; `main` unprotected; no rulesets, so no required checks and no tag rule;
-  - no environments: `release` would be created on first use, without reviewers;
-  - no `egresslab/stable`, no tags, no releases;
-  - workflow token read-only by default; all actions allowed, SHA pinning not enforced by the repository.
+- Repository settings, applied through the API on 2026-12-11 at the owner's request and read back:
+  - ruleset `egresslab branches` on `main` and `egresslab/stable`: no deletion, no force push, the five CI checks required; no bypass, so a change reaches either branch only with green checks;
+  - ruleset `egresslab release tags` on `egresslab-v*`: creation, update and deletion restricted, bypass for repository admins only;
+  - environment `release`: the owner as required reviewer, self-review allowed, deployments from `egresslab-v*` tags only;
+  - workflow token read-only by default; all actions allowed, SHA pinning not enforced by the repository;
+  - the fork is public.
+  - An admin can still push a tag from any commit. A workflow there that drops the guard and the environment skips both, so a release is trusted only when its attestation names `release.yaml` at a tag on the stable head.
 - WebTransport: EgressLab uses WebSocket over TLS. WebTransport is not accepted, and the WebSocket and HTTP/2 scans say nothing about it.
 - CI run 48796517172 on `f655967`: 5 of 5 jobs, 68 of 68 tests in all four, and both binaries bit-identical to `f02c7e6`'s (`5e001e7f…`, `f95dd14c…`). The Rust source did not change, so the regressions below hold for `f655967`.
 - Release levels: source approved (on `egresslab/stable`) allows a draft release; artifact accepted (the draft's archives pass the gates) allows the manifest. A draft is not production acceptance.
+
+**First release run (2026-12-11)**
+
+- `egresslab/stable` and the tag `egresslab-v11.1.0-egresslab.1` created at `f655967` at the owner's request; Release run 48798219117.
+- Guard and both builds passed. Archives, with plain members only (`LICENSE`, `README.md`, `wstunnel`; owner 0, the commit's mtime):
+
+  | Archive | sha256 | Binary inside |
+  |---|---|---|
+  | `wstunnel_11.1.0-egresslab.1_linux_amd64.tar.gz` | `ea995d59862645782cd7cf2c02e686220076130f0825ea2516fa89805d72bd32` | `5e001e7f…`, the CI binary |
+  | `wstunnel_11.1.0-egresslab.1_linux_arm64.tar.gz` | `42a109f7b023e4da8203f34c36330727145eb07ef3a96c893989917f489219d8` | `f95dd14c…`, the CI binary |
+
+- `verify-transport-artifact.py` accepts both against a draft manifest kept outside the repository; `release.json` is unchanged.
+- The owner approved the `release` environment twice. Both times `Attest build provenance` failed: the public Sigstore log, `rekor.sigstore.dev`, answered 502, also to direct requests. No attestation and no draft release exist yet; the next step is a re-run of the failed job once Rekor answers, within the archives' one-day retention.
 
 **Regressions on the amd64 CI binary (2026-12-11)**
 
@@ -578,14 +593,14 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
 - Not covered: arm64, 64 KiB pages, the release archives (this is the CI binary), and a dependency audit on the final revision.
 
 **Independent review (gate 11, 2026-12-11)** of `5824834..f02c7e6`, the local workflow edits and the verifier, by a separate agent. No high finding.
-- Medium, introduced: a tag push runs the workflow file of the tagged commit, so anyone who can push a tag can release with a workflow that drops the guard. Closing it needs the owner's settings: a tag ruleset for `egresslab-v*`, a protected `egresslab/stable` with the five CI checks required, and a `release` environment with a reviewer and a tag rule.
+- Medium, introduced: a tag push runs the workflow file of the tagged commit, so anyone who can push a tag can release with a workflow that drops the guard. The tag ruleset, the protected branches and the `release` environment above narrow it to admins; the attestation check covers the rest.
 - Low, introduced: the guard ran once (fixed above); a release does not check CI itself, which the required checks on `egresslab/stable` cover; the UDP fix now also drops the first datagram when a tunnel fails for a reason other than a refusal.
 - Low, pre-existing upstream:
   - clap prints the raw value of an invalid argument. Reproduced on the CI binary: `-H` without a colon, and a malformed `-L` with `login` and `password`, print the marker to stderr (exit 2). EgressLab starts the child with no stdio, so it does not reach EgressLab's logs.
   - A path prefix that cannot form a request is quoted in an ERROR (`websocket.rs`, `http2.rs`); not reproduced with a prefix containing a space.
   - An invalid regex in the restrictions file is logged with its pattern; the JWT's routing claims sit in a span; WebTransport logs the Host header at DEBUG.
 - Checked clean: action pins match their tags; no `${{ }}` inside `run`; annotated tags; the release job holds the only write token, without checkout or cache; the verifier has no bypass (a deeply nested manifest ends in `RecursionError` instead of `REFUSED`, still exit 1).
-- Open: 64 KiB pages on arm64; arm64 runtime; provenance from a real release; a dependency audit on the final revision; the owner's settings and acceptance.
+- Open: 64 KiB pages on arm64; arm64 runtime; provenance from a real release; a dependency audit on the final revision; the owner's acceptance.
 
 Fork acceptance, 0 of 9:
 - [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)
