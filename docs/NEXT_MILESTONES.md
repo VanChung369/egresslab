@@ -530,7 +530,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Native Windows walkthrough: checks 1–20 passed at the RC, cleanup after the soaks (2026-12-11, [results](DEV-LINUX-VM.md#2026-12-11-native-windows-walkthrough-at-bca243c)). Native macOS: the owner. Installer bundles and signing stay in N.
   - J2, all four items blocked here: the controlled origin is the owner's VPS, no `EGRESSLAB_BENCH_*` is set in this environment, and whether the origin still runs is unknown.
   - J5:
-    - Single-hop and Double-hop 24-hour soaks, one after the other with the two configs: Single-hop running since 2026-12-11 09:14.
+    - Single-hop and Double-hop 24-hour soaks, one after the other with the two configs: the first Single-hop run failed at round 96 of 720: one ifconfig.co request through the CA tunnel timed out at 30 s while its egress monitor stayed healthy, and the procedure allows no failure. Rerun pending.
     - Final isolation and fault regression: 8 of 13 passed and 1 partial at the RC ([results](DEV-LINUX-VM.md#2026-12-11-j5-at-bca243c)); egress IP change by fixtures only; helper crash waits for the owner; kernel reboot `BLOCKED_ENVIRONMENT`; final cleanup after the soaks.
     - Live mixed topology, 4 and 8 tunnels: `BLOCKED_ENVIRONMENT`, with three, four and eight configs needed and two available.
     - Final cleanup and evidence: open.

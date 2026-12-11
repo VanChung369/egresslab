@@ -4166,6 +4166,7 @@ Desktop app and lab CLI on the walkthrough's runtime; the journal and maintenanc
 
 - A copy of an existing authority returns `RESERVATION_AUTHORITY_MISMATCH`; a fresh one is needed for maintenance tests.
 - Soak scripts are frozen from the RC clone with hashes, and the same copy sits in the runtime. A three-round wiring run passed before the 24-hour runs.
+- Single-hop soak, first run: failed at round 96 of 720 (12:24). One ifconfig.co request through the CA tunnel stalled mid-exchange until curl's 30 s timeout; the tunnel's egress monitor stayed healthy and the JP request in that round matched. All other requests took at most 6.7 s.
 
 #### 2026-12-08 J2 validation at `14a04e5`
 
