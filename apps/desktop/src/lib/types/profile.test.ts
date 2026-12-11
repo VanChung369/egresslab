@@ -5,9 +5,12 @@ import {
   nameTooLong,
   routeKind,
   routeSupported,
+  routeTransports,
   supportsAutomaticRecovery,
   supportsMonitoredConnect,
   supportsRouteConnect,
+  transportChoices,
+  transportOf,
   trimName,
   type RouteDefinition
 } from './profile';
@@ -99,4 +102,49 @@ it('supports direct Double-hop Connect, endpoint serving and automatic recovery'
   ).toBe(true);
   expect(supportsRouteConnect({ ...direct, provider_multi_hop: true })).toBe(false);
   expect(supportsRouteConnect()).toBe(true);
+});
+
+describe('transport choices', () => {
+  it('offers only direct as available', () => {
+    expect(
+      transportChoices.filter((choice) => choice.available).map((choice) => choice.id)
+    ).toEqual(['direct']);
+  });
+
+  it('shows wstunnel as unavailable', () => {
+    expect(transportChoices.find((choice) => choice.id === 'wstunnel')).toEqual({
+      id: 'wstunnel',
+      available: false
+    });
+  });
+
+  it('keeps the wire schema direct-only', () => {
+    expect(routeTransports).toEqual(['direct']);
+  });
+
+  it('reads an omitted route as direct', () => {
+    expect(transportOf()).toBe('direct');
+    expect(transportOf({ topology: 'double_hop', transport: 'direct' })).toBe('direct');
+  });
+});
+
+describe('routes the engine cannot build', () => {
+  const unsupported: [string, unknown][] = [
+    ['single hop over wstunnel', { topology: 'single_hop', transport: 'wstunnel' }],
+    ['double hop over wstunnel', { topology: 'double_hop', transport: 'wstunnel' }],
+    [
+      "the provider's chain over wstunnel",
+      { topology: 'single_hop', transport: 'wstunnel', provider_multi_hop: true }
+    ],
+    ['no transport', { topology: 'single_hop' }],
+    ['an unknown topology', { topology: 'triple_hop', transport: 'direct' }]
+  ];
+
+  it.each(unsupported)('refuses %s', (_, value) => {
+    const route = value as RouteDefinition;
+    expect(routeSupported(route)).toBe(false);
+    expect(supportsRouteConnect(route)).toBe(false);
+    expect(supportsAutomaticRecovery(route)).toBe(false);
+    expect(supportsMonitoredConnect(route)).toBe(false);
+  });
 });

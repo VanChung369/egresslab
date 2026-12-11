@@ -49,6 +49,9 @@
     nameTooLong,
     routeKind,
     routeStageRoles,
+    routeTransport,
+    transportChoices,
+    transportOf,
     trimName,
     type RouteDefinition,
     type RouteKind,
@@ -166,6 +169,17 @@
       });
     }
   });
+
+  const transportOptions = $derived(
+    transportChoices.map((choice) => ({
+      value: choice.id,
+      label: t(`profiles.transport.${choice.id}`),
+      disabled: !choice.available
+    }))
+  );
+  const exitTransportOptions = $derived(
+    transportOptions.filter((option) => option.value === routeTransport.direct)
+  );
 
   const runtimeOptions = $derived(
     (runtimes.config?.runtimes ?? []).map((r) => ({ value: r.id, label: runtimeLabel(r.id) }))
@@ -301,7 +315,7 @@
   function draftRoute(): RouteDefinition {
     return {
       topology: routeType === 'double_hop' ? 'double_hop' : 'single_hop',
-      transport: 'direct',
+      transport: routeTransport.direct,
       provider_multi_hop: routeType === 'provider_multi_hop' ? true : undefined
     };
   }
@@ -509,6 +523,44 @@
           onchange={(runtime) => (preferredRuntime = runtime)}
         />
       </Field>
+      {#snippet entryTransport(note: string)}
+        <Select
+          id="profile-transport-entry"
+          value={transportOf(editing?.route)}
+          options={transportOptions}
+          disabled={saving || editorRouteLocked}
+          aria-describedby={note}
+        />
+      {/snippet}
+      {#if routeType === 'double_hop'}
+        <Fieldset legend={t('profiles.transport')}>
+          <div class="options">
+            <Field label={t('profiles.hop.entry')} for="profile-transport-entry">
+              {@render entryTransport('profile-transport-note')}
+            </Field>
+            <Field label={t('profiles.hop.exit')} for="profile-transport-exit">
+              <Select
+                id="profile-transport-exit"
+                value={routeTransport.direct}
+                options={exitTransportOptions}
+                disabled
+                aria-describedby="profile-transport-note"
+              />
+            </Field>
+            <p class="note text-secondary" id="profile-transport-note">
+              {t('profiles.transport.unavailable')}
+            </p>
+          </div>
+        </Fieldset>
+      {:else}
+        <Field
+          label={t('profiles.transport')}
+          for="profile-transport-entry"
+          hint={t('profiles.transport.unavailable')}
+        >
+          {@render entryTransport('profile-transport-entry-message')}
+        </Field>
+      {/if}
       <Fieldset legend={t('profiles.wireguardConfigs')}>
         <div class="options">
           {#if editorImportLocked}

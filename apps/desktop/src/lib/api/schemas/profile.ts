@@ -1,5 +1,6 @@
 import {
   routeTopologies,
+  routeTransport,
   routeTransports,
   type RouteDefinition,
   type RoutingProfile
@@ -36,7 +37,11 @@ const decodeRoute: Decoder<RouteDefinition> = (value, path) => {
   if (extra !== undefined) throw new DecodeError(`${path}.${extra}`, 'no such field');
   if (route.provider_multi_hop && route.topology !== 'single_hop')
     throw new DecodeError(`${path}.provider_multi_hop`, 'single_hop only');
-  if (route.topology === 'single_hop' && route.transport === 'direct' && !route.provider_multi_hop)
+  if (
+    route.topology === 'single_hop' &&
+    route.transport === routeTransport.direct &&
+    !route.provider_multi_hop
+  )
     throw new DecodeError(path, 'no route for the default');
   return route;
 };

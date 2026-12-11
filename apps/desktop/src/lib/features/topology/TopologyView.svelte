@@ -25,6 +25,7 @@
   import { routesReadFresh } from '$lib/state/freshness';
   import { topology } from '$lib/state/observability.svelte';
   import { startPolling } from '$lib/state/polling';
+  import { routeTransport } from '$lib/types/profile';
   import { healths, nodeKind, type NodeKind, type TopologyNode } from '$lib/types/topology';
   import {
     buildGraph,
@@ -150,7 +151,15 @@
       ...(selected.error_code
         ? [{ label: t('topology.error'), value: codeText(selected.error_code) }]
         : []),
-      ...ids.flatMap(([value, label]) => (value ? [{ label, value, mono: true }] : []))
+      ...ids.flatMap(([value, label]) => (value ? [{ label, value, mono: true }] : [])),
+      ...(selected.kind === nodeKind.tunnel || selected.kind === nodeKind.entryHop
+        ? [
+            {
+              label: t('profiles.transport'),
+              value: t(`profiles.transport.${routeTransport.direct}`)
+            }
+          ]
+        : [])
     ];
   });
 

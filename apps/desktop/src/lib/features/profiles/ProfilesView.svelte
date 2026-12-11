@@ -75,6 +75,7 @@
     supportsMonitoredConnect,
     supportsRouteConnect,
     topologyOf,
+    transportOf,
     type RoutingProfile
   } from '$lib/types/profile';
   import {
@@ -635,6 +636,10 @@
       <KeyValueList
         items={[
           { label: t('profiles.route'), value: t(`profiles.route.${routeKind(profile.route)}`) },
+          {
+            label: t('profiles.transport'),
+            value: t(`profiles.transport.${transportOf(profile.route)}`)
+          },
           {
             label: t('profiles.runtime'),
             value: runtime ? runtimeLabel(runtime) : t('profiles.unbound')

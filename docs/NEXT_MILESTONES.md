@@ -603,6 +603,13 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - No change to state, the vault, signers, the helper, IPC or the desktop. K.G is not closed.
 
       [Controller, configuration, IPC and vault](TRANSPORT-EXTENSIONS.md#controller-configuration-ipc-and-vault-kg).
+  - K.H started (2026-12-11), from the owner's guide.
+    - Done: a Transport group in the profile editor, with `wstunnel` shown but not selectable and the exit hop fixed to `direct`; Transport rows in the Profiles and Tunnels Routing tabs and the Topology inspector; and `routeSupported` refusing a route that is not `direct`.
+    - The API, decoder and request bodies are unchanged; no capability request.
+    - Pending: the native WebView pass, and the locked-profile, Tunnels and Topology rows on a live lab.
+    - K.H is not closed.
+
+      [Desktop transport integration](TRANSPORT-EXTENSIONS.md#desktop-transport-integration-kh).
   - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
   - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.

@@ -48,7 +48,8 @@
     routeKind,
     routeSupported,
     supportsMonitoredConnect,
-    supportsRouteConnect
+    supportsRouteConnect,
+    transportOf
   } from '$lib/types/profile';
   import { toApiError, type ApiError } from '$lib/api/errors';
   import { isMonitoredRoute, labState, routeState, type ManagedTunnel } from '$lib/types/routes';
@@ -205,6 +206,11 @@
   function topologyLabel(profileId: string): string {
     const profile = profiles.profiles.find((item) => item.id === profileId);
     return profile ? t(`profiles.route.${routeKind(profile.route)}`) : t('common.empty');
+  }
+
+  function transportLabel(profileId: string): string {
+    const profile = profiles.profiles.find((item) => item.id === profileId);
+    return profile ? t(`profiles.transport.${transportOf(profile.route)}`) : t('common.empty');
   }
 
   function checkHealth(profileId: string): void {
@@ -644,6 +650,7 @@
                   ? t('profiles.route.single_hop')
                   : t('common.empty')
           },
+          { label: t('profiles.transport'), value: transportLabel(tunnel.profile_id) },
           {
             label: t('profiles.lease'),
             value: route.lease?.prepared

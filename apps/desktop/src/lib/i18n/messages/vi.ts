@@ -372,6 +372,10 @@ export const vi: Record<MessageKey, string> = {
   'profiles.route.double_hop': 'Hai chặng',
   'profiles.hop.entry': 'Chặng vào',
   'profiles.hop.exit': 'Chặng ra',
+  'profiles.transport': 'Transport',
+  'profiles.transport.direct': 'Trực tiếp',
+  'profiles.transport.wstunnel': 'wstunnel',
+  'profiles.transport.unavailable': 'Managed transport chưa được bật trong phiên bản này.',
   'profiles.routeUnsupported': 'Kiểu tuyến này chưa hỗ trợ endpoint trên Desktop.',
   'profiles.monitoredSummary':
     'Đã xác minh chặng vào và chặng ra. Để khởi động endpoint, runtime phải bật lưu lượng hai chặng.',

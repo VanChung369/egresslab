@@ -1,12 +1,13 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F and K.G started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F, K.G and K.H started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
 - K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Its first caller is K.E's admission gate.
 - K.D adds the process supervisor, identity, executable and environment checks and the lifecycle coordinator to that package (see "Runtime lifecycle and security (K.D)"). Nothing calls them yet.
 - K.E adds the per-hop route plan and gates both direct connect paths with it (see "Multi-hop transport integration (K.E)"). Every relay plan is refused.
 - K.F adds a managed health check and a route's resource demand (see "Monitoring, recovery and capacity (K.F)"). Nothing calls them yet.
 - K.G adds the controller's per-hop transport plan and a regression that every direct signer refuses another transport (see "Controller, configuration, IPC and vault (K.G)"). The plan is unwired and nothing is stored.
+- K.H shows each hop's transport in the desktop app; only `direct` can be chosen (see "Desktop transport integration (K.H)"). No request, field or decoder key changes.
 - K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
@@ -949,6 +950,87 @@ Checks, on macOS with Go 1.26.11 and a scratch `EGRESSLAB_DATA_DIR`. The real au
   - the five K.G tests with `-race` 50 times;
   - `go test` and `-race`.
 - Network agent: `go vet` and `go test`.
+
+## Desktop transport integration (K.H)
+
+Started on 2026-12-11 on `2317fe0`, from the owner's K.H guide.
+- The app shows what the engine can do: `direct` on every hop, and `wstunnel` listed but not selectable.
+- The API, the decoder and every request body are unchanged; no runtime capability is fetched. K.H is not closed: managed transport is not enabled.
+
+| Step | Implemented | Status |
+|---|---|---|
+| K.H.01 Transport selector | `ProfileEditorModal.svelte`, between Runtime and WireGuard configs: one Transport field for a single hop; for a double hop, a Transport group with Entry hop and Exit hop | Done; `wstunnel` is a disabled option, the exit hop is fixed to `direct` |
+| K.H.02 Configuration import | Unchanged WireGuard pipeline | No transport picker or credential form until the vault exists |
+| K.H.03 Runtime capability | No code: `RuntimeObservation` gains no field | The editor says managed transport is not enabled in this release |
+| K.H.04 Network Topology | `TopologyView.svelte`: a Transport row for the entry-hop and tunnel nodes | Fixed `direct` until the topology snapshot carries transport |
+| K.H.05 Status and diagnostics | Transport rows in the Routing tabs of `ProfilesView.svelte` and `TunnelsView.svelte` | Read from the decoded route; a dash when the profile is unknown; no new error code or health state |
+| K.H.06 Frontend regression | `profile.test.ts` | Done |
+
+**Two lists in `types/profile.ts`**
+
+| Constant | Meaning |
+|---|---|
+| `routeTransports` | What the API accepts and the decoder admits: `direct` only |
+| `transportChoices` | What the editor lists: `direct` available, `wstunnel` unavailable |
+
+- `routeTransport.direct` is the one definition of the wire value. The decoder, `supportsMonitoredConnect`, the editor's draft route and the proxy wizard use it instead of the literal.
+- `transportOf(route)` reads an omitted route as `direct`.
+- `routeSupported` now refuses a route that is not `direct`, then accepts a single hop and checks a double hop as before. It is defence in depth behind the strict decoder and the controller; valid routes keep their result.
+
+**Checks**
+
+On macOS:
+- `yarn install --frozen-lockfile` (already up to date);
+- `yarn format:check`;
+- `yarn run check`: svelte-check 0 errors, and the i18n check (1053 keys);
+- `yarn test`: 555 tests;
+- `yarn build`.
+
+Mutations, against the whole frontend suite:
+- Five fail a test:
+  - the old one-line `routeSupported`;
+  - dropping its transport check;
+  - dropping its topology check;
+  - marking `wstunnel` available;
+  - adding `wstunnel` to `routeTransports`.
+- `transportOf` ignoring the route survives, because `direct` is the only value a route can hold today.
+
+Browser pass. Setup:
+- the controller built from this tree, run with `-desktop`, a scratch `EGRESSLAB_DATA_DIR` and a scratch `HOME`;
+- a loopback HTTP-to-IPC bridge that logged request bodies;
+- Vite on 5199, in Chrome.
+
+The real data files' times are unchanged.
+
+| Acceptance row | Result |
+|---|---|
+| Create single-hop, create double-hop | Met through the editor's route change, which sends the same `draftRoute()` as create. The body was `{"topology":"double_hop","transport":"direct"}`. Creating itself needs a trusted runtime and an imported config, so it was not run in the browser |
+| Edit legacy profile | Met: a profile without a route shows Direct in the editor and in its Routing tab |
+| Provider multi-hop | Met: the route change sent `{"topology":"single_hop","transport":"direct","provider_multi_hop":true}`; `routeSupported` keeps its result (unit-tested) |
+| Mouse chooses wstunnel | Met: clicking the disabled option changes nothing |
+| Keyboard chooses wstunnel | Met: ArrowDown, End and typing `w` skip it, and Enter keeps Direct. Typing `d` jumps to Direct, so the typeahead works |
+| Locked profile | By code reading: the selector takes `editorRouteLocked`; a bound runtime was not available |
+| Config import | Met: the pipeline is untouched; the "trust a runtime" note shows |
+| Runtime unavailable | Met: the existing connect and import restrictions are unchanged |
+| Topology freshness | By code reading: the row adds no health or state; no lab existed to show a node |
+| Unknown route schema | Met: the existing `schemas.test.ts` refuses an unknown transport and a `hops` key; the scratch controller refused `wstunnel` with `VALIDATION_ERROR` |
+| API serialization | Met: a rename sent only `{"name": ...}`; the two route changes above carry no new field |
+| English and Vietnamese | Met: both checked in the editor and the Routing tab |
+| Dark and light theme | Met: Vietnamese in dark, English in light; no layout break |
+| Native WebView | Pending: the owner runs `yarn tauri:dev` on scratch data |
+
+No console errors. Not exercised in the browser: the Tunnels and Topology rows, which need a lab, and a locked profile.
+
+Deviations from the guide:
+- The Topology row joins the existing key-value list instead of a second list after it.
+- When the profile is unknown, the Tunnels row shows a dash, as the topology row beside it does, not "Unknown".
+- `routeTransports` is built from the named constant; its value and type are unchanged.
+- Two files beyond the guide's eight use the constant instead of the literal: `api/schemas/profile.ts` and `CreateProxyWizard.svelte`.
+- The 31 topology literals (`single_hop`, `double_hop`) are left as they are.
+- Extra tests:
+  - `transportOf`;
+  - unsupported routes: `wstunnel` on each route kind, a route without a transport, and an unknown topology. Each is checked against all four support helpers.
+- A single hop shows one Transport field, with the "not enabled" note as its hint, instead of a group whose legend repeated the field's label (owner, 2026-12-11). A double hop keeps the group, and both selects point to the note. Checked again in the browser in both layouts; switching layouts sent no request.
 
 ## Placement
 

@@ -373,6 +373,10 @@ export const en = {
   'profiles.route.double_hop': 'Double hop',
   'profiles.hop.entry': 'Entry hop',
   'profiles.hop.exit': 'Exit hop',
+  'profiles.transport': 'Transport',
+  'profiles.transport.direct': 'Direct',
+  'profiles.transport.wstunnel': 'wstunnel',
+  'profiles.transport.unavailable': 'Managed transport is not enabled in this release.',
   'profiles.routeUnsupported': 'This route topology does not support desktop endpoints.',
   'profiles.monitoredSummary':
     'Entry and Exit verified. Starting endpoints requires a runtime with Double-hop traffic enabled.',

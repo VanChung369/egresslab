@@ -49,6 +49,7 @@
     routeKind,
     routeSupported,
     routeTopologies,
+    routeTransport,
     supportsAutomaticRecovery,
     trimName,
     type RouteDefinition
@@ -357,7 +358,10 @@
     try {
       if (routeMode === 'new') {
         const name = trimName(newProfileName);
-        const created = await addProfile(name, { topology: newTopology, transport: 'direct' });
+        const created = await addProfile(name, {
+          topology: newTopology,
+          transport: routeTransport.direct
+        });
         const id = created?.id ?? profiles.profiles.find((profile) => profile.name === name)?.id;
         if (!id) return;
         draft.profileId = id;
