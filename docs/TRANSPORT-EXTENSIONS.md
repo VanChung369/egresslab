@@ -574,7 +574,9 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
   | `wstunnel_11.1.0-egresslab.1_linux_arm64.tar.gz` | `42a109f7b023e4da8203f34c36330727145eb07ef3a96c893989917f489219d8` | `f95dd14c…`, the CI binary |
 
 - `verify-transport-artifact.py` accepts both against a draft manifest kept outside the repository; `release.json` is unchanged.
-- The owner approved the `release` environment twice. Both times `Attest build provenance` failed: the public Sigstore log, `rekor.sigstore.dev`, answered 502, also to direct requests. No attestation and no draft release exist yet; the next step is a re-run of the failed job once Rekor answers, within the archives' one-day retention.
+- Attempts 1 to 3 failed at `Attest build provenance`: the public Sigstore log, `rekor.sigstore.dev`, answered 502, also to direct requests. Attempt 4, after Rekor recovered and with the owner's approval, passed the stable recheck and created the draft release `egresslab-v11.1.0-egresslab.1`: the two archives and `checksums.txt`, all matching the build hashes.
+- `gh attestation verify` passes for both archives with the signer workflow `release.yaml`, the source ref `refs/tags/egresslab-v11.1.0-egresslab.1`, the source digest `f655967` and no self-hosted runners; one attestation names both archives, and a check against `refs/heads/main` fails. The verifier accepts the downloaded draft assets too.
+- The draft stays unpublished and `release.json` unchanged until the candidate is accepted.
 
 **Regressions on the amd64 CI binary (2026-12-11)**
 

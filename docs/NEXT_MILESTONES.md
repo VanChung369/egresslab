@@ -601,8 +601,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - amd64 CI binary: matrix 15 of 15, leak scan PASS at all four levels, storm 1, 10 and 6 handshakes, concurrent peers unaffected with no descriptor growth; TLS stays open, since upstream's client verifies nothing by default;
       - independent review: no high finding; the medium one, a tag push releasing with its own workflow, needs the owner's tag ruleset, branch protection and `release` reviewers; the release job now rechecks the stable head;
       - repository settings applied at the owner's request: rulesets on `main`, `egresslab/stable` (five checks, no force push or deletion, no bypass) and `egresslab-v*` tags (admins only), and a `release` environment with the owner as reviewer;
-      - first release run at `f655967`: guard and builds pass, both archives hold the CI binaries and pass the verifier against a draft manifest; provenance failed twice on a Sigstore Rekor outage (502), so no attestation or draft release yet;
-      - open: provenance, arm64 and 64 KiB pages, a dependency audit on the final revision, the owner's acceptance;
+      - first release run at `f655967`: guard and builds pass, both archives hold the CI binaries and pass the verifier against a draft manifest; after three attempts lost to a Sigstore Rekor outage (502), attempt 4 created the draft release, and both archives' provenance verifies against `release.yaml`, the tag and `f655967`;
+      - open: arm64 and 64 KiB pages, a dependency audit on the final revision, the owner's acceptance;
       - fork acceptance 0 of 9 (acceptance is the owner's); manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
     - Upstream has not been told of the storm yet.
