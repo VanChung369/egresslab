@@ -1,6 +1,6 @@
 # wstunnel retry-storm evaluation
 
-These files are kept here so that every machine has the same copy. Nothing in them is pinned: the manifest still pins 11.1.0. Since 2026-12-11 the owner evaluates a fork, `VanChung369/wstunnel`, instead of waiting for an upstream release. Its `main` (`f02c7e6`) holds `udp-unread-drop.patch` (PR #1) and the credential-logging fix (PR #2); no candidate is accepted yet (`docs/TRANSPORT-EXTENSIONS.md`, "Fork evaluation (K.C, from 2026-12-11)"). Rerun these scripts on the CI or release binaries of the candidate, not on local builds.
+These files are kept here so that every machine has the same copy. Nothing in them is pinned: the manifest still pins 11.1.0. Since 2026-12-11 the owner evaluates a fork, `VanChung369/wstunnel`, instead of waiting for an upstream release. Its `main` (`f655967`) holds `udp-unread-drop.patch` (PR #1), the credential-logging fix (PR #2) and the release hardening (PR #3); the draft `11.1.0-egresslab.1` is not accepted yet (`docs/TRANSPORT-EXTENSIONS.md`, "Fork evaluation (K.C, from 2026-12-11)"). Rerun these scripts on the CI or release binaries of the candidate, not on local builds.
 
 | File | Contents |
 |---|---|
@@ -11,7 +11,8 @@ These files are kept here so that every machine has the same copy. Nothing in th
 | `kcp_concurrent.py` | Five allowed peers echoing while 50 refused peers a round hit a second listener; counts failed handshakes and the client's descriptors |
 | `kc_leak.py` | Secret scan of server and client logs at WARN, INFO, DEBUG and TRACE: path prefix, basic credentials, a custom header, proxy credentials and raw JWT headers, plain and base64 |
 | `kc_causes.py` | Tunnel attempts per refusal cause, read from the matrix's client logs |
-| `kc_release.sh` | Checks a release archive and the binary in it against pinned hashes (default: the arm64 archive of `11.1.0-egresslab.1`), records the platform and page size, and runs the five scripts in private namespaces as the sudo caller |
+| `kc_release.sh` | Checks a release archive and the binary in it against pinned hashes (default: the arm64 archive of `11.1.0-egresslab.1`), records the platform and page size, runs the four test scripts in private namespaces as the sudo caller, then `kc_causes.py` and `kc_verdict.py`; exits 1 unless the verdict passes |
+| `kc_verdict.py` | PASS or FAIL per check on a `kc_release.sh` results directory, from the scripts' JSON and stop codes |
 
 Run the scripts only in a disposable Linux guest. They need:
 - `openssl`;

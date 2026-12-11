@@ -592,7 +592,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - baseline checks in a disposable guest: fmt and metadata pass, `cargo audit` finds 0 vulnerabilities, and 59 of 60 tests pass on the arm64 gnu host target (the one left needs Docker);
       - the fork's `main` holds the patch (`77927c4`);
       - gate work on `77927c4` (K.C completion guide), in the same guest:
-        - retry storm: matrix 15 of 15; storm 1, 10 and 6 handshakes against 60,039, 22,715 and 56,457 unpatched; one attempt per datagram for each refusal cause; concurrent peers unaffected and no descriptor growth;
+        - retry storm: matrix 15 of 15; storm 1, 10 and 6 handshakes against 60,039, 22,715 and 56,457 unpatched; one attempt per datagram for each handshake refusal, one tunnel with backed-off connection retries for TLS failures and dead relays; concurrent peers unaffected and no descriptor growth;
         - credential logging fixed on a local branch, not committed: no secret at WARN, INFO, DEBUG or TRACE, where `77927c4` leaks at every level; 67 tests pass, the Docker test not run;
         - dependency graphs of both musl release targets hold none of the four flagged crates; `cargo audit` 0 vulnerabilities;
         - fork CI split into read-only CI and a tag-gated release with pinned actions and build provenance;
@@ -603,8 +603,9 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - repository settings applied at the owner's request: rulesets on `main`, `egresslab/stable` (five checks, no force push or deletion, no bypass) and `egresslab-v*` tags (admins only), and a `release` environment with the owner as reviewer;
       - first release run at `f655967`: guard and builds pass, both archives hold the CI binaries and pass the verifier against a draft manifest; after three attempts lost to a Sigstore Rekor outage (502), attempt 4 created the draft release, and both archives' provenance verifies against `release.yaml`, the tag and `f655967`;
       - second independent review: no high finding; doc overstatements fixed (the attestation check must pin the reviewed commit's digest), and the environment's admin bypass, job-name check matching and attest-before-recheck recorded;
-      - final candidate gates: audit done (0 vulnerabilities; the four warned crates are not in either release graph); `kc_causes.py` completes the amd64 set; arm64 runtime pending on the owner's arm64 guest with `kc_release.sh`; 64 KiB pages BLOCKED_ENVIRONMENT and expected to fail with the 16 KiB jemalloc page; TLS enforcement a K.D entry requirement;
-      - open: arm64 runtime, the owner's acceptance and the 64 KiB scope decision;
+      - final candidate gates: audit done (0 vulnerabilities; the four warned crates are not in either release graph); `kc_causes.py` completes the amd64 set; arm64 runtime pending on the owner's arm64 guest with `kc_release.sh`; 64 KiB pages BLOCKED_ENVIRONMENT and expected to fail with the 16 KiB jemalloc page; TLS enforcement a K.D entry requirement; `kc_release.sh` now ends with `kc_verdict.py` and exits 1 unless every check passes;
+      - the owner kept `11.1.0-egresslab.1` without a rebuild for 64 KiB pages: arm64 support is 4 KiB and 16 KiB pages (16 KiB untested), amd64 unchanged;
+      - open: the arm64 runtime run on the owner's Mac, then the owner's acceptance;
       - fork acceptance 0 of 9 (acceptance is the owner's); manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
     - Upstream has not been told of the storm yet.

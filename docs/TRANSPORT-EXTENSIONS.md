@@ -455,6 +455,8 @@ Retry storm (gate 03):
   | mTLS, wrong CA | 6,244 | 16 | 16 |
   | TLS failures and dead relays (6 cases) | 1 | 1 | 1 |
 
+  These count tunnels. For the last six, the one tunnel's TCP or TLS connection is retried with doubling gaps (0.4 to 3.2 s): 5 attempts in 8 s, 3 for the silent relay's 10 s timeouts (amd64 release archive, K.C final gates).
+
 - Concurrent peers and cleanup, `kcp_concurrent.py`. One client has two listeners:
   - one to the allowed destination, with five peers that keep their sockets;
   - one to a refused destination, fed 50 one-datagram peers in each of three rounds while the five peers echo.
@@ -597,10 +599,10 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
 |---|---|
 | `kc_harness.py` | 15 of 15 as expected; no secret in the logs |
 | `kc_leak.py` | PASS at WARN, INFO, DEBUG and TRACE (207, 526, 3,019 and 12,138 lines); no expected event missing |
-| `kcp_storm.py` | 1, 10 and 6 handshakes; client descriptors 10 throughout, RSS at most 12.7 MiB, CPU at most 1% |
-| `kcp_concurrent.py` | Every allowed echo returned; 150 refused datagrams, 150 failed handshakes, nothing at the refused port; descriptors 16 before and after, 13 threads, RSS 12.2 to 13.4 MiB |
+| `kcp_storm.py` | 1, 10 and 6 handshakes; client descriptors 10 throughout, RSS at most 12.4 MiB, CPU at most 1% |
+| `kcp_concurrent.py` | Every allowed echo returned; 150 refused datagrams, 150 failed handshakes, nothing at the refused port; descriptors 16 before and after, 13 threads, RSS 11.9 to 13.1 MiB |
 
-- TLS stays open: the matrix refuses an untrusted CA, an expired certificate, a wrong name, no trust anchor and both mTLS failures only with verification on. Upstream's client verifies nothing by default, so EgressLab's adapter must turn verification on, and that has no test yet.
+- TLS stays open: with verification on, the client refuses an untrusted CA, an expired certificate, a wrong name and no trust anchor; with it off, the default, an untrusted CA passes. The mTLS refusals are the server's. Upstream's client verifies nothing by default, so EgressLab's adapter must turn verification on, and that has no test yet.
 - The release archives hold this binary, so these results hold for them. arm64, 64 KiB pages and the audit: final candidate gates, below.
 
 **Independent review (gate 11, 2026-12-11)** of `5824834..f02c7e6`, the local workflow edits and the verifier, by a separate agent. No high finding.
@@ -617,17 +619,17 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
 
 | ID | Gate | Status |
 |---|---|---|
-| 01 | arm64 runtime | Pending: no arm64 host here. `evaluation/kc_release.sh` runs the five scripts on the draft's arm64 archive in the owner's arm64 guest |
-| 02 | 64 KiB pages | BLOCKED_ENVIRONMENT, and expected to fail (below) |
-| 03 | Dependency audit | Done |
-| 04 | TLS enforcement | Open, a K.D entry requirement |
-| 05 | Candidate approval | The owner's |
+| F01 | arm64 runtime | Pending, later on the owner's Mac: `evaluation/kc_release.sh` runs the five scripts on the draft's arm64 archive in a disposable Lima guest |
+| F02 | 64 KiB pages (gate 08) | BLOCKED_ENVIRONMENT, expected to fail (below); outside the release's scope |
+| F03 | Dependency audit | Done |
+| F04 | TLS enforcement | Open, a K.D entry requirement |
+| F05 | Candidate approval | The owner's |
 
-- 03: `D:\project\wstunnel` at `f655967`, clean. `cargo audit` (0.23.0, 1,641 advisories): 0 vulnerabilities, 4 warnings: `astral-tokio-tar`, `chrono` and `proc-macro-error2` unmaintained, `ecdsa 0.17.0` yanked. None of the four is in `cargo tree --locked -p wstunnel-cli -e normal,build --features jemalloc` for either musl target, proc macros included. They come through `testcontainers` (a dev dependency), the `ring` feature (the release uses `aws-lc-rs`) and a `web-transport-quinn` path not built for Linux. No `cargo update`.
-- `kc_causes.py` on the amd64 matrix: each refused case sends 16 datagrams in 8 s. Refusals at the handshake (missing or wrong secret, refused destination, both mTLS failures) make 16 attempts each, one per datagram; TLS failures and dead relays make 1. With it, all five scripts have amd64 results.
-- `kc_release.sh`, tried on the draft's amd64 archive in `egresslab-kernel` as uid 1000: both hashes checked, then matrix 15 of 15 with no secret; storm 1, 10 and 6 handshakes, descriptors 10, RSS at most 12.4 MiB; concurrent 150 of 150 refused, every allowed echo back, descriptors 16 before and after; leak PASS at all four levels; the same causes. Every stop was by SIGTERM and nothing was left over. This is the release archive itself, not only the CI binary.
-- 02: the release builds aarch64 with `JEMALLOC_SYS_WITH_LG_PAGE=14`, a 16 KiB allocator page. jemalloc's `pages_boot` (`pages.c` in `tikv-jemalloc-sys 0.8.0`) refuses a system page larger than that ("Unsupported system page size"), so a 64 KiB kernel is expected to fail; untested. Apple Silicon has no 64 KiB translation granule, so the owner's Mac cannot test it. Unless the owner rebuilds with `lg_page` 16 as a new candidate, this release supports 4 KiB and 16 KiB arm64 only.
-- 04: the adapter has only `Descriptor` and `Validate`. Before K.D runs wstunnel, the adapter must turn verification on with an approved trust store and refuse: an expired certificate, a wrong name, an untrusted CA, missing credentials, a configuration that turns verification off, and any trust change outside the approved configuration. The matrix shows the binary refuses the first three once verification is on; the rest is adapter work.
+- F03: `D:\project\wstunnel` at `f655967`, clean. `cargo audit` (0.23.0, 1,641 advisories): 0 vulnerabilities, 4 warnings: `astral-tokio-tar`, `chrono` and `proc-macro-error2` unmaintained, `ecdsa 0.17.0` yanked. None of the four is in `cargo tree --locked -p wstunnel-cli -e normal,build --features jemalloc` for either musl target, proc macros included. They come through `testcontainers` (a dev dependency), the `ring` feature (the release uses `aws-lc-rs`) and `rind` (under `web-transport-quinn`), which pulls `libcrux-aes` only on targets other than x86_64 and aarch64. No `cargo update`.
+- `kc_causes.py` on the amd64 matrix: each refused case sends 16 datagrams in 8 s. Refusals at the handshake (missing or wrong secret, refused destination, both mTLS failures) make 16 attempts each, one per datagram; TLS failures and dead relays keep one tunnel and retry its connection with doubling gaps (above). With it, all five scripts have amd64 results.
+- `kc_release.sh`, tried on the draft's amd64 archive in `egresslab-kernel` (Ubuntu 22.04; sudo simulated with `SUDO_UID=1000`): both hashes checked, then matrix 15 of 15 with no secret; storm 1, 10 and 6 handshakes, descriptors 10, RSS at most 12.4 MiB; concurrent 150 of 150 refused, every allowed echo back, descriptors 16 before and after; leak PASS at all four levels; the same causes. Every recorded stop (matrix, storm, concurrent) was by SIGTERM and nothing was left over. `kc_verdict.py` passes these results and fails each of ten deliberately broken copies. This is the release archive itself, not only the CI binary.
+- F02: the release builds aarch64 with `JEMALLOC_SYS_WITH_LG_PAGE=14`, a 16 KiB allocator page. jemalloc's `pages_boot` (`pages.c` in `tikv-jemalloc-sys 0.8.0`) refuses a system page larger than that ("Unsupported system page size"), so a 64 KiB kernel is expected to fail; untested. Apple Silicon has no 64 KiB translation granule ([KVM default change](https://patchwork.kernel.org/project/kvm/patch/20240502073917.1343986-2-oliver.upton@linux.dev/)), so the owner's Mac cannot run such a kernel except under slow full emulation. The owner kept `11.1.0-egresslab.1` over a rebuild with `lg_page` 16: on arm64 it supports 4 KiB and 16 KiB pages only; amd64 is unchanged. 64 KiB is out of scope, not passed, and 16 KiB is in scope by the allocator page but untested: Lima's Ubuntu kernel uses 4 KiB pages.
+- F04: the adapter has only `Descriptor` and `Validate`. Before K.D runs wstunnel, the adapter must turn verification on with an approved trust store and refuse: an expired certificate, a wrong name, an untrusted CA, missing credentials, a configuration that turns verification off, and any trust change outside the approved configuration. The matrix shows the binary refuses the first three once verification is on; the rest is adapter work.
 
 Fork acceptance, 0 of 9:
 - [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)
