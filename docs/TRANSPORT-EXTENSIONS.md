@@ -199,11 +199,11 @@ Implemented on 2026-12-11 on `27888ad`, in the network agent only, with unit tes
 
 ## Obfuscation candidate (K.C)
 
-Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, which was deleted afterwards, on a matching checksum; its attestation was not verified. Evidence and harness (`tools/kc_harness.py`, `tools/kc_storm.py`): `~/egresslab-kc-20261211` on the owner's Mac. wstunnel stays disabled. Whether the candidate is accepted is the owner's decision; four findings below stand against it as it is.
+Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, which was deleted afterwards, on a matching checksum; the attestation was verified later that day. Evidence and harness (`tools/kc_harness.py`, `tools/kc_storm.py`): `~/egresslab-kc-20261211` on the owner's Mac. wstunnel stays disabled. Whether the candidate is accepted is the owner's decision; four findings below stand against it as it is.
 
 | Step | Status |
 |---|---|
-| K.C.01 Pin and verify | Pinned in `third_party/wstunnel/release.json`; both archives checksummed. `cargo audit` ran on the lockfile, and its matches were placed in the release build's dependency graph. The attestation's signature is not verified |
+| K.C.01 Pin and verify | Pinned in `third_party/wstunnel/release.json`; both archives checksummed. `cargo audit` ran on the lockfile, and its matches were placed in the release build's dependency graph. The release and both archives' attestations verified |
 | K.C.02 Configuration | `transport/wstunnel.Adapter`: metadata and validation, not registered |
 | K.C.03 Client and server compatibility | 15 of 15 cases as expected, on loopback |
 | K.C.04 Readiness contract | Recorded below |
@@ -226,9 +226,10 @@ Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, 
 - The arm64 archive holds `LICENSE`, `README.md` and `wstunnel`: a static aarch64 ELF that reports `wstunnel-cli 11.1.0`. Its SHA-256 is `a2e4e02bf63a7608ae82625b1a0a16dc00d562e0a0326c26f22b26e84a857459`.
 - Attestation: one per archive, a GitHub release attestation (in-toto `release/v0.2`) naming the repository, the tag and the archive's digest.
   - It is signed by GitHub's own release signer (`https://dotcom.releases.github.com`), not a workflow. It is therefore not build provenance and says nothing of the commit that built the binary.
-  - Not verified:
-    - `gh` 2.106.1 is now installed, but `gh release verify` and `gh release verify-asset` need a GitHub login;
-    - `gh attestation verify --bundle` cannot check this kind, because it expects a workflow identity.
+  - Verified with `gh` 2.106.1 once the owner had logged in:
+    - `gh release verify v11.1.0` resolved the tag to its object `8aa88f41e753…` and verified the release;
+    - `gh release verify-asset` computed both archives' digests and confirmed each is in the release.
+  - `gh attestation verify --bundle` cannot check this kind, because it expects a workflow identity.
 - Dependencies: `cargo audit` 0.23.0 ran on the pinned `Cargo.lock` (474 crates), with the RustSec database at `b6bd079` (2026-12-10). The OSV lookup agrees.
   - Matched: 10 vulnerabilities, 6 unmaintained crates, 1 unsound and 5 yanked versions.
   - `cargo tree` placed each one in the release build's dependency graph (`--features jemalloc`, both musl targets), with the same result on arm64 and amd64.
@@ -320,7 +321,7 @@ Transport ready, then the WireGuard hop ready, then a verified route, then reser
 | Acceptance group | Status |
 |---|---|
 | Artifact integrity, amd64 and arm64 | Done |
-| Release attestation, both | Present; signature not verified (needs a `gh` login) |
+| Release attestation, both | Verified (`gh release verify`, `gh release verify-asset`) |
 | Dependency audit at the pin | `cargo audit` on the lockfile and the build graph done; 6 vulnerabilities in the build; decision open |
 | Configuration validation | Unit tests |
 | TLS authentication, positive and negative | Done, 15 of 15 (Lima arm64, loopback) |
@@ -431,7 +432,7 @@ Proposed by the owner, checked in K.A (2026-12-11):
 Open:
 - which network conditions matter (UDP blocked, throttled, some ports only);
 - the exit-transport evaluation;
-- the attestation's signature check (a `gh` login) and a decision on the dependency findings (K.C.01);
+- a decision on the dependency findings (K.C.01);
 - the retry storm, the secret in the relay's log and the silent client (K.C findings 1 to 3);
 - the relay server for public acceptance, and ProtonVPN compatibility behind it;
 - the relay's start point in the connect and its own pin, dedicated UID or mark (K.D);

@@ -546,7 +546,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - K.B implemented (2026-12-11): the network agent's internal `transport` package. It holds the model, the `Adapter` and `ManagedInstance` contracts, `direct`, owner and generation binding, and refusal of an unsupported transport. The registry offers `direct` only; wstunnel is named, not supported. Nothing calls the package, and no format, IPC, helper interface or runtime changed. Unit, race and mutation checks pass. It settles none of the relay collisions above. [Transport core](TRANSPORT-EXTENSIONS.md#transport-core-kb).
   - K.C run (2026-12-11).
     - Done:
-      - wstunnel 11.1.0 pinned and checksummed;
+      - wstunnel 11.1.0 pinned and checksummed, its release attestation verified for both archives;
       - the adapter's metadata and validation, not registered;
       - the readiness contract;
       - `cargo audit` on the lockfile and the release build's graph: 6 vulnerabilities in the build, each fixed in a newer version;
@@ -557,7 +557,6 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - the client is silent when it rejects the relay's certificate;
       - trust and key logging follow `SSL_CERT_FILE` and `SSLKEYLOGFILE`.
     - Open:
-      - the attestation's signature (a `gh` login);
       - the dependency decision;
       - WireGuard through the relay (K.E).
 
