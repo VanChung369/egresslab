@@ -92,11 +92,12 @@ func TestDedicatedIdentityVerified(t *testing.T) {
 	target, _ := rootTarget(t)
 	credentials := childCredentials{uid: testDedicatedUID, gid: testDedicatedGID}
 
-	cmd, err := newChildCommand(launcher, target, credentials, testChildEnvironment(t, childModeWait), nil)
+	command, err := newChildCommand(launcher, target, credentials, []string{childModeVariable},
+		map[string]string{childModeVariable: childModeWait}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := startTestChild(t, cmd)
+	c := startTestChild(t, command)
 	record := c.record(testOwner(), target)
 
 	if err := awaitProcess(context.Background(), record, testDedicatedUID, testDedicatedGID); err != nil {
@@ -152,13 +153,14 @@ func TestPrivilegeNegatives(t *testing.T) {
 		"new privileges kept": remove("--no-new-privs"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			cmd := testChildCommand(target.path, childModeWait)
+			command := testChildCommand(target.path, childModeWait)
+			cmd := command.cmd
 			cmd.Env = testChildEnvironment(t, childModeWait)
 			if variant != nil {
 				cmd.Path = launcher.path
 				cmd.Args = append(append([]string{launcher.path}, variant...), childArgumentSeparator, target.path)
 			}
-			c := startTestChild(t, cmd)
+			c := startTestChild(t, command)
 			record := c.record(testOwner(), target)
 
 			if err := awaitExecuted(t, record); !errors.Is(err, ErrChildIdentity) {

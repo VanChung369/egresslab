@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -26,11 +25,12 @@ type child struct {
 	grace    time.Duration
 }
 
-func startChild(ctx context.Context, cmd *exec.Cmd) (*child, error) {
+func startChild(ctx context.Context, command childCommand) (*child, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	cmd := command.cmd
 	if cmd == nil || !filepath.IsAbs(cmd.Path) || cmd.Env == nil || cmd.Process != nil || cmd.Cancel != nil ||
 		cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil || len(cmd.ExtraFiles) != 0 {
 		return nil, ErrChildStart

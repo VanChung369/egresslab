@@ -109,6 +109,23 @@ func TestVerifyPinnedExecutable(t *testing.T) {
 	}
 }
 
+func TestVerifyArtifact(t *testing.T) {
+	f := newExecutableFixture(t)
+	pinned := Artifact{Digest: f.digest, MaxPageSize: 16 << 10}
+
+	if _, err := f.policy.verifyArtifact(f.path, pinned, 16<<10); err != nil {
+		t.Fatal(err)
+	}
+	if executable, err := f.policy.verifyArtifact(f.path, pinned, 64<<10); !errors.Is(err, ErrPageSizeUnsupported) ||
+		executable != (Executable{}) {
+		t.Fatalf("64 KiB page accepted %+v (%v)", executable, err)
+	}
+	other := pinned
+	other.Digest = strings.Repeat("0", len(f.digest))
+	executable, err := f.policy.verifyArtifact(f.path, other, 4<<10)
+	requireRefused(t, "another digest", executable, err)
+}
+
 func TestVerifyExecutableRefusals(t *testing.T) {
 	for name, tc := range map[string]func(t *testing.T, f *executableFixture) (string, string){
 		"wrong digest": func(t *testing.T, f *executableFixture) (string, string) {

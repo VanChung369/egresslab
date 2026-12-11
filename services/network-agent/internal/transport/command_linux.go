@@ -5,7 +5,6 @@ package transport
 import (
 	"errors"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,14 +40,25 @@ func privilegeDropFlags(credentials childCredentials) []string {
 	}
 }
 
-func newChildCommand(launcher, target Executable, credentials childCredentials, env, args []string) (*exec.Cmd, error) {
+// childCommand is what startChild takes, so code outside this package reaches it only through
+// newChildCommand, which builds the environment from the adapter's fixed allowlist and values.
+type childCommand struct {
+	cmd *exec.Cmd
+}
+
+func newChildCommand(launcher, target Executable, credentials childCredentials, allowed []string,
+	values map[string]string, args []string) (childCommand, error) {
 	if launcher.path == "" || target.path == "" || launcher.identity == (FileIdentity{}) ||
-		target.identity == (FileIdentity{}) || !credentials.valid() || env == nil {
-		return nil, ErrChildCommand
+		target.identity == (FileIdentity{}) || !credentials.valid() {
+		return childCommand{}, ErrChildCommand
+	}
+	env, err := childEnvironment(allowed, values)
+	if err != nil {
+		return childCommand{}, errors.Join(ErrChildCommand, err)
 	}
 	for _, arg := range args {
 		if strings.ContainsAny(arg, childArgumentForbidden) {
-			return nil, ErrChildCommand
+			return childCommand{}, ErrChildCommand
 		}
 	}
 
@@ -56,11 +66,11 @@ func newChildCommand(launcher, target Executable, credentials childCredentials, 
 	argv = append(argv, childArgumentSeparator, target.path)
 	argv = append(argv, args...)
 
-	return &exec.Cmd{
+	return childCommand{&exec.Cmd{
 		Path:        launcher.path,
 		Args:        argv,
-		Env:         slices.Clone(env),
+		Env:         env,
 		Dir:         childDirectory,
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
-	}, nil
+	}}, nil
 }

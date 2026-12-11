@@ -52,13 +52,14 @@ func selfExecutable(t *testing.T) string {
 	return path
 }
 
-func testChildCommand(path, mode string) *exec.Cmd {
-	return &exec.Cmd{Path: path, Args: []string{path}, Env: []string{childModeVariable + "=" + mode}, Dir: childDirectory}
+// testChildCommand stands in for newChildCommand: it runs the test binary itself, without setpriv.
+func testChildCommand(path, mode string) childCommand {
+	return childCommand{&exec.Cmd{Path: path, Args: []string{path}, Env: []string{childModeVariable + "=" + mode}, Dir: childDirectory}}
 }
 
-func startTestChild(t *testing.T, cmd *exec.Cmd) *child {
+func startTestChild(t *testing.T, command childCommand) *child {
 	t.Helper()
-	c, err := startChild(context.Background(), cmd)
+	c, err := startChild(context.Background(), command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestCommandContextSetsCancel(t *testing.T) {
 
 func TestStartChildRefusesUnsafeCommands(t *testing.T) {
 	self := selfExecutable(t)
-	started := testChildCommand(self, childModeExit)
+	started := testChildCommand(self, childModeExit).cmd
 	if err := started.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,25 +134,25 @@ func TestStartChildRefusesUnsafeCommands(t *testing.T) {
 
 	for name, cmd := range map[string]*exec.Cmd{
 		"nil":           nil,
-		"relative path": testChildCommand("transport.test", childModeExit),
+		"relative path": testChildCommand("transport.test", childModeExit).cmd,
 		"inherited env": {Path: self, Args: []string{self}},
 		"already run":   started,
 		"request bound": func() *exec.Cmd { c := exec.CommandContext(context.Background(), self); c.Env = []string{}; return c }(),
 		"stdin": func() *exec.Cmd {
-			c := testChildCommand(self, childModeExit)
+			c := testChildCommand(self, childModeExit).cmd
 			c.Stdin = strings.NewReader("")
 			return c
 		}(),
-		"stdout": func() *exec.Cmd { c := testChildCommand(self, childModeExit); c.Stdout = pipeWriter; return c }(),
-		"stderr": func() *exec.Cmd { c := testChildCommand(self, childModeExit); c.Stderr = pipeWriter; return c }(),
+		"stdout": func() *exec.Cmd { c := testChildCommand(self, childModeExit).cmd; c.Stdout = pipeWriter; return c }(),
+		"stderr": func() *exec.Cmd { c := testChildCommand(self, childModeExit).cmd; c.Stderr = pipeWriter; return c }(),
 		"extra files": func() *exec.Cmd {
-			c := testChildCommand(self, childModeExit)
+			c := testChildCommand(self, childModeExit).cmd
 			c.ExtraFiles = []*os.File{pipeReader}
 			return c
 		}(),
-		"missing binary": testChildCommand(childSecretPath, childModeExit),
+		"missing binary": testChildCommand(childSecretPath, childModeExit).cmd,
 	} {
-		c, err := startChild(context.Background(), cmd)
+		c, err := startChild(context.Background(), childCommand{cmd})
 		if !errors.Is(err, ErrChildStart) || c != nil {
 			t.Errorf("%s: accepted (%v)", name, err)
 			continue

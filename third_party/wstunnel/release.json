@@ -6,11 +6,13 @@
   "artifacts": {
     "linux_amd64": {
       "filename": "wstunnel_11.1.0-egresslab.1_linux_amd64.tar.gz",
-      "sha256": "ea995d59862645782cd7cf2c02e686220076130f0825ea2516fa89805d72bd32"
+      "sha256": "ea995d59862645782cd7cf2c02e686220076130f0825ea2516fa89805d72bd32",
+      "executable_sha256": "5e001e7f677448385be0d65b38fc19b85dea06058d51c768dff308bfd80cbf9c"
     },
     "linux_arm64": {
       "filename": "wstunnel_11.1.0-egresslab.1_linux_arm64.tar.gz",
-      "sha256": "42a109f7b023e4da8203f34c36330727145eb07ef3a96c893989917f489219d8"
+      "sha256": "42a109f7b023e4da8203f34c36330727145eb07ef3a96c893989917f489219d8",
+      "executable_sha256": "f95dd14c06fcaa1531afe42f1fee1b75c2d09bf3444d88d9b1ca5f99a804e65e"
     }
   }
 }

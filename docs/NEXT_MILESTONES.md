@@ -575,7 +575,16 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - the executable check (chain, digest, ELF architecture, no file capability);
       - the environment built from nothing;
       - process records classified present, absent or unknown, never taking a reused PID as ours.
-    - Open for K.E: the dedicated system user and helper flag, the namespace and underlay pin, the on-disk marker and helper-crash recovery, socket and firewall evidence, no-fallback checks on the route.
+    - Follow-up guide (same day):
+      - the constructor builds the child environment itself;
+      - `release.json` and the verifier pin the executable inside each archive;
+      - page-size check;
+      - the wstunnel client's fixed TLS argv;
+      - a pinned trust file;
+      - an on-disk process record store, not wired.
+      
+      The pinned wstunnel ran for real as uid 61001 in a private namespace: a valid chain passes; a wrong hostname, an expired certificate, an untrusted CA, missing authentication and a changed trust file are refused.
+    - Open for K.E: the dedicated system user and helper flag, the namespace and underlay pin, wiring the record store and helper-crash recovery, socket and firewall evidence, no-fallback checks on the route.
 
       [Runtime lifecycle and security](TRANSPORT-EXTENSIONS.md#runtime-lifecycle-and-security-kd).
   - K.E started (2026-12-11), the transport-independent part only, from the owner's guide.

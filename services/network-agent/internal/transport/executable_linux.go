@@ -55,10 +55,21 @@ func (p executablePolicy) verifyPinned(path, digest string) (Executable, error) 
 		return Executable{}, ErrExecutableRefused
 	}
 	return p.verify(path, func(file *os.File, size int64) bool {
-		sum := sha256.New()
-		read, err := io.Copy(sum, io.LimitReader(file, p.maxBytes+1))
-		return err == nil && read == size && hex.EncodeToString(sum.Sum(nil)) == digest
+		return digestMatches(file, size, p.maxBytes, digest)
 	})
+}
+
+func digestMatches(file *os.File, size, limit int64, digest string) bool {
+	sum := sha256.New()
+	read, err := io.Copy(sum, io.LimitReader(file, limit+1))
+	return err == nil && read == size && hex.EncodeToString(sum.Sum(nil)) == digest
+}
+
+func (p executablePolicy) verifyArtifact(path string, artifact Artifact, pageSize int) (Executable, error) {
+	if !artifact.supportsPageSize(pageSize) {
+		return Executable{}, ErrPageSizeUnsupported
+	}
+	return p.verifyPinned(path, artifact.Digest)
 }
 
 func (p executablePolicy) verifySystemTool(path string) (Executable, error) {

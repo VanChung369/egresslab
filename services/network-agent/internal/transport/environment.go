@@ -19,8 +19,11 @@ var (
 	forbiddenChildVariables = []string{
 		"SSLKEYLOGFILE", "SSL_CERT_DIR",
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		// glibc's list for secure mode, which setpriv, started as root, does not run in.
+		"GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "HOSTALIASES", "LOCALDOMAIN", "LOCPATH",
+		"NIS_PATH", "NLSPATH", "RESOLV_HOST_CONF", "RES_OPTIONS", "TMPDIR", "TZDIR",
 	}
-	forbiddenChildPrefixes = []string{"LD_", "RUST_"}
+	forbiddenChildPrefixes = []string{"LD_", "RUST_", "MALLOC_", "WSTUNNEL_HTTP_PROXY"}
 	childVariablePattern   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 )
 

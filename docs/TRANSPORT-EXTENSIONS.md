@@ -226,7 +226,8 @@ Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, 
   - opens without following links;
   - requires a regular file within a size cap;
   - checks the manifest's exact shape and the archive's name and digest;
-  - never extracts.
+  - since the K.D follow-up, also the digest of the executable inside the archive;
+  - never extracts to disk.
 
   It is a check for a download the owner holds, not an installer.
 - The arm64 archive holds `LICENSE`, `README.md` and `wstunnel`: a static aarch64 ELF that reports `wstunnel-cli 11.1.0`. Its SHA-256 is `a2e4e02bf63a7608ae82625b1a0a16dc00d562e0a0326c26f22b26e84a857459`.
@@ -686,7 +687,7 @@ Transport ready, then the WireGuard hop ready, then a verified route, then reser
 
 ## Runtime lifecycle and security (K.D)
 
-Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal/transport` and `internal/procstatus` only. No call site uses it before K.E. `NewRegistry()`, `third_party/wstunnel/release.json`, the helper interfaces, the installer and every stored format are unchanged, and wstunnel did not run: the mechanism does not depend on its version.
+Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal/transport` and `internal/procstatus` only. No call site uses it before K.E. `NewRegistry()`, `third_party/wstunnel/release.json`, the helper interfaces, the installer and every stored format are unchanged, and wstunnel did not run: the mechanism does not depend on its version. The follow-up guide of the same day changed `release.json` and the command constructor (the bullets that name it).
 
 | Step | Implemented | Status |
 |---|---|---|
@@ -694,8 +695,19 @@ Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal
 | K.D.02 Identity | `procstatus.CheckWorkerIdentity`; the drop through `setpriv`; `awaitProcess` | Verified as root in a disposable guest |
 | K.D.03 Fail-closed | The coordinator's rollback | Mechanism only; the route's checks wait for K.E |
 | K.D.04 Executable and secrets | `executable_linux.go`, `environment.go`, `command_linux.go` | Tests pass; credential storage is a K.G contract, with no format until the transport settings are settled |
-| K.D.05 Recovery | `ProcessRecord` and its classification, in memory | Partly open: no on-disk marker before K.E |
+| K.D.05 Recovery | `ProcessRecord` and its classification; since the follow-up, `processStore` on disk | Store tested, not wired before K.E |
 | K.D.06 Faults and regression | The matrix below | Pass, except the rows K.E wires |
+
+The follow-up guide of the same day renumbers the steps:
+
+| Follow-up step | Implemented | Status |
+|---|---|---|
+| K.D.01 Executable and artifact | `executable_sha256` in `release.json` and the verifier; `verifyArtifact` with the page size | Pass; arm64 untested |
+| K.D.02 Dedicated identity | Unchanged `setpriv` drop | The real wstunnel ran as 61001; the installer's user is K.E |
+| K.D.03 TLS | `wstunnel.Adapter.ClientLaunch`, `verifyTrust` | Real binary: every refusal and three controls pass |
+| K.D.04 Credentials and environment | `newChildCommand` builds the environment; the secret only in the environment | Pass |
+| K.D.05 Ownership and recovery | `processStore` and its `start` | Pass (unit); not wired |
+| K.D.06 Security regression | The WSL set below | Pass |
 
 **Supervisor (K.D.01)**
 - `startChild` takes a command built by internal code only. It refuses:
@@ -725,6 +737,9 @@ Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal
   A second `lstat` must still match.
 - The archive's checksum (K.C), this executable check and the dependency audit remain three separate layers.
 - The environment is built from nothing: `HOME=/nonexistent`, `LANG=C`, `LC_ALL=C`, plus an adapter's fixed allowlist. The allowlist can never name `SSLKEYLOGFILE`, `SSL_CERT_DIR`, a proxy variable, `LD_*`, `RUST_*` or a base variable, and values hold no NUL or newline.
+- Since the K.D follow-up (2026-12-11), `newChildCommand` builds the environment itself and returns a `childCommand`, the only type `startChild` takes. That binds code outside the package; inside it, only tests build one by hand, to run the test binary without `setpriv`. An environment refusal carries `ErrChildEnvironment`, so tests check the reason. Also forbidden: glibc's secure-mode list, because `setpriv` starts as root outside secure mode, plus `MALLOC_*` and `WSTUNNEL_HTTP_PROXY*`.
+- `release.json` pins each platform's `executable_sha256` beside the archive's. `verify-transport-artifact.py` hashes the archive, then reads the same bytes as tar: every member must be a plain regular file (no sparse or contiguous type) with a simple, unique name, and the one named like the archive's prefix must match. Both published archives pass.
+- `wstunnel.Adapter.Artifact(arch)` holds the executable digest, which a test keeps equal to `release.json`, and the largest page its jemalloc build runs on (4 KiB amd64; 16 KiB arm64, untested), which only `release.go` records. `verifyArtifact` refuses another page with `ErrPageSizeUnsupported` before opening the file, then runs `verifyPinned`. Not wired before K.E.
 - The command line carries no credential: arguments come from adapter code, never from IPC.
 
 **Recovery (K.D.05)**
@@ -749,8 +764,79 @@ Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal
 | Isolation | No `direct` fallback when the transport dies | Not wired: K.E |
 | Regression | `direct` single and double hop | No engine code changed; the network agent's suites pass |
 
+**Runtime security acceptance (follow-up)**
+
+| Check | Enforced by | Evidence |
+|---|---|---|
+| Archive checksum | verifier `sha256` | Both published archives pass |
+| Executable checksum | verifier `executable_sha256`, from the archive's own bytes; `verifyArtifact` on the installed file | Both pass; mutants killed |
+| Architecture | the verifier's platform; `compatibleELF` | Pass |
+| System page size | `verifyArtifact`: up to 4 KiB on amd64, 16 KiB on arm64 | amd64 at 4 KiB; arm64 untested (F01) |
+| File ownership | `trustedChain`, for the executable and the trust file | Pass |
+| File capabilities | `fileCapabilitiesPresent` | Pass, as root |
+| Process UID and GID | `setpriv`, then `awaitProcess` | Real wstunnel as 61001 |
+| Inherited environment | `childEnvironment` inside `newChildCommand` | Pass |
+| TLS verification | `ClientLaunch`: always `wss` and `--tls-verify-certificate`; no field turns it off | Real binary, below |
+| Credential exposure | the secret only in the environment, never in argv or the record | Pass |
+| Unknown ownership | `processStore.inspect`: pending, unreadable or another owner's record is Unknown | Pass (unit) |
+| Cleanup not verified | `clear` refuses unless the process is proven gone; nothing here releases a reservation | Pass (unit); release is K.E |
+
+**TLS (follow-up K.D.03)**
+- `wstunnel.Adapter.ClientLaunch(Client)` builds `client --tls-verify-certificate -L udp://LISTEN:TARGET?timeout_sec=0 wss://RELAY:PORT`, with the allowlist `SSL_CERT_FILE` and `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`.
+  - The relay is a lowercase DNS name or an IP: no user, path or port.
+  - Tunnel ends are IPv4, because wstunnel's bracketed IPv6 form is untested.
+  - The secret is 32 to 128 URL-safe characters.
+  - A test pins `Client`'s fields, so adding one needs a reason it cannot weaken TLS.
+- `SSL_CERT_FILE` replaces the system roots (rustls-native-certs 0.8.5), and wstunnel reloads the file hourly. `verifyTrust` checks it like an executable and pins its digest at start. After start, only root ownership protects it.
+- `TestWSTunnelTLSReal` (log 13):
+  - Setup: the pinned amd64 binary, the adapter's own argv and environment, `setpriv` to 61001, a local CA, a private network and mount namespace in `egresslab-kernel`.
+  - A proxy in front of the server counts connections and the ones the server answered. So each refusal comes from a live child, after a server that was still running answered it.
+
+  | Case | Result |
+  |---|---|
+  | Valid chain | Echo |
+  | Wrong hostname, expired certificate, untrusted CA | No echo; 5 connections each, all answered |
+  | Missing authentication (another path prefix) | No echo; 20 connections, all answered |
+  | Controls: the verify flag removed, for each of the three certificates | Echo, so the flag is what refuses each |
+  | Trust file changed after pinning, or owned by 61001 | Refused before start |
+
+  `/usr/local/bin` was unchanged and nothing was left behind.
+
+**Recovery on disk (follow-up K.D.05)**
+- `processStore` is not wired yet; its folder is a parameter and must be owner-only. It keeps one file per lab and role, `<lab>.<role>.json`, version 1:
+  - owner: profile, lab, generation, role;
+  - the executable's device and inode;
+  - boot ID, PID and start time.
+  
+  It holds no credential.
+- `reserve` publishes a pending record before start, by hard link, so it never replaces anything.
+- `commit` replaces only this owner's pending record, then reads it back.
+- `start` runs reserve, `startChild` and commit. It removes the pending record only after `startChild`'s own error, which leaves no process, or after a failed commit once the child is reaped. Otherwise the record stays pending and the lab reads Unknown.
+- The folder belongs on tmpfs (`/run` in K.E), so records end with the boot, as their children do.
+- `clear` removes a record only when its process is proven gone.
+- `inspect`:
+  - no record: Absent;
+  - pending, unreadable or another owner's record: Unknown, so the lab is quarantined;
+  - otherwise `classifyProcess`, which uses boot ID, PID and start time, never the PID alone.
+- A process proven gone does not prove its sockets or rules are gone. `clear`'s caller checks those first.
+- The file helpers repeat the agent's private-file rules: one for M to merge.
+
+**Follow-up checks**
+- In `egresslab-kernel` (WSL 6.6, Go 1.26.11) as root, on the final tree (log 14), all pass:
+  - `go mod verify`, `go vet`, `go test` and `-race`;
+  - `-race -count=50` on `transport`;
+  - the verifier's 17 tests, none skipped.
+- The root tests ran there, beside the paused RC helper, not in a separate guest.
+- As uid 61010, without root or groups as in CI (log 16): the race-built test binaries and the verifier's tests pass, and the root and real-binary tests skip.
+- On Windows: `go vet` passes for the six CI targets, and the verifier's tests pass with 2 skipped.
+- Mutants (logs 07, 12, 15): 36 applied, 32 fail a test. A mutant that only broke the build was rewritten and not counted. The four survivors are backstops:
+  - in `verifyTrust`: `O_NOFOLLOW`, since the chain refuses a link first, and the `lstat` repeated after reading;
+  - in the store: the trailing-JSON check, which strictjson's `json.Valid` already covers, and the readback.
+- Two test bugs were found by surviving mutants and fixed: a slice aliased by `append`, which broke later cases' JSON, and a zero-size contiguous member.
+
 Deviations from the guide:
-- No comments; every limit is a named constant.
+- Every limit is a named constant. Since the follow-up, short comments mark the rules that are not obvious.
+- Follow-up: `newChildCommand` returns a `childCommand`, not an `*exec.Cmd`, so code outside the package cannot pass `startChild` a hand-built command. It keeps the guide's six parameters.
 - `startChild` also refuses a command from `exec.CommandContext`: the guide's lifetime rule, enforced.
 - The child records its identity before `Wait`. Its grace starts at `childStopGrace`; tests shorten it.
 - `CheckWorkerIdentity` wraps `ErrPrivileged` with a reason, like the rest of the package, and checks the IDs in a fixed order.
@@ -779,7 +865,7 @@ Checks:
 Open for K.E:
 - a dedicated system user created by the installer and passed to the helper, distinct from the probe's;
 - the namespace the child runs in, and the relay's underlay pinned by `meta skuid`;
-- the on-disk marker on `labMarker`'s principles (published before any mutation, never overwriting another owner's, read again before cleanup), and recovery after a helper crash without killing by a stored PID;
+- `processStore` wired under `/run/egresslab` with the lab's lock, and recovery after a helper crash that quarantines an Unknown lab instead of killing by a stored PID;
 - socket and firewall evidence in Verify and Inspect;
 - fail-closed and no-fallback checks on the route;
 - a `ManagedInstance` for wstunnel, once a candidate is accepted.

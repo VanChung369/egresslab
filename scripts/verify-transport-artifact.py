@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
-"""Check a downloaded transport archive against its pinned release manifest, without extracting it."""
+"""Check a downloaded transport archive and its executable against the pinned release manifest, without extracting it."""
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+import tarfile
 
 MAX_MANIFEST = 64 * 1024
 MAX_ARTIFACT = 64 * 1024 * 1024
-CHUNK = 1024 * 1024
+MAX_EXECUTABLE = 128 * 1024 * 1024
+MAX_MEMBERS = 16
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 # Upstream releases are X.Y.Z; the fork's are X.Y.Z-egresslab.N.
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-egresslab\.[1-9][0-9]*)?")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 PLATFORMS = ("linux_amd64", "linux_arm64")
 MANIFEST_FIELDS = {"repository", "version", "commit", "license", "artifacts"}
-ARTIFACT_FIELDS = {"filename", "sha256"}
+ARTIFACT_FIELDS = {"filename", "sha256", "executable_sha256"}
 
 
 class VerificationError(ValueError):
@@ -93,22 +97,36 @@ def check_manifest(manifest):
         suffix = f"_{manifest['version']}_{platform}.tar.gz"
         if not text(filename) or not filename.endswith(suffix) or not NAME.fullmatch(filename[: -len(suffix)]):
             raise VerificationError(f"Malformed artifact filename: {platform}")
-        if not text(artifact["sha256"], DIGEST):
+        if not text(artifact["sha256"], DIGEST) or not text(artifact["executable_sha256"], DIGEST):
             raise VerificationError(f"Malformed artifact digest: {platform}")
         if filename in names:
             raise VerificationError(f"Duplicate artifact filename: {filename}")
         names.add(filename)
 
 
-def sha256(stream, limit):
-    digest = hashlib.sha256()
-    total = 0
-    while chunk := stream.read(CHUNK):
-        total += len(chunk)
-        if total > limit:
-            raise VerificationError("Artifact exceeds size limit")
-        digest.update(chunk)
-    return digest.hexdigest()
+def read_capped(stream, limit):
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise VerificationError("Artifact exceeds size limit")
+    return data
+
+
+def executable_digest(data, name):
+    found, seen = None, set()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
+            for member in archive:
+                if (len(seen) >= MAX_MEMBERS or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.name in seen
+                        or not MEMBER.fullmatch(member.name) or member.size > MAX_EXECUTABLE):
+                    raise VerificationError(f"Unexpected archive member: {member.name!r}")
+                seen.add(member.name)
+                if member.name == name:
+                    found = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+    except (tarfile.TarError, EOFError, OSError, RecursionError):
+        raise VerificationError("Malformed archive") from None
+    if found is None:
+        raise VerificationError(f"Archive has no executable: {name}")
+    return found
 
 
 def verify(manifest_path, artifact_path, platform):
@@ -120,9 +138,13 @@ def verify(manifest_path, artifact_path, platform):
     if artifact.name != expected["filename"]:
         raise VerificationError(f"Unexpected artifact filename: {artifact.name}")
     with open_regular(artifact, MAX_ARTIFACT) as stream:
-        actual = sha256(stream, MAX_ARTIFACT)
+        data = read_capped(stream, MAX_ARTIFACT)
+    actual = hashlib.sha256(data).hexdigest()
     if actual != expected["sha256"]:
         raise VerificationError(f"Artifact checksum mismatch: {artifact.name}")
+    executable = artifact.name[: -len(f"_{manifest['version']}_{platform}.tar.gz")]
+    if executable_digest(data, executable) != expected["executable_sha256"]:
+        raise VerificationError(f"Executable checksum mismatch: {executable}")
     return {
         "repository": manifest["repository"],
         "version": manifest["version"],
@@ -130,6 +152,7 @@ def verify(manifest_path, artifact_path, platform):
         "platform": platform,
         "filename": artifact.name,
         "sha256": actual,
+        "executable_sha256": expected["executable_sha256"],
     }
 
 
