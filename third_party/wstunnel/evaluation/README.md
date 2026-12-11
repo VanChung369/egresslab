@@ -11,6 +11,7 @@ These files are kept here so that every machine has the same copy. Nothing in th
 | `kcp_concurrent.py` | Five allowed peers echoing while 50 refused peers a round hit a second listener; counts failed handshakes and the client's descriptors |
 | `kc_leak.py` | Secret scan of server and client logs at WARN, INFO, DEBUG and TRACE: path prefix, basic credentials, a custom header, proxy credentials and raw JWT headers, plain and base64 |
 | `kc_causes.py` | Tunnel attempts per refusal cause, read from the matrix's client logs |
+| `kc_release.sh` | Checks a release archive and the binary in it against pinned hashes (default: the arm64 archive of `11.1.0-egresslab.1`), records the platform and page size, and runs the five scripts in private namespaces as the sudo caller |
 
 Run the scripts only in a disposable Linux guest. They need:
 - `openssl`;
@@ -24,6 +25,7 @@ python3 -I -B kcp_storm.py <wstunnel binary> <new run dir>
 python3 -I -B kcp_concurrent.py <wstunnel binary> <new run dir>
 python3 -I -B kc_leak.py <wstunnel binary> <new run dir>
 python3 -I -B kc_causes.py <matrix run dir>...
+sudo bash kc_release.sh <release archive> <new results dir>
 ```
 
 Evaluated on 2026-12-11. The binary was an arm64 musl build with jemalloc from upstream `main` `5824834`, built natively with `musl-gcc` and `CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics`. It was not built with upstream's `cross`, so it is not release-equivalent.

@@ -602,7 +602,9 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - independent review: no high finding; the medium one, a tag push releasing with its own workflow, needs the owner's tag ruleset, branch protection and `release` reviewers; the release job now rechecks the stable head;
       - repository settings applied at the owner's request: rulesets on `main`, `egresslab/stable` (five checks, no force push or deletion, no bypass) and `egresslab-v*` tags (admins only), and a `release` environment with the owner as reviewer;
       - first release run at `f655967`: guard and builds pass, both archives hold the CI binaries and pass the verifier against a draft manifest; after three attempts lost to a Sigstore Rekor outage (502), attempt 4 created the draft release, and both archives' provenance verifies against `release.yaml`, the tag and `f655967`;
-      - open: arm64 and 64 KiB pages, a dependency audit on the final revision, the owner's acceptance;
+      - second independent review: no high finding; doc overstatements fixed (the attestation check must pin the reviewed commit's digest), and the environment's admin bypass, job-name check matching and attest-before-recheck recorded;
+      - final candidate gates: audit done (0 vulnerabilities; the four warned crates are not in either release graph); `kc_causes.py` completes the amd64 set; arm64 runtime pending on the owner's arm64 guest with `kc_release.sh`; 64 KiB pages BLOCKED_ENVIRONMENT and expected to fail with the 16 KiB jemalloc page; TLS enforcement a K.D entry requirement;
+      - open: arm64 runtime, the owner's acceptance and the 64 KiB scope decision;
       - fork acceptance 0 of 9 (acceptance is the owner's); manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
     - Upstream has not been told of the storm yet.
