@@ -429,7 +429,9 @@ Run in `egresslab-kcf` with three arm64 musl binaries built natively with jemall
 | control | `77927c4` | `9230cfdc…222c` |
 | candidate | `77927c4` plus the credential fix below, not committed | `d7386bda…aec5` |
 
-The control's hash equals the earlier evaluation's patched binary, built in another guest from the same tree: the native build reproduced bit for bit.
+The control's hash equals the earlier evaluation's patched binary, built in another guest. That source differed only in where one import sits, so the native build reproduced bit for bit.
+
+These binaries were built without `JEMALLOC_SYS_WITH_LG_PAGE`, which the release build sets (12 on x86_64, 14 on arm64). Acceptance therefore reruns on the release artifacts.
 
 Retry storm (gate 03):
 - Matrix, `kc_harness.py`: 15 of 15 as expected on all three binaries, with no leftover process.
@@ -463,13 +465,14 @@ Credential leakage (gate 04), fixed on the local branch `egresslab/credential-lo
 - Restriction name: `Allow configured path prefix`, without the prefix. The matching is unchanged, and `test_restriction_rule_with_path_prefix` asserts the new name.
 - Server rejection logs in `server.rs`, `handler_websocket.rs` and `handler_webtransport.rs` no longer print the URI, the session path, the requested prefix or the restricted one.
   - Every accept and reject event is still logged with its reason.
-  - A bad tunnel JWT logs its error chain (`{err:#}`).
+  - A bad tunnel JWT logs only the outer error, `error while decoding jwt for tunnel info`: the inner error can quote a claim value the client sent.
 - `extract_tunnel_info` no longer puts the `Sec-WebSocket-Protocol` header into its error. Decoding, validation and refusal are unchanged.
 - `MatchConfig`'s `Debug` prints `<redacted>` for path-prefix and authorization regexes, which the server's debug dump of its rules printed.
 - Client debug logs print the method, version and header names of the upgrade request, not the path or header values:
   - websocket;
   - HTTP/2;
   - WebTransport.
+- The WebTransport lines (client and server) were changed by inspection only; no scan case uses WebTransport.
 - The HTTP proxy `CONNECT` debug log no longer prints `Proxy-Authorization`. Its decode errors no longer print the user or password.
 - CLI parse errors for `-H` and `--http-upgrade-credentials` no longer echo the value. Clap's own message for an invalid argument may still echo it; that is unchanged.
 - Five new unit tests cover the name, the rules dump, the JWT error, the request summary and the header parser.
@@ -515,11 +518,12 @@ Dependency audit (gate 02):
 Fork CI (gate 10, written, not run); the diff is `fork-ci.diff`:
 - `ci.yaml` runs on pushes and pull requests to `main` and `egresslab/**`, with `contents: read` only:
   - lint: `fmt`, taplo, upstream's clippy;
-  - tests on x86_64 and arm64 runners, with both crypto providers. Docker exists there, so `test_proxy_connection` runs;
+  - tests on x86_64 and arm64 runners, with both crypto providers. GitHub's Ubuntu runners include Docker, so `test_proxy_connection` is expected to run there; not verified;
   - native musl builds of both targets.
-- `release.yaml` runs only on `egresslab-v*` tags, never on upstream's `v*` tags.
+- `release.yaml` runs only on `egresslab-v*` tags.
+  - A tag push runs the workflow file at the tagged commit. Pushing upstream's `v*` tags to the fork would therefore run upstream's old workflow from those commits. The only protection is never pushing them: no `git push --tags`.
   - A guard job requires the fork repository and a tagged commit on `egresslab/stable`.
-  - A read-only build job makes deterministic archives named like the manifest's.
+  - A read-only build job packs archives named like the manifest's, with fixed file order, mtime and owners, meant to be reproducible; not verified.
   - The release job alone gets `contents: write`, `id-token: write` and `attestations: write`, in the `release` environment. It writes `checksums.txt`, attests build provenance and creates a draft release.
 - Every action is pinned to a commit SHA, resolved through the GitHub API on 2026-12-11. Tool versions are pinned too: taplo 0.10.0 and cargo-nextest 0.9.152.
 - The arm64 build is native on `ubuntu-24.04-arm` instead of upstream's `cross` image, which is referenced by tag. The build arguments are unchanged, `JEMALLOC_SYS_WITH_LG_PAGE` included; 64 KiB pages remain gate 08.

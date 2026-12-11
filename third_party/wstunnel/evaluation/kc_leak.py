@@ -22,10 +22,19 @@ WRONG_PASS = secrets.token_hex(16)
 HEADER_SECRET = secrets.token_hex(16)
 PROXY_PASS = secrets.token_hex(16)
 JWT_MARK = secrets.token_hex(16)
+CLAIM_MARK = secrets.token_hex(16)
 
 
 def b64(text):
     return base64.b64encode(text.encode()).decode()
+
+
+def b64url(text):
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+CLAIMS_TOKEN = ".".join((b64url('{"alg":"HS256","typ":"JWT"}'),
+                         b64url(f'{{"rp":"{CLAIM_MARK}","id":"x","p":"x","r":"x"}}'), "c2ln"))
 
 
 SECRETS = {
@@ -39,6 +48,8 @@ SECRETS = {
     "proxy_password": PROXY_PASS,
     "proxy_basic": b64(f"{PROXY_USER}:{PROXY_PASS}"),
     "raw_jwt_header": JWT_MARK,
+    "claims_token": CLAIMS_TOKEN,
+    "claim_value": CLAIM_MARK,
 }
 
 
@@ -73,6 +84,12 @@ def file_server_args():
     i = args.index("--restrict-to")
     del args[i:i + 2]
     return args + ["--restrict-config", str(restriction_file())]
+
+
+def http2_client_args():
+    args = h.client_args()
+    args[-1] = f"https://{h.RELAY}:{h.SERVER_PORT}"
+    return args
 
 
 def auth_client_args(password):
@@ -128,6 +145,7 @@ RAW = {
     "not_upgrade": f"GET /{h.SECRET}/events HTTP/1.1\r\nHost: {h.RELAY}\r\n\r\n",
     "bad_path": upgrade(f"/{h.SECRET}/elsewhere"),
     "bad_jwt": upgrade(f"/{h.SECRET}/events", f"Sec-WebSocket-Protocol: v1, authorization.bearer.{JWT_MARK}\r\n"),
+    "bad_claims": upgrade(f"/{h.SECRET}/events", f"Sec-WebSocket-Protocol: v1, authorization.bearer.{CLAIMS_TOKEN}\r\n"),
 }
 
 
@@ -176,12 +194,18 @@ def scan(path):
 def level_run(level):
     env_server = (h.server_args(), h.SERVER_SECRET)
     file_server = (file_server_args(), {})
+    mtls_server = (h.server_args(mtls="ca3"), {})
+    mtls_env = h.without(h.CLIENT_OK, "WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX")
     cases = {
         "valid_prefix": client_case(level, "valid_prefix", "pass", env_server, (h.client_args(), h.CLIENT_OK)),
         "wrong_prefix": client_case(level, "wrong_prefix", "refused", env_server,
                                     (h.client_args(), dict(h.CLIENT_OK, WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX=WRONG_PREFIX))),
         "missing_prefix": client_case(level, "missing_prefix", "refused", env_server,
                                       (h.client_args(), h.without(h.CLIENT_OK, "WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX"))),
+        "valid_http2": client_case(level, "valid_http2", "pass", env_server, (http2_client_args(), h.CLIENT_OK)),
+        "mtls_wrong_prefix": client_case(level, "mtls_wrong_prefix", "refused", mtls_server,
+                                         (h.client_args(cert="client3"),
+                                          dict(mtls_env, WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX=WRONG_PREFIX))),
         "valid_auth": client_case(level, "valid_auth", "pass", file_server, (auth_client_args(AUTH_PASS), h.CLIENT_OK)),
         "wrong_auth": client_case(level, "wrong_auth", "refused", file_server, (auth_client_args(WRONG_PASS), h.CLIENT_OK)),
         "missing_auth": client_case(level, "missing_auth", "refused", file_server, (h.client_args(), h.CLIENT_OK)),
@@ -195,10 +219,10 @@ def level_run(level):
     servers = {n: s for n, s in logs.items() if n.endswith("-server.log")}
     missing = []
     if level != "WARN":
-        for name in ("valid_prefix", "valid_auth"):
+        for name in ("valid_prefix", "valid_http2", "valid_auth"):
             if servers[f"{level}-{name}-server.log"]["accepted_events"] == 0:
                 missing.append(f"{name}: accepted")
-    for name in ("wrong_prefix", "missing_prefix", "wrong_auth", "missing_auth", "raw"):
+    for name in ("wrong_prefix", "missing_prefix", "mtls_wrong_prefix", "wrong_auth", "missing_auth", "raw"):
         if servers[f"{level}-{name}-server.log"]["rejected_events"] == 0:
             missing.append(f"{name}: rejected")
     wrong = sorted(n for n, c in cases.items() if not c["as_expected"])
