@@ -1,11 +1,12 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E and K.F started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F and K.G started (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
 - K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Its first caller is K.E's admission gate.
 - K.D adds the process supervisor, identity, executable and environment checks and the lifecycle coordinator to that package (see "Runtime lifecycle and security (K.D)"). Nothing calls them yet.
 - K.E adds the per-hop route plan and gates both direct connect paths with it (see "Multi-hop transport integration (K.E)"). Every relay plan is refused.
 - K.F adds a managed health check and a route's resource demand (see "Monitoring, recovery and capacity (K.F)"). Nothing calls them yet.
+- K.G adds the controller's per-hop transport plan and a regression that every direct signer refuses another transport (see "Controller, configuration, IPC and vault (K.G)"). The plan is unwired and nothing is stored.
 - K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
@@ -152,7 +153,7 @@ Responsibilities: the controller holds the desired route config; helper IPC the 
 - A transport has its own state but no generation apart from its WireGuard hop's.
 - Ready = transport verified, WireGuard verified, ownership verified and egress verified. The existing reservation and lease admission still gate application traffic after that.
 - Config separates the transport kind (`direct`, `relay`) from the adapter (`direct`, `wstunnel`). Obfuscation is an adapter property, never a protocol name in persisted state.
-- The schema is locked in K.G. K.B builds internal types only, with no early state migration.
+- The schema is proposed in K.G (state version 3) but not written. It locks when the reader, the writer, the installer and the desktop decoder ship together. K.B builds internal types only, with no early state migration.
 
 An adapter follows its hop's lifecycle:
 
@@ -189,12 +190,12 @@ Implemented on 2026-12-11 on `27888ad`, in the network agent only, with unit tes
 | `direct` + `wstunnel`, `relay` + `direct`, `relay` without an adapter, an unknown kind, the zero config | `ErrInvalidConfig` |
 | An unknown or empty role | `ErrUnsupportedRole` |
 
-- No fallback: a refused transport returns no adapter, and nothing turns into `direct`. The zero `Config` is invalid, not `direct`. When K.E and K.G wire the package in, the controller turns a legacy direct route into `DirectConfig()` explicitly.
+- No fallback: a refused transport returns no adapter, and nothing turns into `direct`. The zero `Config` is invalid, not `direct`. K.G adds the controller-side mapping (`RouteDefinition.TransportPlan()`), which turns a legacy direct route into a direct hop explicitly; it is unwired.
 - `Config` holds the kind and the adapter only. It carries no secret and is not a stored format.
 - A `Binding` is metadata to compare, not proof of kernel ownership. Namespace identity, process ownership, the signed authorization and retirement evidence stay with the engine. A new generation needs a new binding.
 - An `Observation` covers the adapter's own resources. It proves neither WireGuard's nor the route's retirement.
 - No method of either interface reserves an address, releases a hold or publishes a route.
-- Unchanged: `RouteDefinition`, profile state V1/V2, vault V1/V2, helper interfaces 3 to 6, the capability golden vectors, journal V2, `go.mod` and `go.sum`. Interface 7 waits for K.G.
+- Unchanged: `RouteDefinition`, profile state V1/V2, vault V1/V2, helper interfaces 3 to 6, the capability golden vectors, journal V2, `go.mod` and `go.sum`. K.G reserves interface 7 for managed transport and does not advertise it.
 - Checked on macOS with Go 1.26.11:
   - `gofmt`; `go vet` for six targets; the package's tests, also with `-race` 50 times;
   - both modules' `go test` and the network agent's `-race`;
@@ -410,7 +411,7 @@ Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal
 | K.D.01 Supervisor | `child_linux.go` and `lifecycle.go`, below | Tests pass |
 | K.D.02 Identity | `procstatus.CheckWorkerIdentity`; the drop through `setpriv`; `awaitProcess` | Verified as root in a disposable guest |
 | K.D.03 Fail-closed | The coordinator's rollback | Mechanism only; the route's checks wait for K.E |
-| K.D.04 Executable and secrets | `executable_linux.go`, `environment.go`, `command_linux.go` | Tests pass; credential storage is K.G |
+| K.D.04 Executable and secrets | `executable_linux.go`, `environment.go`, `command_linux.go` | Tests pass; credential storage is a K.G contract, with no format until the transport settings are settled |
 | K.D.05 Recovery | `ProcessRecord` and its classification, in memory | Partly open: no on-disk marker before K.E |
 | K.D.06 Faults and regression | The matrix below | Pass, except the rows K.E wires |
 
@@ -771,6 +772,184 @@ Mutations: 20 of 20 fail a test.
 - In `health.go`, each removed check or guard, each raw error returned, and absent or unknown accepted.
 - In `resources.go`, the validation and each count.
 
+## Controller, configuration, IPC and vault (K.G)
+
+Started on 2026-12-11 on `751af36`, from the owner's K.G guide.
+- How a transport is represented is kept apart from permission to run it: the managed backend is not finished.
+- K.G.01 adds a controller model and tests. Nothing else in the controller, helper, IPC, vault, installer or desktop changes. K.G is not closed.
+
+| Step | Implemented | Status |
+|---|---|---|
+| K.G.01 Per-hop route model | `control/transport_plan.go`: `HopTransport`, `TransportPlan`, `RouteDefinition.TransportPlan()` | Implemented, unwired: no JSON tags, in no stored or API struct; `SingleHop()` and `DirectDoubleHop()` unchanged |
+| K.G.02 State compatibility and migration | Recorded below; no writer | Pending; version 3 needs the desktop decoder |
+| K.G.03 Transport vault | Recorded below | Contract only |
+| K.G.04 Signed authorization | Signers unchanged; a regression added | Direct refusal tested; managed contract pending |
+| K.G.05 Interface and capabilities | Recorded below | Interface 7 reserved, not advertised |
+| K.G.06 Lifecycle and diagnostics | Recorded below; no codes registered | Pending a production operation |
+
+**Per-hop model (K.G.01)**
+
+| Mode | Entry | Exit |
+|---|---|---|
+| Single-hop direct | direct | — |
+| Single-hop relay | wstunnel | — |
+| Double-hop direct | direct | direct |
+| Double-hop relay | wstunnel | direct |
+
+- `TransportPlan` is the controller's counterpart of the agent's `transport.RoutePlan`.
+- `Validate` accepts the four modes above. `RequireDirect` refuses a relay with `ErrTransportNotEnabled`.
+- `RouteDefinition.TransportPlan()` maps the zero route and the two direct routes explicitly. It refuses a stored `wstunnel` transport with `ErrValidation` and an empty plan.
+- A provider's multi-hop server is allowed with a direct entry only. The owner chose this to keep the first version's compatibility testing small; WireGuard does not require it.
+- No secret belongs in `RouteDefinition`.
+
+**State compatibility (K.G.02)**
+
+| Version | Contents |
+|---|---|
+| 1 | Legacy single-hop |
+| 2 | Route topology and preferred runtime (`stateVersion` writes 2 only when a profile needs it) |
+| 3, proposed | Per-hop transport: `"hops": {"entry": {"kind", "adapter"}, "exit": {...}}` beside `topology`, never beside `transport` |
+
+| Case | Handling |
+|---|---|
+| Version 1 or 2 loaded | Read as today. A legacy route without a transport means direct |
+| Version 3 | Strict per-hop validation. Refused when a hop is missing, an adapter is unknown or the exit is a relay |
+| Version 3 opened by a controller before it | Refused. `store.go` already reports `unsupported state version` for anything but 1 and 2 |
+| Renaming a profile | Transport unchanged |
+| A failed migration | Stored state unchanged |
+
+- No version-3 writer is enabled, and direct profiles are not migrated just because the model exists.
+- The desktop's `profile.ts` decoder refuses every route key but `topology`, `transport` and `provider_multi_hop`, so a version-3 snapshot would break the current app.
+- The reader, the writer, installer compatibility and the decoder ship together.
+
+**Transport vault (K.G.03)**
+
+No separate vault service: the WireGuard vault's rules carry over. Secrets stay with the privileged helper, bound to an identity, and never return in IPC metadata.
+
+| Data | Storage |
+|---|---|
+| Topology, transport kind, adapter ID | Profile state |
+| Transport stage ID | Runtime metadata |
+| Sensitive transport settings, client private key | Vault |
+| Configuration digest | Signed authorization |
+| Process identity | Runtime ownership record |
+| Egress reservation | Reservation journal V2 |
+
+- A transport stage is bound to its profile, hop role, adapter and stage identity, and the helper checks them again on every read. A stage of profile A never serves profile B or another adapter.
+- Today's WireGuard stages already bind the profile and the stage in their associated data (`egresslab/wg-vault/v1`, `wg_config_store.go`).
+- Vault v1 and v2 (`docs/ARCHITECTURE.md`) are unchanged. A version 3 is designed once the real transport settings are settled.
+- No generic settings map and no raw arguments.
+
+**Signed authorization (K.G.04)**
+
+- Signers: `lab_signer.go`, `route_signer.go`, `tunnel_signer.go`, `stage_config_signer.go` and the probe signers. The helper verifies in `helperauth/capability.go`.
+- The guide notes that `LabIntent` and `helperauth.Intent` are the same signed JSON contract, with field order part of the signature; the two were not compared here.
+- `ConnectTunnel` and `ConnectRouteV1` do not take a transport.
+- Regression `TestDirectSignersRefuseOtherTransports`, with the signer count checked in the test body:
+  - covers the ten signers that take a profile: create lab, stage config, connect tunnel, the three route signers, and the probe, multi-probe, V2 and route probes;
+  - with the helper reporting `LabRouteTrafficInterface + 1`, each refuses a `wstunnel` route under both topologies, and the signer is not called;
+  - the same calls with a direct route of the matching topology succeed.
+- `SingleHop()` and `DirectDoubleHop()` both need `direct`; the regression fails if either stops checking it. The other gates that branch on them were read and refuse a route that is not direct:
+  - `control`:
+    - the reservation flow (`validAt` before the `else` branch);
+    - the candidate receipt's route branch (`validateDoubleHopProbeTarget`);
+    - preparation, rebuild admission and prepared lease;
+  - `labops`:
+    - `RequireSingleHop`, `RequireMonitoredConnectProfile`, `RequireEndpointProfile`;
+    - `requireRequestedTopology`, `reserve`;
+  - `desktop`: `requireImportTopology`.
+- `endpoint.go`'s `DoubleHop` field and the profile topology lists only report.
+- The hold-bound mint paths (candidate receipt, prepared lease, release, proxy stream) act on an existing hold and are outside the regression.
+- A stored route other than `direct` is already refused on create and on load.
+
+Planned contract:
+- Existing stage, direct connect, probe, reservation and lease operations stay as they are.
+- A managed staging operation authenticates the transport settings.
+- A managed route connect authenticates the whole route: route, adapter, hop role, stage identity and the approved configuration's digest. The helper checks these, not only the controller.
+- No temporary managed signer reports success before the backend is accepted.
+
+**Interface and capabilities (K.G.05)**
+
+| Level | Helper (`helperipc/info.go`) | Controller (`control`) | Capability |
+|---|---|---|---|
+| 3 | `HelperInterface` | `LabRouteInterface` | Direct double-hop construction |
+| 4 | `RouteProbeInterface` | `LabRouteProbeInterface` | Combined route probe |
+| 5 | `RouteMonitorInterface` | `LabRouteMonitorInterface` | Monitored route lease |
+| 6 | `RouteTrafficInterface` | `LabRouteTrafficInterface` | Application traffic |
+| 7 | — | — | Reserved for managed transport, not advertised |
+
+- Level 7 is used only once the controller, helper, helperctl, installer and managed backend all support it.
+- An interface level alone never shows a transport is available. A managed connect needs all of:
+  - a compatible interface;
+  - an approved adapter;
+  - a verified executable;
+  - runtime support for the adapter;
+  - a valid configuration;
+  - existing runtime trust;
+  - a signed authorization.
+- A candidate's `Descriptor()` never advertises it as supported.
+
+**Lifecycle and diagnostics (K.G.06)**
+
+The existing operations carry the transport; no second lifecycle is added.
+- Import validates transport settings.
+- Create lab checks the desired route.
+- Connect checks runtime capability.
+- Egress verification is not skipped.
+- Reserve keeps the authority.
+- Start endpoint needs a verified lease.
+- Stop keeps its semantics.
+- Disconnect verifies retirement.
+- Recover keeps the approved transport.
+- Delete profile checks bindings, holds and stages.
+
+Planned codes, none in the tree yet: `TRANSPORT_UNSUPPORTED`, `TRANSPORT_CONFIG_INVALID`, `TRANSPORT_NOT_READY`, `TRANSPORT_UNHEALTHY`, `TRANSPORT_OWNERSHIP_MISMATCH`, `TRANSPORT_RETIREMENT_UNCONFIRMED`. Each is registered only when a production operation returns it; the existing route refusal codes stay.
+
+**Acceptance matrix**
+
+| Group | Status |
+|---|---|
+| Legacy compatibility | Met: `TestLegacyTransportPlan` and the existing store tests |
+| Per-hop model | Met: plan validation tests |
+| Unsupported transport, no fallback | Met: `TestUnsupportedStoredTransport` and the signer regression |
+| Persisted state unchanged | Met: no writer, no stored field |
+| Migration: old-reader refusal, failed-write recovery | Pending version 3. Today's reader refuses unknown versions |
+| Vault ownership | Pending |
+| Existing golden vectors unchanged | Met: no signer changed and the golden tests pass |
+| Helper discovery | Met: nothing advertised |
+| Controller recovery keeps adapter and configuration | Pending |
+| Desktop decoder | Pending version 3 |
+| No secrets in logs or state | Pending: no transport secret exists yet |
+
+Deferred to K.G by earlier batches and still open:
+- the stored schema (K.B);
+- credential storage (K.D);
+- the stored configuration and IPC signatures (K.E);
+- public error codes and the signed transport configuration for recovery (K.F).
+
+Deviations from the guide:
+- No comments in new code.
+- `TransportAdapterDirect` is the existing `TransportDirect`, so the literal has one source.
+- Tests are tables using the adapter constant, plus:
+  - invalid kinds, adapters and topologies;
+  - `RequireDirect` returning `ErrValidation` for every invalid plan;
+  - the stored `wstunnel` route checked for `ErrValidation` and an empty plan;
+  - `MatchesLabTopology` refusing it.
+- The signer regression the guide asks for in K.G.04 is added in the same test file.
+
+Mutations: 15 of 18 fail a test. Three more fail the signer regression on its own: a signature made before the policy check in `MintCreateLab`, and `SingleHop()` or `DirectDoubleHop()` ignoring the transport. Three changes cannot be reached today, so the guide's code is kept:
+- dropping `Exit.validate()`, because the exit's `IsDirect` check after it covers it;
+- dropping `RequireDirect`'s exit check, because `Validate` already refuses a relay exit;
+- skipping `RequireDirect` in `RouteDefinition.TransportPlan()`, because `validate` refuses every transport but `direct` first.
+
+Checks, on macOS with Go 1.26.11 and a scratch `EGRESSLAB_DATA_DIR`. The real authority files' times are unchanged.
+- Controller:
+  - `gofmt`; `go vet` for macOS, Linux and Windows;
+  - `go test -v ./internal/control`: 675 tests and subtests pass;
+  - the five K.G tests with `-race` 50 times;
+  - `go test` and `-race`.
+- Network agent: `go vet` and `go test`.
+
 ## Placement
 
 | Option | Where it runs | Cost |
@@ -815,7 +994,7 @@ Illustrative only, not a stored format:
 ```
 
 - Secret transport settings live in the vault, never in profile state. The signed authorization binds them, as a stage's config SHA-256 is bound today.
-- Helper interfaces 3 to 6 keep serving direct routes; 7 is the next free level, settled in K.G. Storage versions change only when needed.
+- Helper interfaces 3 to 6 keep serving direct routes; K.G reserves 7 for managed transport, not advertised. Storage versions change only when needed.
 - An older runtime that lacks a transport refuses it clearly and never downgrades.
 
 ## Batch K

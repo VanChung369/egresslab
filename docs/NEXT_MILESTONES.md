@@ -597,6 +597,12 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - No change to the monitor, recovery, capacity or journal. K.F is not closed.
 
       [Monitoring, recovery and capacity](TRANSPORT-EXTENSIONS.md#monitoring-recovery-and-capacity-kf).
+  - K.G started (2026-12-11), from the owner's guide.
+    - Done: the controller's `TransportPlan` (unwired), and a regression that the ten direct signers refuse a `wstunnel` route even with a higher helper interface.
+    - Recorded: the version-3 schema without a writer, since the desktop decoder refuses new route keys; the vault data classes; the managed authorization contract; interface 7 reserved; the planned codes.
+    - No change to state, the vault, signers, the helper, IPC or the desktop. K.G is not closed.
+
+      [Controller, configuration, IPC and vault](TRANSPORT-EXTENSIONS.md#controller-configuration-ipc-and-vault-kg).
   - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
   - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.
