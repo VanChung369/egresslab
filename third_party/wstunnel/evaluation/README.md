@@ -8,16 +8,22 @@ These files are kept here so that every machine has the same copy. Nothing in th
 | `upstream-issue-udp-retry-loop.md` | Draft report for erebe/wstunnel. Not posted |
 | `kc_harness.py` | The K.C matrix: 15 loopback cases, plus measurements |
 | `kcp_storm.py` | The three storm cases: one datagram, a burst of 10, and one datagram every 5 s |
+| `kcp_concurrent.py` | Five allowed peers echoing while 50 refused peers a round hit a second listener; counts failed handshakes and the client's descriptors |
+| `kc_leak.py` | Secret scan of server and client logs at WARN, INFO, DEBUG and TRACE: path prefix, basic credentials, a custom header, proxy credentials and raw JWT headers, plain and base64 |
+| `kc_causes.py` | Tunnel attempts per refusal cause, read from the matrix's client logs |
 
 Run the scripts only in a disposable Linux guest. They need:
 - `openssl`;
 - `/proc`;
 - `relay.test` and `other.test` mapped to 127.0.0.1 in `/etc/hosts`;
-- free loopback ports 8443–8445, 41820, 51820 and 51821.
+- free loopback ports 8443–8446, 41820, 41821, 51820 and 51821.
 
 ```
 python3 -I -B kc_harness.py <wstunnel binary> <new run dir>
 python3 -I -B kcp_storm.py <wstunnel binary> <new run dir>
+python3 -I -B kcp_concurrent.py <wstunnel binary> <new run dir>
+python3 -I -B kc_leak.py <wstunnel binary> <new run dir>
+python3 -I -B kc_causes.py <matrix run dir>...
 ```
 
 Evaluated on 2026-12-11. The binary was an arm64 musl build with jemalloc from upstream `main` `5824834`, built natively with `musl-gcc` and `CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics`. It was not built with upstream's `cross`, so it is not release-equivalent.

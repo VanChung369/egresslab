@@ -590,7 +590,13 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - fork `VanChung369/wstunnel` created;
       - branch `egresslab/candidate-1` = upstream `5824834` plus `udp-unread-drop.patch`, pushed to the fork as `858686c` at the owner's request (fmt, upstream's clippy and 62 of 63 tests pass; the patch review, gate 03, is still open);
       - baseline checks in a disposable guest: fmt and metadata pass, `cargo audit` finds 0 vulnerabilities, and 59 of 60 tests pass on the arm64 gnu host target (the one left needs Docker);
-      - fork acceptance 0 of 9; manifest unchanged; production direct-only.
+      - the fork's `main` holds the patch (`77927c4`);
+      - gate work on `77927c4` (K.C completion guide), in the same guest:
+        - retry storm: matrix 15 of 15; storm 1, 10 and 6 handshakes against 60,039, 22,715 and 56,457 unpatched; one attempt per datagram for each refusal cause; concurrent peers unaffected and no descriptor growth;
+        - credential logging fixed on a local branch, not committed: no secret at WARN, INFO, DEBUG or TRACE, where `77927c4` leaks at every level; 67 tests pass, the Docker test not run;
+        - dependency graphs of both musl release targets hold none of the four flagged crates; `cargo audit` 0 vulnerabilities;
+        - fork CI split into read-only CI and a tag-gated release with pinned actions and build provenance; written, not run;
+      - fork acceptance 0 of 9 (acceptance is the owner's); manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
     - Upstream has not been told of the storm yet.
 

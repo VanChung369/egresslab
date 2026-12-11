@@ -367,12 +367,12 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
 
 The owner's K.C fork guide changed the disposition from waiting for upstream to evaluating a fork. The direct engine's gates stay as they are. The manifest still pins 11.1.0, the adapter stays out of the registry, and production stays direct-only until a candidate passes every gate.
 
-- Fork: `VanChung369/wstunnel`, forked from `erebe/wstunnel` with its default branch only. Its `main` equals upstream's `main`. The Rust source is not embedded in EgressLab.
+- Fork: `VanChung369/wstunnel`, forked from `erebe/wstunnel` with its default branch only. The Rust source is not embedded in EgressLab.
 - Branches:
 
   | Branch | Purpose |
   |---|---|
-  | `main` | Tracks upstream |
+  | `main` | Holds the retry-storm patch: `77927c43f796e64e01dbcab49e4971c0ee7b56a0`, upstream `5824834` plus `858686c`, with the same tree as `858686c`. Upstream changes now arrive by merge |
   | `egresslab/candidate-1` | Candidate under evaluation. Pushed to the fork on 2026-12-11 at the owner's request: `858686cf5dffda054241772f1de3f36f1e3c4029`, the baseline plus `udp-unread-drop.patch` |
   | `egresslab/stable` | Accepted candidates only. Not created |
 
@@ -396,7 +396,7 @@ The owner's K.C fork guide changed the disposition from waiting for upstream to 
 
   | Crate | Kind | Reached by |
   |---|---|---|
-  | `proc-macro-error2` 2.0.1 | Unmaintained (RUSTSEC-2026-0173) | Normal build: a proc-macro under `web-transport-quinn` (through `hax-lib-macros`) |
+  | `proc-macro-error2` 2.0.1 | Unmaintained (RUSTSEC-2026-0173) | Listed by `--target all` as a proc-macro under `web-transport-quinn` (through `hax-lib-macros`), but absent from both release targets' graphs (see the per-target audit below) |
   | `astral-tokio-tar` 0.6.4 | Unmaintained (RUSTSEC-2026-0440) | Tests only: `testcontainers` |
   | `chrono` 0.4.45 | Unmaintained (RUSTSEC-2026-0543) | No build of the workspace |
   | `ecdsa` 0.17.0 | Yanked | Absent with default features; with all features, `jsonwebtoken` → `p256`, `p384`. From `Cargo.toml`, that is the `ring` feature's `jsonwebtoken/rust_crypto`, not run separately. EgressLab's two targets build the default `aws-lc-rs` with `jemalloc`, as upstream's x86_64 and aarch64 musl releases do |
@@ -417,8 +417,117 @@ The owner's K.C fork guide changed the disposition from waiting for upstream to 
   - Only the branch was pushed: the fork has no tags and no Actions run.
   - The commit uses the owner's personal identity, the one on EgressLab's commits.
   - The fix is now public on the fork. The upstream report is still not posted.
-  - This is not gate 03: the review of the patch and the matrix and storm reruns are still to come.
 - Evidence: `~/egresslab-kcf-20261211` on the owner's Mac. The clone is `~/Downloads/code/wstunnel`; its push URL is the `github-personal` SSH alias, and pushing to `upstream` is disabled.
+
+**Fork gates on `77927c4` (2026-12-11, K.C completion guide)**
+
+Run in `egresslab-kcf` with three arm64 musl binaries built natively with jemalloc, the same way as the earlier evaluation:
+
+| Binary | Source | sha256 |
+|---|---|---|
+| base | upstream `5824834`, unpatched; the earlier evaluation's control | `268a642c…2472` |
+| control | `77927c4` | `9230cfdc…222c` |
+| candidate | `77927c4` plus the credential fix below, not committed | `d7386bda…aec5` |
+
+The control's hash equals the earlier evaluation's patched binary, built in another guest from the same tree: the native build reproduced bit for bit.
+
+Retry storm (gate 03):
+- Matrix, `kc_harness.py`: 15 of 15 as expected on all three binaries, with no leftover process.
+- Storm, `kcp_storm.py`, handshakes per case:
+
+  | Case | base | control | candidate |
+  |---|---|---|---|
+  | One datagram, 30 s | 60,039 | 1 | 1 |
+  | Burst of 10, 15 s | 22,715 | 10 | 10 |
+  | One datagram every 5 s, 30 s | 56,457 | 6, one per window | 6, one per window |
+
+- Per cause, from the matrix's client logs: new tunnel attempts in an 8 s probe that sends 16 datagrams.
+
+  | Cause | base | control | candidate |
+  |---|---|---|---|
+  | Missing path prefix | 6,005 | 16 | 16 |
+  | Wrong path prefix | 13,037 | 16 | 16 |
+  | Refused destination | 6,802 | 16 | 16 |
+  | mTLS, no client certificate | 12,824 | 16 | 16 |
+  | mTLS, wrong CA | 6,244 | 16 | 16 |
+  | TLS failures and dead relays (6 cases) | 1 | 1 | 1 |
+
+- Concurrent peers and cleanup, `kcp_concurrent.py`. One client has two listeners:
+  - one to the allowed destination, with five peers that keep their sockets;
+  - one to a refused destination, fed 50 one-datagram peers in each of three rounds while the five peers echo.
+
+  On control and candidate, every allowed echo returned, and the 150 refused datagrams gave 150 failed handshakes. The refused echo port received nothing, and the client's descriptors were 16 before the refused rounds and 16 after.
+- The Rust tests for the patch are above: 6 of 6.
+
+Credential leakage (gate 04), fixed on the local branch `egresslab/credential-logging`, not committed; the diff is `credential-logging.diff` in the evidence folder:
+- Restriction name: `Allow configured path prefix`, without the prefix. The matching is unchanged, and `test_restriction_rule_with_path_prefix` asserts the new name.
+- Server rejection logs in `server.rs`, `handler_websocket.rs` and `handler_webtransport.rs` no longer print the URI, the session path, the requested prefix or the restricted one.
+  - Every accept and reject event is still logged with its reason.
+  - A bad tunnel JWT logs its error chain (`{err:#}`).
+- `extract_tunnel_info` no longer puts the `Sec-WebSocket-Protocol` header into its error. Decoding, validation and refusal are unchanged.
+- `MatchConfig`'s `Debug` prints `<redacted>` for path-prefix and authorization regexes, which the server's debug dump of its rules printed.
+- Client debug logs print the method, version and header names of the upgrade request, not the path or header values:
+  - websocket;
+  - HTTP/2;
+  - WebTransport.
+- The HTTP proxy `CONNECT` debug log no longer prints `Proxy-Authorization`. Its decode errors no longer print the user or password.
+- CLI parse errors for `-H` and `--http-upgrade-credentials` no longer echo the value. Clap's own message for an invalid argument may still echo it; that is unchanged.
+- Five new unit tests cover the name, the rules dump, the JWT error, the request summary and the header parser.
+- Checks on the candidate tree, Rust 1.100.1:
+  - `cargo fmt --check`: pass.
+  - Upstream's clippy (`--all --all-features -D warnings`): pass.
+  - `cargo test --workspace --locked`: 67 pass; `test_proxy_connection` was not run (Docker).
+- Leak scan, `kc_leak.py`, at WARN, INFO, DEBUG and TRACE. TRACE includes the dependencies' logs.
+  - Server cases: valid and wrong path prefix; missing path prefix; valid, wrong and missing basic credentials with a custom header; a non-upgrade request, a bad path and an undecodable JWT sent raw.
+  - Client case: an HTTP proxy with credentials.
+  - The scan looks for every secret in plain and base64 form, and for JWT-shaped strings.
+
+  | Level | control | candidate |
+  |---|---|---|
+  | WARN | LEAK: path prefix and raw JWT header | PASS, 165 lines |
+  | INFO | LEAK: as WARN, plus the restriction name | PASS, 413 lines |
+  | DEBUG | LEAK: as WARN, plus basic credentials, the custom header, proxy credentials and 34 JWTs | PASS, 1,819 lines |
+  | TRACE | LEAK: as DEBUG | PASS, 8,704 lines |
+
+  - On both binaries every case gave the expected result.
+  - Every expected event was logged: accepted tunnels at INFO, DEBUG and TRACE, and rejections at every level.
+  - A level is INCONCLUSIVE if it has no log line at all or misses an expected event.
+- `kc_harness.py`'s `secret_in_logs`, at INFO: 21 on base and control, 0 on the candidate.
+
+TLS (gate 05, partly): the matrix's TLS cases behave the same on the candidate.
+- Refused: an untrusted CA, an expired certificate, a wrong name, no trust anchor, mTLS without a certificate or with the wrong CA.
+- Accepted: the valid chain, and an untrusted CA when verification is off, which is the client's default.
+
+Dependency audit (gate 02):
+- `cargo audit` on the candidate tree (advisory-db `9af89d8`): 0 vulnerabilities, with the same three unmaintained crates and one yanked version as the baseline.
+- `cargo tree --locked -p wstunnel-cli -e normal,build --features jemalloc` per release target:
+
+  | Target | Packages | Flagged crates in the graph |
+  |---|---|---|
+  | `x86_64-unknown-linux-musl` | 277 | None |
+  | `aarch64-unknown-linux-musl` | 275 | None |
+
+  - `proc-macro-error2` matched but was not reachable.
+  - `astral-tokio-tar`, `chrono` and `ecdsa` are not in either graph.
+  - The two arm64 build directories hold no artifact of any of the four.
+- `Cargo.lock` was not updated.
+
+Fork CI (gate 10, written, not run); the diff is `fork-ci.diff`:
+- `ci.yaml` runs on pushes and pull requests to `main` and `egresslab/**`, with `contents: read` only:
+  - lint: `fmt`, taplo, upstream's clippy;
+  - tests on x86_64 and arm64 runners, with both crypto providers. Docker exists there, so `test_proxy_connection` runs;
+  - native musl builds of both targets.
+- `release.yaml` runs only on `egresslab-v*` tags, never on upstream's `v*` tags.
+  - A guard job requires the fork repository and a tagged commit on `egresslab/stable`.
+  - A read-only build job makes deterministic archives named like the manifest's.
+  - The release job alone gets `contents: write`, `id-token: write` and `attestations: write`, in the `release` environment. It writes `checksums.txt`, attests build provenance and creates a draft release.
+- Every action is pinned to a commit SHA, resolved through the GitHub API on 2026-12-11. Tool versions are pinned too: taplo 0.10.0 and cargo-nextest 0.9.152.
+- The arm64 build is native on `ubuntu-24.04-arm` instead of upstream's `cross` image, which is referenced by tag. The build arguments are unchanged, `JEMALLOC_SYS_WITH_LG_PAGE` included; 64 KiB pages remain gate 08.
+- `auto-close.yaml`, upstream's issue bot, is removed.
+- Not done: no linter (actionlint) and no run. The owner's settings decide the rest:
+  - enabling the fork's workflows;
+  - reviewers on the `release` environment, without which it gates nothing;
+  - the tag and version scheme, which `verify-transport-artifact.py` must accept.
 
 Fork acceptance, 0 of 9:
 - [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)
