@@ -9,8 +9,8 @@ Status: K.A recorded, K.B implemented, K.C run, K.D implemented, K.E, K.F, K.G a
 - K.G adds the controller's per-hop transport plan and a regression that every direct signer refuses another transport (see "Controller, configuration, IPC and vault (K.G)"). The plan is unwired and nothing is stored.
 - K.H shows each hop's transport in the desktop app; only `direct` can be chosen (see "Desktop transport integration (K.H)"). No request, field or decoder key changes.
 - K.I runs the direct regression and fixes the token leak to the controller's children (see "Final acceptance (K.I)"). Batch K is not complete: the app still runs direct WireGuard only.
-- K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
-- wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
+- K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). 11.1.0 does not meet the conditions (see "Disposition at 11.1.0"). The fork's `11.1.0-egresslab.1` is published and pinned since 2026-12-11, with its arm64 runtime run still open; the adapter stays disabled until K.D.
+- wstunnel is the first candidate, under conditions (see "wstunnel decision"). The pin and checksums name the fork release `11.1.0-egresslab.1` (upstream 11.1.0 until 2026-12-11). Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
 - Status words as in `docs/ROUTE-TOPOLOGY.md`. The multi-hop backend is not rewritten.
 
@@ -214,7 +214,7 @@ Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, 
 | K.C.03 Client and server compatibility | 15 of 15 cases as expected, on loopback |
 | K.C.04 Readiness contract | Recorded below |
 | K.C.05 MTU and resources | Loopback baseline measured; WireGuard MTU not (K.E). MTU, tunnel slots and stream limits unchanged |
-| K.C.06 Acceptance | Not met at 11.1.0; see "Disposition at 11.1.0" |
+| K.C.06 Acceptance | Not met at 11.1.0; see "Disposition at 11.1.0". The fork's `11.1.0-egresslab.1` is pinned, its arm64 runtime run open |
 
 **The pin (K.C.01)**
 - wstunnel 11.1.0, published 2026-10-19:
@@ -365,7 +365,7 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
 
 **Fork evaluation (K.C, from 2026-12-11)**
 
-The owner's K.C fork guide changed the disposition from waiting for upstream to evaluating a fork. The direct engine's gates stay as they are. The manifest still pins 11.1.0, the adapter stays out of the registry, and production stays direct-only until a candidate passes every gate.
+The owner's K.C fork guide changed the disposition from waiting for upstream to evaluating a fork. The direct engine's gates stay as they are. Since 2026-12-11 the manifest pins the fork's `11.1.0-egresslab.1` (final candidate gates, below); the adapter stays out of the registry and production stays direct-only until K.D meets its entry requirements.
 
 - Fork: `VanChung369/wstunnel`, forked from `erebe/wstunnel` with its default branch only. The Rust source is not embedded in EgressLab.
 - Branches:
@@ -583,7 +583,7 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
 - `verify-transport-artifact.py` accepts both against a draft manifest kept outside the repository; `release.json` is unchanged.
 - Attempts 1 to 3 failed at `Attest build provenance`: creating the transparency-log entry returned 502. Requests from this machine to `rekor.sigstore.dev` also got 502 until 21:19 (UTC+7), copied afterwards from the session into `release\rekor-probe.txt`. Attempt 4, after Rekor recovered and with the owner's approval, passed the stable recheck and created the draft release `egresslab-v11.1.0-egresslab.1`: the two archives and `checksums.txt`, all matching the build hashes.
 - `gh attestation verify` passes for both archives with the signer workflow `release.yaml`, the source ref `refs/tags/egresslab-v11.1.0-egresslab.1`, the source digest `f655967` and no self-hosted runners; one attestation names both archives, and a check against `refs/heads/main` fails. The verifier accepts the downloaded draft assets too.
-- The draft stays unpublished and `release.json` unchanged until the candidate is accepted.
+- Published on 2026-12-11 at the owner's request, before the arm64 runtime run: the tag checked first, `target_commitish` set to `f655967`, and notes naming the platforms and the digest-pinned verify command. The public assets, downloaded without authentication, match `checksums.txt` and pass that verify command.
 - Second independent review (the release step): no high finding. Recorded, not changed, since this candidate takes no more workflow changes:
   - `release.yaml` attests before the stable recheck, so a refused release would still leave a valid attestation; the digest pin above is what holds;
   - the draft's `target_commitish` is `main`. It is inert while the tag exists, so before publishing check that the tag still points to `f655967`;
@@ -623,12 +623,13 @@ Fork CI (gate 10); written here, merged with PR #2 and run since, see the next p
 | F02 | 64 KiB pages (gate 08) | BLOCKED_ENVIRONMENT, expected to fail (below); outside the release's scope |
 | F03 | Dependency audit | Done |
 | F04 | TLS enforcement | Open, a K.D entry requirement |
-| F05 | Candidate approval | The owner's |
+| F05 | Candidate approval | The owner's. Published and pinned at the owner's request with F01 open |
 
 - F03: `D:\project\wstunnel` at `f655967`, clean. `cargo audit` (0.23.0, 1,641 advisories): 0 vulnerabilities, 4 warnings: `astral-tokio-tar`, `chrono` and `proc-macro-error2` unmaintained, `ecdsa 0.17.0` yanked. None of the four is in `cargo tree --locked -p wstunnel-cli -e normal,build --features jemalloc` for either musl target, proc macros included. They come through `testcontainers` (a dev dependency), the `ring` feature (the release uses `aws-lc-rs`) and `rind` (under `web-transport-quinn`), which pulls `libcrux-aes` only on targets other than x86_64 and aarch64. No `cargo update`.
 - `kc_causes.py` on the amd64 matrix: each refused case sends 16 datagrams in 8 s. Refusals at the handshake (missing or wrong secret, refused destination, both mTLS failures) make 16 attempts each, one per datagram; TLS failures and dead relays keep one tunnel and retry its connection with doubling gaps (above). With it, all five scripts have amd64 results.
-- `kc_release.sh`, tried on the draft's amd64 archive in `egresslab-kernel` (Ubuntu 22.04; sudo simulated with `SUDO_UID=1000`): both hashes checked, then matrix 15 of 15 with no secret; storm 1, 10 and 6 handshakes, descriptors 10, RSS at most 12.4 MiB; concurrent 150 of 150 refused, every allowed echo back, descriptors 16 before and after; leak PASS at all four levels; the same causes. Every recorded stop (matrix, storm, concurrent) was by SIGTERM and nothing was left over. `kc_verdict.py` passes these results and fails each of ten deliberately broken copies. This is the release archive itself, not only the CI binary.
+- `kc_release.sh`, tried on the draft's amd64 archive in `egresslab-kernel` (Ubuntu 22.04; sudo simulated with `SUDO_UID=1000`): both hashes checked, then matrix 15 of 15 with no secret; storm 1, 10 and 6 handshakes, descriptors 10, RSS at most 12.4 MiB; concurrent 150 of 150 refused, every allowed echo back, descriptors 16 before and after; leak PASS at all four levels; the same causes. Every recorded stop (matrix, storm, concurrent) was by SIGTERM and nothing was left over. `kc_verdict.py` passes these results and fails each of ten deliberately broken copies; a second full run with the verdict step ended VERDICT PASS (38 stops, all SIGTERM) and exit 0. This is the release archive itself, not only the CI binary.
 - F02: the release builds aarch64 with `JEMALLOC_SYS_WITH_LG_PAGE=14`, a 16 KiB allocator page. jemalloc's `pages_boot` (`pages.c` in `tikv-jemalloc-sys 0.8.0`) refuses a system page larger than that ("Unsupported system page size"), so a 64 KiB kernel is expected to fail; untested. Apple Silicon has no 64 KiB translation granule ([KVM default change](https://patchwork.kernel.org/project/kvm/patch/20240502073917.1343986-2-oliver.upton@linux.dev/)), so the owner's Mac cannot run such a kernel except under slow full emulation. The owner kept `11.1.0-egresslab.1` over a rebuild with `lg_page` 16: on arm64 it supports 4 KiB and 16 KiB pages only; amd64 is unchanged. 64 KiB is out of scope, not passed, and 16 KiB is in scope by the allocator page but untested: Lima's Ubuntu kernel uses 4 KiB pages.
+- Pin: `release.json` names `VanChung369/wstunnel` `11.1.0-egresslab.1` at `f655967` with both archives. The verifier accepts each published archive for its platform and refuses one for the other; its 14 tests pass (2 skipped on Windows).
 - F04: the adapter has only `Descriptor` and `Validate`. Before K.D runs wstunnel, the adapter must turn verification on with an approved trust store and refuse: an expired certificate, a wrong name, an untrusted CA, missing credentials, a configuration that turns verification off, and any trust change outside the approved configuration. The matrix shows the binary refuses the first three once verification is on; the rest is adapter work.
 
 Fork acceptance, 0 of 9:

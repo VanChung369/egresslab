@@ -606,8 +606,9 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - final candidate gates: audit done (0 vulnerabilities; the four warned crates are not in either release graph); `kc_causes.py` completes the amd64 set; arm64 runtime pending on the owner's arm64 guest with `kc_release.sh`; 64 KiB pages BLOCKED_ENVIRONMENT and expected to fail with the 16 KiB jemalloc page; TLS enforcement a K.D entry requirement; `kc_release.sh` now ends with `kc_verdict.py` and exits 1 unless every check passes;
       - the owner kept `11.1.0-egresslab.1` without a rebuild for 64 KiB pages: arm64 support is 4 KiB and 16 KiB pages (16 KiB untested), amd64 unchanged;
       - open: the arm64 runtime run on the owner's Mac, then the owner's acceptance;
-      - fork acceptance 0 of 9 (acceptance is the owner's); manifest unchanged; production direct-only.
-    - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
+      - `11.1.0-egresslab.1` published and `release.json` pinned to it at the owner's request; the arm64 runtime run (F01) follows on the owner's Mac;
+      - fork acceptance 0 of 9 (acceptance is the owner's); production direct-only.
+    - The adapter stays disabled until K.D meets its entry requirements, TLS enforcement first.
     - Upstream has not been told of the storm yet.
 
       [Disposition at 11.1.0](TRANSPORT-EXTENSIONS.md#obfuscation-candidate-kc).
