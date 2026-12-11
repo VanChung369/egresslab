@@ -180,7 +180,7 @@ Working tree on c5c275d, committed by the owner as e0112e2; release `v0.3.0-j4c.
 
 ## IPC, capability and traffic-window safety (J4.E, 2026-12-10, Lima)
 
-Working tree on e0112e2 (uncommitted), release `v0.3.0-j4e.2`, disposable guest `egresslab-j4c`, scratch authority, one real tunnel (CA-28). [Run details](DEV-LINUX-VM.md#j4e-ipc-capability-and-traffic-window-safety-on-lima-2026-12-10). Checklist and test names: `docs/NEXT_MILESTONES.md`, J4.E. J4.D was never received.
+Working tree on e0112e2, committed by the owner as 284a060, release `v0.3.0-j4e.2`, disposable guest `egresslab-j4c`, scratch authority, one real tunnel (CA-28). [Run details](DEV-LINUX-VM.md#j4e-ipc-capability-and-traffic-window-safety-on-lima-2026-12-10). Checklist and test names: `docs/NEXT_MILESTONES.md`, J4.E. J4.D came separately (d5737c7).
 
 | Check | Result |
 |---|---|
@@ -193,11 +193,11 @@ Working tree on e0112e2 (uncommitted), release `v0.3.0-j4e.2`, disposable guest 
 | Context-bounded connect wait | **PASS** in tests: a connect gives up with its context having changed nothing. |
 | Desktop IPC end of session | **PASS** in tests: changes run in the order read; a queued change never starts after EOF; the reader stops. |
 | Operation outcomes | **PASS** in tests: a failed probe after the tunnel and a lost record after a mutating step are `uncertain`. |
-| Windows CI | **OPEN**: vetted only; runs once the owner pushes. |
+| Windows CI | **PASS** at 284a060: controller, network-agent and the Rust supervisor. |
 
 ## Journal integrity and persistence (J4.D, 2026-12-10, Windows and WSL)
 
-Working tree on 55b5f77 (uncommitted). Temporary authorities and real child processes only; the real authority was not touched. Contract: [ARCHITECTURE.md](ARCHITECTURE.md#journal-recovery-contract-j4d). 30 of 31.
+Working tree on 55b5f77, committed by the owner as d5737c7. Temporary authorities and real child processes only; the real authority was not touched. Contract: [ARCHITECTURE.md](ARCHITECTURE.md#journal-recovery-contract-j4d). 30 of 31.
 
 | Check | Result |
 |---|---|
@@ -207,12 +207,12 @@ Working tree on 55b5f77 (uncommitted). Temporary authorities and real child proc
 | History | **PASS** in tests: a released ID or owner never returns, in a new hold or a replayed frame; a full history refuses a hold and still allows a release. |
 | Authority | **PASS** in tests: a missing marker or journal fails closed; a foreign authority or key is refused; a fence alone counts as provisioned, for initialization, the desktop key, profile deletion, untrust and abandon; a fence is flushed before resume, status, a reservation or finish uses it; a sealed guest receipt is flushed before it is reported or unpins its ticket. |
 | Recovery | **PASS** in tests: nothing repairs a torn journal or changes its bytes; each failed guest run and resume leaves the host journal unchanged (fake guest). **KNOWN LIMITATION**: an earlier valid prefix replays cleanly. |
-| Suites | **PASS** on Windows and linux/amd64 (`-race` on Linux), the `-count=20` regressions and 132 installer tests. **OPEN**: the macOS suite. |
+| Suites | **PASS** on Windows and linux/amd64 (`-race` on Linux), the `-count=20` regressions and 132 installer tests; on macOS at 6f4cb08 (2026-12-11, [run](DEV-LINUX-VM.md#2026-12-11-lima-68-cohorts-and-j4-owner-checks-on-macos-at-6f4cb08)). |
 | Mutants | **PASS**: 12 of 12 Go and 5 of 5 installer mutants fail their tests. |
 
 ## Security review and final regression (J4.G, 2026-12-10, Windows and WSL)
 
-Working tree on d5737c7, committed by the owner as bca243c. No live run and no install; the real authority was not touched. 4 of the 12 items that close J4.
+Working tree on d5737c7, committed by the owner as bca243c. No live run and no install; the real authority was not touched. 4 of the 12 items that close J4; 9 after the owner checks of 2026-12-11.
 
 | Check | Result |
 |---|---|
@@ -222,7 +222,7 @@ Working tree on d5737c7, committed by the owner as bca243c. No live run and no i
 | Release compatibility gate | **PASS** in tests for the three upgrade directions; documented. An older controller run outside the procedure is not stopped. |
 | Final regression | **PASS**: both Go modules on Windows (tests) and linux/amd64 (`-race`), 147 Python tests, the desktop checks. Two clock-sensitive tests failed once each on WSL while its clock stepped, and passed on rerun. |
 | Mutants | **PASS**: 4 of 5 Go and the Linux FIFO mutant fail their tests; the fifth is the rebuild check that cannot be reached. |
-| Open, for the owner | The J4.D macOS suite; CI on the last commit; the locked Keychain; the four live J4.F checks; an independent review. |
+| Owner checks (2026-12-11, [run](DEV-LINUX-VM.md#2026-12-11-lima-68-cohorts-and-j4-owner-checks-on-macos-at-6f4cb08)) | **PASS**: the J4.D macOS suite; CI at 6f4cb08, 12 of 12; the J4.F real-kernel tests, guest permissions, worker privileges and restart. **FAIL**: the J4.F secret scan, because the agent token is in the environment of the controller's `limactl` and `ssh` on the Mac (nothing in logs, replies, data or the guest). **OPEN**: the locked Keychain; an independent review. |
 
 ## Outstanding acceptance from the roadmap
 

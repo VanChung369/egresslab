@@ -3742,6 +3742,127 @@ recorded `go version` matches the build.
   - `scripts/wsl-preflight.sh` was not run, because it refuses root and needs `sudo`. The cohort's tests exercise the same namespace, WireGuard, nftables readback and cleanup paths.
 - Evidence: `C:\EgressLabAcceptance\rc-bca243c\logs` and `results` (copied from the distro).
 
+#### 2026-12-11 Lima 6.8 cohorts and J4 owner checks on macOS at `6f4cb08`
+
+`6f4cb08` has the code of the RC `bca243c` (the two commits after it change docs only). Every run
+below used a clean clone of it (push disabled) and the disposable guest `egresslab-j4c` (Lima 2.3.0
+VZ, `6.8.0-147-generic`, 2 vCPUs, 2 GiB) with its scratch `HOME`, keychain, data directory and
+authority. Logs and scripts: `~/egresslab-mac-20261211`.
+
+| Kernel cohort | Passing attempts | Cohort result |
+| --- | ---: | --- |
+| Lima `6.8.0-147-generic`, idle, after guest clock setup | 8/10 | Failed |
+| Lima `6.8.0-147-generic`, one worker pinned to CPU 0 | 8/10 | Failed |
+| Control, `c5bd831` binaries, idle | 8/10 | Failed |
+| Control, `c5bd831` binaries, one worker pinned to CPU 0 | 10/10 | Passed |
+
+- Build: the race `agent.test` and the probe, once, in the guest with Go 1.26.11. Before them,
+  network-agent `go vet`, `go test` and `go test -race` passed, except three
+  `TestFindExecutable*` tests under the shell's umask `0002`. Those three pass at `0022`, and
+  `internal/agent` then passed with and without `-race`: their temporary directories inherit
+  the umask and are refused as group-writable. A test defect, not the product's.
+- Clock: the guest clock setup above was applied (bit 25 clear, NTP synchronized). 45-second
+  samples before and after it found no step of 20 ms or more. The journal's three clock changes
+  were all before the setup; none during either cohort.
+- `cohort.exit` was 1 for both. Binary hashes verified, every namespace inventory empty before
+  and after each attempt.
+- All four failures are in `TestManagedRouteRealKernel/mixed_traffic_windows_and_cleanup`:
+  - idle 3: `managed tunnel network configuration drifted: route selection`;
+  - idle 10 and loaded 1: `managed egress probe failed: process inventory unavailable`;
+  - loaded 2: `namespace IPv6 isolation not verified: sysctl command failed: ip command failed:
+    context deadline exceeded`.
+- The test prints only the wrapped error, so what failed below the `route get`, the namespace's
+  process walk and the `sysctl` is not recorded. The one inner error shown is a 5 s deadline. A
+  passing idle attempt took up to 30.3 s in this subtest (13.24 s at most on 2026-12-08), while
+  route verification stayed near 50 ms: the guest stalls now and then.
+- Control: the `c5bd831` agent test and probe, built in the same guest and run by the same
+  collector (it records HEAD's revision; the binaries' hashes are in its results), failed the
+  same subtest twice in idle: `managed tunnel network configuration drifted: addresses` and
+  `managed WireGuard peer configuration drifted: cannot read persistent-keepalive`. Its loaded
+  cohort passed. No clock step during either.
+- So the old code fails here in the same way, and the guest is the first suspect. 16 of 20 at
+  HEAD against 18 of 20 for the control does not tell a regression apart. The same subtest
+  already failed on Lima on deadlines until the VM settled (G1 above). The evidence is kept and
+  nothing was changed.
+- Evidence: `logs/j1` in the workspace, and `/var/tmp/j1-results*` in the guest.
+
+**J4 checks on macOS**
+- J4.D suite, in `services/controller`: `go vet` for darwin, linux and windows, `go test`,
+  `go test -race` and the `-count=20` journal and maintenance run passed. The
+  `fence as a dangling link` case ran (`TestAnyAuthorityFileLeftIsProvisioned`).
+- J4.F `limactl`: `TestResolveLimactl` and `TestResolveLimactlRefusesUnsafeFiles` passed; the
+  `another owner` case skips without root. Homebrew's layout: `/opt/homebrew/bin/limactl` links
+  to `../Cellar/lima/2.3.0/bin/limactl`, owned by the user, mode `r-xr-xr-x`. Over desktop IPC,
+  `/runtime-targets` listed all five Lima instances with no error code; all stayed stopped.
+- Rust supervisor: `cargo test` (43) passed against a sidecar rebuilt from `6f4cb08`. The J4.E
+  run's 43 had used a sidecar from 2026-12-09.
+- CI: at `284a060` (J4.E) every Linux and Windows job passed; its macOS jobs, and those of
+  `bca243c`, were cancelled at 15 minutes with no step run. At `6f4cb08` all 12 jobs passed.
+
+**J4.F live checks on Lima**
+1. Release `v0.3.0-j4g.1` was built from the clone; `verify-release.py` accepted all 12 host
+   and guest pairs. `install-runtime.py` and `verify-release.py` were copied from that commit. The
+   upgrade from `v0.3.0-j4e.2` went through `with-runtime-maintenance`: `activated` at
+   `v0.3.0-j4g.1`, the receipt `sealed`, the fence cleared, the journal unchanged.
+2. Real-kernel tests first, as root with no helper, lab or hold:
+   `EGRESSLAB_TEST_REAL_KERNEL=1` over `internal/agent` passed 492 tests, skipped 2 (the crash
+   test's child, a case that needs a non-root user) and failed none. Both rewritten stubs passed;
+   a gate expired 9.06 s after its opener was killed. Run the test binary from the package
+   directory: elsewhere its fixtures are missing.
+3. Guest permissions: all 8 tools in `/usr/sbin` or `/usr/bin`, `TestSystemToolsHereAreTrusted`
+   passed, the helper started (interface 6).
+4. A disposable 32-byte agent token, kept in a mode-600 file and never in a command line. The
+   agent ran in the guest as the user, the token on its stdin, and Lima forwarded its port.
+5. CA-28 through `import_wireguard`; `connect_profile` succeeded (`route_ready`, one hold); an
+   `http-connect` endpoint started. The authenticated CONNECT left from the hold's address,
+   wrong credentials were refused, `check_connection` succeeded, and `/discovery` showed the
+   agent `online`, `read-only`.
+6. Stop, rotation (new credentials), a record of the endpoint and of the credentials' hash,
+   `disconnect_profile` (hold released), then the controller closed and started again.
+
+- Worker privileges: the probes (connect, check) and the CONNECT succeeded, with no
+  `WORKER_PRIVILEGE_CHECK_FAILED` and no privilege line in the helper log. No worker was alive at
+  the scan, so their process status was not read.
+- Restart: the same key loaded, its fingerprint matching the authority marker; the endpoint and
+  its rotated credentials were as recorded.
+- Secret scan: what it looks for is the private key, a 40-character piece of the config's
+  base64, both endpoint passwords and the token, each whole and its first 24 characters. It
+  reads them from a mode-600 file and reports counts only. None turned up in:
+  - 73 desktop replies (diagnostics, operations, events, discovery and others);
+  - the controller's logs;
+  - the scratch data and authority directories, and the Lima instance logs;
+  - 50 guest files (`/var/log`, `/tmp`, `/run/egresslab`, `/var/lib/egresslab`,
+    `/etc/egresslab`, `/home`) and the guest journal.
+
+  In the guest, only `egresslab-agent` holds the token.
+- **Finding:** on the Mac, the controller's children `limactl` and `ssh` hold the agent token in
+  their environment. `labruntime` starts them with the controller's whole environment; Lima's
+  ssh configuration sends none of it on, so it stops there. `wsl.exe` (the environment plus
+  `WSL_UTF8`) and a native Linux `helperctl` start the same way. Not fixed.
+- Cleanup: endpoint deleted, profile unbound and deleted, agent and helper stopped, the CA-28
+  stage revoked with the checked `vault-revoke`. `egresslab-lab-recover` found nothing, with no
+  namespace, table or hold left. The token and markers were deleted.
+
+**Deviations**
+- A scratch `HOME` and keychain stood in for a disposable macOS account.
+- The runtime's trust and the scratch authority were J4.C's, reused rather than set up again.
+- The J1 cohorts ran in a guest that also holds an installed runtime (stopped, with no lab).
+- During the connect, the helper logged one `EVIDENCE_UNAVAILABLE` from a probe source; the
+  connect still succeeded.
+- The `wsl.exe` and native `helperctl` part of the token finding comes from the code, not a run.
+
+**Not run on the Mac**
+- The locked Keychain: it needs a disposable macOS account.
+- The native macOS walkthrough: it needs the UI.
+- J2: it needs the owner's VPS.
+
+**State**
+- `egresslab-j4c` is stopped at `v0.3.0-j4g.1`, with no hold. J4.C's two test stages remain.
+- The guest keeps the clock drop-in
+  `/etc/systemd/system/lima-guestagent.service.d/50-acceptance-clock.conf`, `/opt/j4g` (the
+  runtime archive and the previous installer) and the test trees in `/var/tmp`.
+- The real data directory's 23 files and the controller's Keychain item were unchanged.
+
 ### J2 Performance, capacity, churn and soak
 
 Record the controller, helper and probe binary hashes, runtime startup flags, available
