@@ -8,6 +8,9 @@ from pathlib import Path
 HANDSHAKE_REFUSALS = ("no_secret", "wrong_secret", "refused_destination", "mtls_no_cert", "mtls_wrong_ca")
 RETRIED_REFUSALS = ("untrusted_ca", "expired", "wrong_name", "no_trust_anchor", "dead_relay_closed", "dead_relay_silent")
 STORM = {"one_datagram": 1, "burst": 10, "periodic_every_5s": 6}
+# The amd64 run made 5 connections (doubling gaps from 0.4 s) and 3 for the silent relay; a loop makes many more.
+MAX_CONNECTIONS = 8
+STOPS = 38
 
 
 def last_json(path):
@@ -38,6 +41,11 @@ def checks(out, runs):
     m = last_json(out / "matrix.txt")
     yield "matrix 15 of 15", len(m.get("summary", {})) == 15 and all(c[1] for c in m["summary"].values())
     yield "matrix: no secret, nothing left", m.get("secret_in_logs") == 0 and m.get("leftover") == []
+    report = json.loads((runs / "matrix" / "report.json").read_text())
+    sizes = report["measurements"]["datagram_sizes_20_each"]
+    integrity = list(sizes.values()) + [report["measurements"]["random_2000"]]
+    yield "matrix: no datagram corrupted or lost", len(sizes) > 0 and all(
+        x["ok"] > 0 and x["corrupt"] == 0 and x["lost"] == 0 for x in integrity)
     s = last_json(out / "storm.txt")
     for case, n in STORM.items():
         c = s.get(case, {})
@@ -56,9 +64,12 @@ def checks(out, runs):
         for c in HANDSHAKE_REFUSALS)
     yield "causes: one UDP connection on TLS failures and dead relays", all(
         causes.get(c, {}).get("new_udp_connections") == 1 for c in RETRIED_REFUSALS)
-    rcs = [rc for p in [runs / "matrix" / "report.json", out / "storm.txt", out / "concurrent.txt"]
-           for rc in stops(json.loads(p.read_text()) if p.suffix == ".json" else last_json(p))]
-    yield f"{len(rcs)} recorded stops, all by SIGTERM", len(rcs) > 0 and set(rcs) == {-15}
+    tries = {c: (runs / "matrix" / "logs" / f"{c}-client.log").read_text(errors="replace").count("Opening TCP connection")
+             for c in RETRIED_REFUSALS}
+    yield f"retries bounded on TLS failures and dead relays {sorted(set(tries.values()))}", all(
+        1 <= n <= MAX_CONNECTIONS for n in tries.values())
+    rcs = list(stops(report)) + [rc for n in ("storm", "concurrent") for rc in stops(last_json(out / f"{n}.txt"))]
+    yield f"{len(rcs)} recorded stops, all by SIGTERM", len(rcs) == STOPS and set(rcs) == {-15}
 
 
 def main():

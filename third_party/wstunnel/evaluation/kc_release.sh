@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Runs the four K.C test scripts on a release archive in a disposable Linux guest, each in private
-# network and mount namespaces as the sudo caller with SIGTERM and SIGINT at their defaults (unshare
-# --fork leaves them ignored), then kc_causes.py and kc_verdict.py; exits 1 unless the verdict passes.
+# network and mount namespaces as the sudo caller with SIGTERM and SIGINT at their defaults (util-linux
+# 2.37's unshare --fork leaves them ignored), then kc_causes.py and kc_verdict.py; exits 1 unless the
+# verdict passes.
 # Defaults are the arm64 archive of 11.1.0-egresslab.1 and the binary inside it.
 #
 #   sudo bash kc_release.sh ARCHIVE OUT_DIR
 set -euo pipefail
+umask 022
 ARCHIVE_SHA=${ARCHIVE_SHA:-42a109f7b023e4da8203f34c36330727145eb07ef3a96c893989917f489219d8}
 BINARY_SHA=${BINARY_SHA:-f95dd14c06fcaa1531afe42f1fee1b75c2d09bf3444d88d9b1ca5f99a804e65e}
 usage="usage: sudo bash kc_release.sh ARCHIVE OUT_DIR"
@@ -17,7 +19,6 @@ for tool in openssl python3 unshare setpriv ip sha256sum tar pgrep pkill; do
   command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 2; }
 done
 eval_dir=$(cd "$(dirname "$0")" && pwd)
-mkdir -p "$out"
 as_caller() { setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups "$@"; }
 
 echo "$ARCHIVE_SHA  $archive" | sha256sum --quiet -c -
@@ -30,6 +31,7 @@ mkdir -m 0755 "$D/eval" "$D/runs"
 cp "$eval_dir"/kc_*.py "$eval_dir"/kcp_*.py "$D/eval/"
 chown "$SUDO_UID:$SUDO_GID" "$D/runs"
 printf '127.0.0.1 localhost\n127.0.0.1 relay.test\n127.0.0.1 other.test\n' > "$D/hosts"
+mkdir -p "$out"
 
 {
   echo "date $(date -u +%FT%TZ)"
