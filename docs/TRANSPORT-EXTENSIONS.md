@@ -1,7 +1,8 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
-- K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited. Nothing is implemented, run, tested or accepted.
+Status: K.A recorded, K.B implemented (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+- K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
+- K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Nothing calls it yet. Beyond its unit tests, nothing is implemented, run, tested or accepted.
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). No release tag is chosen, no upstream binary was run and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
 - Status words as in `docs/ROUTE-TOPOLOGY.md`. The multi-hop backend is not rewritten.
@@ -135,7 +136,7 @@ UDP carried over TCP suffers head-of-line blocking under loss; its cost is measu
 
 ## Architecture
 
-Layout in `services/network-agent/internal/transport/`: `adapter.go`, `config.go`, `registry.go`, `instance.go`, `lifecycle.go`, `health.go`, `errors.go`, `direct/`, `wstunnel/`. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
+Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests. The supervisor, health and each managed adapter (`wstunnel`) arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
 
 Responsibilities: the controller holds the desired route config; helper IPC the signed authorization; the network agent the actual route lifecycle; the registry adapter discovery; an adapter backend operations; the supervisor the process lifecycle; the route monitor combined health; the reservation authority the unique egress IP.
 
@@ -159,6 +160,38 @@ An adapter follows its hop's lifecycle:
 | Inspect | Inventory for recovery and orphans, read without entering a namespace |
 
 `direct` is the default adapter. It keeps today's behaviour and starts no subprocess. Wire, vault and profile format changes go through the helper's own review.
+
+## Transport core (K.B)
+
+Implemented on 2026-12-11 on `27888ad`, in the network agent only, with unit tests. No call site uses it before K.E.
+
+| Step | Implemented |
+|---|---|
+| K.B.01 Model | `Kind` (`direct`, `relay`), `AdapterID` (`direct`, `wstunnel`), `HopRole` (`single`, `entry`, `exit`; the last two are the stage roles' constants) |
+| K.B.02 Contract | `Adapter`: descriptor, capabilities, validation. `ManagedInstance`: `Prepare`, `Start`, `Verify`, `Health`, `Stop`, `Inspect`, for an adapter with resources of its own |
+| K.B.03 `direct` | Implements `Adapter` only: no subprocess, goroutine, socket, firewall rule or health check of its own. WireGuard checks stay in `ManagedTunnelBackend` |
+| K.B.04 Ownership | `Owner`: profile, the route's lab namespace (never a hop namespace), the route generation from `newManagedTunnelGeneration`, the hop role. A `Binding` matches only that owner |
+| K.B.05 Registry | Compiled in and immutable; no executable path or plugin comes from configuration. It holds `direct` only |
+| K.B.06 Tests | `internal/transport/transport_test.go` |
+
+| Configuration | Result |
+|---|---|
+| `direct` + `direct` | Supported, every role |
+| `relay` + `wstunnel` | `ErrUnsupportedAdapter`: named, not built |
+| `relay` + an unknown adapter | `ErrUnsupportedAdapter` |
+| `direct` + `wstunnel`, `relay` + `direct`, `relay` without an adapter, an unknown kind, the zero config | `ErrInvalidConfig` |
+| An unknown or empty role | `ErrUnsupportedRole` |
+
+- No fallback: a refused transport returns no adapter, and nothing turns into `direct`. The zero `Config` is invalid, not `direct`. When K.E and K.G wire the package in, the controller turns a legacy direct route into `DirectConfig()` explicitly.
+- `Config` holds the kind and the adapter only. It carries no secret and is not a stored format.
+- A `Binding` is metadata to compare, not proof of kernel ownership. Namespace identity, process ownership, the signed authorization and retirement evidence stay with the engine. A new generation needs a new binding.
+- An `Observation` covers the adapter's own resources. It proves neither WireGuard's nor the route's retirement.
+- No method of either interface reserves an address, releases a hold or publishes a route.
+- Unchanged: `RouteDefinition`, profile state V1/V2, vault V1/V2, helper interfaces 3 to 6, the capability golden vectors, journal V2, `go.mod` and `go.sum`. Interface 7 waits for K.G.
+- Checked on macOS with Go 1.26.11:
+  - `gofmt`; `go vet` for six targets; the package's tests, also with `-race` 50 times;
+  - both modules' `go test` and the network agent's `-race`;
+  - nine mutations of the package's checks, each failing a test.
 
 ## Placement
 
