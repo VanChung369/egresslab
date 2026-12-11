@@ -558,7 +558,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - the client is silent when it rejects the relay's certificate;
       - trust and key logging follow `SSL_CERT_FILE` and `SSLKEYLOGFILE`.
     - Disposition: 11.1.0 does not meet the conditions.
-      - The dependencies and the silent client are fixed on upstream `main` (`5824834`, unreleased): re-pin at the next release and rerun K.C.01 and the matrix.
+      - The dependencies and the silent client are fixed on upstream `main` (`5824834`, unreleased): re-pin at the next release, or at an accepted fork candidate since the fork evaluation, and rerun K.C.01 and the matrix.
       - The secret in the log: no path-prefix secret; mTLS evaluated further in its place.
       - The environment: a K.D requirement.
       - The retry storm is not fixed upstream and blocks: no supervisor masks it; the candidate is updated or patched, then accepted again. An upstream report is drafted, not filed.
@@ -586,7 +586,11 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       [Multi-hop transport integration](TRANSPORT-EXTENSIONS.md#multi-hop-transport-integration-ke).
   - wstunnel retry storm (2026-12-11):
     - A local patch to upstream `main` gives one attempt per datagram. The owner ruled that this meets "stops or backs off".
-    - The owner chose to wait for an upstream release; no fork.
+    - The owner chose to wait for an upstream release; no fork. Later that day the owner switched to a fork evaluation (K.C fork guide):
+      - fork `VanChung369/wstunnel` created;
+      - local branch `egresslab/candidate-1` at upstream `5824834`, not pushed;
+      - baseline checks in a disposable guest: fmt and metadata pass, `cargo audit` finds 0 vulnerabilities, and 59 of 60 tests pass on the arm64 gnu host target (the one left needs Docker);
+      - fork acceptance 0 of 9; manifest unchanged; production direct-only.
     - The adapter stays disabled until a release carries a storm fix and passes re-acceptance.
     - Upstream has not been told of the storm yet.
 

@@ -1,6 +1,6 @@
 # wstunnel retry-storm evaluation
 
-These files are kept here so that every machine has the same copy. Nothing in them is applied, built or pinned: the manifest still pins 11.1.0, and the owner waits for an upstream release (`docs/TRANSPORT-EXTENSIONS.md`, "Disposition at 11.1.0").
+These files are kept here so that every machine has the same copy. Nothing in them is applied, built or pinned: the manifest still pins 11.1.0. Since 2026-12-11 the owner evaluates a fork, `VanChung369/wstunnel`, instead of waiting for an upstream release (`docs/TRANSPORT-EXTENSIONS.md`, "Fork evaluation (K.C, from 2026-12-11)").
 
 | File | Contents |
 |---|---|

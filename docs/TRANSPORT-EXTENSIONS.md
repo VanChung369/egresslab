@@ -320,16 +320,16 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
 
 | Item | Upstream `main` at `5824834` (2026-12-09, unreleased) | EgressLab |
 |---|---|---|
-| 6 vulnerabilities in the build (K.C.01) | Fixed. `cargo audit` on its `Cargo.lock` with the same database finds no vulnerability and 3 unmaintained crates (`proc-macro-error2`, `astral-tokio-tar`, `chrono`). Yanked versions were not checked (offline) | Re-pin at the next release, then rerun K.C.01 and the matrix |
+| 6 vulnerabilities in the build (K.C.01) | Fixed. `cargo audit` on its `Cargo.lock` with the same database finds no vulnerability and 3 unmaintained crates (`proc-macro-error2`, `astral-tokio-tar`, `chrono`). Yanked versions were not checked (offline) | Re-pin at the next release or an accepted fork candidate, then rerun K.C.01 and the matrix |
 | Silent client (finding 3) | Fixed by `503aae4` (#565) | As above. Readiness never rests on the client's log |
 | Secret in the relay's log (finding 2) | Not fixed: `restrictions/mod.rs` still names the restriction `Allow path prefix {path_prefix}`, and `server.rs`, identical, logs that name at INFO | No path-prefix secret; mTLS evaluated further in its place |
 | Environment (finding 4) | Unchanged | K.D: `environment.go` builds the environment from nothing |
 | Retry storm (finding 1) | Not fixed: `client.rs` and `protocols/udp/server.rs` are identical to 11.1.0 | Blocking. The supervisor must not mask it: the candidate is updated or patched, then accepted again. Report drafted, not filed |
 
-- No commit is pinned: a commit has no release archive, checksum or attestation. Building from source would reverse K.A's pinned-release decision.
+- No commit is pinned: a commit has no release archive, checksum or attestation. Building from source would reverse K.A's pinned-release decision. The fork evaluation keeps it: a candidate is pinned as a release of the fork, with its own archives, checksums and provenance, never as a local build.
 - The owner's options (K.E guide, 2026-12-11): 11.1.0 as it is, refused; waiting for an upstream release with the fixes, preferred; a patched fork with its own audit, to evaluate if upstream does not fix it. Meanwhile the transport-independent work continues and the managed adapter stays disabled.
-- The owner's decision (2026-12-11): wait for an upstream release.
-  - No fork is pursued. The manifest still pins 11.1.0, and the adapter stays out of the registry.
+- The owner's decision (2026-12-11): wait for an upstream release. Replaced later that day by a fork evaluation; see "Fork evaluation (K.C, from 2026-12-11)".
+  - Under that decision no fork was pursued. The manifest still pins 11.1.0, and the adapter stays out of the registry.
   - What is awaited is a release cut from a `main` that has:
     - the dependency fixes and the silent-client fix (already there);
     - a fix for the retry storm. That fix is on no upstream branch and has not been reported upstream.
@@ -363,6 +363,59 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
   - The logged secret is unchanged by the patch.
   - The owner ruled that one attempt per datagram meets "stops or backs off". 11.1.0 and unpatched `main` still fail it, and the patched build is not a candidate.
 
+**Fork evaluation (K.C, from 2026-12-11)**
+
+The owner's K.C fork guide changed the disposition from waiting for upstream to evaluating a fork. The direct engine's gates stay as they are. The manifest still pins 11.1.0, the adapter stays out of the registry, and production stays direct-only until a candidate passes every gate.
+
+- Fork: `VanChung369/wstunnel`, forked from `erebe/wstunnel` with its default branch only. Its `main` equals upstream's `main`. The Rust source is not embedded in EgressLab.
+- Branches:
+
+  | Branch | Purpose |
+  |---|---|
+  | `main` | Tracks upstream |
+  | `egresslab/candidate-1` | Candidate under evaluation. Local only so far, not pushed |
+  | `egresslab/stable` | Accepted candidates only. Not created |
+
+- Baseline: `5824834c0227e7f911206e7614799eb61b8f0ebf`, not 11.1.0.
+  - It is on upstream `main`, nine commits after `v11.1.0`, and upstream `main` has not moved since.
+  - GitHub reports its signature as verified.
+  - Tree `ae9781fd6ad690a136ae3387989bd652e028495f`.
+  - `Cargo.lock` sha256 `1be76c49…04f4`, the same as in the earlier evaluation.
+  - `udp-unread-drop.patch` still applies cleanly.
+  - The earlier archive's hash was not reproduced; the command that made it was not recorded. The commit pins the content.
+- Baseline checks, before any change: run in the disposable guest `egresslab-kcf` (Lima VZ, Ubuntu 24.04 arm64, 4 CPUs, 6 GiB, no mounts), with rustc and cargo 1.100.1 (upstream's `RUST_VERSION`) and cargo-audit 0.23.0.
+
+  | Check | Result |
+  |---|---|
+  | `cargo metadata --locked --no-deps` | Pass. Two members, `wstunnel` and `wstunnel-cli`, both 11.1.0, edition 2024 |
+  | `cargo fmt --all -- --check` | Pass |
+  | `cargo audit` (advisory-db `9af89d8`, 2026-12-11), 512 dependencies | 0 vulnerabilities |
+  | `cargo test --workspace --locked` | 59 pass, 1 fails: `test_proxy_connection` starts a mitmproxy container through testcontainers and needs Docker, which this project does not use. Host target only (`aarch64-unknown-linux-gnu`, default features); amd64 and musl are gates 07 and 08 |
+
+- Audit warnings, traced with `cargo tree --target all`:
+
+  | Crate | Kind | Reached by |
+  |---|---|---|
+  | `proc-macro-error2` 2.0.1 | Unmaintained (RUSTSEC-2026-0173) | Normal build: a proc-macro under `web-transport-quinn` (through `hax-lib-macros`) |
+  | `astral-tokio-tar` 0.6.4 | Unmaintained (RUSTSEC-2026-0440) | Tests only: `testcontainers` |
+  | `chrono` 0.4.45 | Unmaintained (RUSTSEC-2026-0543) | No build of the workspace |
+  | `ecdsa` 0.17.0 | Yanked | Absent with default features; with all features, `jsonwebtoken` → `p256`, `p384`. From `Cargo.toml`, that is the `ring` feature's `jsonwebtoken/rust_crypto`, not run separately. EgressLab's two targets build the default `aws-lc-rs` with `jemalloc`, as upstream's x86_64 and aarch64 musl releases do |
+
+- Provenance: upstream's releases carry only GitHub's release attestation, which is not build provenance (see K.C.01 above). `release.yaml` at the baseline has no attestation or `id-token` step. Provenance (gate 10) therefore needs the fork's own pipeline.
+- Fork Actions, read through the API on 2026-12-11: the repository allows Actions (`enabled`, all actions), no workflow is registered yet and no run exists. The inherited `release.yaml` runs on pushes to `main` and `draft` and on every tag, so the fork's workflows are reviewed before any tag is pushed.
+- Evidence: `~/egresslab-kcf-20261211` on the owner's Mac. The clone is `~/Downloads/code/wstunnel`.
+
+Fork acceptance, 0 of 9:
+- [ ] Fork created and baseline verified (created and checked; acceptance is the owner's)
+- [ ] Dependency audit meets the requirements
+- [ ] Retry-storm patch reviewed
+- [ ] Credential leakage handled
+- [ ] TLS security regression passes
+- [ ] Linux amd64 and arm64 pass
+- [ ] Release provenance verified
+- [ ] Independent review complete
+- [ ] Candidate accepted
+
 **The adapter (K.C.02)**
 - Single and entry hops, no exit; it owns resources.
 - It is not a `ManagedInstance` yet and `NewRegistry()` does not hold it.
@@ -382,7 +435,7 @@ Transport ready, then the WireGuard hop ready, then a verified route, then reser
 |---|---|
 | Artifact integrity, amd64 and arm64 | Done |
 | Release attestation, both | Verified (`gh release verify`, `gh release verify-asset`) |
-| Dependency audit at the pin | Done: 6 vulnerabilities in the build at 11.1.0, none on upstream `main` (unreleased); re-pin at the next release |
+| Dependency audit at the pin | Done: 6 vulnerabilities in the build at 11.1.0, none on upstream `main` (unreleased); re-pin at the next release or an accepted fork candidate |
 | Retry storm, logged secret, silent client, environment | Not met at 11.1.0; see "Disposition at 11.1.0" |
 | Configuration validation | Unit tests |
 | TLS authentication, positive and negative | Done, 15 of 15 (Lima arm64, loopback) |
@@ -1133,7 +1186,7 @@ All need a real runtime and the owner's OK. None ran in K.I.01.
 
 **K.I.02 Obfuscation function**
 
-- Upstream's latest release is still v11.1.0, published 2026-10-19. It was checked on GitHub on 2026-12-11 and matches `third_party/wstunnel/release.json`. No candidate exists, and the project waits for upstream without a fork.
+- Upstream's latest release is still v11.1.0, published 2026-10-19. It was checked on GitHub on 2026-12-11 and matches `third_party/wstunnel/release.json`. No candidate exists. The project waited for upstream without a fork until the owner chose a fork evaluation later the same day ("Fork evaluation (K.C, from 2026-12-11)").
 - A new candidate must pass:
   - release provenance;
   - checksums for amd64 and arm64;
