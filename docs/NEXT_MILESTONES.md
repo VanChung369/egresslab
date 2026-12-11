@@ -556,11 +556,27 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - the relay logs the path secret;
       - the client is silent when it rejects the relay's certificate;
       - trust and key logging follow `SSL_CERT_FILE` and `SSLKEYLOGFILE`.
+    - Disposition: 11.1.0 does not meet the conditions.
+      - The dependencies and the silent client are fixed on upstream `main` (`5824834`, unreleased): re-pin at the next release and rerun K.C.01 and the matrix.
+      - The secret in the log: no path-prefix secret; mTLS evaluated further in its place.
+      - The environment: a K.D requirement.
+      - The retry storm is not fixed upstream and blocks: no supervisor masks it; the candidate is updated or patched, then accepted again. An upstream report is drafted, not filed.
     - Open:
-      - the dependency decision;
+      - the next wstunnel release;
       - WireGuard through the relay (K.E).
 
       Acceptance is the owner's call. [Obfuscation candidate](TRANSPORT-EXTENSIONS.md#obfuscation-candidate-kc).
+  - K.D implemented (2026-12-11), from the owner's guide, in `transport` and `procstatus` only. Nothing calls it, and wstunnel did not run.
+    - Done:
+      - the supervisor: refuses a request-bound or output-capturing command, records boot ID, PID and start time, stops with SIGTERM then SIGKILL;
+      - the lifecycle coordinator with confirmed rollback;
+      - `CheckWorkerIdentity` and the `setpriv` drop, verified for real as root in a disposable guest, with six real refusals;
+      - the executable check (chain, digest, ELF architecture, no file capability);
+      - the environment built from nothing;
+      - process records classified present, absent or unknown, never taking a reused PID as ours.
+    - Open for K.E: the dedicated system user and helper flag, the namespace and underlay pin, the on-disk marker and helper-crash recovery, socket and firewall evidence, no-fallback checks on the route.
+
+      [Runtime lifecycle and security](TRANSPORT-EXTENSIONS.md#runtime-lifecycle-and-security-kd).
   - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
   - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
 - **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.

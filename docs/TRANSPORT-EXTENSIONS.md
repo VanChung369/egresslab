@@ -1,9 +1,10 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: K.A recorded, K.B implemented, K.C run (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+Status: K.A recorded, K.B implemented, K.C run, K.D implemented (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
 - K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited.
 - K.B adds the network agent's internal `transport` package (see "Transport core (K.B)"). Nothing calls it yet.
-- K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted.
+- K.D adds the process supervisor, identity, executable and environment checks and the lifecycle coordinator to that package (see "Runtime lifecycle and security (K.D)"). Nothing calls them yet.
+- K.C adds a pinned wstunnel manifest, a checksum verifier and the adapter's metadata, and tested the upstream binary on loopback (see "Obfuscation candidate (K.C)"). Nothing is accepted: 11.1.0 does not meet the conditions (see "Disposition at 11.1.0").
 - wstunnel is the first candidate, under conditions (see "wstunnel decision"). Release 11.1.0 is pinned and checksummed. Its binary ran only in a disposable guest, on loopback (K.C), and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
 - Status words as in `docs/ROUTE-TOPOLOGY.md`. The multi-hop backend is not rewritten.
@@ -76,7 +77,7 @@ Code a local relay collides with, to be settled in K.B to K.E:
 - MTU derives from the route to WireGuard's endpoint, which would be `lo`. It must come from the relay server's path minus the transport's overhead.
 - `draftRouteLocked` refuses an entry and exit on one server by comparing endpoints; with a relay it must compare the real servers.
 - `verifyPeerLocked` would pin the local address; the real server is pinned in the relay's settings.
-- The relay's own packets need their own pin. wstunnel's `--socket-so-mark` needs root or capabilities; a dedicated UID matched by `meta skuid` needs none. Decided in K.D.
+- The relay's own packets need their own pin. wstunnel's `--socket-so-mark` needs root or capabilities; a dedicated UID matched by `meta skuid` needs none. K.D's identity check requires every capability set empty, which rules the mark out: the pin is the dedicated UID, built in K.E.
 - The relay server's address is resolved once and pinned like an endpoint. TLS verification against a pinned address needs SNI handling (`--tls-sni-override`); unverified, K.C.
 - The relay's local UDP port accepts any sender in the VM namespace; it must admit only the tunnel's mark.
 - "Transport" already names controller IPC interfaces (`LeasePreparationTransport`, `RouteReservationTransport`) and the app's `api/transport/`. The new package lives in the network agent.
@@ -126,21 +127,21 @@ Conditions before acceptance:
 |---|---|
 | Certificate verification always on | Upstream default is off |
 | Never the embedded certificate; the relay's own, pinned or CA-verified | The embedded one is shared and fingerprintable |
-| Only relays named in the signed settings; mTLS (`--tls-certificate`, server `--tls-client-ca-certs`) evaluated in K.C | No arbitrary relay |
+| Only relays named in the signed settings | No arbitrary relay |
 | The relay server restricted to the pinned WireGuard endpoint (`--restrict-to`) | The relay forwards nowhere else |
 | `timeout_sec` set explicitly and tested against keepalive | The 30 s default closes idle UDP |
 | Supervised, bounded lifecycle; stop proven by inventory | Invariants 4 and 7 |
 | A pinned release, its checksum and attestation verified, the binary checked like `verifyProbeBinary` | Supply chain |
 | A dependency audit of the pinned release | A security policy is not an independent audit |
-| A refused tunnel stops or backs off | K.C: 11.1.0 retries without backoff |
-| No client secret in the relay's log: mTLS, or a log kept as secret | K.C: the path prefix is logged |
+| A refused tunnel stops or backs off in the candidate itself; a supervisor bound does not count | K.C: 11.1.0 retries without backoff, not fixed on upstream `main` |
+| No path-prefix secret; mTLS (`--tls-certificate`, server `--tls-client-ca-certs`) evaluated further in its place | K.C: the relay logs the path prefix; mTLS passed and refused as expected |
 | An environment built from nothing: `SSL_CERT_FILE` holds only the relay's CA, `SSL_CERT_DIR` unset; `SSLKEYLOGFILE` and `HTTP_PROXY` never inherited | K.C: they set trust, key logging and the proxy |
 
 UDP carried over TCP suffers head-of-line blocking under loss; its cost is measured in K.I.
 
 ## Architecture
 
-Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only). The supervisor, health and each adapter's lifecycle arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
+Layout in `services/network-agent/internal/transport/`, as implemented in K.B: `config.go`, `adapter.go`, `direct.go`, `registry.go`, `instance.go` and their tests; K.C adds `wstunnel/` (metadata and validation only); K.D adds `lifecycle.go`, `environment.go`, `process.go` and, for Linux, `child_linux.go`, `command_linux.go`, `executable_linux.go` and `process_linux.go`. Health and each adapter's lifecycle arrive with the batches that build them. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
 
 Responsibilities: the controller holds the desired route config; helper IPC the signed authorization; the network agent the actual route lifecycle; the registry adapter discovery; an adapter backend operations; the supervisor the process lifecycle; the route monitor combined health; the reservation authority the unique egress IP.
 
@@ -208,7 +209,7 @@ Run on 2026-12-11 on `cc0b4b1`. The binary ran only in a disposable Lima guest, 
 | K.C.03 Client and server compatibility | 15 of 15 cases as expected, on loopback |
 | K.C.04 Readiness contract | Recorded below |
 | K.C.05 MTU and resources | Loopback baseline measured; WireGuard MTU not (K.E). MTU, tunnel slots and stream limits unchanged |
-| K.C.06 Acceptance | Matrix below |
+| K.C.06 Acceptance | Not met at 11.1.0; see "Disposition at 11.1.0" |
 
 **The pin (K.C.01)**
 - wstunnel 11.1.0, published 2026-10-19:
@@ -303,6 +304,32 @@ The disposable guest had Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages,
   - mTLS (`--tls-client-ca-certs`).
 - A UDP tunnel closes after 30 s idle unless `timeout_sec` is set.
 
+**Disposition at 11.1.0**
+
+11.1.0 does not meet the conditions under "wstunnel decision". The owner set the priorities on 2026-12-11 (K.D guide):
+- P1: the six vulnerabilities in the build, the retry storm, the path-prefix credential in the relay's log;
+- P2: the client silent on some certificate failures, the environment controlling trust and TLS key logging;
+- compatibility: the arm64 binary on 64 KiB-page kernels (#568).
+
+11.1.0 is not accepted for production. No vulnerability is waived and no supervisor masks the retry storm: the candidate is updated or patched and accepted again before the adapter is enabled. Four of the five items are in upstream's binary, so no change here removes them. The fifth, the environment, is a supervisor requirement.
+
+| Item | Upstream `main` at `5824834` (2026-12-09, unreleased) | EgressLab |
+|---|---|---|
+| 6 vulnerabilities in the build (K.C.01) | Fixed. `cargo audit` on its `Cargo.lock` with the same database finds no vulnerability and 3 unmaintained crates (`proc-macro-error2`, `astral-tokio-tar`, `chrono`). Yanked versions were not checked (offline) | Re-pin at the next release, then rerun K.C.01 and the matrix |
+| Silent client (finding 3) | Fixed by `503aae4` (#565) | As above. Readiness never rests on the client's log |
+| Secret in the relay's log (finding 2) | Not fixed: `restrictions/mod.rs` still names the restriction `Allow path prefix {path_prefix}`, and `server.rs`, identical, logs that name at INFO | No path-prefix secret; mTLS evaluated further in its place |
+| Environment (finding 4) | Unchanged | K.D: `environment.go` builds the environment from nothing |
+| Retry storm (finding 1) | Not fixed: `client.rs` and `protocols/udp/server.rs` are identical to 11.1.0 | Blocking. The supervisor must not mask it: the candidate is updated or patched, then accepted again. Report drafted, not filed |
+
+- No commit is pinned: a commit has no release archive, checksum or attestation. Building from source would reverse K.A's pinned-release decision.
+- The retry storm, from the source and the kept log:
+  - The client's UDP listener finds a datagram's sender with `peek_sender`, which does not consume the datagram.
+  - When that sender's tunnel is refused, its stream is dropped unread and the sender forgotten. The next peek finds the same datagram, and a new tunnel starts at once.
+  - The kept logs hold as many `New UDP connection` lines as failed handshakes, all from one source port (57 and 57 without a secret; 58 and 56 for a refused destination).
+  - So one datagram keeps it going. Upstream attributed a similar loop to new data arriving (#452).
+  - Read from the code, this path does not depend on `timeout_sec`; the default was not tested.
+- mTLS removes the logged secret but not the storm: the mTLS refusals looped too.
+
 **The adapter (K.C.02)**
 - Single and entry hops, no exit; it owns resources.
 - It is not a `ManagedInstance` yet and `NewRegistry()` does not hold it.
@@ -316,13 +343,14 @@ Transport ready, then the WireGuard hop ready, then a verified route, then reser
 - A WireGuard handshake verified through the transport is part of readiness.
 - An adapter never sets `network_ready`.
 - Evidence comes from the backend and the runtime, never from booleans a client sends over IPC or from the client's log.
-- K.D builds the process and resource checks; K.E joins them with WireGuard's.
+- K.D builds the process checks; K.E adds socket and firewall evidence and joins them with WireGuard's.
 
 | Acceptance group | Status |
 |---|---|
 | Artifact integrity, amd64 and arm64 | Done |
 | Release attestation, both | Verified (`gh release verify`, `gh release verify-asset`) |
-| Dependency audit at the pin | `cargo audit` on the lockfile and the build graph done; 6 vulnerabilities in the build; decision open |
+| Dependency audit at the pin | Done: 6 vulnerabilities in the build at 11.1.0, none on upstream `main` (unreleased); re-pin at the next release |
+| Retry storm, logged secret, silent client, environment | Not met at 11.1.0; see "Disposition at 11.1.0" |
 | Configuration validation | Unit tests |
 | TLS authentication, positive and negative | Done, 15 of 15 (Lima arm64, loopback) |
 | Datagram integrity | Done (loopback) |
@@ -342,6 +370,106 @@ Transport ready, then the WireGuard hop ready, then a verified route, then reser
   - 6 of 6 on the adapter fail a test;
   - 10 of 12 on the verifier fail a test. The other two are backstops: the link check that `O_NOFOLLOW` already covers on POSIX, and the manifest's re-check after reading.
 - Release archives are unchanged: `build-release.sh` copies named files only.
+
+## Runtime lifecycle and security (K.D)
+
+Implemented on 2026-12-11 on `40c3c67`, from the owner's K.D guide, in `internal/transport` and `internal/procstatus` only. No call site uses it before K.E. `NewRegistry()`, `third_party/wstunnel/release.json`, the helper interfaces, the installer and every stored format are unchanged, and wstunnel did not run: the mechanism does not depend on its version.
+
+| Step | Implemented | Status |
+|---|---|---|
+| K.D.01 Supervisor | `child_linux.go` and `lifecycle.go`, below | Tests pass |
+| K.D.02 Identity | `procstatus.CheckWorkerIdentity`; the drop through `setpriv`; `awaitProcess` | Verified as root in a disposable guest |
+| K.D.03 Fail-closed | The coordinator's rollback | Mechanism only; the route's checks wait for K.E |
+| K.D.04 Executable and secrets | `executable_linux.go`, `environment.go`, `command_linux.go` | Tests pass; credential storage is K.G |
+| K.D.05 Recovery | `ProcessRecord` and its classification, in memory | Partly open: no on-disk marker before K.E |
+| K.D.06 Faults and regression | The matrix below | Pass, except the rows K.E wires |
+
+**Supervisor (K.D.01)**
+- `startChild` takes a command built by internal code only. It refuses:
+  - a relative path;
+  - no explicit environment;
+  - stdin, stdout or stderr set (so they go to `/dev/null`, never to a log);
+  - extra descriptors;
+  - a command already started;
+  - a command from `exec.CommandContext`, because its `Cancel` is set: a transport's life is never tied to a Connect request.
+- It records the boot ID, PID and start time before the single `Wait`, while the unreaped child still holds its PID. Errors are sentinels, never the cause's text.
+- `stop` sends SIGTERM, waits 2 s, sends SIGKILL, then waits for the reap. The child stays unreaped until the single `Wait`, so its PID cannot be reused while it is signalled. A reaped child proves only that the direct child is gone, not its sockets or rules.
+- `PrepareAndStart` and `Retire` are as given. A failed step retires with a 40 s context of its own and reports `ErrTransportRetirementUnconfirmed` when absence is not proven. Neither grants traffic, falls back to `direct`, or touches a reservation.
+
+**Identity (K.D.02)**
+- `CheckWorkerIdentity` requires the dedicated pair in all four UIDs and GIDs and no supplementary group. Through `CheckDroppedWorker` it also requires no capability in any set, the bounding set included, and `no_new_privs`.
+- The drop uses `setpriv` with the probe runner's flags, because `SysProcAttr` can set neither `no_new_privs` nor the bounding set.
+- The child's PID is `setpriv` first, as root. So `awaitProcess` waits, within 2 s, until `/proc/<pid>/exe` is the verified file (device and inode), and only then checks the status; a refusal then is final.
+
+**Executable and secrets (K.D.04)**
+- The executable check applies `verifyProbeBinary`'s chain: an absolute, clean path; no symlink; every component owned by root up to `/`; nothing group- or world-writable; no setuid or setgid.
+- On the opened descriptor it then requires:
+  - the same file that was checked, within a size cap;
+  - a SHA-256 equal to the approved digest, which is a parameter;
+  - a 64-bit ELF for this architecture;
+  - no `security.capability`.
+
+  A second `lstat` must still match.
+- The archive's checksum (K.C), this executable check and the dependency audit remain three separate layers.
+- The environment is built from nothing: `HOME=/nonexistent`, `LANG=C`, `LC_ALL=C`, plus an adapter's fixed allowlist. The allowlist can never name `SSLKEYLOGFILE`, `SSL_CERT_DIR`, a proxy variable, `LD_*`, `RUST_*` or a base variable, and values hold no NUL or newline.
+- The command line carries no credential: arguments come from adapter code, never from IPC.
+
+**Recovery (K.D.05)**
+- `ProcessRecord` holds the owner (profile, lab, generation, role), the boot ID, PID, start time and the executable's identity. It holds no credential and is not a reservation record.
+- `classifyProcess`:
+  - Present while that process, or its zombie, exists;
+  - Absent when the boot differs, the PID is gone, or it names a process with another start time (a reused PID is never taken as ours);
+  - Unknown, meaning quarantine, for an invalid record or an unreadable `/proc`.
+- Reads go through one `/proc/<pid>` descriptor, and the start time is read again at the end. That such a descriptor fails once its process is gone, even if the PID is reused, is the kernel's behaviour; no test holds one across a child's death.
+
+| Group | Cases | Status |
+|---|---|---|
+| Startup | Valid start, failed exec, canceled context, each refused command | Pass |
+| Process lifecycle | Normal exit, SIGTERM, SIGKILL after the grace, the stop deadline, a canceled stop | Pass |
+| Ownership | Wrong profile, lab, generation or role; a reused PID (another start time); another boot | Pass |
+| Privilege | No drop (root), another UID, another GID, a supplementary group, the bounding set kept, `no_new_privs` unset; every capability set in status text | Pass, real ones as root in the guest |
+| Executable | Wrong or malformed digest, symlink, symlinked parent, writable file, parent or top, setuid, setgid, not executable, another owner, oversized, another architecture, 32-bit, a script, a file capability | Pass, the capability as root |
+| Secrets | Inherited environment, forbidden variables, output never captured, causes never in error text | Pass |
+| Rollback | Prepare, Start, Verify, Inspect (error, absent, unknown, another owner) | Pass (fakes) |
+| Cleanup | Resources kept, stop failed, Inspect failed, unknown state, owner mismatch | Pass (fakes). A socket left behind: K.E |
+| Crash | The child exits on its own | Pass. Helper crash and runtime reboot: K.E (another boot only marks the process absent) |
+| Isolation | No `direct` fallback when the transport dies | Not wired: K.E |
+| Regression | `direct` single and double hop | No engine code changed; the network agent's suites pass |
+
+Deviations from the guide:
+- No comments; every limit is a named constant.
+- `startChild` also refuses a command from `exec.CommandContext`: the guide's lifetime rule, enforced.
+- The child records its identity before `Wait`. Its grace starts at `childStopGrace`; tests shorten it.
+- `CheckWorkerIdentity` wraps `ErrPrivileged` with a reason, like the rest of the package, and checks the IDs in a fixed order.
+- The lifecycle tests add cancel before and during Start, the Inspect cases after Verify, retirement refusals, a nil instance and cause hiding to the guide's three.
+- `transport` does not import `agent`, which would make a cycle once K.E wires it. So it parses `/proc/<pid>/stat` itself, beside `agent`'s `parseProcStatStart`: one for M to merge.
+
+Checks:
+- macOS with Go 1.26.11:
+  - `gofmt`; `go vet` for the six CI targets;
+  - the two packages' tests, also with `-race` 50 times;
+  - the network agent's `go test` and `-race`.
+- Disposable guest `egresslab-kd` with Go 1.26.11, deleted afterwards:
+  - Ubuntu 24.04, `6.8.0-147-generic` aarch64, 4 KiB pages;
+  - no host mount, no port forwarding.
+- In the guest:
+  - as the normal user:
+    - `gofmt` and `go vet ./...`;
+    - the two packages with `-v`, where the three root tests show as skipped, and with `-race` 50 times;
+  - as root:
+    - the compiled test binary with `-test.v`, where the three root tests run and pass;
+    - its race build 50 times;
+  - the network agent's `go test` and `-race` pass with umask 022.
+- With the guest's default umask 002, three `agent` tests of `findExecutable` fail on their own group-writable temporary directories. This comes from the environment, on unchanged code: they pass under 022 and fail under 002.
+- Mutations: 14 of 15 fail a test, three of them run as root. The survivor is a backstop, a parent that is not a directory: on Linux that is a symlink, always mode 0777, so the writable check refuses it first.
+
+Open for K.E:
+- a dedicated system user created by the installer and passed to the helper, distinct from the probe's;
+- the namespace the child runs in, and the relay's underlay pinned by `meta skuid`;
+- the on-disk marker on `labMarker`'s principles (published before any mutation, never overwriting another owner's, read again before cleanup), and recovery after a helper crash without killing by a stored PID;
+- socket and firewall evidence in Verify and Inspect;
+- fail-closed and no-fallback checks on the route;
+- a `ManagedInstance` for wstunnel, once a candidate is accepted.
 
 ## Placement
 
@@ -425,15 +553,15 @@ Proposed by the owner, checked in K.A (2026-12-11):
 | K.A.01 Extension points | Reviewed; paths confirmed, collisions listed |
 | K.A.02 Requirements and threat model | Fixed |
 | K.A.03 Open-source transports | Evaluated |
-| K.A.04 Compatibility, license, dependencies | Licenses checked; 11.1.0 pinned in K.C.01; live relay server and dependency audit pending |
-| K.A.05 Placement, isolation, trust boundary | Placement A chosen; process isolation detailed in K.D |
+| K.A.04 Compatibility, license, dependencies | Licenses checked; 11.1.0 pinned and audited in K.C.01, conditions not met; live relay server pending |
+| K.A.05 Placement, isolation, trust boundary | Placement A chosen; process isolation built in K.D, wired in K.E |
 | K.A.06 First implementation and architecture | wstunnel chosen conditionally; entry hop first, one implementation, at most two hops |
 
 Open:
 - which network conditions matter (UDP blocked, throttled, some ports only);
 - the exit-transport evaluation;
-- a decision on the dependency findings (K.C.01);
-- the retry storm, the secret in the relay's log and the silent client (K.C findings 1 to 3);
+- the next wstunnel release: re-pin, then rerun K.C.01 and the matrix;
+- the retry storm (blocking: the candidate is updated or patched, then accepted again; not fixed upstream; report drafted, not filed);
 - the relay server for public acceptance, and ProtonVPN compatibility behind it;
-- the relay's start point in the connect and its own pin, dedicated UID or mark (K.D);
+- the relay's start point in the connect and its own pin by its dedicated UID (K.E, on K.D's identity check);
 - benchmarks against `direct` (K.I).

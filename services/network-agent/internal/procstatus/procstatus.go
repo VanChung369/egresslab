@@ -15,6 +15,8 @@ var ErrPrivileged = errors.New("the network agent must run as an unprivileged us
 
 const idFields = 4 // real, effective, saved and filesystem
 
+const unsetID = ^uint32(0)
+
 var (
 	agentEmptySets  = []string{"CapPrm", "CapEff", "CapAmb"}
 	workerEmptySets = []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"}
@@ -39,6 +41,44 @@ func CheckDroppedWorker(status string) error {
 
 	if fields["NoNewPrivs"] != "1" {
 		return fmt.Errorf("%w: no_new_privs is not set", ErrPrivileged)
+	}
+
+	return nil
+}
+
+func CheckWorkerIdentity(status string, uid, gid uint32) error {
+	if uid == 0 || gid == 0 || uid == unsetID || gid == unsetID {
+		return fmt.Errorf("%w: no dedicated identity", ErrPrivileged)
+	}
+
+	if err := CheckDroppedWorker(status); err != nil {
+		return err
+	}
+
+	fields, err := statusFields(status, "Uid", "Gid", "Groups")
+	if err != nil {
+		return err
+	}
+
+	for _, expected := range []struct {
+		key  string
+		want uint32
+	}{{"Uid", uid}, {"Gid", gid}} {
+		ids := strings.Fields(fields[expected.key])
+		if len(ids) != idFields {
+			return fmt.Errorf("%w: cannot parse %s", ErrPrivileged, expected.key)
+		}
+
+		for _, raw := range ids {
+			id, err := strconv.ParseUint(raw, 10, 32)
+			if err != nil || uint32(id) != expected.want {
+				return fmt.Errorf("%w: %s is not the dedicated identity", ErrPrivileged, expected.key)
+			}
+		}
+	}
+
+	if fields["Groups"] != "" {
+		return fmt.Errorf("%w: holds supplementary groups", ErrPrivileged)
 	}
 
 	return nil

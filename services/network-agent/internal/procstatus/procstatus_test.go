@@ -115,3 +115,75 @@ func TestCheckDroppedWorker(t *testing.T) {
 		}
 	}
 }
+
+const (
+	dedicatedUID = 61001
+	dedicatedGID = 61002
+)
+
+const dedicatedStatus = "Name:\twstunnel\n" +
+	"Uid:\t61001\t61001\t61001\t61001\n" +
+	"Gid:\t61002\t61002\t61002\t61002\n" +
+	"Groups:\t\n" +
+	"CapInh:\t0000000000000000\n" +
+	"CapPrm:\t0000000000000000\n" +
+	"CapEff:\t0000000000000000\n" +
+	"CapBnd:\t0000000000000000\n" +
+	"CapAmb:\t0000000000000000\n" +
+	"NoNewPrivs:\t1\n"
+
+func TestCheckWorkerIdentity(t *testing.T) {
+	if err := CheckWorkerIdentity(dedicatedStatus, dedicatedUID, dedicatedGID); err != nil {
+		t.Fatalf("dedicated worker refused: %v", err)
+	}
+
+	set := func(key, value string) string { return statusWith(dedicatedStatus, key, value) }
+
+	refused := map[string]string{
+		"real UID":        set("Uid", "1000\t61001\t61001\t61001"),
+		"effective UID":   set("Uid", "61001\t1000\t61001\t61001"),
+		"saved UID":       set("Uid", "61001\t61001\t1000\t61001"),
+		"filesystem UID":  set("Uid", "61001\t61001\t61001\t1000"),
+		"real GID":        set("Gid", "1000\t61002\t61002\t61002"),
+		"effective GID":   set("Gid", "61002\t1000\t61002\t61002"),
+		"saved GID":       set("Gid", "61002\t61002\t1000\t61002"),
+		"filesystem GID":  set("Gid", "61002\t61002\t61002\t1000"),
+		"swapped IDs":     set("Uid", "61002\t61002\t61002\t61002"),
+		"short Uid":       set("Uid", "61001\t61001\t61001"),
+		"long Gid":        set("Gid", "61002\t61002\t61002\t61002\t61002"),
+		"one group":       set("Groups", "61002"),
+		"groups":          set("Groups", "27 61002"),
+		"no Groups":       statusWithout(dedicatedStatus, "Groups"),
+		"repeated Groups": dedicatedStatus + "Groups:\t\n",
+		"root":            set("Uid", "0\t0\t0\t0"),
+		"inheritable":     set("CapInh", "0000000000001000"),
+		"permitted":       set("CapPrm", "0000000000001000"),
+		"effective":       set("CapEff", "0000000000001000"),
+		"bounding":        set("CapBnd", "000001ffffffffff"),
+		"ambient":         set("CapAmb", "0000000000001000"),
+		"new privileges":  set("NoNewPrivs", "0"),
+		"no NoNewPrivs":   statusWithout(dedicatedStatus, "NoNewPrivs"),
+		"garbage Uid":     set("Uid", "x\t61001\t61001\t61001"),
+		"overflowing Uid": set("Uid", "4294967297\t61001\t61001\t61001"),
+		"empty":           "",
+	}
+
+	for name, status := range refused {
+		if err := CheckWorkerIdentity(status, dedicatedUID, dedicatedGID); !errors.Is(err, ErrPrivileged) {
+			t.Errorf("%s: accepted (%v)", name, err)
+		}
+	}
+
+	for name, ids := range map[string][2]uint32{
+		"root UID":  {0, dedicatedGID},
+		"root GID":  {dedicatedUID, 0},
+		"unset UID": {unsetID, dedicatedGID},
+		"unset GID": {dedicatedUID, unsetID},
+		"other UID": {dedicatedUID + 1, dedicatedGID},
+		"other GID": {dedicatedUID, dedicatedGID + 1},
+	} {
+		if err := CheckWorkerIdentity(dedicatedStatus, ids[0], ids[1]); !errors.Is(err, ErrPrivileged) {
+			t.Errorf("%s: accepted (%v)", name, err)
+		}
+	}
+}
