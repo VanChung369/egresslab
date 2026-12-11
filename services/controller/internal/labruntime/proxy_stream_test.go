@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 // TestFakeProxyHelperctl plays helperctl's proxy-stream mode in a child process.
@@ -127,7 +128,7 @@ func (f *fakeProxyLauncher) command(ctx context.Context, args ...string) (*exec.
 	f.calls = append(f.calls, args)
 
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFakeProxyHelperctl$")
-	cmd.Env = append(os.Environ(), "EGRESSLAB_FAKE_PROXY="+f.mode)
+	cmd.Env = append(secretenv.Inherited(), "EGRESSLAB_FAKE_PROXY="+f.mode)
 
 	return cmd, nil
 }

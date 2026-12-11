@@ -259,6 +259,7 @@ func TestManagedRouteRealKernel(t *testing.T) {
 	t.Logf("opened and closed route traffic window in %s", time.Since(started))
 
 	t.Run("mixed traffic windows and cleanup", func(t *testing.T) {
+		recordRouteKernelSteps(t)
 		testMixedRouteKernelLoad(t, ctx, backend, lab, entry.StageID, exit.StageID)
 	})
 	t.Run("socket retirement before namespace retirement", func(t *testing.T) {

@@ -560,7 +560,7 @@ default `<user config dir>/EgressLab`), next to `state.json`. The controller sig
   junction, placeholder) is refused. Its ACL is not checked: DPAPI already binds the key to the account.
 - **The macOS key** is a generic password in the login Keychain (service
   `dev.egresslab.controller-signing`, one account per data directory), written through `security -i` on
-  stdin, never argv; only an unlocked Keychain was tested. `/usr/bin/security` creates the item, so its
+  stdin, never argv. A locked throwaway Keychain refuses reads and a new key at once, never as no key ([J4 closing checks](DEV-LINUX-VM.md#2026-12-11-j4-closing-checks-and-j1-diagnostics-at-73908a1)); a locked login Keychain with its dialog is untested. `/usr/bin/security` creates the item, so its
   access list trusts that tool alone with no password asked: any process of the same user can run
   `security find-generic-password -s dev.egresslab.controller-signing -w` and read the key with no
   dialog. While unlocked this equals a mode 0600 file, except that it is encrypted at rest (checked on a

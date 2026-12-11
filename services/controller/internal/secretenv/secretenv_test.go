@@ -33,6 +33,32 @@ func TestWithout(t *testing.T) {
 	}
 }
 
+func TestSafeForChild(t *testing.T) {
+	tests := []struct {
+		name string
+		env  []string
+		want bool
+	}{
+		{"inherited", nil, false},
+		{"explicit empty", []string{}, true},
+		{"ordinary", []string{"LANG=C"}, true},
+		{"agent token", []string{AgentToken + "=test"}, false},
+		{"control token", []string{ControlToken + "=test"}, false},
+		{"lowercase token", []string{strings.ToLower(AgentToken) + "=test"}, false},
+		{"empty token", []string{AgentToken + "="}, false},
+		{"bare token name", []string{AgentToken}, false},
+		{"unrelated name", []string{AgentToken + "_HINT=ordinary"}, true},
+		{"after ordinary entries", []string{"LANG=C", "PATH=/usr/bin", ControlToken + "=test"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SafeForChild(tt.env); got != tt.want {
+				t.Fatalf("want %v, got %v", tt.want, got)
+			}
+		})
+	}
+}
+
 func TestChildDoesNotSeeSecrets(t *testing.T) {
 	t.Setenv(AgentToken, "agent-secret")
 	t.Setenv(ControlToken, "control-secret")

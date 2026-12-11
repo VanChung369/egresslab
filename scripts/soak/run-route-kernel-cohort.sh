@@ -139,6 +139,18 @@ capture_inventory() {
     ip netns list > "$1.partial" 2>> "$RESULTS/collector.stderr" && mv -- "$1.partial" "$1"
 }
 
+capture_vm_state() {
+    {
+        date -u +%s.%N
+        cat /proc/uptime /proc/loadavg
+        head -n 1 /proc/stat
+        for resource in cpu io memory; do
+            printf '%s ' "$resource"
+            head -n 1 "/proc/pressure/$resource" 2>/dev/null || printf 'unavailable\n'
+        done
+    } > "$1" 2>> "$RESULTS/collector.stderr" || true
+}
+
 TESTS='^(TestManagedRouteRealKernel|TestManagedTunnelRegistryRealKernel|TestNetNSRollbackAfterAttachRealKernel|TestNetNSRetirementRealKernel|TestUDPCookiePortReuseRealKernel)$'
 export EGRESSLAB_TEST_REAL_KERNEL=1
 export EGRESSLAB_TEST_REAL_ENTRY_WORKER=1
@@ -156,11 +168,13 @@ for ((i=1; i<=10; i++)); do
         break
     fi
 
+    capture_vm_state "$prefix.vm-before"
     status=0
     go tool test2json -t -p egresslab-kernel "$BIN" \
         -test.v=test2json -test.count=1 -test.run "$TESTS" \
         > "$prefix.jsonl" 2> "$prefix.stderr" || status=$?
     printf '%s\n' "$status" > "$prefix.exit"
+    capture_vm_state "$prefix.vm-after"
     printf '%s: run %d exit=%s\n' "$COHORT" "$i" "$status"
 
     if ! capture_inventory "$prefix.netns-after" || [[ -s "$prefix.netns-after" ]]; then

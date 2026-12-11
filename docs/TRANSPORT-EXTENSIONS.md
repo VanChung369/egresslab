@@ -1095,7 +1095,7 @@ Fixed in code:
 | `security` (Keychain) | Inherited, without the secrets |
 | The lab tool's maintenance command | Inherited, without the secrets |
 
-- Fail closed: `helperctl` and `proxy-stream` refuse a command without an explicit environment, so a new launcher cannot bring the old behaviour back.
+- Fail closed: `helperctl` and `proxy-stream` refuse a command without an explicit environment, or with one that holds either token (`secretenv.SafeForChild`, added after K.I), so a new launcher cannot bring the old behaviour back.
 - An allowlist per executable would be tighter. It waits until a real helper call passes through it on each platform, since `wsl.exe` cannot be run here.
 
 Regression tests:
@@ -1105,9 +1105,9 @@ Regression tests:
 - the refusal of an inherited environment, for both `run` and `proxy-stream`;
 - `security`;
 - the maintenance child;
-- WSL (Windows only) and native helperctl (Linux only). Here they were only compiled by `go vet`; they first run on CI after the commit, as do the tagged tests that now meet the refusal.
+- WSL (Windows only) and native helperctl (Linux only). Here they were only compiled by `go vet`; CI at `73908a1` then passed both.
 
-Mutations: 11 of 11 fail a test, among them dropping the environment at each macOS site, a filter that removes nothing, an exact-case compare and dropping either refusal. The WSL and native sites have not run yet.
+Mutations: 11 of 11 fail a test, among them dropping the environment at each macOS site, a filter that removes nothing, an exact-case compare and dropping either refusal. CI at `73908a1` ran the WSL and native tests.
 
 After the fix:
 - controller tests and `-race` pass (10 packages);
@@ -1117,17 +1117,16 @@ Live check on the Mac:
 - `/runtime-targets` over desktop IPC makes the controller run the real `limactl list`, here with fake tokens, 200 calls per binary.
 - The old binary's `limactl` held both tokens in the one sample where `ps -E` could read its environment.
 - The fixed binary showed none, but `ps -E` read no sample. That is not proof.
-- The live recheck during a helper call on a disposable guest is pending.
+- The live recheck during a helper call on a disposable guest passed later: [J4 closing checks](DEV-LINUX-VM.md#2026-12-11-j4-closing-checks-and-j1-diagnostics-at-73908a1).
 
 **Batch J acceptance still open** (the guide's list; each item matches [NEXT_MILESTONES](NEXT_MILESTONES.md)):
-- Lima 6.8 idle and loaded (8/10 each);
+- Lima 6.8 idle and loaded (8/10 each; 10/10 each on a fresh guest in the later rerun);
 - WSL 6.6 idle; WSL 5.15 (environment blocked);
 - the native Windows final candidate and native macOS;
 - the controlled-origin benchmark;
 - the 24-hour single- and double-hop soaks;
 - real 4 and 8 tunnels (configs missing);
-- the J4 locked Keychain;
-- the J4.F live recheck above;
+- the J4 locked Keychain (since run on a scratch keychain; the owner decides);
 - an independent review.
 
 All need a real runtime and the owner's OK. None ran in K.I.01.

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 )
 
 var ErrManagedNetworkDrift = errors.New("managed tunnel network configuration drifted")
@@ -416,7 +417,11 @@ func (b *ManagedTunnelBackend) verifyNetworkLocked(ctx context.Context, t *manag
 		data, err := b.sealed.manager.run(commandCtx, append([]string{"-n", t.namespace}, check.args...)...)
 		cancel()
 
-		if err != nil || check.verify(data) != nil {
+		if err != nil {
+			return fmt.Errorf("%w: %s", ErrManagedNetworkDrift, check.name)
+		}
+		if check.verify(data) != nil {
+			traceStep(ctx, "readback "+check.name, time.Now(), errReadbackMismatch)
 			return fmt.Errorf("%w: %s", ErrManagedNetworkDrift, check.name)
 		}
 	}
@@ -438,7 +443,11 @@ func (b *ManagedTunnelBackend) verifyRouteSelectionLocked(
 	defer cancel()
 
 	data, err := b.sealed.manager.run(commandCtx, "-n", t.namespace, "-4", "-json", "route", "get", destination.String())
-	if err != nil || verifyManagedRouteSelection(data, t.network, destination) != nil {
+	if err != nil {
+		return fmt.Errorf("%w: route selection", ErrManagedNetworkDrift)
+	}
+	if verifyManagedRouteSelection(data, t.network, destination) != nil {
+		traceStep(ctx, "readback route selection", time.Now(), errReadbackMismatch)
 		return fmt.Errorf("%w: route selection", ErrManagedNetworkDrift)
 	}
 

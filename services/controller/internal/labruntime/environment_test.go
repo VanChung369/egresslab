@@ -41,23 +41,57 @@ func TestLimaCommandsDropControllerSecrets(t *testing.T) {
 	requireNoControllerSecrets(t, "lima launcher", cmd)
 }
 
-type inheritingLauncher struct{ fakeLauncher }
+type environmentLauncher struct {
+	fakeLauncher
+	env  []string
+	cmds []*exec.Cmd
+}
 
-func (f *inheritingLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+func (f *environmentLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	cmd, err := f.fakeLauncher.command(ctx, args...)
 	if cmd != nil {
-		cmd.Env = nil
+		cmd.Env = f.env
+		f.cmds = append(f.cmds, cmd)
 	}
 	return cmd, err
 }
 
 func TestHelperctlNeverInheritsTheControllerEnvironment(t *testing.T) {
-	transport := &commandTransport{l: &inheritingLauncher{fakeLauncher{mode: "ok"}}}
-
-	if _, err := transport.run(context.Background(), labAuthorizeCheckOp, nil, "authorize-provisioning"); !errors.Is(err, errInheritedEnvironment) {
-		t.Fatalf("helperctl ran with the inherited environment: %v", err)
+	tests := []struct {
+		name string
+		env  []string
+	}{
+		{"inherited", nil},
+		{"agent token", append(secretenv.Inherited(), secretenv.AgentToken+"=agent-secret")},
+		{"control token", []string{"LANG=C", strings.ToLower(secretenv.ControlToken) + "=control-secret"}},
 	}
-	if _, err := transport.OpenProxyStream(context.Background(), proxyCapability()); !errors.Is(err, errInheritedEnvironment) {
-		t.Fatalf("proxy-stream ran with the inherited environment: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			launcher := &environmentLauncher{fakeLauncher: fakeLauncher{mode: "ok"}, env: tt.env}
+			transport := &commandTransport{l: launcher}
+
+			if _, err := transport.run(context.Background(), labAuthorizeCheckOp, nil, "authorize-provisioning"); !errors.Is(err, errUnsafeChildEnvironment) {
+				t.Fatalf("helperctl ran with an unsafe environment: %v", err)
+			}
+			if _, err := transport.OpenProxyStream(context.Background(), proxyCapability()); !errors.Is(err, errUnsafeChildEnvironment) {
+				t.Fatalf("proxy-stream ran with an unsafe environment: %v", err)
+			}
+			if len(launcher.cmds) != 2 {
+				t.Fatalf("want 2 commands, got %d", len(launcher.cmds))
+			}
+			for _, cmd := range launcher.cmds {
+				if cmd.Process != nil {
+					t.Fatalf("%s started before the refusal", cmd.Args)
+				}
+			}
+		})
+	}
+}
+
+func TestFakeHelperctlRunsWithControllerSecretsSet(t *testing.T) {
+	setControllerSecrets(t)
+	transport := &commandTransport{l: &fakeLauncher{mode: "ok"}}
+	if _, err := transport.HelperInfo(context.Background()); err != nil {
+		t.Fatalf("a launcher that drops the secrets must still run: %v", err)
 	}
 }

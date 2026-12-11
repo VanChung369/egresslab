@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 const (
@@ -675,7 +676,7 @@ func (f *fakeLauncher) command(ctx context.Context, args ...string) (*exec.Cmd, 
 	f.calls = append(f.calls, args)
 
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestFakeHelperctl$", "--"}, args...)...)
-	cmd.Env = append(os.Environ(), "EGRESSLAB_FAKE_HELPERCTL="+f.mode)
+	cmd.Env = append(secretenv.Inherited(), "EGRESSLAB_FAKE_HELPERCTL="+f.mode)
 
 	return cmd, nil
 }

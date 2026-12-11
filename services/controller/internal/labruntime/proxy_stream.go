@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 // Stream frames in both directions after the capability and the ack: a type byte and a big-endian
@@ -109,9 +110,9 @@ func (t *commandTransport) openProxyStream(ctx context.Context, capability contr
 		cancel()
 		return nil, err
 	}
-	if cmd.Env == nil {
+	if !secretenv.SafeForChild(cmd.Env) {
 		cancel()
-		return nil, errInheritedEnvironment
+		return nil, errUnsafeChildEnvironment
 	}
 
 	stdin, err := cmd.StdinPipe()

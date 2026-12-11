@@ -3839,7 +3839,7 @@ authority. Logs and scripts: `~/egresslab-mac-20261211`.
   their environment. `labruntime` starts them with the controller's whole environment; Lima's
   ssh configuration sends none of it on, so it stops there. `wsl.exe` (the environment plus
   `WSL_UTF8`) and a native Linux `helperctl` start the same way. Not fixed.
-  - Follow-up: fixed in code on 2026-12-11 in K.I.01: every controller child gets an explicit environment without the controller's tokens; live recheck pending ([K.I](TRANSPORT-EXTENSIONS.md#final-acceptance-ki)).
+  - Follow-up: fixed in code on 2026-12-11 in K.I.01: every controller child gets an explicit environment without the controller's tokens. The live scan then passed for `limactl`, `ssh`, native `helperctl` and the maintenance child; `wsl.exe` was not run and `security` was inconclusive ([J4 closing checks](#2026-12-11-j4-closing-checks-and-j1-diagnostics-at-73908a1)).
 - Cleanup: endpoint deleted, profile unbound and deleted, agent and helper stopped, the CA-28
   stage revoked with the checked `vault-revoke`. `egresslab-lab-recover` found nothing, with no
   namespace, table or hold left. The token and markers were deleted.
@@ -3853,7 +3853,7 @@ authority. Logs and scripts: `~/egresslab-mac-20261211`.
 - The `wsl.exe` and native `helperctl` part of the token finding comes from the code, not a run.
 
 **Not run on the Mac**
-- The locked Keychain: it needs a disposable macOS account.
+- The locked Keychain: it needs a disposable macOS account (a scratch-`HOME` keychain stood in later; see the [J4 closing checks](#2026-12-11-j4-closing-checks-and-j1-diagnostics-at-73908a1)).
 - The native macOS walkthrough: it needs the UI.
 - J2: it needs the owner's VPS.
 
@@ -3863,6 +3863,146 @@ authority. Logs and scripts: `~/egresslab-mac-20261211`.
   `/etc/systemd/system/lima-guestagent.service.d/50-acceptance-clock.conf`, `/opt/j4g` (the
   runtime archive and the previous installer) and the test trees in `/var/tmp`.
 - The real data directory's 23 files and the controller's Keychain item were unchanged.
+
+#### 2026-12-11 J4 closing checks and J1 diagnostics at `73908a1`
+
+From the owner's guide after K.I. The tree is `73908a1` plus the changes recorded here. Logs
+and scripts: `~/egresslab-kj-20261211`. Every run used fake tokens, scratch `HOME`s, data
+directories and authorities, and the disposable guest `egresslab-kj` (Lima 2.3.0 VZ,
+`6.8.0-147-generic`, 2 vCPUs, 2 GiB, created from the cached image). The real data directory's
+four authority files kept their times, and the real Keychain search list did not change.
+
+**Environment guard**
+- `secretenv.SafeForChild` refuses a nil environment and one holding either token, in any case.
+- `helperctl` and `proxy-stream` refuse an unsafe command (`errUnsafeChildEnvironment`) before it
+  starts; the test checks that no process was started, for a nil environment and for an explicit
+  one holding a token.
+- The fake helpers now take `secretenv.Inherited()`, so the package passes with both tokens
+  exported.
+- Mutations: 7 of 7 fail a test: each call site back to the nil-only check, a call site without
+  the check, `SafeForChild` always true, accepting nil, ignoring entries, and the fake helper
+  inheriting again.
+- Defence in depth: no new leak was reproduced.
+
+**Python tests on macOS**
+- The fake helper in `test_install_runtime.py` no longer reads `/proc/self/fd`. It opens each
+  expected lock path itself, compares it with the lent descriptor by `fstat` identity, checks
+  that a second open cannot share the lock, then takes it through the descriptor.
+- `scripts`: 160 of 160 on macOS. Swapping the two descriptors, or not taking the lock in the
+  installer, fails 3 tests each. Linux runs it in CI.
+
+**Regression** (macOS, the K.I.01 commands, rerun on the final tree): every step passed. Both Go modules (verify, vet,
+tests, `-race`); transport `-v` (124) and `-race -count=50`; `scripts` 160 and `scripts/soak` 208;
+the desktop (555 tests, build, sidecar); `cargo fmt`, clippy and 43 Rust tests.
+
+**CI at `73908a1`** (run `48750556788`): 12 of 12. `TestWSLCommandsDropControllerSecrets` passed
+on `windows-latest`; the Linux job's `labruntime` package, which holds
+`TestNativeHelperctlGetsAFixedEnvironment`, passed (that job does not print test names).
+
+**Live secret scan (J4.F)**
+
+The K.I script, extended: it walks the controller's process tree, reads each process's
+environment (`ps -E` on the Mac, `/proc/PID/environ` in the guest), and counts samples, readable
+samples and samples holding a fake token's name or value. It stores nothing else. A row with no
+readable sample is INCONCLUSIVE. The old binaries are `bfe004c`'s, the new ones this tree's.
+
+| Child | Path | Old: readable, with tokens | New: readable, with tokens | Result |
+| --- | --- | ---: | ---: | --- |
+| Controller (positive control) | every run | 149–36264, all | 149–35581, all | Tokens seen |
+| `limactl list` | `/runtime-targets` over desktop IPC, 100 calls | 109, 109 | 109, 0 | PASS |
+| `limactl shell` | lab `helper-info` against `egresslab-kj`, 8 calls | 1027, 1027 | 981, 0 | PASS |
+| `ssh` (child of `limactl`) | same | 1009, 1009 | 963, 0 | PASS |
+| Native Linux `helperctl` | Linux lab `-runtime native helper-info` in the guest, 6 calls | 36253, 36253 | 35566, 0 | PASS |
+| Maintenance child | `with-runtime-maintenance` on a scratch authority, `/bin/sleep 2` | 276, 276 | 275, 0 | PASS |
+| `security` | key reads in the same runs | 0 | 0 | INCONCLUSIVE (lives too briefly) |
+| `wsl.exe` | | | | Not run (Windows) |
+
+- Short-lived `ssh` was unreadable at first. A stand-in helper socket in the guest (root,
+  `systemd-run`, accepts and stays silent) held each `helper-info` call for its 5 s timeout,
+  so `ssh` lived long enough. The real `helperctl` (this tree's) was installed in the guest.
+- `ps -E` reads a live `limactl` and `ssh`; the first scans lost the race with short children.
+- The `limactl list` rows come from a rerun logged directly (`live-scan-limactl-list-rerun.jsonl`:
+  old 109 readable, all with tokens; new 109, none). The other rows were copied from the session
+  output (`live-scan-results-transcribed.jsonl`). Binary hashes: `scan-binaries.sha256`.
+- The J4.F matrix stays incomplete: `wsl.exe` was not run and `security` is inconclusive.
+
+**Locked Keychain (J4)**
+
+`TestKeychainKeyStoreLocked` (opt-in: `EGRESSLAB_TEST_LOCKED_KEYCHAIN` and
+`EGRESSLAB_TEST_LOCKED_KEYCHAIN_PASSWORD_FILE`) refuses a login keychain and any keychain that is
+not the default. It ran three times against a throwaway keychain, the default of a scratch
+`HOME`, not in a disposable macOS account.
+
+| Phase | Result |
+| --- | --- |
+| 1 Initialize | Pass |
+| 2 Public key | Pass |
+| 3 Sign | Valid signature |
+| 4 Lock | Locked (`show-keychain-info` refused) |
+| 5 Public key | Refused at once, `security` exit 152, not `ErrNoKey` |
+| 6 Sign | Refused at once, exit 152 |
+| 7 Initialize again | Refused, exit 152; no key added |
+| 8 Unlock | Unlocked |
+| 9 Public key | Same fingerprint as phase 2 |
+| 10 Sign | Valid signature |
+
+- A store that reads every failure as no key fails phase 5 (mutation run).
+- A missing item reads as `ErrNoKey` (exit 44) even while locked. Later `init-key` on a fresh data
+  directory failed with exit 152 and stored nothing; the keychain had most likely locked itself
+  after its 300 s idle timeout (inferred, not checked at that moment).
+- The test refuses a login keychain, so the dialog and its 15 s timeout stay untested even in a
+  disposable account. Procedure: `tools/locked-keychain.sh`.
+- No unlock dialog appeared; a locked login Keychain in a GUI session may prompt and time out at
+  15 s instead. Whether this substitute closes the item is the owner's call.
+
+**J1 Lima diagnostics**
+- No timeout changed. A nil-by-default hook (`stepTracer`, a production change in the engine that
+  J1 freezes, for the owner to accept) records each `ip` command (addresses
+  masked), the namespace process inventory and a readback mismatch (no value read back) with
+  its time, its context deadline and exit status.
+- `TestManagedRouteRealKernel/mixed traffic windows and cleanup` installs it. On failure it logs
+  the failed or slow (1 s or more) steps, the last 20, and the guest's span, clock step, load
+  average, CPU split (idle, iowait, steal) and pressure (PSI).
+- The collector writes `run-NNN.vm-before` and `.vm-after` (time, uptime, load, the `cpu` line of
+  `/proc/stat`, PSI) around each attempt. The analyzer ignores them.
+- Rerun on the fresh guest `egresslab-kj` after the documented clock setup (`CapEff` and `CapBnd`
+  `000001fffdffffff`, bit 25 clear; NTP synchronized). Build in the guest at umask `0022` with Go
+  1.26.11: network-agent vet, tests and `-race` passed; race `agent.test` and the probe built once.
+
+| Kernel cohort | Passing attempts | Cohort result |
+| --- | ---: | --- |
+| Lima `6.8.0-147-generic`, idle | 10/10 | Passed |
+| Lima `6.8.0-147-generic`, one worker pinned to CPU 0 | 10/10 | Passed |
+
+- `cohort.exit` 0 for both, binary hashes verified, namespace inventories empty before and
+  after each attempt, no clock change in the guest journal, NTP still synchronized.
+- The mixed-traffic subtest took at most 15.8 s idle and 20.2 s loaded (30.3 s on
+  `egresslab-j4c`). No attempt failed, so the step trace printed nothing; the VM records show
+  the loaded runs' CPU pressure (PSI `cpu some avg10` about 32 %).
+- 20 of 20 on a fresh guest against 16 of 20 on `egresslab-j4c` points again at that guest, but
+  does not explain its four failures.
+- This is not the candidate's code: since `bca243c` the engine gained K's changes
+  (`managed_route_connect.go`, `managed_tunnel_backend.go`, `procstatus`, `transport`), plus the
+  hook.
+- Forced-failure check: a throwaway build that fails the subtest at its end, run once in the
+  same namespaces, printed the last 20 steps (addresses masked, no configuration) and the VM line
+  (`clock_step=0s`, PSI); the edit was discarded (`logs/j1-trace-smoke.out`).
+- On Linux in the guest, `scripts` passed 160 of 160 and the controller's `labruntime` and
+  `secretenv` passed, also with both tokens exported. Windows runs the new guard only in CI after
+  a commit.
+
+**Not run**
+- Native WebView acceptance (K.H): nothing here drives a Tauri window.
+- WSL 6.6 idle, WSL 5.15 and the native Windows walkthrough: no Windows host here.
+- J2 and the J5 soaks: the owner's VPS, `EGRESSLAB_BENCH_*` and the two VPN configs on a real
+  runtime, with the owner's OK.
+
+**State**
+- `egresslab-kj` is stopped. It keeps the clock drop-in, the J1 tree, build and results in
+  `/var/tmp`, and apt's Go and gcc; the stand-in socket, `helperctl` and the scan files were
+  removed.
+- The throwaway keychain was deleted; the scratch authority, with one pending maintenance
+  ticket, is in the session's scratch space only.
 
 ### J2 Performance, capacity, churn and soak
 

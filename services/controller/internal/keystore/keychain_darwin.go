@@ -18,7 +18,7 @@ import (
 	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
-// Verified on macOS 15.3.2 with an unlocked login Keychain; a locked Keychain has not been tested.
+// Verified on macOS 15.3.2 with an unlocked login Keychain and a locked throwaway one, which refuses at once.
 const (
 	backendName     = "macOS login Keychain"
 	keychainService = "dev.egresslab.controller-signing"

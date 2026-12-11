@@ -26,6 +26,18 @@ func Without(env []string) []string {
 	return out
 }
 
+func SafeForChild(env []string) bool {
+	if env == nil {
+		return false
+	}
+	for _, entry := range env {
+		if secret(entry) {
+			return false
+		}
+	}
+	return true
+}
+
 func secret(entry string) bool {
 	for _, name := range names {
 		if len(entry) >= len(name) && strings.EqualFold(entry[:len(name)], name) &&

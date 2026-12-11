@@ -29,21 +29,20 @@ import fcntl, json, os, sys
 args = sys.argv[1:]
 if len(args) != 3 or args[0] != "{command}":
     sys.exit(2)
-paths = []
-for fd, name in zip(map(int, args[1:]), ("maintenance.lock", "vault.lock")):
-    path = os.readlink(f"/proc/self/fd/{{fd}}")
-    if os.path.basename(path) != name:
-        sys.exit(3)
+paths = {lock_paths}
+for fd, path in zip(map(int, args[1:]), paths):
     other = os.open(path, os.O_RDONLY)
     try:
-        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        sys.exit(4)
-    except BlockingIOError:
-        pass
+        if not os.path.samestat(os.fstat(fd), os.fstat(other)):
+            sys.exit(3)
+        try:
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            sys.exit(4)
+        except BlockingIOError:
+            pass
     finally:
         os.close(other)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    paths.append(path)
 try:
     with open(os.path.join(os.path.dirname(paths[1]), "wg-vault.json"), "rb") as data:
         if data.read() == b"unreadable":
@@ -88,7 +87,17 @@ class RuntimeFixture(unittest.TestCase):
 
     def package(self, n, command="staged-vault-check", output=REPORT):
         binaries = {name: f"{name}-{n}".encode() for name in BINARIES}
-        helper = FAKE_HELPER.format(n=n, command=command, output=output)
+        helper = FAKE_HELPER.format(
+            n=n,
+            command=command,
+            output=output,
+            lock_paths=repr(
+                [
+                    str(self.installer.maintenance / "maintenance.lock"),
+                    str(self.installer.state / "vault" / "vault.lock"),
+                ]
+            ),
+        )
         binaries["egresslab-helper"] = helper.encode()
         metadata = {
             "version": f"v1.0.{n}",

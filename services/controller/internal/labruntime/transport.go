@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/VanChung369/egresslab/services/controller/internal/control"
+	"github.com/VanChung369/egresslab/services/controller/internal/secretenv"
 )
 
 const (
@@ -99,8 +100,8 @@ func (t *commandTransport) run(ctx context.Context, expected string, input []byt
 	if err != nil {
 		return helperResponse{}, err
 	}
-	if cmd.Env == nil {
-		return helperResponse{}, errInheritedEnvironment
+	if !secretenv.SafeForChild(cmd.Env) {
+		return helperResponse{}, errUnsafeChildEnvironment
 	}
 
 	stdout := &limitedBuffer{limit: maxResponseBytes}

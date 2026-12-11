@@ -79,7 +79,9 @@ func ipRunner(ipPath string) func(context.Context, ...string) ([]byte, error) {
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 
+		started := time.Now()
 		output, err := cmd.Output()
+		traceStep(ctx, commandStep("ip", args), started, err)
 		if err != nil {
 			return nil, fmt.Errorf("ip command failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 		}
@@ -327,7 +329,10 @@ func (m *NetNSLabManager) hasProcessesLocked(ctx context.Context, name string) (
 	defer cancel()
 
 	if m.listMembers != nil {
-		return m.listMembers(commandCtx, name, m.ids[name])
+		started := time.Now()
+		busy, err := m.listMembers(commandCtx, name, m.ids[name])
+		traceStep(commandCtx, "process inventory", started, err)
+		return busy, err
 	}
 
 	pids, err := m.run(commandCtx, "netns", "pids", name)
