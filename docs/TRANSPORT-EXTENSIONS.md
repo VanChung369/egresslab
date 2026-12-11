@@ -1,7 +1,8 @@
 # Transport extensions and obfuscation: design and Batch K plan
 
-Status: Batch K is planned (2026-12-10). The order is J, K, then L (desktop application), M (refactoring) and N (release).
-- K.A comes first. Nothing is implemented and no technology is chosen.
+Status: K.A recorded (2026-12-11). The order is J, K, then L (desktop application), M (refactoring) and N (release).
+- K.A decisions are proposed by the owner and checked against the source at `4468bfc` and the upstream pages cited. Nothing is implemented, run, tested or accepted.
+- wstunnel is the first candidate, under conditions (see "wstunnel decision"). No release tag is chosen, no upstream binary was run and no benchmark exists. ProtonVPN compatibility is unconfirmed.
 - No transport reaches a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes. None of that acceptance counts as passed in the meantime.
 - Status words as in `docs/ROUTE-TOPOLOGY.md`. The multi-hop backend is not rewritten.
 
@@ -14,24 +15,136 @@ Status: Batch K is planned (2026-12-10). The order is J, K, then L (desktop appl
 
 ## Topology and transport
 
-- A route is its topology (`single_hop`, `double_hop`) plus one transport per hop. `RouteDefinition.transport` exists with `direct` only (`docs/ARCHITECTURE.md`, "Data model").
-- The first version supports four routes: single hop direct, single hop with a transport, double hop direct, and double hop with a transport on the entry and the exit direct.
+- A route is its topology (`single_hop`, `double_hop`) plus one transport per hop. Today `RouteDefinition.transport` is one route-level string, `direct` only (`docs/ARCHITECTURE.md`, "Data model").
 - Changing a hop's transport is a new route generation, never an in-place switch.
 - An unsupported transport is stored and refused before any helper call, as `double_hop` was before its backend.
 
-## Requirements
+## Requirements and threat model (K.A.02)
+
+Fixed requirements: WireGuard encryption kept; single hop and double-hop entry; no direct fallback; no automatic transport switch; generation-bound ownership; verified cleanup; reservation authority unchanged; no kernel WireGuard change (preferred); no slowdown of `direct`; Linux amd64 and arm64.
 
 The J4 invariants hold for every transport:
-1. No direct fallback: when the transport dies, the hop's WireGuard packets have no path. The underlay rules let the hop's mark reach only the transport, and the transport's own packets reach only its server.
-2. No automatic transport downgrade; a runtime that cannot build the configured transport refuses it.
+1. No direct fallback: when the transport dies, the hop's WireGuard packets have no path. The underlay lets the hop's mark reach only the transport, and the transport's own packets reach only its server.
+2. No automatic downgrade; a runtime that cannot build the configured transport refuses it.
 3. No process in a lab or hop namespace (`docs/ROUTE-TOPOLOGY.md`, "Transport (later)").
-4. A transport process belongs to the helper, which starts, identifies (PID and start time, as markers do), verifies and stops it. Nothing else owns it, and its ownership is bound to the route generation.
+4. A transport process belongs to the helper, which starts, identifies (PID and start time), verifies and stops it. Its ownership is bound to the route generation.
 5. Settings come from the vault. Secrets never reach logs, IPC replies or the controller's state.
-6. The hop's endpoint policy (a unicast IPv4 literal or a public name) gets a reviewed exception for the transport's local address, and for nothing else.
-7. Readiness, health, cleanup and ownership are proven by inventory, as for a hop: the process, its sockets, the underlay rules and a handshake through it.
+6. The endpoint policy gets a reviewed exception for the transport's local address, and for nothing else.
+7. Readiness, health, cleanup and ownership are proven by inventory: the process, its sockets, the underlay rules and a handshake through it.
 8. A transport never releases a reservation. Unique egress IP, the kill switch, the multi-source probe and reservations are unchanged: the exit hop's public IPv4 is still verified through the whole route.
 
-## Adapter contract
+| Problem group | Meaning |
+|---|---|
+| Compatibility | The hop works where UDP is blocked, throttled or limited to some ports |
+| Obfuscation | An existing implementation changes how the traffic looks |
+| Security | Relay server authentication, secrets, isolation, fail-closed |
+
+Threats: the local network observes and blocks; the relay server sees WireGuard ciphertext, the client's address and timing, and can drop; an unverified TLS peer can do the same; other processes in the VM namespace can reach the relay's local port; the external binary is a supply-chain input. Obfuscation replaces no EgressLab security mechanism.
+
+## Extension points (K.A.01)
+
+Paths under `services/`. All proposed locations exist.
+
+| Concern | Location | Today |
+|---|---|---|
+| Route config | `controller/internal/control/route.go` (`RouteDefinition`, `validate`, `SingleHop`); `route_signer.go` (`DirectDoubleHop`) | One `transport` string, `direct` only. The decoder refuses unknown keys; the app's `apps/desktop/src/lib/api/schemas/profile.ts` mirrors it |
+| Single hop | `agent/managed_tunnel_backend.go` `ConnectStage`; body in `managed_tunnel_connect.go` | See the connect contract below |
+| Double hop | `agent/managed_route_connect.go` `ConnectRouteStage`; removal in `managed_route_cleanup.go` | See the connect contract below |
+| IPC caller | `helperipc/tunnel_lifecycle.go` `connectTunnelLocked` | Consumes the capability, then connects. Any failure but an untouched one leaves the lab faulted until `DeleteLab` |
+| Authorization | `helperauth/capability.go` `Intent`; controller `control/*_signer.go` | Fields appended, omitted when empty. A stage is bound by its config's SHA-256 |
+| Underlay | `agent/netns_vpn_underlay.go` | The tunnel's mark may reach one IPv4 endpoint and UDP port, else drop. The mark comes from the link name; `markTrackedLocked` knows tunnel marks only |
+| Endpoint policy | `agent/managed_tunnel_endpoint.go`; `managed_route_exit.go` `exitEndpoint` | Loopback refused. Exit: public IPv4, port not 53 or 853 |
+| MTU, peer | `agent/managed_tunnel_mtu.go`; `managed_tunnel_peer.go` `verifyPeerLocked` | MTU derived from the route to the endpoint. Peer endpoint pinned, no roaming |
+| Vault | `agent/wg_config_{import,inventory,store,vault}.go` | WireGuard configs only, lent under the vault's read lock |
+| Monitoring | `helperipc/egress_monitor*.go`, `route_monitor.go`; `agent/managed_route_monitor.go` | Health per generation |
+| Recovery | `controller/internal/labops/route_rebuild.go`, `route_recovery.go` | Whole-route rebuild under a new generation |
+| Processes | `agent/netns_markers.go` (`processStartTime`); `agent/managed_probe_runner_linux.go` (`verifyProbeBinary`, `setpriv`); `procstatus` | Short-lived workers only. `procstatus` checks a process's privileges from its status text |
+| Traffic gate | `agent/managed_traffic_gate.go` | Pins by `meta skuid`: a precedent for a relay identity |
+| Interface | `helperipc/info.go` | Levels 3 to 6 in use; 7 is the next free level |
+
+Connect contract. `ConnectStage` and `ConnectRouteStage`:
+- borrow the vault stage, or both route stages, under the vault's read lock;
+- inside it, take `lockTopology(ctx)` (the write lock; new namespace guards are held off; the wait ends with `ctx`);
+- run `preflightLocked` (recovery scan, every tracked object verified), check `ctx`, then connect.
+
+Cleanup contract: a tunnel or route is tracked before its first kernel change. A failure rolls back under a fresh 40 s context, each object proven gone by a fresh inventory. An unproven removal returns `ErrManagedTunnelUncertain` and leaves it tracked and faulted for `CleanupStage`. A transport plugs into this path and its contract: tracked with its hop before it starts, removed by the same rollback. No parallel lifecycle. Where it starts relative to the topology lock is open: that lock holds off every lab while a relay would dial out.
+
+Code a local relay collides with, to be settled in K.B to K.E:
+- `validateManagedEndpoint` refuses loopback; WireGuard's endpoint would be the relay's local address (invariant 6).
+- MTU derives from the route to WireGuard's endpoint, which would be `lo`. It must come from the relay server's path minus the transport's overhead.
+- `draftRouteLocked` refuses an entry and exit on one server by comparing endpoints; with a relay it must compare the real servers.
+- `verifyPeerLocked` would pin the local address; the real server is pinned in the relay's settings.
+- The relay's own packets need their own pin. wstunnel's `--socket-so-mark` needs root or capabilities; a dedicated UID matched by `meta skuid` needs none. Decided in K.D.
+- The relay server's address is resolved once and pinned like an endpoint. TLS verification against a pinned address needs SNI handling (`--tls-sni-override`); unverified, K.C.
+- The relay's local UDP port accepts any sender in the VM namespace; it must admit only the tunnel's mark.
+- "Transport" already names controller IPC interfaces (`LeasePreparationTransport`, `RouteReservationTransport`) and the app's `api/transport/`. The new package lives in the network agent.
+
+Unchanged: reservation journal V2, unique egress IP, WireGuard cryptography, the proxy plane, SOCKS5, HTTP CONNECT, retirement verification.
+
+## Candidates (K.A.03)
+
+Criteria: compatibility with WireGuard and its servers; maintained open source with a known protocol, license, dependencies and vulnerability history; WireGuard datagrams carried intact; failure leaves no direct path; state the helper can read without entering a namespace.
+
+| Candidate | License | Fit | Verdict |
+|---|---|---|---|
+| wstunnel (Rust) | BSD-3-Clause | UDP over WebSocket or HTTP/2 with TLS. Static binary, userspace, a subprocess. Needs a wstunnel server as relay | First candidate, conditional |
+| udp2raw | MIT | Raw sockets: root or `CAP_NET_RAW`; adds iptables rules for stability; its own cipher (default AES-128-CBC, MD5) | Not chosen: widens the privilege review |
+| AmneziaWG | Kernel module GPLv2; `amneziawg-go` MIT | WireGuard fork. Both ends need matching parameters; WireGuard-compatible only with masking off | Not chosen: replaces kernel WireGuard and reopens kernel, WSL, Lima and retirement acceptance |
+| Shadowsocks | Not evaluated | UDP relay needs its own evaluation | Not evaluated |
+| Proton Stealth, WireGuard TCP | Not checked | Listed per Proton app; no third-party config documented | Not usable: not enough evidence |
+| Custom transport | — | — | Excluded |
+
+Upstream claims, checked 2026-12-11 (pages read, nothing downloaded):
+
+| Claim | Verdict | Source |
+|---|---|---|
+| wstunnel is BSD-3-Clause, Rust | Confirmed | [LICENSE](https://github.com/erebe/wstunnel/blob/main/LICENSE), [README](https://github.com/erebe/wstunnel) |
+| UDP forwarding, e.g. `-L 'udp://51820:localhost:51820?timeout_sec=0'` to a `wss://` server | Confirmed | [README](https://github.com/erebe/wstunnel) |
+| Client certificate verification off by default (`--tls-verify-certificate`) | Confirmed | [README](https://github.com/erebe/wstunnel) |
+| Embedded certificate self-signed, so the same in every copy, fingerprintable | Confirmed: embedded and self-signed; the sameness follows from embedding | [README](https://github.com/erebe/wstunnel) |
+| UDP idle timeout: default 30 s, `timeout_sec`, 0 disables | Confirmed | [README](https://github.com/erebe/wstunnel) |
+| Linux amd64 and arm64 binaries | Confirmed: v11.1.0 lists both, with `checksums.txt` and an attestation | [Releases](https://github.com/erebe/wstunnel/releases) |
+| Security policy | Confirmed: latest release only, report by email, no audit, partly template text | [SECURITY.md](https://github.com/erebe/wstunnel/blob/main/SECURITY.md) |
+| udp2raw is MIT, needs raw sockets | Confirmed: root or `CAP_NET_RAW` | [udp2raw](https://github.com/wangyu-/udp2raw) |
+| AmneziaWG kernel module GPLv2, needs kernel compatibility | Confirmed: kernel headers or DKMS | [kernel module](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module) |
+| AmneziaWG needs a kernel module | Corrected: a userspace `amneziawg-go` (MIT) exists; it still replaces WireGuard | [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go), [docs](https://docs.amnezia.org/documentation/amnezia-wg) |
+| Proton apps have Stealth and WireGuard TCP | Confirmed: Stealth on Linux only with the beta Proton Protocols; WireGuard TCP not on Linux | [Proton protocols](https://protonvpn.com/support/how-to-change-vpn-protocols) |
+| Proton's config docs confirm standard WireGuard only | Confirmed: the page cites the open-source spec and is silent on Stealth and TCP | [Proton configs](https://protonvpn.com/support/wireguard-configurations) |
+| Shadowsocks UDP fit | Unverified | — |
+
+## wstunnel decision
+
+- Adapter ID `wstunnel`, WebSocket over TLS, for controlled test environments first.
+- An external executable: no embedded Rust source, no FFI or CGO, no Rust runtime in the controller. The Go core and kernel WireGuard are unchanged.
+- Runs in the VM runtime (placement A). Its server is an authorized compatible relay. The default transport stays `direct`.
+
+Conditions before acceptance:
+
+| Condition | Why |
+|---|---|
+| Certificate verification always on | Upstream default is off |
+| Never the embedded certificate; the relay's own, pinned or CA-verified | The embedded one is shared and fingerprintable |
+| Only relays named in the signed settings; mTLS (`--tls-certificate`, server `--tls-client-ca-certs`) evaluated in K.C | No arbitrary relay |
+| The relay server restricted to the pinned WireGuard endpoint (`--restrict-to`) | The relay forwards nowhere else |
+| `timeout_sec` set explicitly and tested against keepalive | The 30 s default closes idle UDP |
+| Supervised, bounded lifecycle; stop proven by inventory | Invariants 4 and 7 |
+| A pinned release, its checksum and attestation verified, the binary checked like `verifyProbeBinary` | Supply chain |
+| A dependency audit of the pinned release | A security policy is not an independent audit |
+
+UDP carried over TCP suffers head-of-line blocking under loss; its cost is measured in K.I.
+
+## Architecture
+
+Layout in `services/network-agent/internal/transport/`: `adapter.go`, `config.go`, `registry.go`, `instance.go`, `lifecycle.go`, `health.go`, `errors.go`, `direct/`, `wstunnel/`. It sits beside the existing `helperauth/`, `helperipc/` and `procstatus/`. `transport` owns the transport lifecycle; `agent` keeps topology, kernel resources and the route generation.
+
+Responsibilities: the controller holds the desired route config; helper IPC the signed authorization; the network agent the actual route lifecycle; the registry adapter discovery; an adapter backend operations; the supervisor the process lifecycle; the route monitor combined health; the reservation authority the unique egress IP.
+
+- An adapter never changes a reservation or publishes a proxy route.
+- A transport is retired only after verified cleanup; otherwise it is faulted or quarantined with its route.
+- A transport has its own state but no generation apart from its WireGuard hop's.
+- Ready = transport verified, WireGuard verified, ownership verified and egress verified. The existing reservation and lease admission still gate application traffic after that.
+- Config separates the transport kind (`direct`, `relay`) from the adapter (`direct`, `wstunnel`). Obfuscation is an adapter property, never a protocol name in persisted state.
+- The schema is locked in K.G. K.B builds internal types only, with no early state migration.
 
 An adapter follows its hop's lifecycle:
 
@@ -45,40 +158,40 @@ An adapter follows its hop's lifecycle:
 | Stop | Process, sockets and rules proven gone by fresh inventories; otherwise the route stays quarantined |
 | Inspect | Inventory for recovery and orphans, read without entering a namespace |
 
-- `direct` is the default adapter. It keeps today's behaviour and starts no subprocess.
-- Proposed layout:
-  - `services/network-agent/internal/transport/` holds `adapter.go`, `registry.go`, `config.go`, `instance.go`, `lifecycle.go`, `health.go` and `direct/`.
-  - `internal/agent` keeps the engine.
-- Wire, vault and profile format changes for a per-hop transport go through the helper's own review.
+`direct` is the default adapter. It keeps today's behaviour and starts no subprocess. Wire, vault and profile format changes go through the helper's own review.
 
 ## Placement
 
 | Option | Where it runs | Cost |
 |---|---|---|
-| A. Relay in the VM namespace | A process beside the entry socket; WireGuard's endpoint is the relay's local address | Two marks to pin (WireGuard to the relay, the relay to its server); the VM namespace holds other processes |
-| B. Transport namespace | A new sealed namespace that may hold one process | A new namespace kind with a process, and a link to the VM namespace; needs its own review |
-| C. Kernel transport | A WireGuard variant in the kernel, no process | Changes the kernel trust base and the module set; needs its own review |
+| A. Relay in the VM namespace | A process beside the entry socket; WireGuard's endpoint is the relay's local address | Two pins (WireGuard to the relay, the relay to its server); the VM namespace holds other processes |
+| B. Transport namespace | A new sealed namespace that may hold one process | A new namespace kind with a process; needs its own review |
+| C. Kernel transport | A WireGuard variant in the kernel, no process | Changes the kernel trust base and module set; needs its own review |
 
-A is preferred, on the entry hop first. It keeps lab and hop namespaces process-free. On a double hop the exit's socket lives in the hop namespace, where no relay may run. K.A evaluates an exit transport, but the first version does not build one: it would change the double hop's placement and trust boundary.
+K.A chooses A, on the entry hop. It keeps lab and hop namespaces process-free. On a double hop the exit's socket lives in the hop namespace, where no relay may run, so the first version builds no exit transport.
+
+## Supported modes and environments
+
+| Mode | Entry | Exit |
+|---|---|---|
+| Single hop | `direct` or `wstunnel` | — |
+| Double hop | `direct` | `direct` |
+| Double hop | `wstunnel` | `direct` |
+
+- Targets for the new transport: Windows with WSL2, macOS with Lima, native Linux.
+- Development and tests use local controlled peers and a relay on a VM or local test network; K.B needs no VPS. Public egress acceptance needs a suitable server.
+- Unchanged: journal V2, strict IP uniqueness, WireGuard cryptography, SOCKS5 and HTTP CONNECT, traffic-window safety, `direct` semantics, the retirement contract, at most two hops, no automatic fallback, no custom cryptography.
 
 ## Provider compatibility
 
 - The two ProtonVPN Free WireGuard configs cover direct single and double hop.
-- Proton's own app offers other protocols (Stealth, WireGuard over TCP) apart from the standard configs it gives third-party clients. A `.conf` is not assumed to work over another transport.
-- K.A settles server compatibility before an implementation is chosen. Development and acceptance can use peers or servers the owner controls; the provider is checked after.
-
-## Evaluation criteria
-
-- Compatibility with WireGuard and with the servers it must reach.
-- Maintained open source with a known protocol, its license and dependencies, and its audit and vulnerability history.
-- Carries WireGuard's datagrams intact. Its MTU overhead, latency, throughput, CPU and memory are measured against `direct` on the same servers.
-- Failure behaviour: death, restart and a stalled server each leave no direct path.
-- Observable state for verification, ownership and cleanup: process, sockets and counters the helper can read without entering a namespace.
+- Proton lists Stealth and WireGuard TCP per app. Its config page describes standard WireGuard and is silent on both. A `.conf` is not assumed to work behind a relay.
+- ProtonVPN behind a wstunnel relay is unverified. Development uses servers the owner controls; the provider is checked after.
 
 ## Monitoring, recovery and capacity
 
 - Route health needs WireGuard, the transport, ownership and egress verification together.
-- A dead transport faults the route by contract. Recovery rebuilds the whole route under a new generation with the configured transport, if the runtime still supports it. It never reconnects a hop without its transport and never switches to `direct`.
+- A dead transport faults the route. Recovery rebuilds the whole route under a new generation with the configured transport, if the runtime still supports it. It never reconnects a hop without its transport and never switches to `direct`.
 - MTU: the transport's overhead comes off its hop's MTU, and the route's derived MTU includes it.
 - Capacity: a transport process counts against the helper's limits with its hop. A double hop with a transport uses more than two tunnels' worth. Proxy stream limits stay until a benchmark shows a need.
 
@@ -87,16 +200,16 @@ A is preferred, on the entry hop first. It keeps lab and hop namespaces process-
 Illustrative only, not a stored format:
 
 ```json
-{ "topology": "double_hop", "transports": { "entry": { "type": "obfuscation" }, "exit": { "type": "direct" } } }
+{ "topology": "double_hop", "hops": { "entry": { "kind": "relay", "adapter": "wstunnel" }, "exit": { "kind": "direct", "adapter": "direct" } } }
 ```
 
-- Secret transport settings live in the vault, never in profile state. The signed authorization binds the transport settings.
-- Helper interfaces 3 to 6 keep serving direct routes. The interface and storage versions change only when needed.
+- Secret transport settings live in the vault, never in profile state. The signed authorization binds them, as a stage's config SHA-256 is bound today.
+- Helper interfaces 3 to 6 keep serving direct routes; 7 is the next free level, settled in K.G. Storage versions change only when needed.
 - An older runtime that lacks a transport refuses it clearly and never downgrades.
 
 ## Batch K
 
-Nine batches, 54 steps, fixed scope.
+Nine batches, 54 steps: the proposed fixed scope.
 
 | Batch | Steps 01–06 |
 |---|---|
@@ -110,7 +223,7 @@ Nine batches, 54 steps, fixed scope.
 | K.H Desktop | transport selector in the profile editor; settings import; runtime capability and compatibility; transport in Network Topology; status, health and errors; desktop tests |
 | K.I Acceptance | direct regression; obfuscation function; single- and double-hop integration; performance and resources; crash, security, recovery and soak; independent review, CI and closing |
 
-- K.H builds only what a transport needs in the app: each hop's protocol and transport in the profile editor, and a transport this runtime cannot build shown as unsupported. The rest of the app is L.
+- K.H builds only what a transport needs in the app: each hop's transport in the profile editor, and a transport this runtime cannot build shown as unsupported. The rest of the app is L.
 - Testing runs in three layers:
   - with fakes: the adapter lifecycle, a rollback at each step and cleanup after a crash;
   - on a disposable runtime: transport death leaves no path (counters on the underlay rules), MTU, cleanup after a helper crash and the probe through the route;
@@ -118,24 +231,25 @@ Nine batches, 54 steps, fixed scope.
 
 ## Benchmarks (K.I.04)
 
-`direct` and the transport are compared on the same server, workload and network where possible:
-- connect latency and handshake time;
-- CONNECT latency p50, p95 and p99;
-- throughput, CPU, memory and MTU overhead;
-- recovery time and long-run stability.
-
-No target is set before the baseline exists.
+`direct` and the transport are compared on the same server, workload and network where possible: connect latency and handshake time; CONNECT latency p50, p95 and p99; throughput, CPU, memory and MTU overhead; recovery time and long-run stability. No target is set before the baseline exists.
 
 ## Decisions
 
-Decided (2026-12-10):
-- placement A;
-- the entry hop first;
-- one implementation first;
-- at most two hops;
-- the exit transport is evaluated only.
+Proposed by the owner, checked in K.A (2026-12-11):
 
-Open, settled in K.A:
-- which network conditions matter (UDP blocked, UDP throttled, specific ports only), which decides the candidates;
-- which servers the owner can run for tests;
-- the first implementation.
+| Step | Status |
+|---|---|
+| K.A.01 Extension points | Reviewed; paths confirmed, collisions listed |
+| K.A.02 Requirements and threat model | Fixed |
+| K.A.03 Open-source transports | Evaluated |
+| K.A.04 Compatibility, license, dependencies | Licenses checked; live relay server and dependency audit pending |
+| K.A.05 Placement, isolation, trust boundary | Placement A chosen; process isolation detailed in K.D |
+| K.A.06 First implementation and architecture | wstunnel chosen conditionally; entry hop first, one implementation, at most two hops |
+
+Open:
+- which network conditions matter (UDP blocked, throttled, some ports only);
+- the exit-transport evaluation;
+- the wstunnel release tag, its artifact check and dependency audit (K.C);
+- the relay server for public acceptance, and ProtonVPN compatibility behind it;
+- the relay's start point in the connect and its own pin, dedicated UID or mark (K.D);
+- benchmarks against `direct` (K.I).

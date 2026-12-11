@@ -101,7 +101,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
   - J4.D: journal integrity and persistence. Committed by the owner as d5737c7; macOS suite open. Below.
   - J4.E: IPC, capability and traffic-window safety. Committed by the owner as 284a060, below; Windows CI not checked. At 284a060 both Go modules and the desktop checks passed on Windows locally, and both Go modules with `-race` and the Python suite on linux/amd64 ([J3.E WSL record](DEV-LINUX-VM.md#j3e-wsl-record-2026-12-10)).
   - J4.F: secret management and privilege boundaries. Committed by the owner as 55b5f77; live acceptance open. Below.
-  - J4.G: an independent security review and the final regression. Implemented in the tree, not committed; 4 of 12 closing items, the rest need the owner. Below. Carried from J4.B:
+  - J4.G: an independent security review and the final regression. Committed by the owner as bca243c; 4 of 12 closing items, the rest are in the network engine's closing acceptance. Below. Carried from J4.B:
     - The maintenance receipt is read from the stdout of a command the operator chose. That is not cryptographic attestation: `maintenance.go` does not check which executable produced it. Documented in J4.G as a boundary: only the installer from the release's commit over the runtime's own transport.
     - Controllers and installers older than J4.B.05 do not know the fence. The release compatibility gate is documented and tested in J4.G; an older controller run outside the procedure is still not stopped.
   - Risks to address first:
@@ -420,7 +420,7 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Mutants: 33 of 33 on macOS and 3 of 3 Linux-only, each against the tests named for it.
     - Limits:
       - The live crash run shows the stream cut and the fail-closed endpoint. The relay dies with the helper, so it does not show the gate's expiry: the real-kernel test does.
-      - The public `Preflight` still waits for the topology lock without a context. Deferred to the performance and refactor work (P3, J4.G).
+      - The public `Preflight` still waits for the topology lock without a context. Deferred to M, refactoring (P3, J4.G).
       - `GenerationRetired == false` in labops (`route_rebuild.go:233`, `recovery.go:334`) has no direct test. Tested in J4.G, below.
       - The desktop IPC reader is joined only on Unix FIFOs.
       - After a helper crash, the endpoint read `listening` with no error code 31 s later. New requests still failed closed.
@@ -499,13 +499,13 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - Windows has no directory flush.
     - For the owner to test, on a Mac, in `services/controller`: `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, and `go test -count=20 ./internal/control -run 'TestReservation|TestJournal|TestMaintenance|TestConcurrentMaintenance|TestReserveAndMaintenance'`. The dangling-fence case runs there too.
 
-  - **J4.G, implemented in the tree (not committed); 4 of 12 closing items.** Independent review and final regression. The guide's review found no new P0; no new mechanism. Limits: the trust boundary in [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f-j4g); evidence: [VERIFICATION.md](VERIFICATION.md#security-review-and-final-regression-j4g-2026-12-10-windows-and-wsl).
+  - **J4.G, committed by the owner as bca243c; 4 of 12 closing items.** Independent review and final regression. The guide's review found no new P0; no new mechanism. Limits: the trust boundary in [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundary-j4f-j4g); evidence: [VERIFICATION.md](VERIFICATION.md#security-review-and-final-regression-j4g-2026-12-10-windows-and-wsl).
     - Release compatibility gate (docs; the tests already existed), in "Maintenance fence and receipt" in [DEV-LINUX-VM.md](DEV-LINUX-VM.md#maintenance-fence-and-receipt): one verified release for the controller, sidecar, installer and helper; no going back past the fence; no journal rollback; no clone with the same machine ID running beside its runtime. The three upgrade directions were already tested: an older controller's snapshot without a ticket (`TicketTests`), an installer that returns no sealed receipt (`TestMaintenanceFenceNeedsTheGuestReceipt`), an older candidate (`test_downgrade_refused`). An older controller run outside the procedure is not stopped.
     - Maintenance receipt: matched to its ticket, not signed. `install-runtime.py` comes from the release's commit; `SHA256SUMS` does not cover it. Documented; no protocol change.
     - Token reflection: an agent's error code is reported only if the agent sends it (an allowlist from its `writeError` calls), else `HTTP <status>`. A discovered field equal to the token is dropped too, beyond the guide's error code (`TestAgentDiscoveryDoesNotReflectToken`).
     - Retirement: single-hop recovery stops on a release without a retired generation, an uncertain outcome, and a receipt not retired, of another generation or reservation, or lost: no attempt, lab, hold or route (`TestRecoveryStopsWithoutAConfirmedRetirement`). The route rebuild stops the same way, and on a durable release left unconfirmed after the retirement (`TestRouteRebuildControlledAttempt`). Its own check (`route_rebuild.go:233`) cannot be reached, since the authority refuses those receipts before it writes. No implementation changed.
     - FIFO: a FIFO swapped in between the key's check and its open is refused without blocking (`TestFileKeyStoreRefusesAFIFOSwappedIn`, Linux), through a test hook in `keystore/file_unix.go`.
-    - P3, deferred and marked in place: the clipboard's check-then-clear, and `Preflight`'s lock wait without a context.
+    - P3, deferred: the clipboard's check-then-clear to L, and `Preflight`'s lock wait without a context to M.
     - Closing items, 4 of 12: the J4.F token and FIFO regressions, the release compatibility gate, the retirement regression. Open, for the owner: the J4.D macOS suite; CI on the last commit (J4.E, J4.G); the locked Keychain and the four live J4.F checks (one disposable Lima guest, one tunnel, a scratch authority); an independent review.
     - Final regression: on Windows, both Go modules (`go mod verify`, vet on three OSes, tests) and the desktop (format, check, 546 tests, build, sidecar, `cargo fmt`, clippy, 43 Rust tests); on linux/amd64 (egresslab-kernel), both modules with `-race` and 147 Python tests. The WSL clock stepped 36–44 times an hour: `TestServeEndpointBusyLimitRestartsAfterARead` (an expired admission, 1 of 50; 50 of 50 on Windows) and an agent probe test under `-race` (`WALL_CLOCK_STEPPED`) each failed once and passed on rerun. Neither touches the J4.G changes. Logs in `C:\EgressLabAcceptance\j4g-20261210\logs`.
     - Mutants: 4 of 5 Go (log 07): the error code, any field, another case, recovery's own check. The rebuild's check survives, as expected. Dropping `O_NONBLOCK` blocks the FIFO test on Linux (log 03).
@@ -513,10 +513,34 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
       - A token split across fields, or a 40-character piece of it as a check key: only a hostile agent, which holds the token anyway.
       - The rebuild's own check is reachable only if the authority stops validating receipts.
 
+- **Network engine closing acceptance: J1, J2, J5 (started 2026-12-10), 0 of 20.** Acceptance, evidence and fixes for reproduced defects only; no new function and no J4 implementation work. Procedures: [J1](DEV-LINUX-VM.md#j1-windows-and-wsl-compatibility-acceptance), [J2 and the stable soak](DEV-LINUX-VM.md#j2-performance-capacity-churn-and-soak), [J5 faults](DEV-LINUX-VM.md#j5-final-fault-and-isolation-acceptance).
+  - Release candidate: bca243c, provisional until its CI passes (not readable from this host). HEAD has since moved to 4468bfc, which changes two docs only. A clean clone in `C:\EgressLabAcceptance\rc-bca243c\src` built the runtime, the controllers and the sidecar with Go 1.26.11, all `vcs.modified=false`; hashes in its `logs\03-rc-hashes.txt`. Long runs use that clone's scripts.
+  - At the RC on WSL 6.6.87.2 (egresslab-kernel, 12 CPUs): both Go modules passed `go mod verify`, vet, tests and `-race`. The cohort binaries (race `agent.test`, probe) are built once in `/root/egresslab-acceptance/rc-bca243c/build`.
+  - J4, open, for the owner: the macOS journal suite; the locked Keychain; the J4.F live checks (permissions, privileges, secrets, restart); final CI and an independent review.
+  - J1:
+    - Lima 6.8 idle and loaded: the owner's Mac.
+    - WSL 6.6: loaded passed 10/10 at the RC (2026-12-11, [results](DEV-LINUX-VM.md#2026-12-11-wsl-66-loaded-cohort-at-bca243c)). Idle not run: the procedure wants a journal without clock steps first, and the WSL clock stepped +1.1 s every 33 s. The item closes with idle at 10/10.
+    - WSL 5.15: `BLOCKED_ENVIRONMENT`. WSL 2.6.3 ships 6.6 only, and a kernel swap needs `wsl --shutdown`. WSL 6.6 does not stand in for it.
+    - Native Windows walkthrough: needs the RC runtime in egresslab-kernel and the two VPN configs with a scratch authority; waiting for the owner's go-ahead. Native macOS: the owner. Installer bundles and signing stay in N.
+  - J2, all four items blocked here: the controlled origin is the owner's VPS, no `EGRESSLAB_BENCH_*` is set in this environment, and whether the origin still runs is unknown.
+  - J5:
+    - Single-hop and Double-hop 24-hour soaks, run one after the other with the two configs: waiting for the go-ahead and a WSL clock that holds still.
+    - Final isolation and fault regression: needs the RC runtime.
+    - Live mixed topology, 4 and 8 tunnels: `BLOCKED_ENVIRONMENT`, with three, four and eight configs needed and two available.
+    - Final cleanup and evidence: open.
+
 - **J2 performance acceptance.** Use the single-profile Double-hop load and soak modes
   for two authorized VPN configs on an interface-6 runtime. Controlled-origin capacity,
   strict churn and the 24-hour runs remain acceptance gates. [J2 procedure](DEV-LINUX-VM.md#j2-performance-capacity-churn-and-soak)
-- **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06, I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.
+- **Order after J (2026-12-10):** K transport extensions and obfuscation, L desktop application, M refactoring, N release (packaging, signing, provenance).
+- **Batch K, transport extensions and obfuscation (planned 2026-12-10).** K.A to K.I, 54 steps, the proposed fixed scope; K.A comes first. Plan, adapter contract and decisions: [TRANSPORT-EXTENSIONS.md](TRANSPORT-EXTENSIONS.md#batch-k). It takes over steps O01 to O06 below.
+  - First version: the entry hop, one implementation, at most two hops. Four routes: single and double hop, each direct or with a transport on its first hop.
+  - K.A recorded (2026-12-11; research and docs only). The extension points were checked against 4468bfc, and the upstream claims against their sources. wstunnel is the first adapter, conditionally, on the entry hop in the VM runtime (placement A). Nothing is implemented, run or accepted.
+    - A local relay collides with the endpoint policy (loopback refused), MTU derivation, the entry and exit server check and peer pinning; K.B to K.E settle these.
+    - Open: the release tag and dependency audit, the relay server, ProtonVPN behind a relay, which network conditions matter, the exit transport, the relay's own pin (UID or mark), benchmarks.
+  - Settled first: whether the provider's servers accept the transport. The ProtonVPN Free `.conf` files are not assumed to; tests can use servers the owner controls.
+  - No transport on a real runtime before the direct engine's open J1, J2, J4 and J5 acceptance passes.
+- **Multi-hop and obfuscation (planned 2026-12-06).** Steps F01 to F06, M01 to M08, O01 to O06 (now Batch K), I01 to I05. Status words as in `docs/ROUTE-TOPOLOGY.md`.
   - Done: the F01 gap table, the F02 design (the owner's go-ahead 2026-12-06), the kernel checks it rests on.
   - F03 stores a profile's `route` in state version 2. `connect_profile` and its stream guards still refuse double-hop profiles. The explicit controller lab CLI can configure the route without enabling desktop traffic. Desktop connects them with `connect_monitored_route`, and a helper started with the opt-in route flags (interface 6) lets it serve them ([J1 run](DEV-LINUX-VM.md#2026-12-09-native-windows-j1-and-wsl-66-cohorts-at-8fd8b93)).
   - Helper: the route backend, traffic window and namespace retirement with a held descriptor passed on isolated WSL 6.6. Both local peers completed a handshake and the hop permit recorded exit packets. Public egress and installation are open. [Run evidence](DEV-LINUX-VM.md#isolated-two-hop-backend-run-on-wsl-66-2026-12-06).
@@ -701,14 +725,14 @@ An external review list, agy on the controller's `desktop` and `labops` packages
   - Revoke shows a lab `sealed` before its verification, and a safety stop during it leaves that state (connect is refused under the block).
   - The generation-contradiction paths are tested since J4.E.03 (`helperipc/generation_contradiction_test.go`); labops' `GenerationRetired == false` branches since J4.G: `recovery.go` directly, `route_rebuild.go`'s through the receipts the authority refuses first.
   - Staging consumes its capability inside `commitAuthorization` since J4.E.02.
-  - `ConnectStage` and `ConnectRouteStage` wait for the manager lock within their context since J4.E.05. They still resolve the endpoint (up to 5 s) while holding it, and the public `Preflight` still waits without a context (deferred to the performance and refactor work, P3, J4.G).
+  - `ConnectStage` and `ConnectRouteStage` wait for the manager lock within their context since J4.E.05. They still resolve the endpoint (up to 5 s) while holding it, and the public `Preflight` still waits without a context (deferred to M, refactoring; P3, J4.G).
   - `VPNEgressLab` (`agent/netns_vpn_egress_lab.go`, used by the `egresslab-vpn-lab` CLI only) deletes the underlay table when `wg0` is renamed.
   - `runIP` (`agent/netns_identity_linux.go:297`) runs with `requireQuiet=false`, so a link inventory accepts output that `ip` also wrote a diagnostic for.
   - The privilege self-check, `logDetached` (`helperipc/egress_monitor.go:32`, `helperauth/epoch.go:26`) and the reserved-range list are duplicated.
   - Marker v3 has a writer used only by tests.
   - The `ip -j` readers do not call `requireUniqueKeys` (checklist 2.2; nft, marker and loopback paths do).
 - Desktop app: the native secret copy and its expiry, the pending import's reload guard and the focus fixes passed unit tests only. They were not exercised in a live webview.
-- The clipboard expiry compares, then clears, in two calls: a copy made between them is cleared too (Codex P3). A guard needs the platform's change counter (`NSPasteboard.changeCount`, `GetClipboardSequenceNumber`), which arboard does not expose. Deferred (P3, J4.G); there is no later milestone for it yet.
+- The clipboard expiry compares, then clears, in two calls: a copy made between them is cleared too (Codex P3). A guard needs the platform's change counter (`NSPasteboard.changeCount`, `GetClipboardSequenceNumber`), which arboard does not expose. Deferred to L, the desktop application (P3, J4.G).
 
 **Already recorded or refuted.**
 - Recorded:

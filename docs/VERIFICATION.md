@@ -212,7 +212,7 @@ Working tree on 55b5f77 (uncommitted). Temporary authorities and real child proc
 
 ## Security review and final regression (J4.G, 2026-12-10, Windows and WSL)
 
-Working tree on d5737c7 (uncommitted). No live run and no install; the real authority was not touched. 4 of the 12 items that close J4.
+Working tree on d5737c7, committed by the owner as bca243c. No live run and no install; the real authority was not touched. 4 of the 12 items that close J4.
 
 | Check | Result |
 |---|---|

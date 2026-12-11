@@ -3718,6 +3718,30 @@ Deviations from the procedure:
 Not run: the full `yarn tauri build` with installer bundles, Windows `-race` (no C
 toolchain), WSL 5.15, recovery budget exhaustion and the Single-hop Desktop fault cases.
 
+#### 2026-12-11 WSL 6.6 loaded cohort at `bca243c`
+
+The race `agent.test` and probe were built once from a clean `bca243c` clone in
+`egresslab-kernel` (WSL2 `6.6.87.2`, 12 CPUs) with Go 1.26.11. Both Go modules passed
+`go mod verify`, vet, tests and `-race` there first. The collector ran unmodified in
+private network and mount namespaces, with `GOTOOLCHAIN=go1.26.11` pinned so its
+recorded `go version` matches the build.
+
+| Kernel cohort | Passing attempts | Cohort result |
+| --- | ---: | --- |
+| WSL `6.6.87.2`, one worker pinned to CPU 0 | 10/10 | Passed |
+| WSL `6.6.87.2`, idle | — | Not run |
+| WSL 5.15 compatibility | — | `BLOCKED_ENVIRONMENT` |
+
+- `cohort.exit` was 0, and every namespace inventory was empty. The collector's hashes matched the build's; its record shows `bca243c` with a clean tree. `TestManagedRouteRealKernel` took at most 32.74 s.
+- The clock stepped 14 times during the run. Sampled in the three minutes before it, the steps were +0.83 to +1.17 s, every 33.5 s. Between steps the clock ran 3.55% slow, with ticks 9604–9672.
+- The steps began at 23:51, 5 s after `systemd-timesyncd` was stopped in `egresslab-kernel`, and went on after it restarted. What started them is not established.
+- Idle waits for a journal without steps, as above.
+- Deviations from the procedure:
+  - loaded ran before idle;
+  - the distro is root-only, so the namespaces were entered as root;
+  - `scripts/wsl-preflight.sh` was not run, because it refuses root and needs `sudo`. The cohort's tests exercise the same namespace, WireGuard, nftables readback and cleanup paths.
+- Evidence: `C:\EgressLabAcceptance\rc-bca243c\logs` and `results` (copied from the distro).
+
 ### J2 Performance, capacity, churn and soak
 
 Record the controller, helper and probe binary hashes, runtime startup flags, available
@@ -3780,6 +3804,20 @@ Record the phase's helper-log line range and destination port. The dial trace se
 admission and window waits from verification and TCP connect. The client samples
 include TLS completion and the full transfer. See the [CONNECT timing breakdown](CONNECT-LATENCY.md#j2-measurement).
 
+Single-hop closing matrix, two profiles on a two-slot helper (layout A:B clients):
+
+| Phase | Layout | Rounds | Required |
+| --- | --- | ---: | ---: |
+| Baseline churn | 8:8 | 40 | 640/640 |
+| Full-capacity churn | 16:16 | 20 | 640/640 |
+| Shared burst | 24:8 | 3 | 96/96 |
+| Reverse shared burst | 8:24 | 3 | 96/96 |
+
+The reverse burst checks that the shared capacity is symmetric. Record the client rate
+(the scripts' default is 32 KiB/s); a capped run is not an unlimited benchmark. When
+isolation passes but too few requests succeed, the verdict is `WORKLOAD_FAILED`, not a
+pass. Capacity, timeouts, retries, the traffic-window TTL and verification stay as provisioned.
+
 #### Stable soak
 
 Copy the script directory and test binaries to a fixed location for the run. Record
@@ -3802,6 +3840,35 @@ run lasts at least 86,400 seconds, with 720 rounds and 720 Double-hop requests o
 1,440 two-profile requests. Check unchanged helper identity, reservation and
 generation. Review namespace and underlay table counts, descriptors, worker processes
 and RSS trends before and after the workload.
+
+Helper epoch, reservation, tunnel generation and credentials stay the same for the
+whole stable soak. On Windows, use `--wsl-distro` in place of `--lima-instance` and no
+`caffeinate`. Fault injection runs separately and is never part of a stable soak.
+
+#### J5 final fault and isolation acceptance
+
+Rerun these integration scenarios on the final candidate. The J4.A–G tests cover the rest.
+
+| Scenario | Required |
+| --- | --- |
+| Concurrent reserve of one IP | One hold granted |
+| Egress IP changes | The route loses authorization per the monitoring contract |
+| Helper crash | No direct fallback |
+| Controller crash | Listeners stop; the hold is kept |
+| Kernel reboot | Release only with valid recovery proof |
+| Entry fault | Double-hop traffic stops |
+| Exit fault | No fallback to the entry |
+| Retirement uncertain | Hold kept |
+| Journal corruption | New authorization refused |
+| Maintenance pending | No reservation for the target runtime |
+| Recovery budget exhausted | No retry beyond the budget |
+| Release during a download | Generation retirement confirmed |
+| Final cleanup | No test resource left |
+
+Test egress collisions with controlled fixtures and authorized test peers; a provider's
+NAT is not under test control. Live mixed topology needs three VPN configs, and four or
+eight tunnels need four or eight (`scripts/soak/multi-tunnel-smoke.py`). Fake backends
+and local peers regress capacity but never replace live VPN acceptance.
 
 #### 2026-12-08 J2 validation at `14a04e5`
 
