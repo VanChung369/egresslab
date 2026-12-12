@@ -894,7 +894,7 @@ Started on 2026-12-11 on `336d9fb`, from the owner's K.E guide: the transport-in
 | K.E.01 Per-hop model | `route.go`: `RoutePlan` holds a topology (`single_hop`, `double_hop`) and the entry and exit `Config`. `Validate` resolves each hop under its role; `RequireDirect` is the gate for the direct-only backend | Implemented |
 | K.E.02 Single hop | `ConnectStage` keeps its signature and passes `DirectSingleHopPlan()` to an unexported `connectStageWithPlan`, which checks the gate before the namespace, the vault or the kernel | Admission only |
 | K.E.03 Double-hop entry | `ConnectRouteStage` likewise, with `DirectDoubleHopPlan()` | Admission only |
-| K.E.04 Combined verification | Recorded below; no code | Pending |
+| K.E.04 Combined verification | Recorded below; the retirement condition is `RetireRoute` | Retirement contract implemented; combined verification pending |
 | K.E.05 MTU and resources | Recorded below; no code | Pending |
 | K.E.06 Mixed-topology regression | The direct paths' tests and the refusals below | Direct regression passes; live mixed tests pending |
 
@@ -927,7 +927,7 @@ A direct plan under the other topology is refused with `ErrInvalidRoutePlan`.
 - a valid reservation hold;
 - a lease still authorized.
 
-Transport retirement becomes one more condition of `retireRouteLocked` in managed mode. Without its evidence, the route stays faulted and the reservation held. This waits for a managed adapter and its real inventory.
+Transport retirement is a condition of `retireRouteLocked` (see "Final managed runtime review"). Without its evidence, the route stays faulted and the reservation held. Wiring a relay's instance into a route waits for a managed adapter.
 
 **MTU and resources (K.E.05)**
 - The direct MTU is derived from the real path and unchanged.
@@ -951,6 +951,7 @@ The relay rows are the expected resource model, not an accepted capacity policy.
 | Managed adapter integration | Blocked: no accepted candidate |
 | Transport resource inventory | Record plus tag scan; the helper's start pass uses them, no route yet (see "Managed process") |
 | Persistent ownership marker | Process record store and slot tag; the same |
+| Route retirement contract | Implemented, tested with fakes |
 | Combined live verification | Pending |
 | Relay MTU | Pending |
 | Mixed-topology live tests | Pending |
@@ -1002,7 +1003,7 @@ From the owner's K.D review guide, which numbers K.E differently:
   - The scan reads `status` and `environ` of the relay account's processes, by any of their uids or gids. A process it cannot read, or one without a valid tag, fails the scan before anything is signalled. A zombie with one thread holds nothing and is skipped. `/proc` hides a zombie's environment, so a zombie leader whose other threads still run fails the scan. That state, and an empty environment inside `execve` or exit, is read again for up to 50 ms first.
   - `Inspect` is the record's state, only ever made worse by the scan.
   - `Stop` ends every process with the exact tag, then the recorded one, then removes the record. A pending record goes only once its writer is proven gone, and the scan runs after that check.
-- `recoverSlot`, in one pass, ends processes tagged for an owner whose record is lost, then the record's owner under that owner, then requires Absent.
+- `recoverSlot`, in one pass, ends processes tagged for an owner whose record is lost, then the record's owner under that owner, then requires Absent. A pending record whose writer runs stops it first, with `ErrRecordLive`.
 - Wired since the relay decisions: the installer's account and store, and the helper's start pass. Not wired: registry and agent.
 
 | Case | Result |
@@ -1010,7 +1011,7 @@ From the owner's K.D review guide, which numbers K.E differently:
 | Crash before reserve | No record, no tag: Absent |
 | Crash after reserve, before start | Pending: Unknown. Once its writer is gone, an adopting stop finds no tag and removes the record |
 | Crash after start, before commit | Pending, with a tagged orphan: Unknown. Once its writer is gone, an adopting stop ends the orphan and removes the record |
-| Pending record, writer still running | Unknown and kept, however old |
+| Pending record, writer still running | Unknown and kept, however old; nothing in the slot is signalled |
 | Process of the relay account without a valid tag | Unknown for every slot; nothing is signalled |
 | Crash after commit | Present. The next helper start retires it; a start over it before then is refused untouched |
 | Unreaped zombie | Present; the stop stays unconfirmed until the reap |
@@ -1025,7 +1026,7 @@ From the owner's K.D review guide, which numbers K.E differently:
 | Two starts of one owner | One wins; the loser touches nothing |
 | Controller restart | Nothing at this layer |
 
-- The reservation stays held: proven at `Retire`, which is unconfirmed whenever the slot is not Absent. `retireRouteLocked` has no transport condition yet.
+- The reservation stays held: proven at `Retire`, which is unconfirmed whenever the slot is not Absent, and `retireRouteLocked` requires it for every relay hop.
 - Limits, accepted for now:
   - one scan is not atomic. `Stop` repeats it until a pass finds nothing;
   - a process exiting releases its environment just before its files;
@@ -1060,7 +1061,7 @@ The owner left four choices to this step:
   - Only `load` takes an owner that names just the slot; `inspect`, `clear` and `abandon` refuse one.
 - Tag: kept. It stores nothing, so it is no registry, and only it finds a relay whose record is pending or lost, or a descendant.
 
-Without the relay flags the helper is unchanged, as in `wsl-root.sh` and the documented commands, except for a warning when the store holds anything. Still open: the registry adapter, the agent's connect paths and `retireRouteLocked`. The installer's check for running relays came with the review below.
+Without the relay flags the helper is unchanged, as in `wsl-root.sh` and the documented commands, except for a warning when the store holds anything. Still open: the registry adapter and the agent's connect paths. The installer's check for running relays came with the review below.
 
 Checks, WSL `egresslab-kernel`, on copies of the working tree, after two independent reviews whose findings were fixed:
 - as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (505 s) pass;
@@ -1122,6 +1123,30 @@ Checks on the final tree, after an independent review whose findings were fixed 
 - the real wstunnel TLS run: the 8 cases and the changed trust file pass, no process left, `/usr/local/bin` unchanged;
 - mutations: review 19 of 19, K.E 16 of 18, store 12 of 14, K.D fixes 9 of 10, relay 17 of 18. The survivors are the backstops listed above; the folder re-check now has a test;
 - Windows: `go vet` for the six CI targets; the transport tests.
+
+**Final managed runtime review (2026-12-12)**
+
+From the owner's review of `5702363`:
+- `recoverSlot` loads the record first. A pending record whose writer runs returns `ErrRecordLive` before the scan, so nothing in the slot is signalled, of any generation. Found by source review, not reproduced: before, a tagged child of another generation was ended first.
+- Route retirement: `retireRouteLocked` requires `transport.RetireRoute(ctx, plan, wireGuard, transports)`. The route keeps the plan it was admitted under and the transport of each relay hop.
+
+| WireGuard | Managed transport | Result |
+|---|---|---|
+| Absent | Absent | The route is retired |
+| Absent | Present or Unknown | Route kept, reservation held |
+| Present or Unknown | Any | Route kept; no transport is stopped |
+
+- A transport is Absent only by `Retire`: `Stop`, then `Inspect` Absent under its owner. A stopped process proves nothing by itself.
+- Unknown also covers: a relay hop without its transport, an extra transport, one under another role or bound to another owner, one of another lab or generation than the route (the route keeps no profile; the binding checks it), an invalid plan, a done context.
+- A direct route has no transport, so WireGuard alone decides, as before. Only direct plans are admitted, so no route holds a transport yet; the contract is tested with fake instances.
+- A refused `CleanupStage` leaves the lab faulted without a retirement proof, so the controller keeps the hold.
+- `Stop` runs under the topology write lock, one hop after the other, bounded by the 40 s cleanup context. Accepted until a relay is wired.
+
+K.F preparation, checked without new code:
+- Health states are existing errors: Healthy nil, Unhealthy `ErrTransportUnhealthy`, Unavailable `ErrTransportUnavailable`, Unknown `ErrTransportInventoryUnknown`, ownership mismatch `ErrOwnershipMismatch`. Nothing outside tests calls `CheckManagedHealth`, so Healthy grants no traffic.
+- `ResourceDemand` is unchanged; no capacity limit.
+
+REGRESSION_PLACEHOLDER
 
 ## Monitoring, recovery and capacity (K.F)
 

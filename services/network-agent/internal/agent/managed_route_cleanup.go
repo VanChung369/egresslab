@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
 // removeRouteLocked takes the route apart in the order of docs/ROUTE-TOPOLOGY.md: exit link, drop table,
@@ -33,7 +35,7 @@ func (b *ManagedTunnelBackend) removeRouteLocked(ctx context.Context, r *managed
 		}
 	}
 
-	return b.retireRouteLocked(r)
+	return b.retireRouteLocked(ctx, r)
 }
 
 // removeRouteLinkLocked deletes t's link wherever it is found. The caller holds manager.mu exclusively.
@@ -287,17 +289,24 @@ func (b *ManagedTunnelBackend) removeHopLocked(ctx context.Context, hop string) 
 	return nil
 }
 
-// retireRouteLocked forgets the route and both tunnels together. The caller holds manager.mu exclusively.
-func (b *ManagedTunnelBackend) retireRouteLocked(r *managedRoute) error {
+// retireRouteLocked forgets the route and both tunnels together, once its WireGuard links and every
+// managed transport of its own are proven gone (transport.RetireRoute); anything less keeps the route,
+// and with it the reservation. The caller holds manager.mu exclusively, so membership cannot change.
+func (b *ManagedTunnelBackend) retireRouteLocked(ctx context.Context, r *managedRoute) error {
+	if b.routes[r.lab] != r || b.tunnels[r.hop] != r.entry || b.tunnels[r.lab] != r.exit {
+		return ErrManagedTunnelUncertain
+	}
+	if !r.ownsTransports() {
+		return fmt.Errorf("%w: %w", ErrManagedTunnelUncertain, transport.ErrOwnershipMismatch)
+	}
+	if err := transport.RetireRoute(ctx, r.plan, r.wireGuard(), r.transports); err != nil {
+		return fmt.Errorf("%w: %w", ErrManagedTunnelUncertain, err)
+	}
+
 	m := b.sealed.manager
 
 	m.managedRecordsMu.Lock()
 	defer m.managedRecordsMu.Unlock()
-
-	if b.routes[r.lab] != r || b.tunnels[r.hop] != r.entry || !r.entry.linkRemoved || b.tunnels[r.lab] != r.exit ||
-		r.exit != nil && !r.exit.linkRemoved {
-		return ErrManagedTunnelUncertain
-	}
 
 	delete(b.routes, r.lab)
 	delete(b.tunnels, r.lab)

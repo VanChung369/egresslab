@@ -5,7 +5,8 @@ package transport
 import "context"
 
 // recoverSlot ends whoever held p's slot before: processes tagged for another owner whose record is
-// lost, then the record's owner under that owner. The caller has decided the previous holder goes.
+// lost, then the record's owner under that owner. The caller has decided the previous holder goes. A
+// pending record whose writer still runs leaves the whole slot untouched: that writer may be starting.
 func (p *managedProcess) recoverSlot(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -13,8 +14,11 @@ func (p *managedProcess) recoverSlot(ctx context.Context) error {
 		return ErrSlotOccupied
 	}
 	stored, found, err := p.store.load(p.owner())
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
+	case found && stored.pending() && !stored.gone():
+		return ErrRecordLive
 	}
 	tagged, err := p.scan.find(slotPrefix(p.owner()))
 	closeSlotProcesses(tagged)

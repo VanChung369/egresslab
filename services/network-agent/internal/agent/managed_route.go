@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
 var (
@@ -17,8 +19,8 @@ var (
 //
 // Locking: the route's tunnels' faulted, linkRemoved, deleteIssued and deletedIn are guarded by the LAB's
 // guard with manager.mu's read lock, or by the write lock; nothing takes the hop namespace's guard, since
-// every public method refuses a name that is not a lab's. Membership in routes and tunnels changes only
-// under the write lock.
+// every public method refuses a name that is not a lab's. Membership in routes and tunnels, plan and
+// transports change only under the write lock.
 type managedRoute struct {
 	lab, hop   string
 	generation string
@@ -33,6 +35,31 @@ type managedRoute struct {
 
 	// complete: the connect returned nil. Only a complete route serves.
 	complete bool
+
+	// plan is the transport plan the route was admitted under; transports holds the managed transport of
+	// each relay hop it names. Only direct plans are admitted today, so it stays empty.
+	plan       transport.RoutePlan
+	transports map[transport.HopRole]transport.RouteTransport
+}
+
+// wireGuard is the route's WireGuard state for its retirement: Absent once both links were proven
+// removed, which the removal re-proves on every attempt before it retires the route.
+func (r *managedRoute) wireGuard() transport.ResourceState {
+	if r.entry.linkRemoved && (r.exit == nil || r.exit.linkRemoved) {
+		return transport.ResourcesAbsent
+	}
+	return transport.ResourcesUnknown
+}
+
+// ownsTransports: every transport is bound to this route's lab and generation. The route keeps no
+// profile, so the profile is left to the transport's own binding.
+func (r *managedRoute) ownsTransports() bool {
+	for _, hop := range r.transports {
+		if hop.Owner.LabNamespace != r.lab || hop.Owner.Generation != r.generation {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *managedRoute) fault() {

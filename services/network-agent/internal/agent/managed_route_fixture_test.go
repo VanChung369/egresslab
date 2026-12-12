@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
 func newRouteFixture(t *testing.T) (*ManagedTunnelBackend, *routeKernel) {
@@ -105,7 +107,7 @@ func (k *routeKernel) connectWith(ctx context.Context, b *ManagedTunnelBackend, 
 	b.sealed.manager.mu.Lock()
 	defer b.sealed.manager.mu.Unlock()
 
-	return b.connectRouteLocked(ctx, routeLab, entry, exit)
+	return b.connectRouteLocked(ctx, routeLab, entry, exit, transport.DirectDoubleHopPlan())
 }
 
 func (k *routeKernel) ran(fragment string) bool {

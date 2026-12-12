@@ -57,9 +57,37 @@ func TestManagedProcessCrashBeforeCommit(t *testing.T) {
 }
 
 // A writer that still runs may yet start the record's child unseen, however old the record: nothing in
-// its slot is signalled, not even a child it already started.
+// its slot is signalled, neither a child it already started nor one of another generation.
 func TestManagedProcessPendingRecordOfALiveWriter(t *testing.T) {
 	ctx, store, owner := testContext(t), testStore(t), uniqueOwner(t)
+	p, children := liveWriterSlot(t, store, owner)
+	if err := Retire(ctx, p, owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
+		t.Fatalf("retired a live writer's pending record: %v", err)
+	}
+	if err := p.recoverSlot(ctx); !errors.Is(err, ErrRecordLive) {
+		t.Fatalf("recovered over a live writer: %v", err)
+	}
+	requireRunning(t, children)
+	requireObserved(t, p, ResourcesUnknown)
+	if stored, found, err := store.load(owner); !found || err != nil || !stored.pending() {
+		t.Fatalf("pending record: %v %v", found, err)
+	}
+}
+
+func TestRelayStoreSparesALiveWriter(t *testing.T) {
+	ctx, store, owner := testContext(t), testStore(t), uniqueOwner(t)
+	relays := testRelays(t, store)
+	_, children := liveWriterSlot(t, store, owner)
+	if err := relays.RetireAll(ctx); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
+		t.Fatalf("restart pass over a live writer: %v", err)
+	}
+	requireRunning(t, children)
+}
+
+// liveWriterSlot leaves owner's record pending for a year under this test's process as its writer, with
+// a tagged child in its slot and one of an older generation.
+func liveWriterSlot(t *testing.T, store processStore, owner Owner) (*managedProcess, []*child) {
+	t.Helper()
 	if err := store.reserve(owner, testStoreExecutable); err != nil {
 		t.Fatal(err)
 	}
@@ -68,23 +96,32 @@ func TestManagedProcessPendingRecordOfALiveWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := adopted(t, store, owner)
-	command := testChildCommand(p.target.path, childModeWait)
-	if err := tagCommand(command, owner); err != nil {
-		t.Fatal(err)
+	older := owner
+	older.Generation = otherGeneration()
+	var children []*child
+	for _, tag := range []Owner{owner, older} {
+		command := testChildCommand(p.target.path, childModeWait)
+		if err := tagCommand(command, tag); err != nil {
+			t.Fatal(err)
+		}
+		children = append(children, startTestChild(t, command))
 	}
-	starting := startTestChild(t, command)
-	if err := Retire(ctx, p, owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
-		t.Fatalf("retired a live writer's pending record: %v", err)
-	}
-	if err := p.recoverSlot(ctx); !errors.Is(err, ErrRecordLive) {
-		t.Fatalf("recovered over a live writer: %v", err)
-	}
-	if err := processPresent(starting.identity); err != nil {
-		t.Fatalf("the live writer's child was stopped: %v", err)
-	}
-	requireObserved(t, p, ResourcesUnknown)
-	if stored, found, err := store.load(owner); !found || err != nil || !stored.pending() {
-		t.Fatalf("pending record: %v %v", found, err)
+	return p, children
+}
+
+// requireRunning fails if a child exited or was signalled; a zombie still reads as present, so its exit
+// gets a moment to be seen.
+func requireRunning(t *testing.T, children []*child) {
+	t.Helper()
+	for _, c := range children {
+		select {
+		case <-c.done:
+			t.Fatal("a process in the live writer's slot was stopped")
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := processPresent(c.identity); err != nil {
+			t.Fatalf("a process in the live writer's slot is gone: %v", err)
+		}
 	}
 }
 

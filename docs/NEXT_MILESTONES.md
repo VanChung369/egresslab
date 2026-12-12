@@ -596,7 +596,8 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - K.E: `managedProcess` as the `ManagedInstance` of one relay process. It covers adoption after a helper restart, a stop through `pidfd_send_signal` on the `/proc` descriptor, and a slot tag in the child's environment, scanned as the witness for lost or pending records and for descendants. `recoverSlot` handles another generation. The real wstunnel TLS run now goes through it.
     - The four choices left to this step: the installer creates `egresslab-relay` and the on-disk store `/var/lib/egresslab/transport`; the helper only opens the store and, with `-relay-uid`, retires every relay an earlier helper left once it holds its socket; the tag stays.
     - Review of `c1d3b05`: a pending record goes only once its writer is proven gone (no settle wait); a relay-account process without a valid tag holds every slot and is never signalled; the store holds its folder from open; the installer refuses maintenance while a relay runs. The real helper passed a 12-row live acceptance in a private guest.
-    - Open: the registry adapter and the agent's connect paths; the reservation rule in `retireRouteLocked`; live mixed routes. Then K.F. ARM64, macOS and Lima wait for a Mac.
+    - Review of `5702363`: `recoverSlot` leaves a live writer's slot untouched; `retireRouteLocked` requires `transport.RetireRoute` (WireGuard and every relay hop's transport Absent, under the route's lab and generation), tested with fakes; the 12 regression rows pass on WSL as root, as uid 61010 and with `-race`.
+    - Open: the registry adapter and the agent's connect paths, so no route holds a relay transport yet; live mixed routes. Then K.F. ARM64, macOS and Lima wait for a Mac.
 
       [Multi-hop transport integration](TRANSPORT-EXTENSIONS.md#multi-hop-transport-integration-ke).
   - wstunnel retry storm (2026-12-11):
