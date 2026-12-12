@@ -193,14 +193,17 @@ sudo /usr/local/bin/egresslab-helper vault-init   # only while the vault is unin
 `activation_pending`, vault data, a pending import or `helper-epochs.json` (signs of a
 runtime already used; a runtime once trusted also needs its host authority checked), and
 a lab left behind (`egresslab-lab-recover -require-empty`). It creates a missing
-`egresslab-probe` or `egresslab-proxy` with `useradd --system --user-group
+`egresslab-probe`, `egresslab-proxy` or `egresslab-relay` with `useradd --system --user-group
 --no-create-home --shell /usr/sbin/nologin`, checks every account in place and changes
 none (no `usermod`, `groupmod` or `userdel`): each worker needs its own group with no
 other member, and no other local account may share its UID or primary GID. A group already
 named for a missing worker is refused for review before any account is created. A run that
 fails after one `useradd` keeps that account and continues from it next time. It then
-makes `/etc/egresslab/vault` and `/var/lib/egresslab/vault` at 0700. The vault itself
-stays the helper's: `vault-init` writes only the key and its lock.
+makes `/etc/egresslab/vault`, `/var/lib/egresslab/vault` and the relay store
+`/var/lib/egresslab/transport` at 0700. The vault itself stays the helper's: `vault-init`
+writes only the key and its lock. The helper never creates the relay store: with
+`-relay-uid` and `-relay-gid` (the `egresslab-relay` IDs) it refuses to start without it,
+and once it holds its socket it retires every relay an earlier helper left.
 
 On the host, read the controller key and pair. `public-key` fails while no key exists;
 run `init-key` once only for a new controller, never because `public-key` failed for
@@ -1743,13 +1746,13 @@ Use a Windows controller and Linux runtime built from the same release or revisi
    $PublicKey | wsl -d $Distro -- sudo install -D -o root -g root -m 0600 /dev/stdin /etc/egresslab/helper-auth.pub
    ```
 
-3. **Provision the Linux runtime.** On a runtime `install-runtime.py` manages, use `prepare-provisioning`, `vault-init` and `pair` as described under [Installing a release](#installing-a-release) instead of the manual commands here and the manual `helper-auth.pub` copy in step 2. Otherwise, in the WSL shell, create the two dedicated worker users and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
+3. **Provision the Linux runtime.** On a runtime `install-runtime.py` manages, use `prepare-provisioning`, `vault-init` and `pair` as described under [Installing a release](#installing-a-release) instead of the manual commands here and the manual `helper-auth.pub` copy in step 2. Otherwise, in the WSL shell, create the three dedicated worker users and the relay store, and initialize the empty vault. Use [the Multi-source helper instructions](#multi-source-helper-step-29c4b) to choose and install a verified `4.ident.me` IPv4 pin before starting the helper.
 
    ```bash
-   for user in egresslab-probe egresslab-proxy; do
+   for user in egresslab-probe egresslab-proxy egresslab-relay; do
      id "$user" >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
    done
-   sudo install -d -o root -g root -m 0700 /etc/egresslab/vault /var/lib/egresslab/vault
+   sudo install -d -o root -g root -m 0700 /etc/egresslab/vault /var/lib/egresslab/vault /var/lib/egresslab/transport
    sudo /usr/local/bin/egresslab-helper vault-init
    ```
 

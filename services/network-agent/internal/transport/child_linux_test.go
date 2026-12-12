@@ -26,10 +26,16 @@ const (
 	testPollInterval    = 5 * time.Millisecond
 	ignoredSignalsKey   = "SigIgn:"
 	childSecretPath     = "/nonexistent/secret-in-path"
+	// A race-built child otherwise sleeps a second before it exits.
+	childRaceExit = "GORACE=atexit_sleep_ms=0"
 )
 
 func TestMain(m *testing.M) {
-	switch os.Getenv(childModeVariable) {
+	switch mode := os.Getenv(childModeVariable); mode {
+	case helperStart, helperUncommitted, helperReserve:
+		os.Exit(runTestHelper(mode))
+	case childModeLeak:
+		os.Exit(leakToGrandchild())
 	case childModeWait:
 		time.Sleep(childLifetime)
 		os.Exit(0)
@@ -54,7 +60,7 @@ func selfExecutable(t *testing.T) string {
 
 // testChildCommand stands in for newChildCommand: it runs the test binary itself, without setpriv.
 func testChildCommand(path, mode string) childCommand {
-	return childCommand{&exec.Cmd{Path: path, Args: []string{path}, Env: []string{childModeVariable + "=" + mode}, Dir: childDirectory}}
+	return childCommand{&exec.Cmd{Path: path, Args: []string{path}, Env: []string{childModeVariable + "=" + mode, childRaceExit}, Dir: childDirectory}}
 }
 
 func startTestChild(t *testing.T, command childCommand) *child {

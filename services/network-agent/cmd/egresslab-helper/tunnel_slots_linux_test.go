@@ -68,7 +68,7 @@ func TestMultiTunnelRequiresFullSetup(t *testing.T) {
 func TestInvalidTunnelSlotsRefusedEarly(t *testing.T) {
 	for _, slots := range []int{-1, 0, 3, 5, 9} {
 		err := run(1000, 1000, "", false, false, false, false, -1, -1, false, proxyFlags{false, -1, -1, false}, slots, false, false,
-			activationExpectation{})
+			noRelay, activationExpectation{})
 
 		if err == nil || !strings.Contains(err.Error(), "invalid tunnel slot limit") {
 			t.Fatalf("slots %d: %v", slots, err)

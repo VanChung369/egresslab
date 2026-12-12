@@ -5,6 +5,7 @@ package transport
 import (
 	"errors"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -37,6 +38,7 @@ func TestNewChildCommand(t *testing.T) {
 		t.Fatalf("got %q %q", cmd.Path, cmd.Args)
 	}
 	if cmd.Dir != childDirectory || cmd.Cancel != nil || cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid ||
+		cmd.SysProcAttr.Pdeathsig != syscall.SIGKILL ||
 		cmd.SysProcAttr.Credential != nil {
 		t.Fatalf("unexpected command %+v", cmd)
 	}

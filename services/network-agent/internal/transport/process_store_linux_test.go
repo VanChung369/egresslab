@@ -20,9 +20,24 @@ const testOtherBootID = "00000000-0000-4000-8000-000000000000"
 
 var testStoreExecutable = FileIdentity{Device: 1, Inode: 2}
 
+// initProcessStore stands in for provisioning, which alone creates the folder.
+func initProcessStore(dir string) (processStore, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return processStore{}, ErrRecordInvalid
+	}
+	if err := os.Mkdir(dir, recordDirMode); err != nil {
+		return processStore{}, errors.Join(ErrRecordInvalid, err)
+	}
+	return openProcessStore(dir)
+}
+
 func testStore(t *testing.T) processStore {
 	t.Helper()
-	return processStore{dir: filepath.Join(t.TempDir(), "records")}
+	store, err := initProcessStore(filepath.Join(t.TempDir(), "records"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 func liveRecord(t *testing.T, owner Owner) ProcessRecord {
@@ -89,6 +104,95 @@ func TestProcessStoreGoneChild(t *testing.T) {
 		t.Fatalf("record left: %v", err)
 	}
 	requireState(t, store, owner, ResourcesAbsent)
+}
+
+func TestProcessStoreValidEmptyDirectoryIsAbsent(t *testing.T) {
+	store := testStore(t)
+	opened, err := openProcessStore(store.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireState(t, opened, testOwner(), ResourcesAbsent)
+	if _, err := initProcessStore(store.dir); err == nil {
+		t.Fatal("init reused an existing folder")
+	}
+}
+
+func TestProcessStoreMissingDirectoryIsUnknown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "records")
+	if _, err := openProcessStore(dir); !errors.Is(err, ErrStoreNotInitialized) {
+		t.Fatalf("open: %v", err)
+	}
+	requireState(t, processStore{dir: dir}, testOwner(), ResourcesUnknown)
+}
+
+func TestProcessStoreRemovedDirectoryIsUnknown(t *testing.T) {
+	store, owner := testStore(t), testOwner()
+	if err := errors.Join(store.reserve(owner, testStoreExecutable), store.commit(goneRecord(t, owner))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(store.dir); err != nil {
+		t.Fatal(err)
+	}
+	requireState(t, store, owner, ResourcesUnknown)
+	for name, err := range map[string]error{"clear": store.clear(owner), "abandon": store.abandon(owner),
+		"reserve": store.reserve(owner, testStoreExecutable)} {
+		if err == nil {
+			t.Errorf("%s succeeded on a removed store", name)
+		}
+	}
+	if _, err := os.Lstat(store.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("store folder recreated: %v", err)
+	}
+	if _, err := openProcessStore(store.dir); !errors.Is(err, ErrStoreNotInitialized) {
+		t.Fatalf("reopen: %v", err)
+	}
+}
+
+func TestProcessStoreInvalidDirectoryIsUnknown(t *testing.T) {
+	for name, damage := range map[string]func(t *testing.T, dir string){
+		"open to others": func(t *testing.T, dir string) { chmod(t, dir, 0o755) },
+		"a file":         func(t *testing.T, dir string) { replaceWithFile(t, dir) },
+		"a symlink":      func(t *testing.T, dir string) { linkedFolder(t, dir) },
+		"another owner":  func(t *testing.T, dir string) { chownFolder(t, dir) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := testStore(t)
+			damage(t, store.dir)
+			if _, err := openProcessStore(store.dir); !errors.Is(err, ErrRecordInvalid) {
+				t.Errorf("open: %v", err)
+			}
+			requireState(t, store, testOwner(), ResourcesUnknown)
+		})
+	}
+	if _, err := initProcessStore("records"); !errors.Is(err, ErrRecordInvalid) {
+		t.Errorf("relative folder: %v", err)
+	}
+}
+
+func replaceWithFile(t *testing.T, dir string) {
+	t.Helper()
+	if err := errors.Join(os.Remove(dir), os.WriteFile(dir, nil, recordFileMode)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func linkedFolder(t *testing.T, dir string) {
+	t.Helper()
+	target := dir + ".real"
+	if err := errors.Join(os.Rename(dir, target), os.Symlink(target, dir)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func chownFolder(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("changing a folder's owner needs root")
+	}
+	if err := os.Chown(dir, testOtherID, testOtherID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProcessStoreAbandonsAFailedStart(t *testing.T) {
@@ -194,9 +298,6 @@ func TestProcessStoreRefusesUnreadableRecords(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store, owner := testStore(t), testOwner()
 			path := store.path(owner)
-			if err := os.MkdirAll(store.dir, recordDirMode); err != nil {
-				t.Fatal(err)
-			}
 			if tc.setup != nil {
 				tc.setup(t, path)
 			} else if err := os.WriteFile(path, tc.data, tc.mode); err != nil {
@@ -300,12 +401,25 @@ func TestProcessStoreCommitRefusals(t *testing.T) {
 }
 
 func TestProcessStoreRefusesAnInvalidOwner(t *testing.T) {
-	store := testStore(t)
-	requireState(t, store, Owner{}, ResourcesUnknown)
-	for name, err := range map[string]error{"clear": store.clear(Owner{}), "abandon": store.abandon(Owner{}),
-		"reserve": store.reserve(Owner{}, testStoreExecutable)} {
-		if !errors.Is(err, ErrRecordInvalid) {
-			t.Errorf("%s: %v", name, err)
+	store, slot := testStore(t), Owner{LabNamespace: testOwner().LabNamespace, Role: testOwner().Role}
+	for _, owner := range []Owner{{}, slot} {
+		requireState(t, store, owner, ResourcesUnknown)
+		for name, err := range map[string]error{"clear": store.clear(owner), "abandon": store.abandon(owner),
+			"reserve": store.reserve(owner, testStoreExecutable)} {
+			if !errors.Is(err, ErrRecordInvalid) {
+				t.Errorf("%v %s: %v", owner, name, err)
+			}
 		}
+	}
+	if _, found, err := store.load(slot); found || err != nil {
+		t.Fatalf("load of an empty slot: %v %v", found, err)
+	}
+	// The parent is a valid record folder too, so only the owner check refuses the path.
+	if err := os.Chmod(filepath.Dir(store.dir), recordDirMode); err != nil {
+		t.Fatal(err)
+	}
+	outside := Owner{LabNamespace: "../" + filepath.Base(store.dir), Role: slot.Role}
+	if _, _, err := store.load(outside); !errors.Is(err, ErrRecordInvalid) {
+		t.Fatalf("load outside the store: %v", err)
 	}
 }

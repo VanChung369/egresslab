@@ -18,14 +18,13 @@ const (
 	ownerOnlyBits  os.FileMode = 0o077
 	maxRecordBytes             = 4096
 	recordTempGlob             = ".egresslab-record-*.tmp"
+	recordSuffix               = ".json"
 )
 
+// publishRecordFile never creates the folder: a store that vanished stays visibly gone.
 func publishRecordFile(path string, data []byte, publish func(tmp, path string) error) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, recordDirMode); err != nil {
-		return err
-	}
-	if err := checkRecordDir(dir); err != nil {
+	if _, err := checkRecordDir(dir); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, recordTempGlob)
@@ -52,28 +51,31 @@ func publishRecordFile(path string, data []byte, publish func(tmp, path string) 
 	return errors.Join(err, folder.Close())
 }
 
-func checkRecordDir(dir string) error {
+func checkRecordDir(dir string) (os.FileInfo, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.IsDir() || info.Mode().Perm()&ownerOnlyBits != 0 || stat.Uid != uint32(os.Geteuid()) {
-		return ErrRecordInvalid
+		return nil, ErrRecordInvalid
 	}
-	return nil
+	return info, nil
 }
 
-// readRecordFile wraps os.ErrNotExist for an absent file; anything else unreadable is ErrRecordInvalid.
+// readRecordFile wraps os.ErrNotExist only for an absent file in a valid folder; a missing folder, like
+// anything else unreadable, is ErrRecordInvalid.
 func readRecordFile(path string) ([]byte, error) {
-	if err := checkRecordDir(filepath.Dir(path)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	folder, err := checkRecordDir(filepath.Dir(path))
+	if err != nil {
 		return nil, ErrRecordInvalid
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// No record proves nothing if the folder was removed or replaced meanwhile.
+		if again, recheck := checkRecordDir(filepath.Dir(path)); recheck != nil || !os.SameFile(folder, again) {
+			return nil, ErrRecordInvalid
+		}
 		return nil, err
 	}
 	if err != nil || !info.Mode().IsRegular() {

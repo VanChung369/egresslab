@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-// PinnedStart and StartPinnedForTest let the real-binary test in transport_test start a child the way
-// K.E will: trust file and pinned executable verified, then setpriv to the dedicated test identity.
+// PinnedStart and StartPinnedForTest let the real-binary test in transport_test start a child through
+// the managed instance: trust file and pinned executable verified, then setpriv to the dedicated test
+// identity.
 type PinnedStart struct {
 	Binary      string
 	Artifact    Artifact
@@ -21,8 +22,7 @@ type PinnedStart struct {
 }
 
 type PinnedChild struct {
-	child  *child
-	record ProcessRecord
+	instance *managedProcess
 }
 
 func StartPinnedForTest(t *testing.T, s PinnedStart) (PinnedChild, error) {
@@ -37,25 +37,26 @@ func StartPinnedForTest(t *testing.T, s PinnedStart) (PinnedChild, error) {
 	if err != nil {
 		return PinnedChild{}, err
 	}
-	credentials := childCredentials{uid: testDedicatedUID, gid: testDedicatedGID}
-	command, err := newChildCommand(testLauncher(t), target, credentials, s.Launch.Allowed, s.Launch.Values, s.Launch.Args)
+	owner := uniqueOwner(t)
+	instance, err := newManagedProcess(Binding{owner: owner}, testStore(t), processSpec{
+		launcher:    testLauncher(t),
+		target:      target,
+		credentials: childCredentials{uid: testDedicatedUID, gid: testDedicatedGID},
+		launch:      s.Launch,
+	})
 	if err != nil {
 		return PinnedChild{}, err
 	}
-	c, err := startChild(context.Background(), command)
-	if err != nil {
-		return PinnedChild{}, err
-	}
-	t.Cleanup(func() { _ = c.stop(context.Background()) })
-
-	started := PinnedChild{child: c, record: c.record(testOwner(), target)}
-	return started, awaitProcess(context.Background(), started.record, testDedicatedUID, testDedicatedGID)
+	t.Cleanup(func() { _ = Retire(context.Background(), instance, owner) })
+	return PinnedChild{instance}, PrepareAndStart(context.Background(), instance, owner)
 }
 
 func (p PinnedChild) Alive() bool {
-	return !p.child.exited() && classifyProcess(p.record) == ResourcesPresent
+	observed, err := p.instance.Inspect(context.Background())
+	return err == nil && observed.State == ResourcesPresent && p.instance.Health(context.Background()) == nil
 }
 
+// Stop retires the instance: the slot must end empty.
 func (p PinnedChild) Stop() bool {
-	return p.child.stop(context.Background()) == nil && classifyProcess(p.record) == ResourcesAbsent
+	return Retire(context.Background(), p.instance, p.instance.owner()) == nil
 }

@@ -11,6 +11,9 @@ var (
 	ErrTransportStart                 = errors.New("transport start failed")
 	ErrTransportVerify                = errors.New("transport verification failed")
 	ErrTransportRetirementUnconfirmed = errors.New("transport retirement unconfirmed")
+
+	// ErrSlotOccupied is a Prepare refusal that changed nothing: retiring would end what holds the slot.
+	ErrSlotOccupied = errors.New("transport slot occupied")
 )
 
 const cleanupTimeout = 40 * time.Second
@@ -37,6 +40,9 @@ func PrepareAndStart(ctx context.Context, instance ManagedInstance, owner Owner)
 	}
 
 	if err := instance.Prepare(ctx); err != nil {
+		if errors.Is(err, ErrSlotOccupied) {
+			return errors.Join(ErrTransportPrepare, ErrSlotOccupied, ErrTransportRetirementUnconfirmed)
+		}
 		return fail(ErrTransportPrepare)
 	}
 	if err := ctx.Err(); err != nil {

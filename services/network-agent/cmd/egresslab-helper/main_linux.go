@@ -25,6 +25,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/agent"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperipc"
+	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
 const helperSocketMode os.FileMode = 0o660
@@ -99,6 +100,8 @@ func main() {
 		"enable signed proxy streams through the kernel-timed traffic gate (requires -enable-multi-probe)")
 	proxyUID := flag.Int("proxy-uid", -1, "dedicated unprivileged proxy UID")
 	proxyGID := flag.Int("proxy-gid", -1, "dedicated unprivileged proxy GID")
+	relayUID := flag.Int("relay-uid", -1, "dedicated unprivileged relay UID (a start retires the relays an earlier helper left)")
+	relayGID := flag.Int("relay-gid", -1, "dedicated unprivileged relay GID")
 	traceProxyDial := flag.Bool("trace-proxy-dial", false,
 		"log each proxy stream request's stages and dial timings, without addresses (diagnostics; requires -enable-proxy)")
 	experimentalDualTunnel := flag.Bool("experimental-dual-tunnel", false,
@@ -121,8 +124,8 @@ func main() {
 	}
 
 	if os.Geteuid() != 0 || *uid <= 0 || *gid <= 0 || flag.NArg() != 0 {
-		log.Fatal("usage: sudo egresslab-helper -uid <non-root UID> -gid <non-root GID> " +
-			"[-auth-public-key-file <path> [-enable-lab-lifecycle [-enable-vault [-enable-tunnel\n" +
+		log.Fatal("usage: sudo egresslab-helper -uid <non-root UID> -gid <non-root GID> [-relay-uid <UID> -relay-gid <GID>]\n" +
+			"       [-auth-public-key-file <path> [-enable-lab-lifecycle [-enable-vault [-enable-tunnel\n" +
 			"       [(-enable-probe | -enable-multi-probe) -probe-uid <UID> -probe-gid <GID>\n" +
 			"       [-enable-proxy -proxy-uid <UID> -proxy-gid <GID> [-trace-proxy-dial]\n" +
 			"       [-experimental-tunnel-slots 1|2|4|8 | -experimental-dual-tunnel] [-experimental-route-validation [-experimental-route-traffic]]]]]]]\n" +
@@ -148,7 +151,7 @@ func main() {
 	if err := withRuntimeInstallation(activation.enabled(), func() error {
 		return run(*uid, *gid, *publicKeyFile, *enableLifecycle, *enableVault, *enableTunnel, *enableProbe,
 			*probeUID, *probeGID, *enableMultiProbe, proxyFlags{*enableProxy, *proxyUID, *proxyGID, *traceProxyDial},
-			tunnelSlots, *experimentalRouteValidation, *experimentalRouteTraffic, activation)
+			tunnelSlots, *experimentalRouteValidation, *experimentalRouteTraffic, relayFlags{*relayUID, *relayGID}, activation)
 	}); err != nil {
 		log.Fatal(err)
 	}
@@ -265,6 +268,7 @@ func run(
 	proxy proxyFlags,
 	tunnelSlots int,
 	routeValidation, routeTraffic bool,
+	relay relayFlags,
 	activation activationExpectation,
 ) error {
 	if routeTraffic && (!routeValidation || !proxy.enable) {
@@ -284,6 +288,10 @@ func run(
 	}
 
 	if err := validateProxyFlags(proxy, uid, gid, enableMultiProbe, probeUID, probeGID); err != nil {
+		return err
+	}
+
+	if err := validateRelayFlags(relay, []int{uid, probeUID, proxy.uid}, []int{gid, probeGID, proxy.gid}); err != nil {
 		return err
 	}
 
@@ -318,6 +326,11 @@ func run(
 		}
 
 		identPin = pin
+	}
+
+	relays, err := openRelays(relay, transport.RelayStoreDir)
+	if err != nil {
+		return err
 	}
 
 	// Load the key before touching /run/egresslab, so a bad configuration changes nothing.
@@ -467,6 +480,10 @@ func run(
 	// SIGHUP too: closing the terminal must not leave a stale socket behind.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+
+	if err := retireRelays(ctx, relays); err != nil {
+		log.Printf("relay slots held until a later start retires them: %v", err)
+	}
 
 	mode := "read-only operations; AuthorizeCheck disabled"
 	if verifier != nil {

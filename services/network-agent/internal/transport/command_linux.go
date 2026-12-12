@@ -71,6 +71,6 @@ func newChildCommand(launcher, target Executable, credentials childCredentials, 
 		Args:        argv,
 		Env:         env,
 		Dir:         childDirectory,
-		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
+		SysProcAttr: &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL},
 	}}, nil
 }

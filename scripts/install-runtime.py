@@ -26,8 +26,10 @@ PUBLIC_DIRECTORY = 0o755
 PRIVATE_DIRECTORY = 0o700
 EXECUTABLE = 0o755
 RUNTIME_TOOLS = ("ip", "nft", "wg", "sysctl", "ss", "cat", "setpriv", "nsenter")
-# As the helper sees them (vault_linux.go, -probe-uid and -proxy-uid).
-WORKER_ACCOUNTS = ("egresslab-probe", "egresslab-proxy")
+# As the helper sees them: -probe-uid, -proxy-uid and -relay-uid.
+WORKER_ACCOUNTS = ("egresslab-probe", "egresslab-proxy", "egresslab-relay")
+# RelayStoreDir in the helper, under the state directory.
+RELAY_STORE = "transport"
 WORKER_SHELL = "/usr/sbin/nologin"
 NOLOGIN_SHELLS = frozenset((WORKER_SHELL, "/sbin/nologin", "/bin/false"))
 USERADD_TIMEOUT = 30
@@ -1313,6 +1315,27 @@ class Installer:
                 f"Unsafe vault directory: {directory}",
             )
 
+    # Missing, or a private directory of the installer's owner; anything else is refused for review.
+    def relay_store_present(self):
+        directory = self.state / RELAY_STORE
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return False
+        require(
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == self.owner
+            and stat.S_IMODE(info.st_mode) == PRIVATE_DIRECTORY,
+            f"Unsafe relay store: {directory}",
+        )
+        return True
+
+    # Only provisioning of an unused runtime creates it; the helper opens it and never makes it again.
+    def prepare_relay_store(self):
+        if not self.relay_store_present():
+            self.directory(self.state / RELAY_STORE, create=True, mode=PRIVATE_DIRECTORY)
+            require(self.relay_store_present(), "Relay store not created")
+
     # Under the maintenance lock. A worker made before a failure is checked, not removed, on the next run.
     def prepare_provisioning(self, agent_user, expected_runtime_id):
         self.require_fresh_provisioning(expected_runtime_id)
@@ -1321,6 +1344,7 @@ class Installer:
             status["vault"] in {"uninitialized", "key_present"},
             "Vault requires manual recovery",
         )
+        self.relay_store_present()
         missing = [
             name
             for name, worker in status["workers"].items()
@@ -1336,6 +1360,7 @@ class Installer:
             "Worker provisioning incomplete",
         )
         self.prepare_vault_directories()
+        self.prepare_relay_store()
         return self.provision_status(agent_user)
 
     # Configures the key only; whether the controller authenticates the running helper is J3.C.08.
@@ -1567,11 +1592,11 @@ class Installer:
         for name, worker in status["workers"].items():
             if worker["state"] == "missing":
                 self.require_no_worker_group(name)
-        vault_directories = all(
+        directories = self.relay_store_present() and all(
             os.path.lexists(directory / "vault")
             for directory in (self.config, self.state)
         )
-        if not vault_directories or any(
+        if not directories or any(
             worker["state"] == "missing" for worker in status["workers"].values()
         ):
             next_action = NEXT_PREPARE
@@ -1635,7 +1660,7 @@ def main():
         recovery_status.add_argument(option, required=True)
     prepare = commands.add_parser(
         "prepare-provisioning",
-        help="create missing worker accounts and the vault directories",
+        help="create missing worker accounts, the vault directories and the relay store",
     )
     pair = commands.add_parser(
         "pair", help="configure the controller public key, read from stdin"

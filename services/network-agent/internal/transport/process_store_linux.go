@@ -9,11 +9,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/strictjson"
 )
 
 var (
+	ErrStoreNotInitialized = errors.New("transport process store not initialized")
+
 	ErrRecordExists  = errors.New("transport process record already exists")
 	ErrRecordInvalid = errors.New("transport process record unreadable")
 	ErrRecordOwner   = errors.New("transport process record belongs to another owner")
@@ -64,13 +67,30 @@ func (s storedRecord) valid() bool {
 }
 
 // processStore keeps one record per lab and role in dir. The caller holds the lab's ownership lock.
-// On tmpfs (K.E: /run) records end with the boot, like the children they describe.
+// On disk (RelayStoreDir): a record of an earlier boot or helper is proven Absent by boot ID, PID and
+// start time, and a pending one goes at the next helper start.
 type processStore struct {
 	dir string
 }
 
+// openProcessStore uses an existing folder and never creates one, so a missing folder is never read as empty.
+// ErrStoreNotInitialized cannot tell a folder never made from one removed: a caller that expects a
+// record (it holds a reservation for a relay) must take it as Unknown.
+func openProcessStore(dir string) (processStore, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return processStore{}, ErrRecordInvalid
+	}
+	if _, err := checkRecordDir(dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return processStore{}, ErrStoreNotInitialized
+		}
+		return processStore{}, ErrRecordInvalid
+	}
+	return processStore{dir: dir}, nil
+}
+
 func (p processStore) path(owner Owner) string {
-	return filepath.Join(p.dir, owner.LabNamespace+"."+string(owner.Role)+".json")
+	return filepath.Join(p.dir, owner.LabNamespace+slotSeparator+string(owner.Role)+recordSuffix)
 }
 
 // reserve publishes a pending record before the child starts, never replacing any record.
@@ -116,9 +136,10 @@ func (p processStore) write(record storedRecord, publish func(tmp, path string) 
 	return nil
 }
 
-// load reads the record in owner's slot, which may belong to another profile or generation.
+// load reads the record in owner's slot, which may belong to another profile or generation. Unlike the
+// other methods it takes an owner naming only the slot, which recovery uses.
 func (p processStore) load(owner Owner) (storedRecord, bool, error) {
-	if !owner.Valid() {
+	if !validSlot(owner) {
 		return storedRecord{}, false, ErrRecordInvalid
 	}
 	data, err := readRecordFile(p.path(owner))
@@ -138,12 +159,13 @@ func (p processStore) load(owner Owner) (storedRecord, bool, error) {
 	return stored, true, nil
 }
 
-// inspect is Absent only for this owner's record whose process is proven gone, or no record at all.
-// Pending, unreadable or another owner's: Unknown, so the reservation stays held.
+// inspect is Absent only for this owner's record whose process is proven gone, or no record in a valid
+// folder. Pending, unreadable, another owner's or a folder that is missing or wrong: Unknown, so the
+// reservation stays held.
 func (p processStore) inspect(owner Owner) Observation {
 	stored, found, err := p.load(owner)
 	switch {
-	case err != nil || (found && (stored.record().Owner != owner || stored.pending())):
+	case err != nil || !owner.Valid() || (found && (stored.record().Owner != owner || stored.pending())):
 		return Observation{Owner: owner, State: ResourcesUnknown}
 	case !found:
 		return Observation{Owner: owner, State: ResourcesAbsent}
@@ -158,6 +180,8 @@ func (p processStore) abandon(owner Owner) error {
 	switch {
 	case err != nil:
 		return err
+	case !owner.Valid():
+		return ErrRecordInvalid
 	case !found:
 		return nil
 	case stored.record().Owner != owner:
@@ -175,6 +199,8 @@ func (p processStore) clear(owner Owner) error {
 	switch {
 	case err != nil:
 		return err
+	case !owner.Valid():
+		return ErrRecordInvalid
 	case !found:
 		return nil
 	case stored.record().Owner != owner:
@@ -183,6 +209,16 @@ func (p processStore) clear(owner Owner) error {
 		return ErrRecordLive
 	}
 	return p.remove(owner)
+}
+
+// age is how long ago owner's slot record was written: zero when unreadable, negative after the clock
+// stepped back.
+func (p processStore) age(owner Owner) time.Duration {
+	info, err := os.Lstat(p.path(owner))
+	if err != nil {
+		return 0
+	}
+	return time.Since(info.ModTime())
 }
 
 func (p processStore) remove(owner Owner) error {

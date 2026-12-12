@@ -591,6 +591,11 @@ Open work first, then what is done. Run details and evidence are in `docs/DEV-LI
     - Done: the per-hop `RoutePlan`; `ConnectStage` and `ConnectRouteStage` gated by `RequireDirect`, so every relay plan is refused before the vault or the kernel; direct regression.
     - Recorded: the combined verification evidence, the relay MTU rule and the expected resource model.
     - Blocked or pending: the managed adapter (no accepted candidate), resource inventory, the ownership marker, combined live verification, relay MTU, mixed-topology live tests. K.E is not closed.
+  - K.D review and K.E managed process (2026-12-12), from the owner's review guide: `transport`, the helper's start and the installer; no route uses it yet.
+    - K.D fixes: only proof gives Absent (process presence apart from executable checks, `hidepid` probed with `kill(2)`); no runtime code creates the store's folder, and a missing, removed, foreign or open folder is Unknown.
+    - K.E: `managedProcess` as the `ManagedInstance` of one relay process. It covers adoption after a helper restart, a stop through `pidfd_send_signal` on the `/proc` descriptor, and a slot tag in the child's environment, scanned as the witness for lost or pending records and for descendants. `recoverSlot` handles another generation. The real wstunnel TLS run now goes through it.
+    - The four choices left to this step: the installer creates `egresslab-relay` and the on-disk store `/var/lib/egresslab/transport`; the helper only opens the store and, with `-relay-uid`, retires every relay an earlier helper left once it holds its socket; the tag stays.
+    - Open: the registry adapter and the agent's connect paths; the reservation rule in `retireRouteLocked`; live mixed routes.
 
       [Multi-hop transport integration](TRANSPORT-EXTENSIONS.md#multi-hop-transport-integration-ke).
   - wstunnel retry storm (2026-12-11):

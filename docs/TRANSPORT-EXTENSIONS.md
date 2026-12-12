@@ -719,7 +719,7 @@ The follow-up guide of the same day renumbers the steps:
   - a command from `exec.CommandContext`, because its `Cancel` is set: a transport's life is never tied to a Connect request.
 - It records the boot ID, PID and start time before the single `Wait`, while the unreaped child still holds its PID. Errors are sentinels, never the cause's text.
 - `stop` sends SIGTERM, waits 2 s, sends SIGKILL, then waits for the reap. The child stays unreaped until the single `Wait`, so its PID cannot be reused while it is signalled. A reaped child proves only that the direct child is gone, not its sockets or rules.
-- `PrepareAndStart` and `Retire` are as given. A failed step retires with a 40 s context of its own and reports `ErrTransportRetirementUnconfirmed` when absence is not proven. Neither grants traffic, falls back to `direct`, or touches a reservation.
+- `PrepareAndStart` and `Retire` are as given. A failed step retires with a 40 s context of its own and reports `ErrTransportRetirementUnconfirmed` when absence is not proven. Since K.E, a `Prepare` refused with `ErrSlotOccupied` changed nothing and is not retired: it reports retirement unconfirmed at once. Neither grants traffic, falls back to `direct`, or touches a reservation.
 
 **Identity (K.D.02)**
 - `CheckWorkerIdentity` requires the dedicated pair in all four UIDs and GIDs and no supplementary group. Through `CheckDroppedWorker` it also requires no capability in any set, the bounding set included, and `no_new_privs`.
@@ -749,6 +749,21 @@ The follow-up guide of the same day renumbers the steps:
   - Absent when the boot differs, the PID is gone, or it names a process with another start time (a reused PID is never taken as ours);
   - Unknown, meaning quarantine, for an invalid record or an unreadable `/proc`.
 - Reads go through one `/proc/<pid>` descriptor, and the start time is read again at the end. That such a descriptor fails once its process is gone, even if the PID is reused, is the kernel's behaviour; no test holds one across a child's death.
+- Since the K.D review (2026-12-11), only proof gives Absent: another boot, no such PID, or another start time, read once or again on the same descriptor. Any other read error is Unknown.
+  - Presence (`processPresent`) reads only `stat`. An unreadable executable or `status`, for example an exiting process's dangling `exe` link, still counts as Present.
+  - Verify and Health check identity through `verifyProcess`, which refuses when a file cannot be read.
+  - `/proc/<pid>` missing is proof only when `kill(pid, 0)` also finds no process; `hidepid` or another PID namespace's `/proc` gives Unknown.
+  - A fake `/proc` tree tests every case: present, unreaped zombie, hidden executable, missing or unreadable `status`, reused PID, another boot, no PID, a PID `/proc` hides, invalid or unreadable `stat`, unreadable boot ID, and the second read (unchanged, unreadable, invalid, another start, gone).
+  - A real child checks the kernel side: its zombie is Present, and a descriptor held across the reap then fails as gone.
+- No runtime code creates the store's folder: provisioning does, and `initProcessStore` is test-only. A record missing from a folder that was removed or replaced during the read is Unknown; no test reaches that window.
+
+  | Owner's case | Result |
+  |---|---|
+  | Process status unreadable | `stat`: Unknown. `status`: Present by presence, refused by `verifyProcess` |
+  | Store never created | `openProcessStore` returns `ErrStoreNotInitialized`, an error rather than an `inspect` state. `inspect` on such a folder is Unknown |
+  | Valid store, no record | Absent |
+  | Store removed after creation, wrong owner, mode or type | Unknown. Nothing at runtime recreates the folder: only provisioning of an unused runtime creates it |
+  | Corrupt record | Unknown |
 
 | Group | Cases | Status |
 |---|---|---|
@@ -803,7 +818,7 @@ The follow-up guide of the same day renumbers the steps:
   `/usr/local/bin` was unchanged and nothing was left behind.
 
 **Recovery on disk (follow-up K.D.05)**
-- `processStore` is not wired yet; its folder is a parameter and must be owner-only. It keeps one file per lab and role, `<lab>.<role>.json`, version 1:
+- `processStore`'s folder must be owner-only; the helper opens `RelayStoreDir` (see "Relay account, store and restart"). It keeps one file per lab and role, `<lab>.<role>.json`, version 1:
   - owner: profile, lab, generation, role;
   - the executable's device and inode;
   - boot ID, PID and start time.
@@ -812,7 +827,7 @@ The follow-up guide of the same day renumbers the steps:
 - `reserve` publishes a pending record before start, by hard link, so it never replaces anything.
 - `commit` replaces only this owner's pending record, then reads it back.
 - `start` runs reserve, `startChild` and commit. It removes the pending record only after `startChild`'s own error, which leaves no process, or after a failed commit once the child is reaped. Otherwise the record stays pending and the lab reads Unknown.
-- The folder belongs on tmpfs (`/run` in K.E), so records end with the boot, as their children do.
+- The folder is `/var/lib/egresslab/transport`, made by provisioning (see "Relay account, store and restart").
 - `clear` removes a record only when its process is proven gone.
 - `inspect`:
   - no record: Absent;
@@ -863,9 +878,9 @@ Checks:
 - Mutations: 14 of 15 fail a test, three of them run as root. The survivor is a backstop, a parent that is not a directory: on Linux that is a symlink, always mode 0777, so the writable check refuses it first.
 
 Open for K.E:
-- a dedicated system user created by the installer and passed to the helper, distinct from the probe's;
+- done on 2026-12-12: a dedicated system user created by the installer and passed to the helper, distinct from the probe's;
 - the namespace the child runs in, and the relay's underlay pinned by `meta skuid`;
-- `processStore` wired under `/run/egresslab` with the lab's lock, and recovery after a helper crash that quarantines an Unknown lab instead of killing by a stored PID;
+- the lab's lock around `processStore`. Done on 2026-12-12: the store on disk, and a helper start that retires what a crash left, keeps a slot it cannot prove empty held, and never signals by a stored PID alone;
 - socket and firewall evidence in Verify and Inspect;
 - fail-closed and no-fallback checks on the route;
 - a `ManagedInstance` for wstunnel, once a candidate is accepted.
@@ -934,8 +949,8 @@ The relay rows are the expected resource model, not an accepted capacity policy.
 | Double-hop admission | Implemented |
 | Direct regression | Passes |
 | Managed adapter integration | Blocked: no accepted candidate |
-| Transport resource inventory | Pending |
-| Persistent ownership marker | Pending |
+| Transport resource inventory | Record plus tag scan; the helper's start pass uses them, no route yet (see "Managed process") |
+| Persistent ownership marker | Process record store and slot tag; the same |
 | Combined live verification | Pending |
 | Relay MTU | Pending |
 | Mixed-topology live tests | Pending |
@@ -965,6 +980,92 @@ Checks: no live run (the guide needs none).
   - either `IsDirect` check removed;
   - a single-hop plan with an exit accepted.
 - While no relay is registered, the agent tests cannot reach the gate's `IsDirect` checks; the transport tests cover them with a registered fake.
+
+**Managed process (2026-12-12)**
+
+From the owner's K.D review guide, which numbers K.E differently:
+
+| Guide step | Earlier step | Status |
+|---|---|---|
+| K.E.01 Route plan and admission | K.E.01 to K.E.03 | Done |
+| K.E.02 Runtime ownership | none | `managed_linux.go`; relay account and store provisioned |
+| K.E.03 Managed lifecycle | none | `PrepareAndStart` and `Retire` over the instance; no route calls them yet |
+| K.E.04 Resource verification | K.E.04 | The record plus a tag scan |
+| K.E.05 Crash recovery and cleanup | none | Adoption, `recoverSlot` and the helper's start pass |
+| K.E.06 Integration regression | K.E.06 | WSL with fake processes; live mixed routes pending |
+
+- `managedProcess` is the `ManagedInstance` of one relay process, over an opened store. It never creates the store.
+  - Without its own child handle, only an adopted instance (after a helper restart) signals anything. With a child handle, a record naming another process, or a pending one, stops nothing. An unreadable record still lets the child be stopped.
+  - Signals go through `pidfd_send_signal` on the `/proc/<pid>` descriptor, so a reused PID is never hit.
+  - `Prepare` refuses an occupied slot with `ErrSlotOccupied`. `PrepareAndStart` then returns it with retirement unconfirmed, without retiring, so the holder is untouched and the reservation stays held.
+- Every child carries `EGRESSLAB_TRANSPORT_SLOT=<lab>.<role>.<generation>.<profile>`, and its descendants inherit it.
+  - The scan reads `status` and `environ` of the relay uid's processes. A process it cannot read fails the scan. A zombie with one thread holds nothing and is skipped. `/proc` hides a zombie's environment, so a zombie leader whose other threads still run fails the scan.
+  - `Inspect` is the record's state, only ever made worse by the scan.
+  - `Stop` ends every process with the exact tag, then the recorded one, then removes the record. A pending record goes only once 5 s old. A child still root dies with its helper (`Pdeathsig`); `setpriv` clears that signal at its first credential change, just before the uid drop, and 5 s covers that gap. So by then any child started from the record carries the tag.
+- `recoverSlot`, in one pass, ends processes tagged for an owner whose record is lost, then the record's owner under that owner, then requires Absent.
+- Wired since the relay decisions: the installer's account and store, and the helper's start pass. Not wired: registry and agent.
+
+| Case | Result |
+|---|---|
+| Crash before reserve | No record, no tag: Absent |
+| Crash after reserve, before start | Pending: Unknown. An adopting stop finds no tag and removes the record once it has settled |
+| Crash after start, before commit | Pending, with a tagged orphan: Unknown. An adopting stop ends the orphan, then removes the settled record |
+| Crash after commit | Present. The next helper start retires it; a start over it before then is refused untouched |
+| Unreaped zombie | Present; the stop stays unconfirmed until the reap |
+| Record lost, orphan alive | Present by its tag. A fresh start is refused; an adopting stop ends it |
+| Child gone, grandchild holding a socket | Present by its tag until a stop ends it |
+| Cannot start | Absent, no record |
+| Store removed during start | Child stopped; Unknown; retirement unconfirmed |
+| Stop past its deadline | Present, record kept. A second stop converges, with or without the handle |
+| Another generation | The newer start is refused and the older child untouched; `recoverSlot` retires it, then the newer starts |
+| Another generation, record lost | Unknown by tag; `recoverSlot` works from the tag |
+| Corrupt record | Unknown; start refused; retirement unconfirmed |
+| Two starts of one owner | One wins; the loser touches nothing |
+| Controller restart | Nothing at this layer |
+
+- The reservation stays held: proven at `Retire`, which is unconfirmed whenever the slot is not Absent. `retireRouteLocked` has no transport condition yet.
+- Limits, accepted for now:
+  - one scan is not atomic. `Stop` repeats it until a pass finds nothing;
+  - a process exiting releases its environment just before its files;
+  - `pidfd_send_signal` is syscall 424, from the amd64 and generic tables. Another architecture gets ENOSYS, and the stop stays unconfirmed;
+  - Go's `Pdeathsig` follows the forking thread. A start from a goroutine locked to a thread that then exits kills a child not yet dropped: the start fails, the proof holds.
+- Tests:
+  - each test has its own owner, so runs side by side never see each other's children. The `RetireAll` tests end every tagged process of their uid, so they skip when one already runs;
+  - a test skips when a process of its uid cannot be read, as under a non-dumpable session process. The scan then needs a uid used only by relays;
+  - race-built children run with `GORACE=atexit_sleep_ms=0`, or each normal exit costs a second.
+
+Checks, WSL `egresslab-kernel` (kernel 6.6, Go 1.26.11), on copies of the working tree:
+- probes: `pidfd_send_signal` (424 in both header tables) works on a `/proc/<pid>` descriptor; the tag survives `setpriv` and reaches a forked grandchild; a zombie's `environ` is root's and empty, with `Threads` 1, and 2 for a leader that exited while a thread runs;
+- as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go test -race -count=50 ./internal/transport/...` (374 s) all pass;
+- as uid 61010: the transport tests pass; root-only and real-binary tests skip;
+- the real wstunnel TLS run through the instance: the 8 cases and the changed trust file as before, no process left, `/usr/local/bin` unchanged;
+- mutations: K.E 15 of 17 fail a test. The two survivors are `stopRecorded`'s waits, behind the tag scan and `clear`'s own check. The K.D fixes: 8 of 10; the first start-time comparison is equivalent to the second read, and the folder re-check has no test;
+- Windows: `go vet` for the six CI targets; the transport tests.
+- After a second review: `Stop` stops the child even when the record cannot be read; with a child it leaves any pending record or one naming another process. The child command gains `Pdeathsig`, and `PrepareAndStart` returns `ErrSlotOccupied` too. On that tree the non-root run, and as root `go mod verify`, `go vet`, `go test` and `-race -count=1`, pass. The `-race -count=50` run, the real TLS run and the mutations were rerun on the final tree; see the relay checks below.
+
+**Relay account, store and restart (2026-12-12)**
+
+The owner left four choices to this step:
+- Account: `prepare-provisioning` creates `egresslab-relay` with the other workers, under the same rules. The helper takes it as `-relay-uid` and `-relay-gid`, distinct from the agent, probe and proxy IDs. A used runtime keeps its review path.
+- Store: `prepare-provisioning` creates `/var/lib/egresslab/transport` (root, 0700) and keeps a safe one that exists. It refuses an unsafe one before any account is made, and recovery status does too. The helper only opens it; a missing or unsafe store refuses a start with the relay flags.
+  - On disk, not tmpfs: a `/run` folder would need making at every boot, and a restart could not tell that from one removed.
+  - A record of an earlier boot or helper is Absent by proof (boot ID, PID, start time). Under WSL the boot ID is the VM's, shared by distros and kept across `wsl --terminate`; PID and start time still decide.
+  - Uninstall keeps it with the other data.
+- Restart: retire. A relay outlives its helper without its route's configuration, generation, health stream or child handle.
+  - Once the helper holds its socket, so no other helper runs, `RetireAll` retires every slot found by record file or by tag, before any request. It runs under the signal context, so a stop during the pass still removes the socket; requests wait meanwhile.
+  - A pending record under 5 s old is waited out once. A slot it still cannot prove empty stays held and is logged, and `Prepare` refuses it until a later start: a corrupt record, an unreadable process, a pending record dated ahead. A file that is not a record is reported and kept; a write's temporary file is removed, only if regular and only while the folder checked before and after the listing is the same safe one.
+  - Only `load` takes an owner that names just the slot; `inspect`, `clear` and `abandon` refuse one.
+- Tag: kept. It stores nothing, so it is no registry, and only it finds a relay whose record is pending or lost, or a descendant.
+
+Without the relay flags the helper is unchanged, as in `wsl-root.sh` and the documented commands, except for a warning when the store holds anything. Still open: the registry adapter, the agent's connect paths, `retireRouteLocked`, and a maintenance check for running relays once wstunnel is a runtime binary.
+
+Checks, WSL `egresslab-kernel`, on copies of the working tree, after two independent reviews whose findings were fixed:
+- as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (505 s) pass;
+- as uid 61010: the transport and helper tests and the installer, uninstall, maintenance and release-verifier tests pass; root-only and real-binary tests skip;
+- the real wstunnel TLS run: the 8 cases and the changed trust file pass, no process left, `/usr/local/bin` unchanged;
+- mutations: relay 21 of 22, K.E 17 of 19, store 12 of 14, K.D fixes 8 of 10. The relay survivor weakens `recoverSlot`'s final emptiness check, which no test reaches on its own: a backstop. The others are the backstops listed above. A K.E survivor showed `stored.pending() ||` in `Stop` redundant, since a pending record names no process: removed;
+- Windows: `go vet` for the six CI targets; the transport tests;
+- not tested: `run`'s order (store, socket, signal context, pass) and a real helper started with `-relay-uid`. The restart case is proven with a test helper only.
 
 ## Monitoring, recovery and capacity (K.F)
 
@@ -1414,7 +1515,7 @@ Batch status, as the owner assessed it:
 | K.B Transport core | Implemented |
 | K.C Obfuscation | Blocked upstream |
 | K.D Runtime security | Core implemented, integration pending |
-| K.E Multi-hop | Admission implemented, managed integration pending |
+| K.E Multi-hop | Admission and managed process implemented; relay account, store and restart pass provisioned; route wiring pending |
 | K.F Monitoring and recovery | Core implemented, unwired |
 | K.G Controller, IPC and vault | Model implemented, managed operations pending |
 | K.H Desktop | Direct-only UI implemented |

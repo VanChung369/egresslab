@@ -699,7 +699,7 @@ class InstallTests(RuntimeFixture):
 
 AGENT = "agent"
 NOLOGIN = "/usr/sbin/nologin"
-PROBE, PROXY = "egresslab-probe", "egresslab-proxy"
+PROBE, PROXY, RELAY = "egresslab-probe", "egresslab-proxy", "egresslab-relay"
 PIN = "9.9.9.9"
 KEY = b"ab" * 32
 OTHER_KEY = b"cd" * 32
@@ -878,6 +878,7 @@ class ProvisionTests(RuntimeFixture):
                 "workers": {
                     PROBE: {"state": "present", "uid": 990, "gid": 990},
                     PROXY: {"state": "missing"},
+                    RELAY: {"state": "missing"},
                 },
                 "vault": "uninitialized",
                 "multi_probe_pin": "missing",
@@ -923,7 +924,7 @@ class ProvisionTests(RuntimeFixture):
         }
         for case, workers in cases.items():
             with self.subTest(case=case):
-                for name in (PROBE, PROXY):
+                for name in (PROBE, PROXY, RELAY):
                     self.users.pop(name, None)
                 for worker in workers:
                     self.add_account(*worker)
@@ -1037,7 +1038,7 @@ class ProvisionTests(RuntimeFixture):
         self.assertEqual(self.tree(), before)
         self.assertFalse((self.installer.state / "vault/vault.lock").exists())
 
-    def test_prepare_creates_both_missing_workers_and_the_vault_directories(self):
+    def test_prepare_creates_the_missing_workers_and_the_private_directories(self):
         self.install(1)
         status = self.prepare()
         self.assertEqual(
@@ -1052,7 +1053,7 @@ class ProvisionTests(RuntimeFixture):
                     NOLOGIN,
                     name,
                 ]
-                for name in (PROBE, PROXY)
+                for name in (PROBE, PROXY, RELAY)
             ],
         )
         self.assertEqual(
@@ -1060,6 +1061,7 @@ class ProvisionTests(RuntimeFixture):
             {
                 PROBE: {"state": "present", "uid": 999, "gid": 999},
                 PROXY: {"state": "present", "uid": 998, "gid": 998},
+                RELAY: {"state": "present", "uid": 997, "gid": 997},
             },
         )
         self.assertEqual(status["vault"], "uninitialized")
@@ -1067,12 +1069,15 @@ class ProvisionTests(RuntimeFixture):
         for directory in (
             self.installer.config / "vault",
             self.installer.state / "vault",
+            self.installer.state / "transport",
         ):
             info = directory.lstat()
             self.assertTrue(MODULE["stat"].S_ISDIR(info.st_mode))
             self.assertEqual(info.st_mode & 0o777, 0o700)
+            self.assertEqual(info.st_uid, os.geteuid())
         self.assertEqual(self.installer.config.lstat().st_mode & 0o777, 0o755)
         self.assertEqual(list((self.installer.state / "vault").iterdir()), [])
+        self.assertEqual(list((self.installer.state / "transport").iterdir()), [])
         self.installer.scan.assert_called_with(
             self.installer.bin / "egresslab-lab-recover"
         )
@@ -1082,10 +1087,10 @@ class ProvisionTests(RuntimeFixture):
         self.add_account(PROBE, 990, 990, shell="/bin/false")
         kept = dict(vars(self.users[PROBE]))
         self.prepare()
-        self.assertEqual(self.useradds(), [PROXY])
+        self.assertEqual(self.useradds(), [PROXY, RELAY])
         self.assertEqual(vars(self.users[PROBE]), kept)
         self.prepare()
-        self.assertEqual(self.useradds(), [PROXY])
+        self.assertEqual(self.useradds(), [PROXY, RELAY])
 
     def test_prepare_resumes_after_useradd_fails_midway(self):
         self.install(1)
@@ -1095,9 +1100,10 @@ class ProvisionTests(RuntimeFixture):
         created = dict(vars(self.users[PROBE]))
         self.assertNotIn(PROXY, self.users)
         self.assertFalse((self.installer.state / "vault").exists())
+        self.assertFalse((self.installer.state / "transport").exists())
         self.useradd_fails.clear()
         self.prepare()
-        self.assertEqual(self.useradds(), [PROBE, PROXY, PROXY])
+        self.assertEqual(self.useradds(), [PROBE, PROXY, PROXY, RELAY])
         self.assertEqual(vars(self.users[PROBE]), created)
 
     def test_prepare_refuses_a_worker_useradd_did_not_make(self):
@@ -1106,6 +1112,7 @@ class ProvisionTests(RuntimeFixture):
         with self.assertRaisesRegex(REFUSED, "Worker provisioning incomplete"):
             self.prepare()
         self.assertFalse((self.installer.state / "vault").exists())
+        self.assertFalse((self.installer.state / "transport").exists())
 
     def test_prepare_refuses_a_group_already_named_for_a_worker(self):
         self.install(1)
@@ -1493,7 +1500,7 @@ class ProvisionTests(RuntimeFixture):
                 operation()
         self.assertEqual(self.commands, [])
 
-    def test_provisioning_writes_only_the_vault_directories_and_the_pairing(self):
+    def test_provisioning_writes_only_its_directories_and_the_pairing(self):
         self.install(1)
         before = self.tree()
         self.prepare()
@@ -1515,6 +1522,7 @@ class ProvisionTests(RuntimeFixture):
                 "var/lib/egresslab",
                 "var/lib/egresslab/vault",
                 "var/lib/egresslab/vault/vault.lock",
+                "var/lib/egresslab/transport",
             },
         )
         self.assertEqual(after["var/lib/egresslab/maintenance/maintenance.lock"][2], 0)
@@ -1561,7 +1569,7 @@ class ProvisionTests(RuntimeFixture):
         )
         self.useradd_fails.clear()
         self.prepare()
-        self.assertEqual(self.useradds(), [PROBE, PROXY, PROXY])
+        self.assertEqual(self.useradds(), [PROBE, PROXY, PROXY, RELAY])
         self.assert_recovery("vault-init", vault="uninitialized", pairing="missing")
         self.vault_key()
         self.assert_recovery("pair", vault="key_present", pairing="missing")
@@ -1576,10 +1584,60 @@ class ProvisionTests(RuntimeFixture):
         self.install(1)
         self.add_account(PROBE, 990, 990)
         self.add_account(PROXY, 991, 991)
+        self.add_account(RELAY, 992, 992)
         self.assert_recovery("prepare-provisioning", vault="uninitialized")
         self.prepare()
         self.assertEqual(self.commands, [])
         self.assert_recovery("vault-init")
+
+    # A runtime provisioned before the relay account and store existed is asked to prepare again.
+    def test_recovery_asks_for_the_relay_account_and_store(self):
+        self.install(1)
+        self.add_account(PROBE, 990, 990)
+        self.add_account(PROXY, 991, 991)
+        self.installer.prepare_vault_directories()
+        workers = self.assert_recovery("prepare-provisioning")["workers"]
+        self.assertEqual(workers[RELAY], {"state": "missing"})
+        self.prepare()
+        self.assertEqual(self.useradds(), [RELAY])
+        self.assert_recovery("vault-init")
+        (self.installer.state / "transport").rmdir()
+        self.assert_recovery("prepare-provisioning")
+
+    def test_prepare_keeps_the_relay_store_and_its_records(self):
+        self.install(1)
+        self.prepare()
+        record = (
+            self.installer.state / "transport" / "egresslab-lab-0123456789abcdef.entry.json"
+        )
+        self.vault_file(record, b"{}")
+        self.prepare()
+        self.assertEqual(record.read_bytes(), b"{}")
+
+    def test_prepare_refuses_an_unsafe_relay_store(self):
+        self.install(1)
+        store = self.installer.state / "transport"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.mkdir(mode=0o700)
+        store.chmod(0o750)
+        for check in (self.prepare, self.recover):
+            with self.assertRaisesRegex(REFUSED, "Unsafe relay store"):
+                check()
+        store.chmod(0o700)
+        with mock.patch.object(self.installer, "owner", os.geteuid() + 1):
+            with self.assertRaisesRegex(REFUSED, "Unsafe relay store"):
+                self.installer.relay_store_present()
+        store.rmdir()
+        store.symlink_to(self.installer.config, target_is_directory=True)
+        for check in (self.prepare, self.recover):
+            with self.assertRaisesRegex(REFUSED, "Unsafe relay store"):
+                check()
+        store.unlink()
+        self.vault_file(store, b"")
+        with self.assertRaisesRegex(REFUSED, "Unsafe relay store"):
+            self.prepare()
+        self.assertEqual(self.useradds(), [])
+        self.assertFalse((self.installer.state / "vault").exists())
 
     def test_recovery_keeps_an_existing_vault_key(self):
         self.install(1)

@@ -27,7 +27,7 @@ func TestProbeFlagsRefused(t *testing.T) {
 		"multi-source probe as the agent":   {true, false, true, 1000, 1000, "separate non-root"},
 	} {
 		err := run(1000, 1000, "/nonexistent/key", true, true, tt.tunnel, tt.probe, tt.probeUID, tt.probeGID, tt.multi,
-			proxyFlags{uid: -1, gid: -1}, 1, false, false, activationExpectation{})
+			proxyFlags{uid: -1, gid: -1}, 1, false, false, noRelay, activationExpectation{})
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -157,7 +157,7 @@ func TestExperimentalTunnelSlotsRefused(t *testing.T) {
 		change(&s)
 
 		err := run(1000, 1000, s.key, s.lifecycle, s.vault, s.tunnel, s.probe, 2000, 2000, s.multi, s.proxy, 2, false, false,
-			activationExpectation{})
+			noRelay, activationExpectation{})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -165,7 +165,7 @@ func TestExperimentalTunnelSlotsRefused(t *testing.T) {
 
 	// The full setup passes this check; whatever refuses it later is another one.
 	if err := run(1000, 1000, full.key, true, true, true, false, 2000, 2000, true, full.proxy, 2, false, false,
-		activationExpectation{}); err == nil ||
+		noRelay, activationExpectation{}); err == nil ||
 		strings.Contains(err.Error(), want) {
 		t.Fatalf("full setup: %v", err)
 	}

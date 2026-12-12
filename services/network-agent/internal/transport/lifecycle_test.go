@@ -43,6 +43,9 @@ func (f *lifecycleFake) Binding() Binding {
 
 func (f *lifecycleFake) Prepare(context.Context) error {
 	f.prepareCalls++
+	if errors.Is(f.prepareErr, ErrSlotOccupied) {
+		return f.prepareErr
+	}
 	f.state = ResourcesPresent
 	return f.prepareErr
 }
@@ -130,6 +133,20 @@ func TestLifecycleStartsAndRetires(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireConfirmedCleanup(t, fake)
+}
+
+// An occupied slot is refused without retiring: the stop would end what holds it.
+func TestLifecycleOccupiedSlotUntouched(t *testing.T) {
+	fake := newLifecycleFake(t)
+	fake.prepareErr = ErrSlotOccupied
+	err := PrepareAndStart(context.Background(), fake, fake.Binding().Owner())
+	if !errors.Is(err, ErrTransportPrepare) || !errors.Is(err, ErrSlotOccupied) ||
+		!errors.Is(err, ErrTransportRetirementUnconfirmed) {
+		t.Fatalf("got %v", err)
+	}
+	if fake.stopCalls != 0 || fake.startCalls != 0 {
+		t.Fatalf("stop %d, start %d", fake.stopCalls, fake.startCalls)
+	}
 }
 
 func TestLifecycleRollback(t *testing.T) {
