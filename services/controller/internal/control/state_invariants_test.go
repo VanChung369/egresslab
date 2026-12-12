@@ -2,6 +2,7 @@ package control
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,8 +25,9 @@ var routedStateJSON = strings.Replace(strings.Replace(validStateJSON, "\n  ],\n 
   ],
   "endpoints"`, 1), `"version": 1`, `"version": 2`, 1)
 
-// Versions 1 and 2 are read as stored: a load writes nothing, and a change that needs no newer version
-// keeps the stored one.
+// Versions 1 and 2 are read as stored: a load writes nothing, and a rename writes the version the
+// content needs, never a newer one. A version 2 file left with nothing of version 2 is written as 1
+// (TestStateCompatibilitySeparatesStoredAndEffectiveVersions).
 func TestStoredVersionsReadWithoutUpgrade(t *testing.T) {
 	for version, contents := range map[int]string{1: validStateJSON, 2: routedStateJSON} {
 		path := writeState(t, contents)
@@ -85,12 +87,23 @@ func TestStateRefusesNullUnknownAndRepeatedFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	insert := func(after, field string) string { return strings.Replace(routedStateJSON, after, after+" "+field, 1) }
+	nulls := map[string]string{
+		"null profiles":       `{"version": 1, "profiles": null, "endpoints": []}`,
+		"null endpoints":      `{"version": 1, "profiles": [], "endpoints": null}`,
+		"null tunnel":         insert(`"name": "Office",`, `"tunnel_id": null,`),
+		"null runtime":        insert(`"name": "Office",`, `"preferred_runtime_id": null,`),
+		"null authentication": insert(`"protocol": "socks5",`, `"no_authentication": null,`),
+	}
+	for _, field := range []string{`"version": 2`, `"id": "profile_0123456789abcdef"`, `"name": "Office"`, `"status": "unconfigured"`,
+		`"unique_ip_required": true`, `"created_at": "2026-11-20T10:00:00Z"`, `"port": 1080`, `"profile_id": "profile_0123456789abcdef"`} {
+		nulls["null "+field] = strings.Replace(routedStateJSON, field, field[:strings.Index(field, ":")]+": null", 1)
+	}
+	for name, contents := range nulls {
+		if _, _, err := loadState(writeState(t, contents)); !errors.Is(err, ErrInvalidState) || !strings.Contains(err.Error(), "null value") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	cases := map[string]string{
-		"null profiles":           `{"version": 1, "profiles": null, "endpoints": []}`,
-		"null endpoints":          `{"version": 1, "profiles": [], "endpoints": null}`,
-		"null tunnel":             insert(`"name": "Office",`, `"tunnel_id": null,`),
-		"null runtime":            insert(`"name": "Office",`, `"preferred_runtime_id": null,`),
-		"null authentication":     insert(`"protocol": "socks5",`, `"no_authentication": null,`),
 		"null route":              insert(`"name": "Office",`, `"route": null,`),
 		"null route field":        strings.Replace(routedStateJSON, `"transport": "direct"}`, `"transport": null}`, 1),
 		"unknown top-level field": insert(`"version": 2,`, `"schema": 3,`),
@@ -103,10 +116,7 @@ func TestStateRefusesNullUnknownAndRepeatedFields(t *testing.T) {
 		"repeated route key":      strings.Replace(routedStateJSON, `"transport": "direct"}`, `"transport": "direct", "transport": "direct"}`, 1),
 		"version 3":               strings.Replace(routedStateJSON, `"version": 2`, `"version": 3`, 1),
 	}
-	for _, field := range []string{`"version": 2`, `"id": "profile_0123456789abcdef"`, `"name": "Office"`, `"status": "unconfigured"`,
-		`"unique_ip_required": true`, `"created_at": "2026-11-20T10:00:00Z"`, `"port": 1080`, `"profile_id": "profile_0123456789abcdef"`} {
-		cases["null "+field] = strings.Replace(routedStateJSON, field, field[:strings.Index(field, ":")]+": null", 1)
-	}
+	maps.Copy(cases, nulls)
 	for name, contents := range cases {
 		if _, err := inspectUnchanged(t, writeState(t, contents)); err == nil {
 			t.Errorf("%s: inspected", name)
@@ -158,5 +168,17 @@ func TestStateHoldsNoSecret(t *testing.T) {
 		if !slices.Equal(fields, want) {
 			t.Errorf("%s stores %v", typ.Name(), fields)
 		}
+	}
+}
+
+// rejectNull checks the document on its own, not only behind decodeState's earlier checks.
+func TestRejectNullRefusesInvalidJSON(t *testing.T) {
+	for _, data := range []string{`{"a":1`, `{"a":`, `[1,`, ``} {
+		if rejectNull([]byte(data)) == nil {
+			t.Errorf("accepted %q", data)
+		}
+	}
+	if err := rejectNull([]byte(`{"a":[1,"x",{"b":false}]}`)); err != nil {
+		t.Fatal(err)
 	}
 }

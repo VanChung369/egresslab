@@ -78,9 +78,12 @@ func rejectRepeatedKeys(data []byte, outermost bool) error {
 	return nil
 }
 
-// rejectNull refuses a null anywhere in a valid JSON document. No writer of the state ever wrote one,
-// and in an optional field it would read as the field's absence.
+// rejectNull refuses a null anywhere in a JSON document, and an invalid document. No writer of the state
+// ever wrote a null, and in an optional field it would read as the field's absence.
 func rejectNull(data []byte) error {
+	if !json.Valid(data) {
+		return errors.New("invalid JSON")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	for {
 		token, err := decoder.Token()

@@ -70,14 +70,15 @@ func TestMintRouteStageConfig(t *testing.T) {
 		}
 	}
 	before := signer.signs
-	legacy := info
+	legacy, single := info, profile
 	legacy.Interface--
+	single.Route = RouteDefinition{}
 	for name, err := range map[string]error{
-		"another role":  first(MintRouteStageConfig(signer, profile, "middle", config, info, now)),
-		"no config":     first(MintRouteStageConfig(signer, profile, RouteStageRoleEntry, nil, info, now)),
-		"legacy helper": first(MintRouteStageConfig(signer, profile, RouteStageRoleEntry, config, legacy, now)),
-		"single hop":    first(MintRouteStageConfig(signer, RoutingProfile{ID: profile.ID}, RouteStageRoleEntry, config, info, now)),
-		"config too large": first(MintRouteStageConfig(signer, profile, RouteStageRoleEntry,
+		"another role":  mintErr(MintRouteStageConfig(signer, profile, "middle", config, info, now)),
+		"no config":     mintErr(MintRouteStageConfig(signer, profile, RouteStageRoleEntry, nil, info, now)),
+		"legacy helper": mintErr(MintRouteStageConfig(signer, profile, RouteStageRoleEntry, config, legacy, now)),
+		"single hop":    mintErr(MintRouteStageConfig(signer, single, RouteStageRoleEntry, config, info, now)),
+		"config too large": mintErr(MintRouteStageConfig(signer, profile, RouteStageRoleEntry,
 			make([]byte, MaxWireGuardConfigBytes+1), info, now)),
 	} {
 		if err == nil {
@@ -89,7 +90,7 @@ func TestMintRouteStageConfig(t *testing.T) {
 	}
 }
 
-func first(_ LabCapability, err error) error { return err }
+func mintErr(_ LabCapability, err error) error { return err }
 
 func TestMintConnectTunnel(t *testing.T) {
 	signer, profile, info := labTestFixture()

@@ -1460,13 +1460,13 @@ Invariants tested before the format changes (`state_invariants_test.go`), from t
 
 | Invariant | Test |
 |---|---|
-| Versions 1 and 2 still read; a load writes nothing, and a rename keeps the stored version | `TestStoredVersionsReadWithoutUpgrade` |
+| Versions 1 and 2 still read; a load writes nothing, and a change writes the version its content needs, never a newer one | `TestStoredVersionsReadWithoutUpgrade`, `TestStateCompatibilitySeparatesStoredAndEffectiveVersions` |
 | A direct profile's rename or runtime update changes that field alone; the route stays direct | `TestDirectProfileKeptByRenameAndUpdate` |
 | A null, an unknown field or a repeated key is refused at the top level and in a profile, an endpoint and a route; so are per-hop `hops` and version 3 | `TestStateRefusesNullUnknownAndRepeatedFields` |
 | A failed save that would take version 1 to 2 leaves the file and the store as they were | `TestFailedVersionChangeKeepsTheState` |
 | The stored fields are exactly the listed ones, so none holds a credential or key | `TestStateHoldsNoSecret` |
 
-- The reader now refuses a null anywhere (`rejectNull`). Before, a null in `tunnel_id`, `preferred_runtime_id`, `no_authentication` or either list read as absent; a null elsewhere was already refused.
+- The reader now refuses a null anywhere, and checks the document's validity itself (`rejectNull`, `TestRejectNullRefusesInvalidJSON`). Before, a null in `tunnel_id`, `preferred_runtime_id`, `no_authentication` or either list read as absent; a null elsewhere was already refused.
 - No writer since the first controller wrote a null: lists start empty and those fields are `omitempty`. The owner's `state.json` has none.
 
 **Transport vault (K.G.03)**
@@ -1587,9 +1587,9 @@ Planned codes, none in the tree yet: `TRANSPORT_UNSUPPORTED`, `TRANSPORT_CONFIG_
 | Per-hop model | Met: plan validation tests |
 | Unsupported transport, no fallback | Met: `TestUnsupportedStoredTransport` and the signer regression |
 | Persisted state unchanged | Met: no writer, no stored field |
-| Migration: old-reader refusal, failed-write recovery | Pending version 3. Today's reader refuses unknown versions |
+| Migration: old-reader refusal, failed-write recovery | Version 1 to 2: `TestFailedVersionChangeKeepsTheState`. Version 3 pending; today's reader refuses it |
 | Vault ownership | Direct: mapped and tested. Managed: pending |
-| Existing golden vectors unchanged | Met: no signer changed and the golden tests pass |
+| Existing golden vectors unchanged | Met: no signer changed and the golden tests pass; route vectors added on both sides |
 | Helper discovery | Met: nothing advertised |
 | Controller recovery keeps adapter and configuration | Pending |
 | Desktop decoder | Pending version 3 |
