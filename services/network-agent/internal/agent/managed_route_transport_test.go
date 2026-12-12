@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
@@ -26,10 +27,9 @@ func (f *relayFake) Inspect(context.Context) (transport.Observation, error) {
 	return transport.Observation{Owner: f.binding.Owner(), State: f.state}, nil
 }
 
-// entryOwner is the owner r's entry relay is bound to; the route keeps no profile, so one is made up.
+// entryOwner is the owner r's entry relay is bound to.
 func entryOwner(r *managedRoute) transport.Owner {
-	return transport.Owner{ProfileID: "profile_" + strings.Repeat("a", 16), LabNamespace: r.lab,
-		Generation: r.generation, Role: transport.RoleEntry}
+	return transport.Owner{ProfileID: r.profileID, LabNamespace: r.lab, Generation: r.generation, Role: transport.RoleEntry}
 }
 
 // fakeRelayAdapter lets a test registry bind relay configs; it is not the production adapter.
@@ -120,6 +120,7 @@ func TestRouteRetirementWithoutItsTransport(t *testing.T) {
 // Another route's transport proves nothing about this one's: gone or not, it is not even stopped.
 func TestRouteRetirementRefusesAnotherRoutesTransport(t *testing.T) {
 	for name, change := range map[string]func(*transport.Owner){
+		"another profile":    func(o *transport.Owner) { o.ProfileID = vaultProfileB },
 		"another lab":        func(o *transport.Owner) { o.LabNamespace = "egresslab-lab-" + strings.Repeat("b", 16) },
 		"another generation": func(o *transport.Owner) { o.Generation = "tunnelgen_" + strings.Repeat("c", 32) },
 	} {
@@ -162,5 +163,29 @@ func TestManagedTransportRegistryIsDirectOnly(t *testing.T) {
 	capabilities := managedTransportRegistry.Capabilities()
 	if len(capabilities) != 1 || capabilities[0].ID != transport.AdapterDirect {
 		t.Fatalf("%+v", capabilities)
+	}
+}
+
+// A route keeps the profile the vault checked its stages under.
+func TestRouteKeepsItsVaultProfile(t *testing.T) {
+	b, _ := newRouteFixture(t)
+	vault := NewWireGuardConfigVault()
+	defer vault.Close()
+	b.vault = vault
+
+	entrySource := strings.Replace(demoConfig(), "vpn.example.com:51820", "198.51.100.7:51820", 1)
+	entry, err := vault.StageRouteConfig(vaultProfileB, helperauth.StageRoleEntry, []byte(entrySource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, err := vault.StageRouteConfig(vaultProfileB, helperauth.StageRoleExit, []byte(routeExitSource()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ConnectRouteStage(context.Background(), vaultProfileB, routeLab, entry.StageID, exit.StageID); err != nil {
+		t.Fatal(err)
+	}
+	if r := b.routes[routeLab]; r == nil || r.profileID != vaultProfileB {
+		t.Fatalf("route %+v", r)
 	}
 }

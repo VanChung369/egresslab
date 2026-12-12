@@ -40,20 +40,21 @@ func (b *ManagedTunnelBackend) connectRouteStageWithPlan(ctx context.Context, pr
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return b.connectRouteLocked(ctx, namespace, entry, exit, plan)
+		return b.connectRouteLocked(ctx, profileID, namespace, entry, exit, plan)
 	})
 }
 
 // connectRouteLocked builds lab's two-hop route in the order of docs/ROUTE-TOPOLOGY.md, or nothing: a
 // failure removes every object it created, else leaves the route tracked and faulted for CleanupStage.
 // Only a failure before the route is tracked can mean ErrManagedUnderlayUnavailable.
-// The caller holds manager.mu exclusively and has run the preflight.
-func (b *ManagedTunnelBackend) connectRouteLocked(ctx context.Context, lab string, entryCfg, exitCfg *ImportedWireGuardConfig, plan transport.RoutePlan) error {
+// profileID is the profile the vault checked both configs under. The caller holds manager.mu exclusively
+// and has run the preflight.
+func (b *ManagedTunnelBackend) connectRouteLocked(ctx context.Context, profileID, lab string, entryCfg, exitCfg *ImportedWireGuardConfig, plan transport.RoutePlan) error {
 	r, d, err := b.draftRouteLocked(ctx, lab, entryCfg, exitCfg)
 	if err != nil {
 		return err
 	}
-	r.plan = plan
+	r.profileID, r.plan = profileID, plan
 
 	if b.routes == nil {
 		b.routes = make(map[string]*managedRoute)

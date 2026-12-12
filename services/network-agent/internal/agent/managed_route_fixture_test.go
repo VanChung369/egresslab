@@ -90,13 +90,17 @@ func (k *routeKernel) clearLog() {
 func routeExitConfig(t *testing.T, edits ...[2]string) *ImportedWireGuardConfig {
 	t.Helper()
 
-	src := strings.NewReplacer(demoKey(1), demoKey(4), demoKey(2), demoKey(5), "vpn.example.com:51820", routeExit,
-		"MTU = 1280\n", "").Replace(demoConfig())
+	src := routeExitSource()
 	for _, edit := range edits {
 		src = strings.Replace(src, edit[0], edit[1], 1)
 	}
 
 	return mustParse(t, src)
+}
+
+func routeExitSource() string {
+	return strings.NewReplacer(demoKey(1), demoKey(4), demoKey(2), demoKey(5), "vpn.example.com:51820", routeExit,
+		"MTU = 1280\n", "").Replace(demoConfig())
 }
 
 func (k *routeKernel) connect(b *ManagedTunnelBackend, entry, exit *ImportedWireGuardConfig) error {
@@ -107,7 +111,7 @@ func (k *routeKernel) connectWith(ctx context.Context, b *ManagedTunnelBackend, 
 	b.sealed.manager.mu.Lock()
 	defer b.sealed.manager.mu.Unlock()
 
-	return b.connectRouteLocked(ctx, routeLab, entry, exit, transport.DirectDoubleHopPlan())
+	return b.connectRouteLocked(ctx, vaultProfileA, routeLab, entry, exit, transport.DirectDoubleHopPlan())
 }
 
 func (k *routeKernel) ran(fragment string) bool {

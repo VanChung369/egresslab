@@ -1141,11 +1141,11 @@ From the owner's review of `5702363`:
 - A direct route has no transport, so WireGuard alone decides, as before. Only direct plans are admitted, so no route holds a transport yet; the contract is tested with fake instances.
 - A refused `CleanupStage` leaves the lab faulted without a retirement proof, so the controller keeps the hold.
 - `Stop` runs under the topology write lock, one hop after the other, bounded by the 40 s cleanup context. Accepted until a relay is wired.
-- The route keeps no profile, so a transport's profile is checked only against its own binding, not against the route. The authorization contract must close this before a relay is used.
+- The route keeps the profile the vault checked its stages under (`ConnectRouteStage`, `useRouteStages`), and `ownsTransports` requires each transport's profile, lab and generation to be the route's. Up to `6694e92` the route kept no profile.
 
 From the owner's review of `497bc2f`:
 - `RetireRoute` checks every relay hop before any `Stop`: an instance, the hop's role, the binding's config equal to the plan's for that hop (kind and adapter), the owner equal to the first hop's but for the role, then `RequireOwner` (profile, lab, generation, role). One mismatch stops nothing: `ErrTransportRetirementUnconfirmed`, joined with `ErrOwnershipMismatch` for another config or owner.
-- So the two hops of a route share one profile, but nothing yet ties that profile to the route's authorization.
+- So the two hops of a route share one profile, the route's.
 - Test fixtures bind relay configs through test registries with fake adapters. For that, `NewRegistry` takes extra adapters, and none replaces direct. Production passes none, a test pins the agent's registry to direct, and the wstunnel adapter stays unregistered.
 
 K.F preparation, checked without new code:
@@ -1171,7 +1171,8 @@ Regression, WSL `egresslab-kernel`, on the code of `497bc2f`, each row as root, 
 
 Rows 11 and 12 on the real kernel, in a private guest (chroot with its own mount, PID and network namespaces) inside `egresslab-kernel`, over local WireGuard peers; no provider traffic:
 - On the build, `TestManagedTunnelRegistryRealKernel` (two single-hop tunnels), `TestManagedRouteRealKernel` (double hop) and both namespace tests pass. Nothing is left in the guest's namespaces, links, rules or tables.
-- timesyncd was running in the distro again, fighting the VM's chronyd: a step of +1.4 to +2.2 s every ~34 s. `TestManagedRouteRealKernel` alternated with main: on the final code main failed 0 of 20 runs and the build 2 of 20; before the review fixes, 0 of 4 and 2 of 4, plus one failure in a run alone. Every failure is the agent refusing evidence across a step (`WALL_CLOCK_STEPPED`). Where the sampler ran, it logged a step at that moment, at offsets both binaries also passed through. One failure came before any route was retired, and the change touches no clock or probe code. Still, 0 of 24 against 4 of 24 is borderline (one-sided Fisher p ≈ 0.05): unresolved until an A/B with a quiet clock.
+- timesyncd was running in the distro again, fighting the VM's chronyd: a step of +1.4 to +2.2 s every ~34 s. `TestManagedRouteRealKernel` alternated with main: on the final code main failed 0 of 20 runs and the build 2 of 20; before the review fixes, 0 of 4 and 2 of 4, plus one failure in a run alone. Every failure is the agent refusing evidence across a step (`WALL_CLOCK_STEPPED`). Where the sampler ran, it logged a step at that moment, at offsets both binaries also passed through. One failure came before any route was retired, and the change touches no clock or probe code. Still, 0 of 24 against 4 of 24 is borderline (one-sided Fisher p ≈ 0.05), so it was left open.
+- Rerun with a quiet clock (timesyncd stopped for the run, then started again; no step logged in its 20 minutes): `5702363` failed 0 of 20 and `6694e92` 0 of 20, nothing left behind. The verification is unchanged. So the earlier failures follow the clock steps, not the change.
 - The guest root is bind-mounted on itself and gets a read-only cgroup2: `ip netns exec` and `ss` need them.
 
 Checks on the final tree:
@@ -1393,7 +1394,7 @@ Regression, WSL `egresslab-kernel`, on the final tree, each row as root, as uid 
 
 Counts are top-level tests, transport + agent.
 
-Rows 11 and 12 on the real kernel, in the private guest: `TestManagedTunnelRegistryRealKernel`, `TestManagedRouteRealKernel` and both namespace tests pass, with nothing left behind. One run, with timesyncd still stepping the clock; the earlier A/B stays unresolved.
+Rows 11 and 12 on the real kernel, in the private guest: `TestManagedTunnelRegistryRealKernel`, `TestManagedRouteRealKernel` and both namespace tests pass, with nothing left behind. One run, with timesyncd still stepping the clock; see the quiet-clock A/B above.
 
 Checks on the final tree:
 - as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (379 s) pass;
@@ -1414,9 +1415,9 @@ Started on 2026-12-11 on `751af36`, from the owner's K.G guide.
 | Step | Implemented | Status |
 |---|---|---|
 | K.G.01 Per-hop route model | `control/transport_plan.go`: `HopTransport`, `TransportPlan`, `RouteDefinition.TransportPlan()` | Implemented, unwired: no JSON tags, in no stored or API struct; `SingleHop()` and `DirectDoubleHop()` unchanged |
-| K.G.02 State compatibility and migration | Recorded below; no writer | Pending; version 3 needs the desktop decoder |
-| K.G.03 Transport vault | Recorded below | Contract only |
-| K.G.04 Signed authorization | Signers unchanged; a regression added | Direct refusal tested; managed contract pending |
+| K.G.02 State compatibility and migration | Recorded below; invariant tests; null refused; no writer | Invariants tested; version 3 needs the desktop decoder |
+| K.G.03 Transport vault | Recorded below; the direct path's checks mapped to tests | Contract only |
+| K.G.04 Signed authorization | Signers unchanged; route golden vectors and signer refusals added | Direct checks tested; runtime identity unsigned; managed contract pending |
 | K.G.05 Interface and capabilities | Recorded below | Interface 7 reserved, not advertised |
 | K.G.06 Lifecycle and diagnostics | Recorded below; no codes registered | Pending a production operation |
 
@@ -1454,6 +1455,19 @@ Started on 2026-12-11 on `751af36`, from the owner's K.G guide.
 - No version-3 writer is enabled, and direct profiles are not migrated just because the model exists.
 - The desktop's `profile.ts` decoder refuses every route key but `topology`, `transport` and `provider_multi_hop`, so a version-3 snapshot would break the current app.
 - The reader, the writer, installer compatibility and the decoder ship together.
+
+Invariants tested before the format changes (`state_invariants_test.go`), from the owner's review of `6694e92`:
+
+| Invariant | Test |
+|---|---|
+| Versions 1 and 2 still read; a load writes nothing, and a rename keeps the stored version | `TestStoredVersionsReadWithoutUpgrade` |
+| A direct profile's rename or runtime update changes that field alone; the route stays direct | `TestDirectProfileKeptByRenameAndUpdate` |
+| A null, an unknown field or a repeated key is refused at the top level and in a profile, an endpoint and a route; so are per-hop `hops` and version 3 | `TestStateRefusesNullUnknownAndRepeatedFields` |
+| A failed save that would take version 1 to 2 leaves the file and the store as they were | `TestFailedVersionChangeKeepsTheState` |
+| The stored fields are exactly the listed ones, so none holds a credential or key | `TestStateHoldsNoSecret` |
+
+- The reader now refuses a null anywhere (`rejectNull`). Before, a null in `tunnel_id`, `preferred_runtime_id`, `no_authentication` or either list read as absent; a null elsewhere was already refused.
+- No writer since the first controller wrote a null: lists start empty and those fields are `omitempty`. The owner's `state.json` has none.
 
 **Transport vault (K.G.03)**
 
@@ -1494,6 +1508,31 @@ No separate vault service: the WireGuard vault's rules carry over. Secrets stay 
 - `endpoint.go`'s `DoubleHop` field and the profile topology lists only report.
 - The hold-bound mint paths (candidate receipt, prepared lease, release, proxy stream) act on an existing hold and are outside the regression.
 - A stored route other than `direct` is already refused on create and on load.
+
+Security contract on the direct path, read from the code after the owner's review of `6694e92`. The existing vault and signers are reused, and no contract changed.
+
+| Check | Enforced by | Tests |
+|---|---|---|
+| Profile ownership, exact | The helper compares the whole signed intent with the request's (`capability.go`); the vault keys stages by profile and role; the signers compare the binding and stages with the profile | `TestCapabilitySingleUseAndBinding`, `TestUseVPNStageBinding`, `TestMintConnectTunnel`, `TestMintConnectRoute` |
+| Stage identity, exact | The signed stage IDs; the vault's stage pair and role (`useRouteStages`) | `TestRouteCapabilitiesBindStagesAndRole`, `TestPersistentVaultBindsRouteStageRoles`, `TestMintConnectRoute` |
+| Runtime identity, exact | The helper: lease operations only. The controller: the binding's runtime against the helper's reported one before connect and the probes | `TestPreparedLeaseRefusalPreservesCandidate`, `TestRevokeLeaseRejectsWrongBinding`, `TestMintConnectRoute` |
+| Helper epoch, exact | The signed helper ID, new at every start (`epoch.go`); the signers compare the binding's epoch | `TestHelperEpochInvalidatesOldCapabilities`, `TestStageConfigRefusesACapabilityFromBeforeARestart`, `TestMintConnectRoute` |
+| Configuration integrity | The helper hashes the staged bytes against the signed digest; the vault seals with AES-GCM and the stage's associated data | `TestStageConfigLifecycle`, `TestSealedStoreRejectsWrongKeyAndTampering`, `TestMintRouteStageConfig` |
+| Signature | Ed25519 over the domain-separated claims | `TestCapabilitySignatureTimeAndIdentity`, the golden vectors |
+| Replay | A single-use nonce per epoch, kept until its expiry; at most 4096 live, past which new capabilities are refused | `TestCapabilitySingleUseAndBinding`, `TestVerifierConcurrentReplay`, `TestClockRollbackCannotRestoreConsumedNonce` |
+| Expired authorization | At most 30 s of life, checked when consumed | `TestCapabilitySignatureTimeAndIdentity`, `TestStageConfigRefusesAnExpiredCapability` |
+| No credential in IPC metadata | Config text only in a staging request's body; stage and helper info carry digests and summaries | `TestStageConfigIPC`, `TestWGVaultSafeMetadataAndLogging`, `TestMintStageConfig` |
+
+Added this round, without changing a contract:
+- golden vectors for `ConnectRouteV1`, `StageRouteWireGuardConfigV1` and `ReserveRouteEgressCandidateV1`, on both sides (`TestRouteSigningMessageGolden`, `TestLabSignerGolden`), the signatures cross-checked with OpenSSL 3. Before, nothing pinned the route fields across the two modules;
+- `MintConnectRoute` refusals: a binding of another profile, runtime or helper epoch, a stage of another profile, an incompatible stage, one stage twice; the signer is not called;
+- `MintRouteStageConfig` binds the config's digest and the hop role, and refuses another role, no config, an oversized one, a legacy helper and a single-hop profile.
+
+Gaps for the managed contract:
+- Runtime identity is not signed for staging, create lab, connect, route connect, the probes or reserve: the helper refuses a runtime field there. The controller compares the helper's reported runtime, which is unauthenticated (`helperipc/info.go`). A managed connect must sign it.
+- Replay protection lives in memory: a restart's new epoch refuses older capabilities, and a nonce is forgotten after its expiry.
+- The vault keeps the parsed config, not the signed digest: a connect binds the stage ID, not the configuration. The managed contract signs the approved configuration's digest at connect.
+- The helper checks the vault's stage pair after consuming the capability, so a wrong pair costs the capability; nothing is built.
 
 Planned contract:
 - Existing stage, direct connect, probe, reservation and lease operations stay as they are.
@@ -1537,6 +1576,8 @@ The existing operations carry the transport; no second lifecycle is added.
 - Delete profile checks bindings, holds and stages.
 
 Planned codes, none in the tree yet: `TRANSPORT_UNSUPPORTED`, `TRANSPORT_CONFIG_INVALID`, `TRANSPORT_NOT_READY`, `TRANSPORT_UNHEALTHY`, `TRANSPORT_OWNERSHIP_MISMATCH`, `TRANSPORT_RETIREMENT_UNCONFIRMED`. Each is registered only when a production operation returns it; the existing route refusal codes stay.
+- When a production operation returns one, it is mapped from the network agent's `ClassifyFailure` (K.F.03); no second classification is added.
+- Checked again after `6694e92`: a fully provisioned helper advertises level 6 (`TestRouteApplicationTrafficInterface`), and the direct signers refuse a `wstunnel` route from a helper reporting 7.
 
 **Acceptance matrix**
 
@@ -1547,12 +1588,12 @@ Planned codes, none in the tree yet: `TRANSPORT_UNSUPPORTED`, `TRANSPORT_CONFIG_
 | Unsupported transport, no fallback | Met: `TestUnsupportedStoredTransport` and the signer regression |
 | Persisted state unchanged | Met: no writer, no stored field |
 | Migration: old-reader refusal, failed-write recovery | Pending version 3. Today's reader refuses unknown versions |
-| Vault ownership | Pending |
+| Vault ownership | Direct: mapped and tested. Managed: pending |
 | Existing golden vectors unchanged | Met: no signer changed and the golden tests pass |
 | Helper discovery | Met: nothing advertised |
 | Controller recovery keeps adapter and configuration | Pending |
 | Desktop decoder | Pending version 3 |
-| No secrets in logs or state | Pending: no transport secret exists yet |
+| No secrets in logs or state | State: `TestStateHoldsNoSecret`. Transport secrets: none exist yet |
 
 Deferred to K.G by earlier batches and still open:
 - the stored schema (K.B);

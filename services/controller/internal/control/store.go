@@ -141,6 +141,10 @@ func decodeState(path string, data []byte) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
 	}
 
+	if err := rejectNull(data); err != nil {
+		return snapshot{}, fmt.Errorf("read state: %w: %v", ErrInvalidState, err)
+	}
+
 	if state.Version != 1 && state.Version != routedStateVersion {
 		return snapshot{}, fmt.Errorf("unsupported state version %d", state.Version)
 	}

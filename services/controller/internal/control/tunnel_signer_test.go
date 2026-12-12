@@ -29,17 +29,67 @@ func TestMintConnectRoute(t *testing.T) {
 		t.Fatalf("route capability: %+v", token.Claims.Intent)
 	}
 	before := signer.signs
-	if _, err := MintConnectRoute(signer, profile, binding, info, exit, entry, now); err == nil {
-		t.Fatal("signed stages in the wrong order")
-	}
-	info.Interface--
-	if _, err := MintConnectRoute(signer, profile, binding, info, entry, exit, now); err == nil {
-		t.Fatal("signed for a legacy helper")
+	const other = "profile_fedcba9876543210"
+	for name, change := range map[string]func(*RuntimeBinding, *LabHelperInfo, *LabStageInfo, *LabStageInfo){
+		"stages in the wrong order":  func(_ *RuntimeBinding, _ *LabHelperInfo, en, ex *LabStageInfo) { *en, *ex = *ex, *en },
+		"one stage twice":            func(_ *RuntimeBinding, _ *LabHelperInfo, en, ex *LabStageInfo) { ex.StageID = en.StageID },
+		"legacy helper":              func(_ *RuntimeBinding, i *LabHelperInfo, _, _ *LabStageInfo) { i.Interface-- },
+		"binding of another profile": func(b *RuntimeBinding, _ *LabHelperInfo, _, _ *LabStageInfo) { b.ProfileID = other },
+		"binding of another runtime": func(b *RuntimeBinding, _ *LabHelperInfo, _, _ *LabStageInfo) {
+			b.RuntimeID = "runtime_ffffffffffffffffffffffffffffffff"
+		},
+		"binding of another helper epoch": func(b *RuntimeBinding, _ *LabHelperInfo, _, _ *LabStageInfo) {
+			b.HelperEpoch = "helper_ffffffffffffffffffffffffffffffff"
+		},
+		"entry of another profile": func(_ *RuntimeBinding, _ *LabHelperInfo, en, _ *LabStageInfo) { en.ProfileID = other },
+		"exit of another profile":  func(_ *RuntimeBinding, _ *LabHelperInfo, _, ex *LabStageInfo) { ex.ProfileID = other },
+		"incompatible exit":        func(_ *RuntimeBinding, _ *LabHelperInfo, _, ex *LabStageInfo) { ex.Compatible = false },
+	} {
+		b, i, en, ex := binding, info, entry, exit
+		change(&b, &i, &en, &ex)
+		if _, err := MintConnectRoute(signer, profile, b, i, en, ex, now); err == nil {
+			t.Errorf("%s: signed", name)
+		}
 	}
 	if signer.signs != before {
 		t.Fatal("signer called for a refused request")
 	}
 }
+
+// A route stage's capability binds the config's digest and the hop it is staged for.
+func TestMintRouteStageConfig(t *testing.T) {
+	signer, profile, info := labTestFixture()
+	info.Interface = LabRouteInterface
+	profile.Route = RouteDefinition{Topology: TopologyDoubleHop, Transport: TransportDirect}
+	now, config := time.Unix(1795500000, 0), []byte("[Interface]\n")
+	for _, role := range []string{RouteStageRoleEntry, RouteStageRoleExit} {
+		token, err := MintRouteStageConfig(signer, profile, role, config, info, now)
+		want := LabIntent{Operation: LabRouteStageOp, ProfileID: profile.ID, ConfigSHA256: WireGuardConfigSHA256(config), StageRole: role}
+		if err != nil || token.Claims.Intent != want {
+			t.Fatalf("%s: %+v %v", role, token.Claims.Intent, err)
+		}
+	}
+	before := signer.signs
+	legacy := info
+	legacy.Interface--
+	for name, err := range map[string]error{
+		"another role":  first(MintRouteStageConfig(signer, profile, "middle", config, info, now)),
+		"no config":     first(MintRouteStageConfig(signer, profile, RouteStageRoleEntry, nil, info, now)),
+		"legacy helper": first(MintRouteStageConfig(signer, profile, RouteStageRoleEntry, config, legacy, now)),
+		"single hop":    first(MintRouteStageConfig(signer, RoutingProfile{ID: profile.ID}, RouteStageRoleEntry, config, info, now)),
+		"config too large": first(MintRouteStageConfig(signer, profile, RouteStageRoleEntry,
+			make([]byte, MaxWireGuardConfigBytes+1), info, now)),
+	} {
+		if err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+	if signer.signs != before {
+		t.Fatal("signer called for a refused request")
+	}
+}
+
+func first(_ LabCapability, err error) error { return err }
 
 func TestMintConnectTunnel(t *testing.T) {
 	signer, profile, info := labTestFixture()

@@ -22,6 +22,7 @@ var (
 // every public method refuses a name that is not a lab's. Route membership, a route's tunnels, plan and
 // transports change only under the write lock.
 type managedRoute struct {
+	profileID  string // the profile the vault checked the route's stages under
 	lab, hop   string
 	generation string
 
@@ -51,11 +52,10 @@ func (r *managedRoute) wireGuard() transport.ResourceState {
 	return transport.ResourcesUnknown
 }
 
-// ownsTransports: every transport is bound to this route's lab and generation. The route keeps no
-// profile, so the profile is left to the transport's own binding.
+// ownsTransports: every transport is bound to this route's profile, lab and generation.
 func (r *managedRoute) ownsTransports() bool {
 	for _, hop := range r.transports {
-		if hop.Owner.LabNamespace != r.lab || hop.Owner.Generation != r.generation {
+		if hop.Owner.ProfileID != r.profileID || hop.Owner.LabNamespace != r.lab || hop.Owner.Generation != r.generation {
 			return false
 		}
 	}

@@ -1,9 +1,11 @@
 package control
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -74,6 +76,24 @@ func rejectRepeatedKeys(data []byte, outermost bool) error {
 	}
 
 	return nil
+}
+
+// rejectNull refuses a null anywhere in a valid JSON document. No writer of the state ever wrote one,
+// and in an optional field it would read as the field's absence.
+func rejectNull(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if token == nil {
+			return errors.New("null value")
+		}
+	}
 }
 
 // foldKey is encoding/json's case folding of a field name: ASCII upper case, and the smallest rune of

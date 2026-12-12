@@ -151,6 +151,25 @@ func TestLabSignerGolden(t *testing.T) {
 				ConfigSHA256: "abababababababababababababababababababababababababababababababab"},
 			"izOLBhiifzgJgcUXnfiZHCdajbnsuByIGPI7m4L7wwTyAGLagZmcCls_2JySzyYw2guFKqB3bthbwJoKjYFRDA",
 		},
+		// The three from TestRouteSigningMessageGolden in the network agent (cross-checked with OpenSSL 3).
+		"ConnectRouteV1": {
+			LabIntent{Operation: LabConnectRouteOp, ProfileID: "profile_0123456789abcdef",
+				Namespace: "egresslab-lab-0123456789abcdef", EntryStageID: "wgstage_0123456789abcdef0123456789abcdef",
+				ExitStageID: "wgstage_fedcba9876543210fedcba9876543210"},
+			"0rEdbP83kgLziY9gk8ab6OhggD05fMGirPcs2QwRu4NDfSk2qtcUE6ourwDMqVl3iL-mbFSiQX4jTaeMo3kMBQ",
+		},
+		"StageRouteWireGuardConfigV1": {
+			LabIntent{Operation: LabRouteStageOp, ProfileID: "profile_0123456789abcdef",
+				ConfigSHA256: "abababababababababababababababababababababababababababababababab", StageRole: "exit"},
+			"i2OvW_uEQplHygitjv6mCrDU5N-ziPPQ7ktbu8MCPtADYk8yD6TjZf2hHrvEMaDIvAwt7ppK-mDpYN7j2uyRCA",
+		},
+		"ReserveRouteEgressCandidateV1": {
+			LabIntent{Operation: LabReserveRouteEgressCandidateOp, ProfileID: "profile_0123456789abcdef",
+				Namespace: "egresslab-lab-0123456789abcdef", ProbeIPv4: "9.9.9.9",
+				TunnelGeneration: "tunnelgen_0123456789abcdef0123456789abcdef",
+				EvidenceNonce:    "ffeeddccbbaa99887766554433221100"},
+			"C1OlyI3QMvTCdmnL4A_QvaoEvjuhHX6qMF3UWlzvJoHsOojVfGTbdcyhF0sJieOKyVKxlZZjEvnRqRWcjvq1DA",
+		},
 	}
 
 	for name, tt := range tests {
