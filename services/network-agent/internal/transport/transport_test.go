@@ -229,3 +229,13 @@ func TestUninitializedRegistryRefuses(t *testing.T) {
 		})
 	}
 }
+
+// Adapters given to NewRegistry never replace direct, and a nil one is ignored.
+func TestNewRegistryKeepsDirect(t *testing.T) {
+	impostor := fakeAdapter{descriptor: Descriptor{ID: AdapterDirect, Kind: KindDirect, SingleHop: true}, err: errors.New("impostor")}
+	registry := NewRegistry(impostor, nil)
+	adapter, err := registry.Resolve(DirectConfig(), RoleSingle)
+	if _, direct := adapter.(directAdapter); err != nil || !direct {
+		t.Fatalf("direct replaced: %T %v", adapter, err)
+	}
+}

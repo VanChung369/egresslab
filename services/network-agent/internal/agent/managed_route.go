@@ -19,7 +19,7 @@ var (
 //
 // Locking: the route's tunnels' faulted, linkRemoved, deleteIssued and deletedIn are guarded by the LAB's
 // guard with manager.mu's read lock, or by the write lock; nothing takes the hop namespace's guard, since
-// every public method refuses a name that is not a lab's. Membership in routes and tunnels, plan and
+// every public method refuses a name that is not a lab's. Route membership, a route's tunnels, plan and
 // transports change only under the write lock.
 type managedRoute struct {
 	lab, hop   string

@@ -32,15 +32,26 @@ func entryOwner(r *managedRoute) transport.Owner {
 		Generation: r.generation, Role: transport.RoleEntry}
 }
 
+// fakeRelayAdapter lets a test registry bind relay configs; it is not the production adapter.
+type fakeRelayAdapter struct{}
+
+func (fakeRelayAdapter) Descriptor() transport.Descriptor {
+	return transport.Descriptor{ID: transport.AdapterWSTunnel, Kind: transport.KindRelay, SingleHop: true, EntryHop: true,
+		ManagedResources: true}
+}
+
+func (fakeRelayAdapter) Validate(transport.Config, transport.HopRole) error { return nil }
+
 // setRelayEntry makes r's entry a relay hop whose transport, bound to owner, ends in state.
 func setRelayEntry(t *testing.T, r *managedRoute, owner transport.Owner, state transport.ResourceState) *relayFake {
 	t.Helper()
-	binding, err := transport.NewRegistry().Bind(transport.DirectConfig(), owner)
+	relay := transport.Config{Kind: transport.KindRelay, Adapter: transport.AdapterWSTunnel}
+	binding, err := transport.NewRegistry(fakeRelayAdapter{}).Bind(relay, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fake := &relayFake{binding: binding, state: state}
-	r.plan.Entry = transport.Config{Kind: transport.KindRelay, Adapter: transport.AdapterWSTunnel}
+	r.plan.Entry = relay
 	r.transports = map[transport.HopRole]transport.RouteTransport{transport.RoleEntry: {Instance: fake, Owner: owner}}
 	return fake
 }
@@ -144,4 +155,12 @@ func TestRouteRetirementStopsNoTransportBeforeWireGuard(t *testing.T) {
 		t.Fatalf("resumed cleanup: %v, %d stops", err, relay.stops)
 	}
 	requireNoRoute(t, b, k)
+}
+
+// The agent's registry admits direct only; relay adapters exist in tests alone.
+func TestManagedTransportRegistryIsDirectOnly(t *testing.T) {
+	capabilities := managedTransportRegistry.Capabilities()
+	if len(capabilities) != 1 || capabilities[0].ID != transport.AdapterDirect {
+		t.Fatalf("%+v", capabilities)
+	}
 }

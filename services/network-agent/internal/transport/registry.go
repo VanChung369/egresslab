@@ -9,12 +9,16 @@ type Registry struct {
 	adapters map[AdapterID]Adapter
 }
 
-func NewRegistry() *Registry {
-	return &Registry{
-		adapters: map[AdapterID]Adapter{
-			AdapterDirect: directAdapter{},
-		},
+// NewRegistry resolves direct and the given adapters by their descriptor's ID; none replaces direct.
+func NewRegistry(adapters ...Adapter) *Registry {
+	r := &Registry{adapters: map[AdapterID]Adapter{}}
+	for _, adapter := range adapters {
+		if adapter != nil {
+			r.adapters[adapter.Descriptor().ID] = adapter
+		}
 	}
+	r.adapters[AdapterDirect] = directAdapter{}
+	return r
 }
 
 func (r *Registry) Resolve(cfg Config, role HopRole) (Adapter, error) {

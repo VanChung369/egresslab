@@ -1137,16 +1137,48 @@ From the owner's review of `5702363`:
 | Present or Unknown | Any | Route kept; no transport is stopped |
 
 - A transport is Absent only by `Retire`: `Stop`, then `Inspect` Absent under its owner. A stopped process proves nothing by itself.
-- Unknown also covers: a relay hop without its transport, an extra transport, one under another role or bound to another owner, one of another lab or generation than the route (the route keeps no profile; the binding checks it), an invalid plan, a done context.
+- Unknown also covers: a relay hop without its transport, an extra transport, one under another role, bound to another owner or to a config other than its hop's, one of another lab or generation than the route, an invalid plan, a done context.
 - A direct route has no transport, so WireGuard alone decides, as before. Only direct plans are admitted, so no route holds a transport yet; the contract is tested with fake instances.
 - A refused `CleanupStage` leaves the lab faulted without a retirement proof, so the controller keeps the hold.
 - `Stop` runs under the topology write lock, one hop after the other, bounded by the 40 s cleanup context. Accepted until a relay is wired.
+- The route keeps no profile, so a transport's profile is checked only against its own binding, not against the route. The authorization contract must close this before a relay is used.
+
+From the owner's review of `497bc2f`:
+- `RetireRoute` checks every relay hop before any `Stop`: an instance, the hop's role, the binding's config equal to the plan's for that hop (kind and adapter), the owner equal to the first hop's but for the role, then `RequireOwner` (profile, lab, generation, role). One mismatch stops nothing: `ErrTransportRetirementUnconfirmed`, joined with `ErrOwnershipMismatch` for another config or owner.
+- So the two hops of a route share one profile, but nothing yet ties that profile to the route's authorization.
+- Test fixtures bind relay configs through test registries with fake adapters. For that, `NewRegistry` takes extra adapters, and none replaces direct. Production passes none, a test pins the agent's registry to direct, and the wstunnel adapter stays unregistered.
 
 K.F preparation, checked without new code:
 - Health states are existing errors: Healthy nil, Unhealthy `ErrTransportUnhealthy`, Unavailable `ErrTransportUnavailable`, Unknown `ErrTransportInventoryUnknown`, ownership mismatch `ErrOwnershipMismatch`. Nothing outside tests calls `CheckManagedHealth`, so Healthy grants no traffic.
 - `ResourceDemand` is unchanged; no capacity limit.
 
-REGRESSION_PLACEHOLDER
+Regression, WSL `egresslab-kernel`, on the code of `497bc2f`, each row as root, as uid 61010 and with `-race`; no run failed:
+
+| Row | Tests | Passed |
+|---|---|---|
+| 01 Live writer protection | Live writer's slot, the restart pass over it, the writer check, crash before commit | 5 |
+| 02 Concurrent lifecycle | Concurrent starts, occupied slot; route cleanup and connect waits | 2 + 4 |
+| 03 Ownership mismatch | Wrong owner, health binding, another owner's record, stale handle, `RetireRoute` refusals; another route's transport | 5 + 1 |
+| 04 Generation mismatch | Another generation, with its record lost; slot scan | 3 |
+| 05 Managed process failure | Cannot start, rollback, failed start | 5 |
+| 06 Inventory unavailable | Strict scan, unreadable records, swapped or missing store, untagged process | 8; 7 and a root-only skip as uid 61010 |
+| 07 Cleanup unconfirmed | Cleanup timeout, unconfirmed cleanup, absence required, unreaped zombie | 5 |
+| 08 Reservation retention | `RetireRoute` states, refusals, both relays, direct; a route kept until its transport is gone, without one, with another route's, before WireGuard | 4 + 5 |
+| 09 Health cancellation | Health, done context, canceled lifecycle | 4 |
+| 10 Resource accounting | `ResourceDemand` | 2 |
+| 11 Direct single hop | Plan gate, direct transport; agent single-hop tests | 4 + 31, one skip (real-kernel flag) |
+| 12 Direct double hop | Plan gate; agent route tests | 2 + 59 |
+
+Rows 11 and 12 on the real kernel, in a private guest (chroot with its own mount, PID and network namespaces) inside `egresslab-kernel`, over local WireGuard peers; no provider traffic:
+- On the build, `TestManagedTunnelRegistryRealKernel` (two single-hop tunnels), `TestManagedRouteRealKernel` (double hop) and both namespace tests pass. Nothing is left in the guest's namespaces, links, rules or tables.
+- timesyncd was running in the distro again, fighting the VM's chronyd: a step of +1.4 to +2.2 s every ~34 s. `TestManagedRouteRealKernel` alternated with main: on the final code main failed 0 of 20 runs and the build 2 of 20; before the review fixes, 0 of 4 and 2 of 4, plus one failure in a run alone. Every failure is the agent refusing evidence across a step (`WALL_CLOCK_STEPPED`). Where the sampler ran, it logged a step at that moment, at offsets both binaries also passed through. One failure came before any route was retired, and the change touches no clock or probe code. Still, 0 of 24 against 4 of 24 is borderline (one-sided Fisher p ≈ 0.05): unresolved until an A/B with a quiet clock.
+- The guest root is bind-mounted on itself and gets a read-only cgroup2: `ip netns exec` and `ss` need them.
+
+Checks on the final tree:
+- as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (360 s) pass;
+- as uid 61010: the transport, helper, installer, uninstall, maintenance and release-verifier tests pass; the owner's `unittest` command, 168 tests;
+- mutations: this round 16 of 17. The survivor takes the route's WireGuard as Absent: a backstop, since the removal reaches retirement only after proving both links gone. K.E 16 of 18, relay 17 of 18, review 19 of 19; the survivors are the backstops listed above;
+- Windows: `gofmt`, `go vet` for the six CI targets, the agent, transport and helper IPC tests.
 
 ## Monitoring, recovery and capacity (K.F)
 
@@ -1159,10 +1191,10 @@ Started on 2026-12-11 on `6b14bf2`, from the owner's K.F guide.
 |---|---|---|
 | K.F.01 Health model | `health.go`: `CheckManagedHealth` | Implemented, unwired |
 | K.F.02 Monitor contract | Recorded below; no code | Pending a managed instance |
-| K.F.03 Failure classification | Recorded below, from existing errors; no IPC codes (K.G) | Recorded |
+| K.F.03 Failure classification | `failure.go`: `ClassifyFailure`; no IPC codes (K.G) | Implemented, unwired |
 | K.F.04 Full-route recovery | Recorded below; no controller change | Pending K.G's signed transport configuration |
 | K.F.05 Resource accounting | `resources.go`: `RoutePlan.ResourceDemand` | Implemented, unwired |
-| K.F.06 Regression | Unit tests and mutations | Unit level only; the acceptance matrix below is pending |
+| K.F.06 Regression | Unit tests, mutations, the 12 rows below | Unit level; the acceptance matrix is pending |
 
 **Health (K.F.01)**
 
@@ -1201,22 +1233,28 @@ The integration point waits for a managed instance and its inventory. No `transp
 
 **Failure classification (K.F.03)**
 
+`failure.go`: `ClassifyFailure` gives an error its class, and `Action` the handling. Nothing calls it yet; public IPC codes are K.G's.
+
 | Error | Class | Handling |
 |---|---|---|
-| `ErrUnsupportedAdapter` | Unsupported | Refuse the connect |
-| `ErrUnsupportedRole`, `ErrInvalidConfig` | Configuration | Refuse; the configuration needs fixing |
 | `ErrTransportPrepare`, `ErrTransportStart` | Startup failure | Roll back |
 | `ErrTransportVerify` | Verification failure | Roll back |
-| `ErrTransportUnavailable` | Resources gone | Fault the route |
-| `ErrTransportUnhealthy` | Health failure | Fault the route |
-| `ErrOwnershipMismatch` | Ownership contradiction | Stop ordinary recovery |
-| `ErrTransportInventoryUnknown` | Uncertain state | Quarantine |
-| `ErrTransportRetirementUnconfirmed` | Uncertain retirement | Keep the hold |
-| `context.Canceled`, `context.DeadlineExceeded` | Not a transport failure | An intended stop or a deadline |
-| `ErrInvalidOwner` | Not in the guide's table | Unclassified. `Bind` returns it; `CheckManagedHealth`, as the guide wrote it, reports an invalid expected owner as `ErrInvalidConfig` |
+| `ErrTransportUnavailable` | Unavailable | Fault the route |
+| `ErrTransportUnhealthy` | Unhealthy | Fault the route |
+| `ErrTransportInventoryUnknown` | Unknown | Quarantine |
+| `ErrOwnershipMismatch` | Ownership conflict | Quarantine |
+| `ErrSlotOccupied` | Resource conflict | Refuse |
+| `ErrTransportRetirementUnconfirmed` | Uncertain retirement | Keep the reservation |
+| `ErrUnsupportedAdapter`, `ErrUnsupportedRole`, `ErrInvalidConfig`, `ErrInvalidRoutePlan` | Configuration | Refuse |
+| `context.Canceled` | Cancellation | None: not a transport failure |
+| `context.DeadlineExceeded` | Deadline | None: resources are not concluded gone |
+| Anything else, `ErrInvalidOwner` included | Unknown | Quarantine |
 
-- `PrepareAndStart` can return a startup or context error joined with `ErrTransportRetirementUnconfirmed`. That matches two rows: keeping the hold wins.
-- Public IPC codes are K.G's.
+- Through wrapping and `errors.Join`, every part counts and the most cautious class wins: keeping the reservation, then ownership, unknown, unavailable, unhealthy, resource conflict, verification, startup, configuration, deadline, cancellation. A cancellation joined with an unconfirmed retirement keeps the reservation.
+- An occupied slot ranks above startup, so it is never rolled back, which would end its holder. `PrepareAndStart` and `RetireRoute` join their conflicts and mismatches with an unconfirmed retirement, so what they return keeps the reservation.
+- A part it does not know, or a wrapper of nothing, makes the whole error Unknown. An error that reports a sentinel through its own `Is`, as `net`'s timeouts do, counts as that sentinel, and what it wraps still counts.
+- A class without a handling is quarantined.
+- Only errors of the lifecycle functions are classified. The Linux process store's own errors (`ErrRecordLive`, `ErrChildStopUnconfirmed`) reach it only inside `ErrTransportRetirementUnconfirmed`; alone they are Unknown.
 
 **Full-route recovery (K.F.04)**
 
@@ -1245,6 +1283,16 @@ Forbidden:
 - a restart without route verification;
 - unknown resources releasing the reservation;
 - a replacement route published before the old generation is retired.
+
+The recovery conditions hold where they are enforced today; no recovery manager is added:
+
+| Condition | Held by |
+|---|---|
+| An old generation is never overwritten | A connect makes a new generation (`newManagedTunnelGeneration`), and probes and the monitor refuse another (`ErrManagedTunnelGenerationMismatch`). A newer generation can neither start over an older process nor retire it; only `recoverSlot` does (`TestManagedProcessOtherGeneration`) |
+| No release while retirement is unconfirmed | `retireRouteLocked` with `RetireRoute` (`TestRouteRetirement*`); a refused `CleanupStage` faults the lab without a retirement proof |
+| No restart while ownership is unknown | Nothing outside tests calls `PrepareAndStart`, so nothing restarts a transport. Unknown inventory and ownership conflicts are classified Quarantine; the strict scan holds every slot for an untagged process (`TestRelayStoreHoldsEverySlotForAnUntaggedProcess`) |
+| No change to the authorized configuration | `RetireRoute` requires each binding's config to be the plan's; the controller's rebuild stops when an approved stage changed (`checkRebuildStage`) |
+| No traffic from process health alone | Nothing outside tests calls `CheckManagedHealth` |
 
 **Resources (K.F.05)**
 
@@ -1321,6 +1369,41 @@ Checks, on macOS with Go 1.26.11 and no guest, since nothing runs a transport:
 Mutations: 20 of 20 fail a test.
 - In `health.go`, each removed check or guard, each raw error returned, and absent or unknown accepted.
 - In `resources.go`, the validation and each count.
+
+**Binding checks and classification (2026-12-12)**
+
+From the owner's review of `497bc2f`: binding checks in `RetireRoute` (see "Final managed runtime review") and K.F.03. No framework, manager or goroutine added.
+
+Regression, WSL `egresslab-kernel`, on the final tree, each row as root, as uid 61010 and with `-race`; no run failed:
+
+| Row | Tests | Passed |
+|---|---|---|
+| 01 Binding configuration mismatch | Retirement bound to direct, hop by hop; health against a direct binding | 3 |
+| 02 Adapter mismatch | Bound to another adapter, a plan of another adapter, health, registry; direct kept in `NewRegistry`; the agent's registry direct only | 5 + 1 |
+| 03 Profile mismatch | Another profile claimed, bound, or in the binding only; lifecycle | 3 |
+| 04 Generation mismatch | The same for generation and lab; lifecycle, health, another generation's process; another route's transport | 6 + 1 |
+| 05 Invalid binding stops nothing | Every invalid hop, entry or exit, with no `Stop` on either; no transport stopped before WireGuard | 2 + 2 |
+| 06 Cancellation with failed retirement | Precedence, lifecycle and health outputs (canceled before and during the call), canceled start and context, canceled retirement | 5 |
+| 07 Health failure classification | Classes, real health outputs, health, done context | 4 |
+| 08 Unknown inventory | Classes, health, slot scan, unreadable records, swapped store, untagged process | 6 |
+| 09 Resource conflict | Classes, precedence, occupied slot, concurrent starts, resource demand | 6 |
+| 10 Reservation retention | Actions; `RetireRoute` states, refusals, both relays, direct; unconfirmed cleanup, live writer; agent route retirement, vanished link | 7 + 5 |
+| 11 Direct single hop | Plan gate, direct transport; agent single-hop tests | 4 + 31, one skip (real-kernel flag) |
+| 12 Direct double hop | Plan gate; agent route tests | 2 + 59 |
+
+Counts are top-level tests, transport + agent.
+
+Rows 11 and 12 on the real kernel, in the private guest: `TestManagedTunnelRegistryRealKernel`, `TestManagedRouteRealKernel` and both namespace tests pass, with nothing left behind. One run, with timesyncd still stepping the clock; the earlier A/B stays unresolved.
+
+Checks on the final tree:
+- as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (379 s) pass;
+- as uid 61010, on the tree before the last health classification rows (test-only): the transport, helper, installer, uninstall, maintenance and release-verifier tests pass; the owner's `unittest` command, 168 tests. The real-kernel run above is on that tree too;
+- mutations: binding and classification 24 of 24, among them the config, owner, role, cross-hop and order checks, the fail-closed default and an agent fixture bound to direct. Route retirement 15 of 16; the survivor is the WireGuard backstop above;
+- Windows: `gofmt`, `go vet` for the six CI targets, the agent, transport and helper IPC tests;
+- an independent review, three passes. Fixed: two Mediums (a class without a handling concluded nothing; an error's own class hid what it wraps) and Lows (hops of different profiles, `ErrInvalidRoutePlan` unmapped, test gaps). Left:
+  - `ErrSlotOccupied` and `ErrOwnershipMismatch` never come alone from `PrepareAndStart` or `RetireRoute`, so those errors keep the reservation;
+  - the Linux process store's errors are documented, not mapped;
+  - a duplicate adapter ID given to `NewRegistry` replaces the earlier one.
 
 ## Controller, configuration, IPC and vault (K.G)
 
