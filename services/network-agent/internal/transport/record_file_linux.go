@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"syscall"
 )
 
@@ -21,34 +20,77 @@ const (
 	recordSuffix               = ".json"
 )
 
-// publishRecordFile never creates the folder: a store that vanished stays visibly gone.
-func publishRecordFile(path string, data []byte, publish func(tmp, path string) error) error {
-	dir := filepath.Dir(path)
-	if _, err := checkRecordDir(dir); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, recordTempGlob)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
+// recordFolder is a folder held open from the first check: its path must name the held folder at every
+// access, so one removed, renamed or replaced, even by an empty folder of the right owner and mode,
+// fails. Holding it also keeps its inode number from being reused meanwhile.
+type recordFolder struct {
+	dir      string
+	held     *os.File
+	identity os.FileInfo
+}
 
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(tmp.Chmod(recordFileMode), writeErr, tmp.Sync(), tmp.Close()); err != nil {
-		return err
-	}
-	if err := publish(tmp.Name(), path); err != nil {
-		return err
-	}
-	folder, err := os.Open(dir)
+// openRecordFolder returns the open error as is, so a caller can tell a missing folder.
+func openRecordFolder(dir string) (recordFolder, error) {
+	held, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
+		return recordFolder{}, err
+	}
+	identity, err := held.Stat()
+	folder := recordFolder{dir: dir, held: held, identity: identity}
+	if err == nil {
+		err = folder.check()
+	}
+	if err != nil {
+		held.Close()
+		return recordFolder{}, ErrRecordInvalid
+	}
+	return folder, nil
+}
+
+func (f recordFolder) check() error {
+	info, err := checkRecordDir(f.dir)
+	if err != nil || f.identity == nil || !os.SameFile(info, f.identity) {
+		return ErrRecordInvalid
+	}
+	return nil
+}
+
+func (f recordFolder) close() error {
+	if f.held == nil {
+		return nil
+	}
+	return f.held.Close()
+}
+
+// within runs change in the held folder; one swapped before or during the change fails it.
+func (f recordFolder) within(change func() error) error {
+	if err := f.check(); err != nil {
 		return err
 	}
-	err = folder.Sync()
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
-		err = nil
-	}
-	return errors.Join(err, folder.Close())
+	return errors.Join(change(), f.check())
+}
+
+// publishRecordFile never creates the folder: a store that vanished stays visibly gone.
+func publishRecordFile(folder recordFolder, path string, data []byte, publish func(tmp, path string) error) error {
+	return folder.within(func() error {
+		tmp, err := os.CreateTemp(folder.dir, recordTempGlob)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+
+		_, writeErr := tmp.Write(data)
+		if err := errors.Join(tmp.Chmod(recordFileMode), writeErr, tmp.Sync(), tmp.Close()); err != nil {
+			return err
+		}
+		if err := publish(tmp.Name(), path); err != nil {
+			return err
+		}
+		if err := folder.held.Sync(); !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+		return nil
+	})
 }
 
 func checkRecordDir(dir string) (os.FileInfo, error) {
@@ -63,17 +105,16 @@ func checkRecordDir(dir string) (os.FileInfo, error) {
 	return info, nil
 }
 
-// readRecordFile wraps os.ErrNotExist only for an absent file in a valid folder; a missing folder, like
-// anything else unreadable, is ErrRecordInvalid.
-func readRecordFile(path string) ([]byte, error) {
-	folder, err := checkRecordDir(filepath.Dir(path))
-	if err != nil {
+// readRecordFile wraps os.ErrNotExist only for an absent file in the held folder; a folder missing or
+// swapped, like anything else unreadable, is ErrRecordInvalid.
+func readRecordFile(folder recordFolder, path string) ([]byte, error) {
+	if folder.check() != nil {
 		return nil, ErrRecordInvalid
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		// No record proves nothing if the folder was removed or replaced meanwhile.
-		if again, recheck := checkRecordDir(filepath.Dir(path)); recheck != nil || !os.SameFile(folder, again) {
+		if folder.check() != nil {
 			return nil, ErrRecordInvalid
 		}
 		return nil, err
@@ -96,7 +137,7 @@ func readRecordFile(path string) ([]byte, error) {
 		return nil, ErrRecordInvalid
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
-	if err != nil || len(data) > maxRecordBytes {
+	if err != nil || len(data) > maxRecordBytes || folder.check() != nil {
 		return nil, ErrRecordInvalid
 	}
 	return data, nil

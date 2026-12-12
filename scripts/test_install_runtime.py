@@ -1639,6 +1639,47 @@ class ProvisionTests(RuntimeFixture):
         self.assertEqual(self.useradds(), [])
         self.assertFalse((self.installer.state / "vault").exists())
 
+    def test_maintenance_refuses_relay_processes(self):
+        self.install(1)
+        self.installer.check_processes = Installer.check_processes.__get__(
+            self.installer
+        )
+        status = self.root / "proc/41/status"
+        status.parent.mkdir()
+
+        def ids(uid, gid):
+            status.write_bytes(
+                f"Name:\tx\xc3\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
+                f"Gid:\t0\t{gid}\t0\t0\nThreads:\t1\n".encode("latin-1")
+            )
+
+        ids(997, 0)
+        self.installer.check_processes()
+        self.add_account(RELAY, 997, 996)
+
+        def unchanged():
+            return {k: v for k, v in self.tree().items() if not k.startswith("proc")}
+
+        before = unchanged()
+        for uid, gid in ((997, 0), (0, 996)):
+            ids(uid, gid)
+            for check in (
+                self.installer.check_processes,
+                self.installer.check_runtime_processes,
+                lambda: self.install(2, json.dumps(self.snapshot)),
+            ):
+                with self.assertRaisesRegex(
+                    REFUSED, "Stop relay processes before runtime maintenance: 41"
+                ):
+                    check()
+        self.assertEqual(unchanged(), before)
+        status.write_text("Name:\tx\n")
+        with self.assertRaisesRegex(REFUSED, "Cannot inspect relay processes"):
+            self.installer.check_processes()
+        ids(0, 0)
+        self.installer.check_processes()
+        self.install(2, json.dumps(self.snapshot))
+
     def test_recovery_keeps_an_existing_vault_key(self):
         self.install(1)
         self.prepare()

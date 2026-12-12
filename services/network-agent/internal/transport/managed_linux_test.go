@@ -77,6 +77,42 @@ func TestManagedProcessDedicatedIdentity(t *testing.T) {
 	requireObserved(t, p, ResourcesAbsent)
 }
 
+// A process of the account without a tag holds every slot: nothing reads Absent and nothing signals it.
+func TestManagedProcessUntaggedAccountProcess(t *testing.T) {
+	requireRoot(t)
+	ctx, store, owner := testContext(t), testStore(t), uniqueOwner(t)
+	target, _ := rootTarget(t)
+	spec := processSpec{
+		launcher:    testLauncher(t),
+		target:      target,
+		credentials: childCredentials{uid: testDedicatedUID, gid: testDedicatedGID},
+		launch:      Launch{Allowed: []string{childModeVariable}, Values: map[string]string{childModeVariable: childModeWait}},
+	}
+	command, err := newChildCommand(spec.launcher, target, spec.credentials, spec.launch.Allowed, spec.launch.Values, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untagged := startTestChild(t, command)
+	if err := awaitExecuted(t, untagged.record(owner, target)); err != nil {
+		t.Fatal(err)
+	}
+	p, err := adoptManagedProcess(Binding{owner: owner}, store, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireObserved(t, p, ResourcesUnknown)
+	if err := Retire(ctx, p, owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
+		t.Fatalf("retire: %v", err)
+	}
+	relays := &RelayStore{store: store, scan: p.scan}
+	if err := relays.RetireAll(ctx); !errors.Is(err, ErrProcessIdentity) {
+		t.Fatalf("restart pass: %v", err)
+	}
+	if untagged.exited() {
+		t.Fatal("an untagged process was signalled")
+	}
+}
+
 func TestManagedProcessCannotStart(t *testing.T) {
 	store, owner := testStore(t), uniqueOwner(t)
 	p := testManaged(t, store, owner, childModeWait)

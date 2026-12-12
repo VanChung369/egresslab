@@ -3,8 +3,8 @@
 package transport
 
 import (
-	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,13 +12,10 @@ import (
 	"time"
 )
 
-// testRelays scans the test's own uid, as managedFor does.
+// testRelays scans the test's own account, shared with its other processes, as managedFor does.
 func testRelays(t *testing.T, store processStore) *RelayStore {
 	t.Helper()
-	relays, err := OpenRelayStore(store.dir, uint32(os.Getuid()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	relays := &RelayStore{store: store, scan: slotScan{uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), shared: true}}
 	found, err := relays.scan.find("")
 	closeSlotProcesses(found)
 	if err != nil {
@@ -55,13 +52,26 @@ func TestRecordSlot(t *testing.T) {
 
 func TestOpenRelayStore(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "transport")
-	if _, err := OpenRelayStore(missing, uint32(os.Getuid())); !errors.Is(err, ErrStoreNotInitialized) {
+	if _, err := OpenRelayStore(missing, testDedicatedUID, testDedicatedGID); !errors.Is(err, ErrStoreNotInitialized) {
 		t.Fatalf("missing: %v", err)
 	}
 	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("open created the folder")
 	}
 	store := testStore(t)
+	for _, ids := range [][2]uint32{{0, testDedicatedGID}, {testDedicatedUID, 0}, {unsetChildID, testDedicatedGID}} {
+		if _, err := OpenRelayStore(store.dir, ids[0], ids[1]); !errors.Is(err, ErrInvalidOwner) {
+			t.Errorf("%v: %v", ids, err)
+		}
+	}
+	relays, err := OpenRelayStore(store.dir, testDedicatedUID, testDedicatedGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relays.store.close()
+	if relays.scan != (slotScan{uid: testDedicatedUID, gid: testDedicatedGID}) {
+		t.Fatalf("scan %+v", relays.scan)
+	}
 	temporary := filepath.Join(store.dir, ".egresslab-record-1.tmp")
 	writeStoreFile(t, temporary, "{")
 	if err := testRelays(t, store).RetireAll(testContext(t)); err != nil {
@@ -102,85 +112,68 @@ func TestRelayStoreReportsWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// A stop during the wait ends the pass at once; the young record stays and is reported.
-func TestRelayStoreWaitEndsWithItsContext(t *testing.T) {
-	store := testStore(t)
-	relays := testRelays(t, store)
-	owner := uniqueOwner(t)
-	crashHelper(t, store, owner, helperReserve)
-	relays.settle = time.Minute
-	ctx, cancel := context.WithTimeout(testContext(t), 100*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	err := relays.RetireAll(ctx)
-	if !errors.Is(err, ErrTransportRetirementUnconfirmed) || !strings.Contains(err.Error(), owner.LabNamespace) {
+// An untagged process of the account fails the pass, and an adopting stop, before any slot is touched,
+// even a pending record whose writer crashed.
+func TestRelayStoreHoldsEverySlotForAnUntaggedProcess(t *testing.T) {
+	store, owner := testStore(t), uniqueOwner(t)
+	crashed := store
+	crashed.writer.BootID = testOtherBootID
+	if err := crashed.reserve(owner, testStoreExecutable); err != nil {
+		t.Fatal(err)
+	}
+	dir := fakeProcess(t, fakeProc(t), fakeStat('S', fakeStart))
+	writeProcFile(t, filepath.Join(dir, "status"), fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\nGid:\t0\t0\t0\t0\nThreads:\t1\n",
+		testDedicatedUID, testDedicatedUID, testDedicatedUID, testDedicatedUID))
+	writeProcFile(t, filepath.Join(dir, "environ"), "A=1\x00")
+	relays := &RelayStore{store: store, scan: slotScan{uid: testDedicatedUID, gid: testDedicatedGID}}
+	err := relays.RetireAll(testContext(t))
+	if !errors.Is(err, ErrTransportRetirementUnconfirmed) || !errors.Is(err, ErrProcessIdentity) {
 		t.Fatalf("got %v", err)
 	}
-	if time.Since(start) > testWaitLimit {
-		t.Fatal("the wait outlived its context")
+	p := &managedProcess{binding: Binding{owner: owner}, store: store, scan: relays.scan, adopted: true}
+	if err := Retire(testContext(t), p, owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
+		t.Fatalf("adopting stop: %v", err)
 	}
 	if _, found, err := store.load(owner); !found || err != nil {
-		t.Fatalf("young record removed: %v %v", found, err)
+		t.Fatalf("record: %v %v", found, err)
 	}
 }
 
-// A helper restarted right after a reserve waits out the record's settle once, then removes it.
-func TestRelayStoreWaitsOutAYoungRecord(t *testing.T) {
-	store := testStore(t)
-	relays := testRelays(t, store)
-	owner := uniqueOwner(t)
-	crashHelper(t, store, owner, helperReserve)
-	relays.settle = time.Second
-	now := time.Now()
-	if err := os.Chtimes(store.path(owner), now, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := relays.RetireAll(testContext(t)); err != nil {
-		t.Fatal(err)
-	}
-	if time.Since(now) < relays.settle {
-		t.Fatal("record removed before it settled")
-	}
-	if _, found, err := store.load(owner); found || err != nil {
-		t.Fatalf("record left: %v %v", found, err)
-	}
-}
-
-// One pass retires a committed relay, an orphan whose record is lost and a settled pending record.
+// One pass retires a committed relay, an orphan whose record is lost, and pending records whose writer
+// crashed, one with a started child.
 func TestRelayStoreRetiresWhatAHelperLeft(t *testing.T) {
 	store := testStore(t)
 	relays := testRelays(t, store)
-	committed, lost, pending := uniqueOwner(t), uniqueOwner(t), uniqueOwner(t)
+	committed, lost, pending, started := uniqueOwner(t), uniqueOwner(t), uniqueOwner(t), uniqueOwner(t)
 	running := crashHelper(t, store, committed, helperStart)
 	orphan := crashHelper(t, store, lost, helperStart)
 	if err := os.Remove(store.path(lost)); err != nil {
 		t.Fatal(err)
 	}
 	crashHelper(t, store, pending, helperReserve)
-	settled := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(store.path(pending), settled, settled); err != nil {
-		t.Fatal(err)
-	}
+	uncommitted := crashHelper(t, store, started, helperUncommitted)
 	if err := relays.RetireAll(testContext(t)); err != nil {
 		t.Fatal(err)
 	}
 	requireGone(t, running)
 	requireGone(t, orphan)
+	requireGone(t, uncommitted)
 	if entries, err := os.ReadDir(store.dir); err != nil || len(entries) != 0 {
 		t.Fatalf("store left: %v %v", entries, err)
 	}
 }
 
-// What the pass cannot prove empty stays as found, and the other slots are still retired. A record dated
-// ahead stays young after the wait.
+// What the pass cannot prove empty stays as found, and the other slots are still retired. A pending
+// record a year old whose writer still runs is kept: age proves nothing.
 func TestRelayStoreKeepsWhatItCannotProve(t *testing.T) {
 	store := testStore(t)
 	relays := testRelays(t, store)
 	young, corrupt, lost := uniqueOwner(t), uniqueOwner(t), uniqueOwner(t)
-	crashHelper(t, store, young, helperReserve)
-	relays.settle = 200 * time.Millisecond
-	ahead := time.Now().Add(time.Hour)
-	if err := os.Chtimes(store.path(young), ahead, ahead); err != nil {
+	if err := store.reserve(young, testStoreExecutable); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(-1, 0, 0)
+	if err := os.Chtimes(store.path(young), old, old); err != nil {
 		t.Fatal(err)
 	}
 	writeStoreFile(t, store.path(corrupt), "{")

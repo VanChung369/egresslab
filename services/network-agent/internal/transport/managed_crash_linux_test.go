@@ -31,8 +31,8 @@ func TestManagedProcessAfterHelperCrash(t *testing.T) {
 	requireGone(t, identity)
 }
 
-// A pending record names no PID: the slot reads Unknown until an adopting stop has ended every tagged
-// process, and the record goes only once it has settled.
+// A pending record names no PID, only its writer: the slot reads Unknown until an adopting stop, once the
+// writer is gone, has ended every tagged process.
 func TestManagedProcessCrashBeforeCommit(t *testing.T) {
 	for _, mode := range []string{helperReserve, helperUncommitted} {
 		t.Run(mode, func(t *testing.T) {
@@ -43,14 +43,6 @@ func TestManagedProcessCrashBeforeCommit(t *testing.T) {
 			if err := Retire(ctx, testManaged(t, store, owner, childModeWait), owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
 				t.Fatalf("retire without adopting: %v", err)
 			}
-			p.settle = time.Hour
-			if err := Retire(ctx, p, owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
-				t.Fatalf("retire before the record settled: %v", err)
-			}
-			if stored, found, err := store.load(owner); !found || err != nil || !stored.pending() {
-				t.Fatalf("young pending record: %v %v", found, err)
-			}
-			p.settle = 0
 			if err := Retire(ctx, p, owner); err != nil {
 				t.Fatal(err)
 			}
@@ -61,6 +53,38 @@ func TestManagedProcessCrashBeforeCommit(t *testing.T) {
 				requireGone(t, identity)
 			}
 		})
+	}
+}
+
+// A writer that still runs may yet start the record's child unseen, however old the record: nothing in
+// its slot is signalled, not even a child it already started.
+func TestManagedProcessPendingRecordOfALiveWriter(t *testing.T) {
+	ctx, store, owner := testContext(t), testStore(t), uniqueOwner(t)
+	if err := store.reserve(owner, testStoreExecutable); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(-1, 0, 0)
+	if err := os.Chtimes(store.path(owner), old, old); err != nil {
+		t.Fatal(err)
+	}
+	p := adopted(t, store, owner)
+	command := testChildCommand(p.target.path, childModeWait)
+	if err := tagCommand(command, owner); err != nil {
+		t.Fatal(err)
+	}
+	starting := startTestChild(t, command)
+	if err := Retire(ctx, p, owner); !errors.Is(err, ErrTransportRetirementUnconfirmed) {
+		t.Fatalf("retired a live writer's pending record: %v", err)
+	}
+	if err := p.recoverSlot(ctx); !errors.Is(err, ErrRecordLive) {
+		t.Fatalf("recovered over a live writer: %v", err)
+	}
+	if err := processPresent(starting.identity); err != nil {
+		t.Fatalf("the live writer's child was stopped: %v", err)
+	}
+	requireObserved(t, p, ResourcesUnknown)
+	if stored, found, err := store.load(owner); !found || err != nil || !stored.pending() {
+		t.Fatalf("pending record: %v %v", found, err)
 	}
 }
 

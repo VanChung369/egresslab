@@ -30,7 +30,7 @@ func (p *managedProcess) recoverSlot(ctx context.Context) error {
 	}
 	if found {
 		previous := &managedProcess{binding: Binding{owner: stored.record().Owner}, store: p.store,
-			grace: p.grace, settle: p.settle, scan: p.scan, adopted: true}
+			grace: p.grace, scan: p.scan, adopted: true}
 		if err := previous.Stop(ctx); err != nil {
 			return err
 		}

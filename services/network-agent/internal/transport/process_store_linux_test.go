@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const testOtherBootID = "00000000-0000-4000-8000-000000000000"
@@ -37,6 +38,7 @@ func testStore(t *testing.T) processStore {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { store.close() })
 	return store
 }
 
@@ -112,6 +114,7 @@ func TestProcessStoreValidEmptyDirectoryIsAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer opened.close()
 	requireState(t, opened, testOwner(), ResourcesAbsent)
 	if _, err := initProcessStore(store.dir); err == nil {
 		t.Fatal("init reused an existing folder")
@@ -123,7 +126,68 @@ func TestProcessStoreMissingDirectoryIsUnknown(t *testing.T) {
 	if _, err := openProcessStore(dir); !errors.Is(err, ErrStoreNotInitialized) {
 		t.Fatalf("open: %v", err)
 	}
-	requireState(t, processStore{dir: dir}, testOwner(), ResourcesUnknown)
+	requireState(t, processStore{recordFolder: recordFolder{dir: dir}}, testOwner(), ResourcesUnknown)
+}
+
+// The store holds its folder: renamed, replaced by an empty folder of the right owner and mode, or turned
+// into a symlink to the folder itself, it reads Unknown and takes no record.
+func TestProcessStoreSwappedDirectoryIsUnknown(t *testing.T) {
+	moved := func(t *testing.T, dir string) {
+		if err := os.Rename(dir, dir+".moved"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, swap := range map[string]func(t *testing.T, dir string){
+		"renamed":                 moved,
+		"replaced after a rename": func(t *testing.T, dir string) { moved(t, dir); remake(t, dir) },
+		"replaced after removal": func(t *testing.T, dir string) {
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			remake(t, dir)
+		},
+		"a symlink to it": linkedFolder,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, owner := testStore(t), testOwner()
+			requireState(t, store, owner, ResourcesAbsent)
+			swap(t, store.dir)
+			requireState(t, store, owner, ResourcesUnknown)
+			if err := store.reserve(owner, testStoreExecutable); err == nil {
+				t.Error("reserved in a swapped folder")
+			}
+			if entries, err := os.ReadDir(store.dir); err == nil && len(entries) > 0 {
+				t.Errorf("written to the swapped folder: %v", entries)
+			}
+		})
+	}
+}
+
+// A folder swapped while a record is written fails the write, even one already linked into place.
+func TestProcessStoreSwappedDuringAWrite(t *testing.T) {
+	store, owner := testStore(t), testOwner()
+	swapAfter := func(tmp, path string) error {
+		return errors.Join(os.Link(tmp, path), os.Rename(store.dir, store.dir+".moved"), os.Mkdir(store.dir, recordDirMode))
+	}
+	data, err := json.Marshal(storeRecord(ProcessRecord{Owner: owner, Executable: testStoreExecutable}, store.writer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishRecordFile(store.recordFolder, store.path(owner), data, swapAfter); !errors.Is(err, ErrRecordInvalid) {
+		t.Fatalf("write into a swapped folder: %v", err)
+	}
+	requireState(t, store, owner, ResourcesUnknown)
+}
+
+// remake puts a valid empty folder at dir; the store's held folder keeps its inode number from reuse.
+func remake(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(dir, recordDirMode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkRecordDir(dir); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProcessStoreRemovedDirectoryIsUnknown(t *testing.T) {
@@ -239,19 +303,47 @@ func TestProcessStoreRecordFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"boot_id", "executable_device", "executable_inode", "generation", "lab", "pid", "profile", "role",
-		"start_time", "version"}
+		"start_time", "version", "writer_boot_id", "writer_pid", "writer_start_time"}
 	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
 		t.Fatalf("fields %q", got)
 	}
 }
 
+// A pending record proves nothing by its age: it goes only once its writer is gone, and inspect leaves it
+// Unknown even then, since only a retirement scans for the child.
+func TestProcessStorePendingRecordNeedsItsWriterGone(t *testing.T) {
+	store, owner := testStore(t), testOwner()
+	if err := store.reserve(owner, testStoreExecutable); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(-1, 0, 0)
+	if err := os.Chtimes(store.path(owner), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.clear(owner); !errors.Is(err, ErrRecordLive) {
+		t.Fatalf("cleared a pending record of a live writer: %v", err)
+	}
+	requireState(t, store, owner, ResourcesUnknown)
+	crashed := store
+	crashed.writer.BootID = testOtherBootID
+	if err := errors.Join(store.remove(owner), crashed.reserve(owner, testStoreExecutable)); err != nil {
+		t.Fatal(err)
+	}
+	requireState(t, store, owner, ResourcesUnknown)
+	if err := store.clear(owner); err != nil {
+		t.Fatal(err)
+	}
+	requireState(t, store, owner, ResourcesAbsent)
+}
+
 func TestProcessStoreRefusesUnreadableRecords(t *testing.T) {
-	valid, err := json.Marshal(storeRecord(goneRecord(t, testOwner())))
+	writer := testStore(t).writer
+	valid, err := json.Marshal(storeRecord(goneRecord(t, testOwner()), writer))
 	if err != nil {
 		t.Fatal(err)
 	}
 	edit := func(change func(*storedRecord)) []byte {
-		record := storeRecord(goneRecord(t, testOwner()))
+		record := storeRecord(goneRecord(t, testOwner()), writer)
 		change(&record)
 		data, err := json.Marshal(record)
 		if err != nil {
@@ -277,6 +369,7 @@ func TestProcessStoreRefusesUnreadableRecords(t *testing.T) {
 		"invalid owner":      {data: edit(func(r *storedRecord) { r.Profile = "x" }), mode: recordFileMode},
 		"another slot":       {data: edit(func(r *storedRecord) { r.Lab = other.LabNamespace }), mode: recordFileMode},
 		"no executable":      {data: edit(func(r *storedRecord) { r.Device, r.Inode = 0, 0 }), mode: recordFileMode},
+		"no writer":          {data: edit(func(r *storedRecord) { r.WriterPID = 0 }), mode: recordFileMode},
 		"readable by others": {data: valid, mode: 0o644},
 		"oversized":          {data: append(slices.Clone(valid), bytes.Repeat([]byte(" "), maxRecordBytes)...), mode: recordFileMode},
 		"open folder":        {data: valid, mode: recordFileMode, folderMode: 0o755},

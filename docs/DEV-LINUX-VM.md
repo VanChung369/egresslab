@@ -203,7 +203,10 @@ makes `/etc/egresslab/vault`, `/var/lib/egresslab/vault` and the relay store
 `/var/lib/egresslab/transport` at 0700. The vault itself stays the helper's: `vault-init`
 writes only the key and its lock. The helper never creates the relay store: with
 `-relay-uid` and `-relay-gid` (the `egresslab-relay` IDs) it refuses to start without it,
-and once it holds its socket it retires every relay an earlier helper left.
+and once it holds its socket it retires every relay an earlier helper left. A slot it
+cannot prove empty, such as one with an `egresslab-relay` process that carries no valid
+slot tag, stays held and is logged; nothing is signalled. Install, upgrade, provisioning
+and uninstall are refused while any process runs with the `egresslab-relay` UID or GID.
 
 On the host, read the controller key and pair. `public-key` fails while no key exists;
 run `init-key` once only for a new controller, never because `public-key` failed for

@@ -22,6 +22,8 @@ const (
 	slotTagParts     = 4
 	maxEnvironBytes  = 1 << 20
 	slotPollInterval = 20 * time.Millisecond
+	rereads          = 25
+	rereadWait       = 2 * time.Millisecond
 )
 
 func slotPrefix(owner Owner) string {
@@ -52,9 +54,13 @@ func tagCommand(command childCommand, owner Owner) error {
 	return nil
 }
 
-// slotScan finds tagged processes of the uid relays run as.
+// slotScan finds the processes of the account relays run as, by any of their uids or gids. The account
+// runs nothing else, so one of its processes without a valid tag fails the scan, before anything is
+// signalled: it may hold any slot's resources. Only tests set shared, for an account other processes
+// use too; it skips untagged processes instead.
 type slotScan struct {
-	uid uint32
+	uid, gid uint32
+	shared   bool
 }
 
 type slotProcess struct {
@@ -69,7 +75,7 @@ func closeSlotProcesses(found []slotProcess) {
 }
 
 // find returns, with their /proc descriptors open, the processes whose tag starts with prefix. A process
-// of the uid whose environment cannot be read fails the scan, so a partial scan never reads as empty.
+// of the account whose environment cannot be read fails the scan, so a partial scan never reads as empty.
 func (s slotScan) find(prefix string) ([]slotProcess, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
@@ -93,7 +99,7 @@ func (s slotScan) find(prefix string) ([]slotProcess, error) {
 	return found, nil
 }
 
-// candidate returns a descriptor of -1 for a process that is gone, not the uid's or untagged.
+// candidate returns a descriptor of -1 for a process that is gone, not the account's or another slot's.
 func (s slotScan) candidate(pid int, prefix string) (slotProcess, error) {
 	none := slotProcess{dir: -1}
 	path := filepath.Join(procRoot, strconv.Itoa(pid))
@@ -107,61 +113,93 @@ func (s slotScan) candidate(pid int, prefix string) (slotProcess, error) {
 			syscall.Close(dir)
 		}
 	}()
+	view, err := s.identify(dir)
+	if err != nil || !view.ours {
+		return none, vanished(err)
+	}
+	_, tagged := parseSlotTag(view.tag)
+	if tagged && !strings.HasPrefix(view.tag, prefix) || !tagged && s.shared {
+		return none, nil
+	}
+	if err := confirmProcess(dir, view.start); err != nil {
+		return none, vanished(err)
+	}
+	if !tagged {
+		return none, ErrProcessIdentity
+	}
+	keep = true
+	return slotProcess{dir: dir, tag: view.tag}, nil
+}
+
+type accountProcess struct {
+	ours  bool
+	tag   string
+	start uint64
+}
+
+// identify reads the tag of a live process of the account, again for a moment while it may be passing
+// through exit or execve.
+func (s slotScan) identify(dir int) (accountProcess, error) {
+	for try := 0; ; try++ {
+		view, passing, err := s.read(dir)
+		if !passing || try == rereads {
+			return view, err
+		}
+		time.Sleep(rereadWait)
+	}
+}
+
+// read reports a process in passing: a zombie leader whose other threads are still exiting, or, for a
+// strict scan, an empty environment, as inside execve or exit.
+func (s slotScan) read(dir int) (accountProcess, bool, error) {
 	state, start, err := readProcessStat(dir)
 	if err != nil {
-		return none, vanished(err)
+		return accountProcess{}, false, err
 	}
 	ours, threads, err := s.status(dir)
 	if err != nil || !ours {
-		return none, vanished(err)
+		return accountProcess{}, false, err
 	}
-	// A dead zombie holds no files; /proc hides its environment, as it does a leader's whose other threads
-	// still run and hold them.
+	// A dead zombie holds no files; /proc hides its environment, as it does a leader's whose other
+	// threads still run and hold them.
 	if state == zombieState {
 		if threads > 1 {
-			return none, ErrProcessIdentity
+			return accountProcess{}, true, ErrProcessIdentity
 		}
-		return none, nil
+		return accountProcess{}, false, nil
 	}
 	environ, err := readProcessFileLimit(dir, "environ", maxEnvironBytes)
-	if err != nil {
-		return none, vanished(err)
-	}
-	tag, tagged := environTag(environ)
-	if _, valid := parseSlotTag(tag); !tagged || !valid || !strings.HasPrefix(tag, prefix) {
-		return none, nil
-	}
-	if err := confirmProcess(dir, start); err != nil {
-		return none, vanished(err)
-	}
-	keep = true
-	return slotProcess{dir: dir, tag: tag}, nil
+	tag, _ := environTag(environ)
+	return accountProcess{ours: true, tag: tag, start: start}, err == nil && environ == "" && !s.shared, err
 }
 
-// status reports whether the real or effective uid is the scan's, and the thread count. The uid comes
-// from status: /proc/<pid> itself is root's while a process is not dumpable, as setpriv is between its
-// uid change and exec.
+// status reports whether any of the uids or gids is the scan's, and the thread count. They come from
+// status: /proc/<pid> itself is root's while a process is not dumpable, as setpriv is between its
+// credential change and exec.
 func (s slotScan) status(dir int) (bool, int, error) {
 	status, err := readProcessFile(dir, "status")
 	if err != nil {
 		return false, 0, err
 	}
-	var uids []string
+	var uids, gids []string
 	threads := 0
 	for line := range strings.Lines(status) {
 		key, value, _ := strings.Cut(line, ":")
 		switch key {
 		case "Uid":
 			uids = strings.Fields(value)
+		case "Gid":
+			gids = strings.Fields(value)
 		case "Threads":
 			threads, _ = strconv.Atoi(strings.TrimSpace(value))
 		}
 	}
-	if len(uids) < 2 || threads < 1 {
+	if len(uids) != 4 || len(gids) != 4 || threads < 1 {
 		return false, 0, ErrProcessIdentity
 	}
-	want := strconv.FormatUint(uint64(s.uid), 10)
-	return uids[0] == want || uids[1] == want, threads, nil
+	ours := slices.Contains(uids, strconv.FormatUint(uint64(s.uid), 10)) ||
+		slices.Contains(gids, strconv.FormatUint(uint64(s.gid), 10))
+	return ours, threads, nil
 }
 
 func vanished(err error) error {

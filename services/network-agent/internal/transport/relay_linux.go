@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/VanChung369/egresslab/services/network-agent/internal/helperauth"
 )
@@ -18,67 +17,49 @@ import (
 // RelayStoreDir is created by install-runtime.py; nothing at runtime creates it.
 const RelayStoreDir = "/var/lib/egresslab/transport"
 
-// RelayStore is the opened record folder and the uid only relays run as.
+// RelayStore is the opened record folder and the account only relays run as.
 type RelayStore struct {
-	store  processStore
-	scan   slotScan
-	settle time.Duration
+	store processStore
+	scan  slotScan
 }
 
-// OpenRelayStore refuses a folder that is missing, not root's own or open to others.
-func OpenRelayStore(dir string, uid uint32) (*RelayStore, error) {
+// OpenRelayStore refuses a folder that is missing, not root's own or open to others, and root's IDs.
+func OpenRelayStore(dir string, uid, gid uint32) (*RelayStore, error) {
+	if !(childCredentials{uid: uid, gid: gid}).valid() {
+		return nil, ErrInvalidOwner
+	}
 	store, err := openProcessStore(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &RelayStore{store: store, scan: slotScan{uid: uid}, settle: pendingSettle}, nil
+	return &RelayStore{store: store, scan: slotScan{uid: uid, gid: gid}}, nil
 }
 
 // RetireAll is a restarted helper's pass before it serves. A relay outlives its helper with nothing
-// else of the route, so every slot found by record or by tag is retired. A pending record still too
-// young is tried once more after settle. A slot it cannot prove empty, or an entry that is not a
-// record, is left as found and reported with ErrTransportRetirementUnconfirmed; Prepare refuses that
-// slot meanwhile.
+// else of the route, so every slot found by record or by tag is retired. A slot it cannot prove empty
+// (a pending record whose writer runs, a process of the account without a valid tag), or an entry
+// that is not a record, is left as found and reported with ErrTransportRetirementUnconfirmed; Prepare
+// refuses that slot meanwhile.
 func (r *RelayStore) RetireAll(ctx context.Context) error {
 	slots, err := r.slots()
-	young, errs := r.retire(ctx, slots, true)
-	if len(young) > 0 {
-		timer := time.NewTimer(r.settle)
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
+	errs := []error{err}
+	for _, slot := range slots {
+		p := &managedProcess{binding: Binding{owner: slot}, store: r.store, grace: childStopGrace, scan: r.scan}
+		if err := p.recoverSlot(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", strings.TrimSuffix(slotPrefix(slot), slotSeparator), err))
 		}
-		timer.Stop()
-		_, more := r.retire(ctx, young, false)
-		errs = append(errs, more...)
 	}
-	if err := errors.Join(append(errs, err)...); err != nil {
+	if err := errors.Join(errs...); err != nil {
 		return errors.Join(ErrTransportRetirementUnconfirmed, err)
 	}
 	return nil
 }
 
-// retire recovers each slot, setting aside a young pending record when again is set.
-func (r *RelayStore) retire(ctx context.Context, slots []Owner, again bool) (young []Owner, errs []error) {
-	for _, slot := range slots {
-		p := &managedProcess{binding: Binding{owner: slot}, store: r.store, grace: childStopGrace,
-			settle: r.settle, scan: r.scan}
-		switch err := p.recoverSlot(ctx); {
-		case again && errors.Is(err, ErrRecordLive):
-			young = append(young, slot)
-		case err != nil:
-			errs = append(errs, fmt.Errorf("%s: %w", strings.TrimSuffix(slotPrefix(slot), slotSeparator), err))
-		}
-	}
-	return young, errs
-}
-
 // slots names each slot holding a record file or a tagged process by its lab and role only.
 func (r *RelayStore) slots() ([]Owner, error) {
-	before, err := checkRecordDir(r.store.dir)
+	err := r.store.check()
 	entries, readErr := os.ReadDir(r.store.dir)
-	after, afterErr := checkRecordDir(r.store.dir)
-	if errors.Join(err, readErr, afterErr) != nil || !os.SameFile(before, after) {
+	if errors.Join(err, readErr, r.store.check()) != nil {
 		return nil, ErrRecordInvalid
 	}
 	var slots []Owner

@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// pendingSettle is well past execVerifyTimeout: a child started from a pending record has executed the
-// target, as the relay uid and tagged, or failed.
-const pendingSettle = 5 * time.Second
-
 // managedProcess is the ManagedInstance of one relay process. Everything but the child handle is in
 // the store, so after a helper restart an adopted instance can inspect, check or stop the process its
 // predecessor started. Without the handle, only an adopted instance stops anything.
@@ -23,7 +19,6 @@ type managedProcess struct {
 	command func() (childCommand, error)
 	check   func(context.Context, ProcessRecord) error
 	grace   time.Duration
-	settle  time.Duration
 	scan    slotScan
 	adopted bool
 
@@ -39,7 +34,7 @@ type processSpec struct {
 
 // newManagedProcess takes an opened store and verified executables; it never initializes the store.
 func newManagedProcess(binding Binding, store processStore, spec processSpec) (*managedProcess, error) {
-	if !binding.owner.Valid() || store.dir == "" || !spec.credentials.valid() {
+	if !binding.owner.Valid() || store.held == nil || !spec.credentials.valid() {
 		return nil, ErrInvalidOwner
 	}
 	return &managedProcess{
@@ -53,9 +48,8 @@ func newManagedProcess(binding Binding, store processStore, spec processSpec) (*
 		check: func(ctx context.Context, record ProcessRecord) error {
 			return awaitProcess(ctx, record, spec.credentials.uid, spec.credentials.gid)
 		},
-		grace:  childStopGrace,
-		settle: pendingSettle,
-		scan:   slotScan{uid: spec.credentials.uid},
+		grace: childStopGrace,
+		scan:  slotScan{uid: spec.credentials.uid, gid: spec.credentials.gid},
 	}, nil
 }
 
@@ -127,8 +121,9 @@ func (p *managedProcess) Health(ctx context.Context) error {
 
 // Stop ends this owner's processes, every one carrying its tag, then removes its record. Without its
 // child an instance that did not adopt touches nothing. Another owner's record, or with a child any
-// record not naming it, stays untouched. An unreadable record still lets the child be stopped. Either
-// way the stop fails unless the slot is left empty.
+// record not naming it, stays untouched, and so does a pending record until its writer is gone. An
+// unreadable record still lets the child be stopped. Either way the stop fails unless the slot is left
+// empty.
 func (p *managedProcess) Stop(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -143,6 +138,8 @@ func (p *managedProcess) Stop(ctx context.Context) error {
 	case err == nil && found && stored.record().Owner != p.owner():
 		return ErrRecordOwner
 	case err == nil && found && p.child != nil && stored.record().Process != p.child.identity:
+		return ErrRecordLive
+	case err == nil && found && stored.pending() && !stored.gone():
 		return ErrRecordLive
 	}
 	if p.child != nil {
@@ -165,21 +162,15 @@ func (p *managedProcess) Stop(ctx context.Context) error {
 	return err
 }
 
-// release removes the record once its process is gone. A pending record names no process. A child
-// started from it dies with its helper while still root (Pdeathsig), and setpriv clears that signal at
-// its first credential change, just before it drops to the relay uid. So once the record is older than
-// settle, any such child carries the tag the scan has just found none of.
+// release removes the record once its process is gone. Stop has scanned for a pending record's child
+// after its writer was proven gone.
 func (p *managedProcess) release(ctx context.Context, stored storedRecord) error {
 	if !stored.pending() {
 		if err := stopRecorded(ctx, stored.record(), p.grace); err != nil {
 			return err
 		}
-		return p.store.clear(p.owner())
 	}
-	if p.store.age(p.owner()) < p.settle {
-		return ErrRecordLive
-	}
-	return p.store.abandon(p.owner())
+	return p.store.clear(p.owner())
 }
 
 func (p *managedProcess) Inspect(ctx context.Context) (Observation, error) {

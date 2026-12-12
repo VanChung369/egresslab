@@ -27,7 +27,8 @@ PRIVATE_DIRECTORY = 0o700
 EXECUTABLE = 0o755
 RUNTIME_TOOLS = ("ip", "nft", "wg", "sysctl", "ss", "cat", "setpriv", "nsenter")
 # As the helper sees them: -probe-uid, -proxy-uid and -relay-uid.
-WORKER_ACCOUNTS = ("egresslab-probe", "egresslab-proxy", "egresslab-relay")
+RELAY_ACCOUNT = "egresslab-relay"
+WORKER_ACCOUNTS = ("egresslab-probe", "egresslab-proxy", RELAY_ACCOUNT)
 # RelayStoreDir in the helper, under the state directory.
 RELAY_STORE = "transport"
 WORKER_SHELL = "/usr/sbin/nologin"
@@ -439,6 +440,36 @@ class Installer:
         require(
             not self.helper_process(), "Stop the old helper before runtime maintenance"
         )
+        self.check_relay_processes()
+
+    # The relay account runs only relays, which outlive their helper until its next start retires them.
+    # Any of a process's uids or gids counts; without the account nothing is looked for.
+    def check_relay_processes(self):
+        try:
+            account = pwd.getpwnam(RELAY_ACCOUNT)
+        except KeyError:
+            return
+        running = []
+        for process in (self.root / "proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            try:
+                # The name, cut to 15 bytes, may end inside a character.
+                status = (process / "status").read_text("ascii", errors="replace")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError as exc:
+                raise REFUSED("Cannot inspect relay processes") from exc
+            lines = (line.split(":", 1) for line in status.splitlines() if ":" in line)
+            ids = dict(lines)
+            require({"Uid", "Gid"} <= ids.keys(), "Cannot inspect relay processes")
+            uids, gids = ids["Uid"].split(), ids["Gid"].split()
+            if str(account.pw_uid) in uids or str(account.pw_gid) in gids:
+                running.append(process.name)
+        require(
+            not running,
+            "Stop relay processes before runtime maintenance: " + ", ".join(running),
+        )
 
     # Every runtime binary, the unprivileged agent included; a deleted executable still counts.
     def check_runtime_processes(self):
@@ -458,6 +489,7 @@ class Installer:
             not running,
             "Stop runtime processes before runtime maintenance: " + ", ".join(running),
         )
+        self.check_relay_processes()
 
     def runtime_id(self):
         fd = os.open(self.root / "etc/machine-id", os.O_RDONLY | os.O_NONBLOCK)

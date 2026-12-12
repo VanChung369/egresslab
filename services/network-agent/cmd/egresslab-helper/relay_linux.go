@@ -14,7 +14,7 @@ import (
 	"github.com/VanChung369/egresslab/services/network-agent/internal/transport"
 )
 
-// Bounds the start's pass over relays an earlier helper left; a slot it cannot settle stays held.
+// Bounds the start's pass over relays an earlier helper left; a slot it cannot prove empty stays held.
 const relayRetireTimeout = 40 * time.Second
 
 // relayFlags name the account install-runtime.py creates for relays. Without them a start retires nothing.
@@ -26,7 +26,8 @@ func (r relayFlags) enabled() bool {
 	return r.uid != -1 || r.gid != -1
 }
 
-// The account is the relays' alone: a start ends every tagged process of its UID.
+// The account is the relays' alone: a start ends every tagged process of its UID or GID, and any
+// untagged one holds every slot.
 func validateRelayFlags(r relayFlags, uids, gids []int) error {
 	if !r.enabled() {
 		return nil
@@ -45,7 +46,7 @@ func openRelays(r relayFlags, dir string) (*transport.RelayStore, error) {
 		}
 		return nil, nil
 	}
-	relays, err := transport.OpenRelayStore(dir, uint32(r.uid))
+	relays, err := transport.OpenRelayStore(dir, uint32(r.uid), uint32(r.gid))
 	if err != nil {
 		return nil, fmt.Errorf("relay store %s: %w", dir, err)
 	}

@@ -755,14 +755,14 @@ The follow-up guide of the same day renumbers the steps:
   - `/proc/<pid>` missing is proof only when `kill(pid, 0)` also finds no process; `hidepid` or another PID namespace's `/proc` gives Unknown.
   - A fake `/proc` tree tests every case: present, unreaped zombie, hidden executable, missing or unreadable `status`, reused PID, another boot, no PID, a PID `/proc` hides, invalid or unreadable `stat`, unreadable boot ID, and the second read (unchanged, unreadable, invalid, another start, gone).
   - A real child checks the kernel side: its zombie is Present, and a descriptor held across the reap then fails as gone.
-- No runtime code creates the store's folder: provisioning does, and `initProcessStore` is test-only. A record missing from a folder that was removed or replaced during the read is Unknown; no test reaches that window.
+- No runtime code creates the store's folder: provisioning does, and `initProcessStore` is test-only. Since the K.E review the store holds its folder open from `openProcessStore`, and every access checks that the path still names it (see "Managed runtime review").
 
   | Owner's case | Result |
   |---|---|
   | Process status unreadable | `stat`: Unknown. `status`: Present by presence, refused by `verifyProcess` |
   | Store never created | `openProcessStore` returns `ErrStoreNotInitialized`, an error rather than an `inspect` state. `inspect` on such a folder is Unknown |
   | Valid store, no record | Absent |
-  | Store removed after creation, wrong owner, mode or type | Unknown. Nothing at runtime recreates the folder: only provisioning of an unused runtime creates it |
+  | Store removed, renamed, replaced or turned into a symlink after opening; wrong owner, mode or type | Unknown. Nothing at runtime recreates the folder: only provisioning of an unused runtime creates it |
   | Corrupt record | Unknown |
 
 | Group | Cases | Status |
@@ -990,7 +990,7 @@ From the owner's K.D review guide, which numbers K.E differently:
 | K.E.01 Route plan and admission | K.E.01 to K.E.03 | Done |
 | K.E.02 Runtime ownership | none | `managed_linux.go`; relay account and store provisioned |
 | K.E.03 Managed lifecycle | none | `PrepareAndStart` and `Retire` over the instance; no route calls them yet |
-| K.E.04 Resource verification | K.E.04 | The record plus a tag scan |
+| K.E.04 Resource verification | K.E.04 | The record plus a scan of the relay account |
 | K.E.05 Crash recovery and cleanup | none | Adoption, `recoverSlot` and the helper's start pass |
 | K.E.06 Integration regression | K.E.06 | WSL with fake processes; live mixed routes pending |
 
@@ -999,17 +999,19 @@ From the owner's K.D review guide, which numbers K.E differently:
   - Signals go through `pidfd_send_signal` on the `/proc/<pid>` descriptor, so a reused PID is never hit.
   - `Prepare` refuses an occupied slot with `ErrSlotOccupied`. `PrepareAndStart` then returns it with retirement unconfirmed, without retiring, so the holder is untouched and the reservation stays held.
 - Every child carries `EGRESSLAB_TRANSPORT_SLOT=<lab>.<role>.<generation>.<profile>`, and its descendants inherit it.
-  - The scan reads `status` and `environ` of the relay uid's processes. A process it cannot read fails the scan. A zombie with one thread holds nothing and is skipped. `/proc` hides a zombie's environment, so a zombie leader whose other threads still run fails the scan.
+  - The scan reads `status` and `environ` of the relay account's processes, by any of their uids or gids. A process it cannot read, or one without a valid tag, fails the scan before anything is signalled. A zombie with one thread holds nothing and is skipped. `/proc` hides a zombie's environment, so a zombie leader whose other threads still run fails the scan. That state, and an empty environment inside `execve` or exit, is read again for up to 50 ms first.
   - `Inspect` is the record's state, only ever made worse by the scan.
-  - `Stop` ends every process with the exact tag, then the recorded one, then removes the record. A pending record goes only once 5 s old. A child still root dies with its helper (`Pdeathsig`); `setpriv` clears that signal at its first credential change, just before the uid drop, and 5 s covers that gap. So by then any child started from the record carries the tag.
+  - `Stop` ends every process with the exact tag, then the recorded one, then removes the record. A pending record goes only once its writer is proven gone, and the scan runs after that check.
 - `recoverSlot`, in one pass, ends processes tagged for an owner whose record is lost, then the record's owner under that owner, then requires Absent.
 - Wired since the relay decisions: the installer's account and store, and the helper's start pass. Not wired: registry and agent.
 
 | Case | Result |
 |---|---|
 | Crash before reserve | No record, no tag: Absent |
-| Crash after reserve, before start | Pending: Unknown. An adopting stop finds no tag and removes the record once it has settled |
-| Crash after start, before commit | Pending, with a tagged orphan: Unknown. An adopting stop ends the orphan, then removes the settled record |
+| Crash after reserve, before start | Pending: Unknown. Once its writer is gone, an adopting stop finds no tag and removes the record |
+| Crash after start, before commit | Pending, with a tagged orphan: Unknown. Once its writer is gone, an adopting stop ends the orphan and removes the record |
+| Pending record, writer still running | Unknown and kept, however old |
+| Process of the relay account without a valid tag | Unknown for every slot; nothing is signalled |
 | Crash after commit | Present. The next helper start retires it; a start over it before then is refused untouched |
 | Unreaped zombie | Present; the stop stays unconfirmed until the reap |
 | Record lost, orphan alive | Present by its tag. A fresh start is refused; an adopting stop ends it |
@@ -1030,7 +1032,8 @@ From the owner's K.D review guide, which numbers K.E differently:
   - `pidfd_send_signal` is syscall 424, from the amd64 and generic tables. Another architecture gets ENOSYS, and the stop stays unconfirmed;
   - Go's `Pdeathsig` follows the forking thread. A start from a goroutine locked to a thread that then exits kills a child not yet dropped: the start fails, the proof holds.
 - Tests:
-  - each test has its own owner, so runs side by side never see each other's children. The `RetireAll` tests end every tagged process of their uid, so they skip when one already runs;
+  - each test has its own owner, so the tagged children of runs side by side stay apart. The `RetireAll` tests end every tagged process of their uid, so they skip when one already runs. As root, the untagged processes some tests start as the dedicated test IDs make a concurrent root run's strict scans read Unknown: root runs go one at a time;
+  - a test that runs the test binary as the child uses its own account, which other processes share, so its scan sets `shared` and skips untagged processes. The strict rule is tested on a fake `/proc`, and as root with the dedicated test IDs;
   - a test skips when a process of its uid cannot be read, as under a non-dumpable session process. The scan then needs a uid used only by relays;
   - race-built children run with `GORACE=atexit_sleep_ms=0`, or each normal exit costs a second.
 
@@ -1053,11 +1056,11 @@ The owner left four choices to this step:
   - Uninstall keeps it with the other data.
 - Restart: retire. A relay outlives its helper without its route's configuration, generation, health stream or child handle.
   - Once the helper holds its socket, so no other helper runs, `RetireAll` retires every slot found by record file or by tag, before any request. It runs under the signal context, so a stop during the pass still removes the socket; requests wait meanwhile.
-  - A pending record under 5 s old is waited out once. A slot it still cannot prove empty stays held and is logged, and `Prepare` refuses it until a later start: a corrupt record, an unreadable process, a pending record dated ahead. A file that is not a record is reported and kept; a write's temporary file is removed, only if regular and only while the folder checked before and after the listing is the same safe one.
+  - A slot it cannot prove empty stays held and is logged, and `Prepare` refuses it until a later start: a corrupt record, an unreadable process, a pending record whose writer runs, a process of the account without a valid tag. A file that is not a record is reported and kept; a write's temporary file is removed, only if regular and only while the path, checked before and after the listing, still names the held folder.
   - Only `load` takes an owner that names just the slot; `inspect`, `clear` and `abandon` refuse one.
 - Tag: kept. It stores nothing, so it is no registry, and only it finds a relay whose record is pending or lost, or a descendant.
 
-Without the relay flags the helper is unchanged, as in `wsl-root.sh` and the documented commands, except for a warning when the store holds anything. Still open: the registry adapter, the agent's connect paths, `retireRouteLocked`, and a maintenance check for running relays once wstunnel is a runtime binary.
+Without the relay flags the helper is unchanged, as in `wsl-root.sh` and the documented commands, except for a warning when the store holds anything. Still open: the registry adapter, the agent's connect paths and `retireRouteLocked`. The installer's check for running relays came with the review below.
 
 Checks, WSL `egresslab-kernel`, on copies of the working tree, after two independent reviews whose findings were fixed:
 - as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (505 s) pass;
@@ -1065,7 +1068,60 @@ Checks, WSL `egresslab-kernel`, on copies of the working tree, after two indepen
 - the real wstunnel TLS run: the 8 cases and the changed trust file pass, no process left, `/usr/local/bin` unchanged;
 - mutations: relay 21 of 22, K.E 17 of 19, store 12 of 14, K.D fixes 8 of 10. The relay survivor weakens `recoverSlot`'s final emptiness check, which no test reaches on its own: a backstop. The others are the backstops listed above. A K.E survivor showed `stored.pending() ||` in `Stop` redundant, since a pending record names no process: removed;
 - Windows: `go vet` for the six CI targets; the transport tests;
-- not tested: `run`'s order (store, socket, signal context, pass) and a real helper started with `-relay-uid`. The restart case is proven with a test helper only.
+- not tested here: `run`'s order (store, socket, signal context, pass) and a real helper started with `-relay-uid`. The live acceptance in "Managed runtime review" covers both.
+
+**Managed runtime review (2026-12-12)**
+
+From the owner's review of `c1d3b05`:
+- Pending record: the 5 s wait is gone; age proves nothing. A record names its writer (boot ID, PID, start time; record version 2), and a pending one is removed only once that writer is proven gone, after which the scan runs. No version-1 record exists outside tests: no helper had started a relay.
+  - Why the order holds: every child the writer started dies with it while still root: Go sets `Pdeathsig` in the child after `fork` and rechecks its parent, and the signal survives the `execve` into `setpriv`, which the launcher accepts only without a set-ID bit or file capability. After that the kernel clears it only when the effective or filesystem uid or gid changes, or permitted capabilities grow, and each of those leaves an ID the scan matches in one of the four `Uid` or `Gid` fields. util-linux 2.37.2 `setpriv` changes the uid first (strace: `capset`, `setresuid`, `setresgid`, `setgroups`).
+- Relay account: the scan is strict. A process with any of the account's uids or gids and no valid tag fails it, so every slot is Unknown and nothing is signalled. `OpenRelayStore` takes the GID too.
+- Store: it holds its folder from open (`O_DIRECTORY|O_NOFOLLOW`). Every access checks that the path still names that folder, before and after, so a folder removed, renamed, replaced or turned into a symlink is Unknown, and a write or removal into one fails.
+- Installer: both process checks, so every maintenance path, refuse while any process has the relay account's uid or gid in `status`; without the account the check does nothing.
+
+| Case | State |
+|---|---|
+| Own tag | Present |
+| Another generation of the slot | Unknown |
+| Account process, no tag or an invalid one | Unknown, every slot |
+| Process inventory unreadable | Unknown |
+| Store deleted, renamed, replaced or a symlink | Unknown |
+| Store valid and empty, nothing of the account running | Absent |
+
+Review findings, fixed: a zombie leader whose threads are exiting is read again before it fails the scan; tests for the writer check before the scan (a live writer's tagged child is not signalled; a crashed writer's record is kept while an untagged process runs); the installer reads `status` as ASCII, since a name cut at 15 bytes may end inside a character.
+
+Limits:
+- the folder check is by path around each access, so a root process renaming the folder away and back between the two checks is not seen. Doing all record I/O through an `os.Root` would close it; deferred to M, which merges these file rules with the agent's;
+- a folder swapped while no store is open cannot be told apart; the account scan still finds every relay process;
+- the strict rule needs an account only relays use. The non-root tests run children as their own uid and set `shared`; the strict rule is tested on a fake `/proc` and as root.
+
+Live helper acceptance, WSL `egresslab-kernel` (kernel 6.6, util-linux 2.37.2):
+- Guest: a chroot with its own `/etc` (no EgressLab accounts, new machine ID), `/var`, `/run` and `/tmp`, in private mount, PID and network namespaces. `/usr` is read-only, with `/usr/local/bin` replaced. The running lab's helper, its root-namespace table and other distros were untouched (checked before and after).
+- Releases `v0.3.0-keaf.1` and `.2` were built from the working tree. The relay stand-in is the transport test binary, started through `setpriv` as `egresslab-relay`, and nothing else ran as that account.
+- All 80 checks passed.
+
+| Row | Result |
+|---|---|
+| 01 Fresh provisioning | `egresslab-relay` (nologin, own group) and an empty root 0700 store |
+| 02 Second provisioning | Store, record (inode, digest) and accounts unchanged |
+| 03 Relay IDs | Root, the agent's UID or GID, a UID or GID alone, a UID past 32 bits: refused, no socket |
+| 04 Store missing, 0755, a symlink, another owner | Helper refused; a missing store is not recreated |
+| 05 Two helpers at once | One listens and retires the orphan; the other's whole log is the socket's "already exists" line, and the socket comes before the pass |
+| 06 Restart | A relay left between two starts is retired. A killed helper's socket refuses a start until `recover-stale-socket --approve` |
+| 07 Crash before commit | Crashed writers' records removed and the uncommitted relay retired; a year-old record of a live writer held until that writer died |
+| 08 Crash after commit | The recorded relay retired, record removed |
+| 09 Unknown ownership | An untagged process, one with an invalid tag, and one with only the relay GID: every slot held, none signalled; retired once they were stopped by hand |
+| 10 Relay ignoring SIGTERM | SIGKILL after the 2 s grace (start 2.2 s); the 40 s pass bound has unit tests only |
+| 11 Maintenance with a relay running | Upgrade and provisioning refused with its PID, nothing changed; once stopped, only the reservation gate refused |
+| 12 Direct regression | `ping` and `helper-info` as the agent against a helper started with the relay flags; no live tunnel in the guest |
+
+Checks on the final tree, after an independent review whose findings were fixed or listed above:
+- as root: `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...` and `go test -race -count=50 ./internal/transport/...` (452 s) pass;
+- `python3 -m unittest discover -s scripts -p 'test_*.py'` from the repository root, as uid 61010: 168 tests pass;
+- as uid 61010: the transport and helper tests pass; root-only and real-binary tests skip;
+- the real wstunnel TLS run: the 8 cases and the changed trust file pass, no process left, `/usr/local/bin` unchanged;
+- mutations: review 19 of 19, K.E 16 of 18, store 12 of 14, K.D fixes 9 of 10, relay 17 of 18. The survivors are the backstops listed above; the folder re-check now has a test;
+- Windows: `go vet` for the six CI targets; the transport tests.
 
 ## Monitoring, recovery and capacity (K.F)
 

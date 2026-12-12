@@ -23,6 +23,7 @@ import (
 const (
 	testStoreVariable = "EGRESSLAB_TRANSPORT_TEST_STORE"
 	testLabVariable   = "EGRESSLAB_TRANSPORT_TEST_LAB"
+	testRelayVariable = "EGRESSLAB_TRANSPORT_TEST_RELAY"
 	helperStart       = "helper-start"
 	helperUncommitted = "helper-uncommitted"
 	helperReserve     = "helper-reserve"
@@ -62,7 +63,8 @@ func fileIdentity(path string) (FileIdentity, error) {
 	return FileIdentity{Device: uint64(stat.Dev), Inode: stat.Ino}, nil
 }
 
-// managedFor stands in for newManagedProcess without setpriv: the child is the test binary itself.
+// managedFor stands in for newManagedProcess without setpriv: the child is the test binary itself, run as
+// the test's own account, which other processes share.
 func managedFor(target Executable, store processStore, owner Owner, mode string) *managedProcess {
 	return &managedProcess{
 		binding: Binding{owner: owner},
@@ -71,7 +73,7 @@ func managedFor(target Executable, store processStore, owner Owner, mode string)
 		command: func() (childCommand, error) { return testChildCommand(target.path, mode), nil },
 		check:   checkExecutable,
 		grace:   testStopGrace,
-		scan:    slotScan{uid: uint32(os.Getuid())},
+		scan:    slotScan{uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), shared: true},
 	}
 }
 
@@ -160,14 +162,16 @@ func runTestHelper(mode string) int {
 	}
 	owner, pid := testOwner(), 0
 	owner.LabNamespace = os.Getenv(testLabVariable)
-	switch mode {
-	case helperReserve:
+	p, err := testHelperProcess(Executable{path: self, identity: identity}, store, owner)
+	switch {
+	case err != nil:
+	case mode == helperReserve:
 		err = store.reserve(owner, identity)
-	case helperUncommitted:
+	case mode == helperUncommitted:
 		if err = store.reserve(owner, identity); err == nil {
 			var c *child
-			command := testChildCommand(self, childModeWait)
-			if err = tagCommand(command, owner); err == nil {
+			command, commandErr := p.command()
+			if err = errors.Join(commandErr, tagCommand(command, owner)); err == nil {
 				c, err = startChild(context.Background(), command)
 			}
 			if err == nil {
@@ -175,7 +179,6 @@ func runTestHelper(mode string) int {
 			}
 		}
 	default:
-		p := managedFor(Executable{path: self, identity: identity}, store, owner, childModeWait)
 		if err = p.Start(context.Background()); err == nil {
 			pid = p.child.process.Pid
 		}
@@ -186,6 +189,27 @@ func runTestHelper(mode string) int {
 	fmt.Println(helperReady, pid)
 	time.Sleep(childLifetime)
 	return 0
+}
+
+// testHelperProcess runs the child as the test binary itself, or, given testRelayVariable as
+// "uid:gid:mode", through setpriv as that account, as a real helper does (for the live acceptance).
+func testHelperProcess(target Executable, store processStore, owner Owner) (*managedProcess, error) {
+	relay := strings.Split(os.Getenv(testRelayVariable), ":")
+	if len(relay) != 3 {
+		return managedFor(target, store, owner, childModeWait), nil
+	}
+	uid, uidErr := strconv.ParseUint(relay[0], 10, 32)
+	gid, gidErr := strconv.ParseUint(relay[1], 10, 32)
+	launcher, err := systemExecutablePolicy.verifySystemTool(testSetprivPaths[0])
+	if err = errors.Join(uidErr, gidErr, err); err != nil {
+		return nil, err
+	}
+	return newManagedProcess(Binding{owner: owner}, store, processSpec{
+		launcher:    launcher,
+		target:      target,
+		credentials: childCredentials{uid: uint32(uid), gid: uint32(gid)},
+		launch:      Launch{Allowed: []string{childModeVariable}, Values: map[string]string{childModeVariable: relay[2]}},
+	})
 }
 
 // crashHelper kills such a helper with SIGKILL, so its child is reparented as after a real crash. The
